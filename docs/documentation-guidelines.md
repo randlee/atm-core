@@ -92,6 +92,7 @@ docs/
     mailbox-workflows.md
     doctor-and-log.md
     hooks.md
+    task-hooks.md
     nudge-templates.md
     troubleshooting.md
   requirements.md

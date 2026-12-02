@@ -8,7 +8,7 @@ reviewed_for_release: 1.6.2
 
 ATM cron runs a hook module on a persistent UTC schedule. Schedules belong to
 the caller's team and a phase, survive daemon restarts, and remain visible
-after they end. Use [Hooks](./hooks.md) for the module interface,
+after they end. Use [Task Hooks](./task-hooks.md) for the module interface,
 [Nudge Templates](./nudge-templates.md) for lifecycle notices,
 [Errors](./troubleshooting.md) for recovery, and the [user guide](./README.md)
 for the installed-document index.
@@ -298,7 +298,7 @@ No direct storage edits are part of schedule recovery.
 
 ## Related topics
 
-- [Hook registration and module contract](./hooks.md)
+- [Hook registration and module contract](./task-hooks.md)
 - [Nudge template commands and placeholders](./nudge-templates.md)
 - [Error codes and troubleshooting](./troubleshooting.md)
 - [Cron fixture manifest](./examples/cron/manifest.json)
