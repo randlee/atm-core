@@ -424,6 +424,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trigger_hook_action_propagates_invalid_delay() {
+        let fixture = fixture(true, None, None);
+        fixture
+            .router
+            .install_cron_scheduler(Arc::new(
+                atm_core::boundary::RecordingCronScheduler::default(),
+            ))
+            .unwrap();
+        for delay in [
+            serde_json::json!(-1),
+            serde_json::json!(61),
+            serde_json::from_str::<serde_json::Value>("18446744073709551616").unwrap(),
+        ] {
+            let action = HookAction {
+                command: HookActionCommand::CronTrigger,
+                run_as: None,
+                request: serde_json::json!({"phase":"bk", "delay_secs":delay}),
+            };
+            let error = fixture
+                .router
+                .unhooked()
+                .dispatch_actions(spec(deadline(), false), vec![action])
+                .await
+                .expect_err("invalid trigger delay");
+            assert_eq!(error.code(), AtmErrorCode::CronTriggerDelayInvalid);
+        }
+    }
+
+    #[tokio::test]
     async fn failed_close_prevents_following_trigger() {
         let fixture = fixture(true, None, None);
         let scheduler = Arc::new(atm_core::boundary::RecordingCronScheduler::default());

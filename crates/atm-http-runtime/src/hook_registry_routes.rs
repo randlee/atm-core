@@ -1540,7 +1540,11 @@ mod tests {
     #[tokio::test]
     async fn cron_trigger_validates_delay_before_dispatch() {
         let routes = routes();
-        for value in [json!(-1), json!(61), json!("999999999999999999999")] {
+        for value in [
+            json!(-1),
+            json!(61),
+            serde_json::from_str::<Value>("18446744073709551616").unwrap(),
+        ] {
             let error = routes
                 .router
                 .cron_trigger(
