@@ -6,6 +6,30 @@ use super::{CronName, CronSchedule, PhaseId, StopCondition, sealed};
 use crate::error::AtmError;
 use crate::types::{AgentName, TeamName};
 
+/// A validated manual trigger delay in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TriggerDelay(u8);
+
+impl TriggerDelay {
+    pub fn parse(value: &str) -> Result<Self, AtmError> {
+        let seconds = value
+            .parse::<u8>()
+            .ok()
+            .filter(|seconds| *seconds <= 60)
+            .ok_or_else(|| {
+                AtmError::new(
+                    crate::error::AtmErrorCode::CronTriggerDelayInvalid,
+                    "cron trigger delay must be between 0 and 60 seconds",
+                )
+            })?;
+        Ok(Self(seconds))
+    }
+
+    pub const fn seconds(self) -> u8 {
+        self.0
+    }
+}
+
 #[async_trait]
 pub trait CronScheduler: sealed::Sealed + Send + Sync {
     async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError>;
@@ -195,6 +219,18 @@ mod tests {
             )]),
             stop: StopCondition::Hook,
             created_by: "solar".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn trigger_delay_validates_bounds_and_overflow() {
+        assert_eq!(TriggerDelay::parse("0").unwrap().seconds(), 0);
+        assert_eq!(TriggerDelay::parse("60").unwrap().seconds(), 60);
+        for value in ["-1", "61", "999999999999999999999999999"] {
+            assert_eq!(
+                TriggerDelay::parse(value).unwrap_err().code(),
+                crate::error::AtmErrorCode::CronTriggerDelayInvalid
+            );
         }
     }
 
