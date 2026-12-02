@@ -76,11 +76,16 @@ pub struct CronStartSpec {
 }
 
 #[cfg(any(test, feature = "test-utils"))]
+type TriggerObserver = Box<dyn Fn(TriggerDelay) + Send + Sync>;
+
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Default)]
 pub struct RecordingCronScheduler {
     pub rows: std::sync::Mutex<Vec<CronSchedule>>,
     pub calls: std::sync::Mutex<Vec<&'static str>>,
     pub start_pending: std::sync::atomic::AtomicBool,
+    /// Observe the instant a trigger reaches the recorder.
+    pub trigger_observer: std::sync::Mutex<Option<TriggerObserver>>,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -93,8 +98,16 @@ impl CronScheduler for RecordingCronScheduler {
         &self,
         _team: &TeamName,
         _phase: &PhaseId,
-        _delay: TriggerDelay,
+        delay: TriggerDelay,
     ) -> Result<Vec<CronTriggerResult>, AtmError> {
+        if let Some(observer) = self
+            .trigger_observer
+            .lock()
+            .expect("observer mutex poisoned")
+            .as_ref()
+        {
+            observer(delay);
+        }
         self.calls
             .lock()
             .expect("cron calls mutex poisoned")

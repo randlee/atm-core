@@ -484,6 +484,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn matching_close_is_committed_before_zero_delay_trigger() {
+        use atm_core::test_support::{HANG_GUARD, TaskState};
+
+        let fixture = fixture(true, None, None);
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let scheduler = Arc::new(atm_core::boundary::RecordingCronScheduler::default());
+        let task_store = Arc::clone(&fixture.task_store);
+        let observations = Arc::clone(&observed);
+        *scheduler.trigger_observer.lock().unwrap() = Some(Box::new(move |delay| {
+            let state = task_store
+                .load_task(&team(), &"T-ORDER-CLOSE".parse().unwrap())
+                .expect("load task at trigger")
+                .expect("task exists at trigger")
+                .state;
+            observations.lock().unwrap().push((state, delay.seconds()));
+        }));
+        fixture
+            .router
+            .install_cron_scheduler(scheduler.clone())
+            .unwrap();
+        let long_deadline = || RequestDeadline::after(HANG_GUARD);
+        tokio::time::timeout(HANG_GUARD, async {
+            fixture
+                .router
+                .unhooked()
+                .dispatch_actions(
+                    spec(long_deadline(), false),
+                    vec![assign_action(&fixture, "T-ORDER-CLOSE", None)],
+                )
+                .await
+                .expect("assign task");
+
+            let store = Arc::new(InMemoryHookRegistrationStore::default());
+            crate::hook_filter::test_support::register(&store, "task.close", "bk", 1);
+            let runner = Arc::new(atm_core::boundary::DummyHookRunner::default());
+            let close = close_request(&fixture, "T-ORDER-CLOSE");
+            reply(
+                &runner,
+                HookReply::Handled(vec![
+                    handled_action(HookActionCommand::TaskClose, &close),
+                    HookAction {
+                        command: HookActionCommand::CronTrigger,
+                        run_as: None,
+                        request: serde_json::json!({"phase":"bk", "delay_secs":0}),
+                    },
+                ]),
+            );
+            let commands = hooked(&fixture.router, &store, runner);
+            let context = TaskCallCtx {
+                caller_identity: agent("sender"),
+                ..ctx(long_deadline())
+            };
+            commands
+                .close(TaskClose(Box::new(close)), &context)
+                .await
+                .expect("hooked close");
+        })
+        .await
+        .expect("hang guard: assign or close did not finish");
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![(TaskState::Complete(TaskCloseOutcome::Completed), 0)]
+        );
+        assert_eq!(*scheduler.calls.lock().unwrap(), vec!["trigger"]);
+    }
+
+    #[tokio::test]
     async fn task_close_hook_returning_send_only_returns_hook_actions() {
         let fixture = fixture(true, None, None);
         let store = Arc::new(InMemoryHookRegistrationStore::default());
