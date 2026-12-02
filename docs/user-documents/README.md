@@ -24,6 +24,7 @@ They are not developer architecture notes.
   - [OpenTelemetry Export](./doctor-and-log.md#opentelemetry-export)
 - [Herdr Integration](./herdr.md)
 - [Hooks](./hooks.md)
+- [Task Hooks](./task-hooks.md)
 - [Cron Schedules](./cron.md)
 - [Tool Sender Trust Root](./tool-sender-trust-root.md)
 - [Hermes Gateway Integration](./hermes-atm.md)
