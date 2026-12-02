@@ -9,7 +9,6 @@
 //! the deprecated config keys once the environment-based identity is in place.
 
 pub mod bridge;
-pub mod discovery;
 pub mod types;
 
 use std::fs;
@@ -32,11 +31,7 @@ use crate::schema::{AgentMember, TeamConfig};
 use crate::types::AgentName;
 use crate::types::HostName;
 use crate::types::TeamName;
-use discovery::normalize_post_send_hooks;
-use types::{
-    ByteCount, GraftConfig, MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES, MAX_MESSAGE_BYTES,
-    MAX_POST_SEND_HOOKS,
-};
+use types::{ByteCount, GraftConfig, MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES, MAX_MESSAGE_BYTES};
 
 /// Load `.atm.toml` by walking upward from `start_dir`.
 ///
@@ -55,13 +50,10 @@ pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    validate_post_send_hook_count(&parsed.atm.post_send_hooks, &path)?;
-
     Ok(Some(AtmConfig {
         obsolete_identity: parsed.atm.identity.or(parsed.identity),
         default_team: parse_default_team(parsed.atm.default_team.or(parsed.default_team), &path)?,
         team_members: normalize_team_members(parsed.atm.team_members, &path)?,
-        post_send_hooks: normalize_post_send_hooks(parsed.atm.post_send_hooks, &config_root)?,
         max_message_bytes: normalize_max_message_bytes(parsed.atm.max_message_bytes, &path)?,
         claude_jsonl_body_export_max_bytes: normalize_claude_jsonl_body_export_max_bytes(
             parsed.atm.claude_jsonl_body_export_max_bytes,
@@ -223,8 +215,6 @@ struct RawAtmSection {
     #[serde(default)]
     team_members: Vec<String>,
     #[serde(default)]
-    post_send_hooks: Vec<RawPostSendHookRule>,
-    #[serde(default)]
     max_message_bytes: Option<u64>,
     #[serde(default)]
     claude_jsonl_body_export_max_bytes: Option<u64>,
@@ -244,17 +234,20 @@ struct RawGraftSection {
     enabled: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawPostSendHookRule {
-    recipient: String,
-    command: Vec<String>,
-}
-
 fn reject_legacy_post_send_hook_keys(path: &Path, raw_toml: &TomlValue) -> Result<(), AtmError> {
     let Some(atm) = raw_toml.get("atm").and_then(TomlValue::as_table) else {
         return Ok(());
     };
+
+    if atm.contains_key("post_send_hooks") {
+        return Err(AtmError::new(
+            AtmErrorCode::ConfigRetiredLegacyHookKeys,
+            format!(
+                "error: '{}' [[atm.post_send_hooks]] has been removed; remove this configuration.",
+                path.display()
+            ),
+        ));
+    }
 
     let retired_present = atm.contains_key("post_send_hook_members");
     if retired_present {
@@ -274,7 +267,7 @@ fn reject_legacy_post_send_hook_keys(path: &Path, raw_toml: &TomlValue) -> Resul
         return Err(AtmError::new(
             AtmErrorCode::ConfigRetiredLegacyHookKeys,
             format!(
-                "error: '{}' uses retired post-send hook keys. Use [[atm.post_send_hooks]] with recipient and command entries instead.",
+                "error: '{}' uses retired post-send hook keys. Remove these unsupported keys.",
                 path.display()
             ),
         ));
@@ -312,24 +305,6 @@ fn normalize_max_message_bytes(raw: Option<u64>, path: &Path) -> Result<ByteCoun
         ));
     }
     Ok(ByteCount::new(value))
-}
-
-fn validate_post_send_hook_count(
-    post_send_hooks: &[RawPostSendHookRule],
-    path: &Path,
-) -> Result<(), AtmError> {
-    if post_send_hooks.len() > MAX_POST_SEND_HOOKS {
-        return Err(AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
-            format!(
-                "invalid [[atm.post_send_hooks]] count in {}: {} exceeds the maximum of {}",
-                path.display(),
-                post_send_hooks.len(),
-                MAX_POST_SEND_HOOKS
-            ),
-        ));
-    }
-    Ok(())
 }
 
 fn normalize_graft_config(raw: Option<RawGraftSection>) -> GraftConfig {
@@ -440,8 +415,7 @@ fn parse_team_member(config_path: &Path, index: usize, entry: &Value) -> Option<
 #[cfg(test)]
 mod tests {
     use crate::config::types::{
-        ByteCount, HookRecipient, MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES, MAX_MESSAGE_BYTES,
-        MAX_POST_SEND_HOOKS,
+        ByteCount, MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES, MAX_MESSAGE_BYTES,
     };
     use crate::error_codes::AtmErrorCode;
     use crate::roles::ROLE_TEAM_LEAD;
@@ -490,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn load_config_ignores_retired_aliases_and_reads_team_members_and_hooks() {
+    fn load_config_ignores_retired_aliases_and_reads_team_members() {
         let root = unique_temp_dir("atm-config-surface");
         fs::write(
             root.path().join(".atm.toml"),
@@ -498,14 +472,6 @@ mod tests {
                 r#"[atm]
 default_team = "{TEST_TEAM}"
 team_members = ["{ROLE_TEAM_LEAD}", "{TEST_SENDER}", " ", "qa"]
-
-[[atm.post_send_hooks]]
-recipient = "{ROLE_TEAM_LEAD}"
-command = ["scripts/atm-nudge.sh", "{ROLE_TEAM_LEAD}"]
-
-[[atm.post_send_hooks]]
-recipient = "*"
-command = ["bash", "-lc", "echo hi"]
 
 [atm.aliases]
 tl = "{ROLE_TEAM_LEAD}"
@@ -524,26 +490,6 @@ blank = ""
                 TEST_SENDER.parse::<TeamName>().expect("team member"),
                 "qa".parse::<TeamName>().expect("team member"),
             ]
-        );
-        assert_eq!(config.post_send_hooks.len(), 2);
-        assert_eq!(
-            config.post_send_hooks[0].recipient,
-            HookRecipient::Named(ROLE_TEAM_LEAD.parse().expect("recipient"))
-        );
-        assert_eq!(
-            config.post_send_hooks[0].command,
-            vec![
-                root.path()
-                    .join("scripts/atm-nudge.sh")
-                    .display()
-                    .to_string(),
-                ROLE_TEAM_LEAD.to_string()
-            ]
-        );
-        assert_eq!(config.post_send_hooks[1].recipient, HookRecipient::Wildcard);
-        assert_eq!(
-            config.post_send_hooks[1].command,
-            vec!["bash".to_string(), "-lc".to_string(), "echo hi".to_string()]
         );
         assert_eq!(
             config.claude_jsonl_body_export_max_bytes,
@@ -651,21 +597,17 @@ blank = ""
     }
 
     #[test]
-    fn load_config_rejects_too_many_post_send_hooks() {
-        let root = unique_temp_dir("atm-config-too-many-post-send-hooks");
-        let mut config = String::from("[atm]\n");
-        for index in 0..=MAX_POST_SEND_HOOKS {
-            config.push_str("[[atm.post_send_hooks]]\n");
-            config.push_str("recipient = \"*\"\n");
-            config.push_str(&format!("command = [\"hook-{index}\"]\n\n"));
-        }
-        fs::write(root.path().join(".atm.toml"), config).expect("config");
-
-        let error = load_config(root.path()).expect_err("too many hooks should fail");
-
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
+    fn load_config_rejects_retired_post_send_hooks() {
+        let root = unique_temp_dir("retired-post-send-hooks");
+        fs::write(
+            root.path().join(".atm.toml"),
+            "[[atm.post_send_hooks]]\nrecipient = \"*\"\ncommand = [\"hook\"]\n",
+        )
+        .expect("config");
+        let error = load_config(root.path()).expect_err("retired hooks must fail");
+        assert_eq!(error.code(), AtmErrorCode::ConfigRetiredLegacyHookKeys);
         assert!(error.message().contains("[[atm.post_send_hooks]]"));
-        assert!(error.message().contains("exceeds the maximum"));
+        assert!(error.message().contains("removed"));
     }
 
     #[test]
@@ -706,10 +648,7 @@ blank = ""
                 r#"[core]
 default_team = "{TEST_TEAM}"
 identity = "{ROLE_TEAM_LEAD}"
-
-[[atm.post_send_hooks]]
-recipient = "{TEST_SENDER}"
-command = ["scripts/atm-nudge.sh", "{TEST_SENDER}"]
+post_send_hooks = []
 "#
             ),
         )
@@ -718,7 +657,6 @@ command = ["scripts/atm-nudge.sh", "{TEST_SENDER}"]
         let config = load_config(root.path()).expect("config").expect("present");
         assert_eq!(config.default_team, None);
         assert_eq!(config.obsolete_identity, None);
-        assert_eq!(config.post_send_hooks.len(), 1);
     }
 
     #[test]
@@ -801,7 +739,7 @@ post_send_hook_recipients = ["{ROLE_TEAM_LEAD}"]
         ));
         assert_eq!(error.code(), AtmErrorCode::ConfigRetiredLegacyHookKeys);
         assert!(error.message().contains("retired post-send hook keys"));
-        assert!(error.message().contains("[[atm.post_send_hooks]]"));
+        assert!(error.message().contains("Remove"));
         assert!(error.message().contains("Recovery:"));
     }
 

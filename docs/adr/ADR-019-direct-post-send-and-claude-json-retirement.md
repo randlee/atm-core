@@ -77,8 +77,9 @@ The accepted model is:
   post-send event
 - the shipped default post-send path is the built-in in-process daemon-owned
   delivery path rather than a repo-local Python or shell script
-- external `[[atm.post_send_hooks]]` commands remain the explicit override
-  path when configured
+- external `[[atm.post_send_hooks]]` commands were retired by #2591;
+  configurations containing that table fail with a typed removal error and
+  ATM does not execute external post-send commands
 - the built-in renderer is bounded to six named template kinds only:
   - `delivery`
   - `delivery_ack`
@@ -105,9 +106,9 @@ The accepted ownership rule around that seam is equally important:
 
 - caller-owned send/ack logic decides whether the recipient exposes post-send
   capability
-- caller-owned send/ack logic resolves external-hook matches, built-in fallback
-  eligibility, and any team-scoped built-in override row before invoking the
-  emitter
+- caller-owned send/ack logic resolves built-in delivery eligibility and any
+  team-scoped built-in override row before invoking the emitter; external
+  command-hook matching was retired by #2591
 - `PostSendHookEmitter` performs the chosen recipient-side emission attempt
   only; it does not reopen config/store lookup or own caller-facing warning
   policy
