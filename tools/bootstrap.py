@@ -34,6 +34,10 @@ class BootstrapError(RuntimeError):
     """The pinned bootstrap contract cannot be satisfied safely."""
 
 
+class GitHubReleaseMetadataError(BootstrapError):
+    """GitHub latest-release metadata could not be read with the available credentials."""
+
+
 @dataclass(frozen=True)
 class BootstrapManifest:
     rust: str
@@ -392,11 +396,34 @@ def cargo_bin_path(name: str) -> Path:
     return cargo_home / "bin" / f"{name}{suffix}"
 
 
-def _download_release(url: str, *, label: str = "release asset") -> bytes:
+def _github_api_token() -> str | None:
+    """Return the GitHub Actions token, preferring GITHUB_TOKEN over GH_TOKEN."""
+    return os.environ.get("GITHUB_TOKEN", "").strip() or os.environ.get("GH_TOKEN", "").strip() or None
+
+
+def _download_release(url: str, *, label: str = "release asset", opener=None) -> bytes:
     """Download one release resource without invoking a shell or package manager."""
+    token = _github_api_token() if url == SC_COMPOSE_LATEST_RELEASE_API else None
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(url, timeout=120) as response:
+        with (opener or urllib.request.urlopen)(request, timeout=120) as response:
             return response.read()
+    except urllib.error.HTTPError as error:
+        error.close()
+        if url == SC_COMPOSE_LATEST_RELEASE_API and error.code == 403:
+            if token:
+                message = (
+                    "GitHub latest-release metadata returned HTTP 403 despite GITHUB_TOKEN or GH_TOKEN; "
+                    "check the token's rate limit and public-repository read access."
+                )
+            else:
+                message = (
+                    "GitHub latest-release metadata returned HTTP 403; set GITHUB_TOKEN or GH_TOKEN "
+                    "with public-repository read access to avoid the unauthenticated rate limit."
+                )
+            raise GitHubReleaseMetadataError(message) from error
+        raise BootstrapError(f"unable to download {label} {url}: {error}") from error
     except (OSError, urllib.error.URLError) as error:
         raise BootstrapError(f"unable to download {label} {url}: {error}") from error
 

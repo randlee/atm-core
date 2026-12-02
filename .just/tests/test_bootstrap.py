@@ -139,6 +139,55 @@ class BootstrapTests(IsolatedHomeTests):
         with self.assertRaisesRegex(bootstrap.BootstrapError, "no SHA256 entry"):
             bootstrap.release_asset_checksum(f"{digest}  other.tar.gz\n".encode(), "asset.tar.gz")
 
+    def test_sc_compose_latest_release_request_uses_available_github_token(self) -> None:
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        for environment, expected in (
+            ({"GITHUB_TOKEN": "github-token", "GH_TOKEN": "fallback-token"}, "Bearer github-token"),
+            ({"GH_TOKEN": "fallback-token"}, "Bearer fallback-token"),
+        ):
+            with self.subTest(environment=environment), mock.patch.dict(os.environ, environment, clear=True):
+                captured = {}
+
+                def opener(request, *, timeout):
+                    captured["request"] = request
+                    captured["timeout"] = timeout
+                    return Response()
+
+                result = bootstrap._download_release(
+                    bootstrap.SC_COMPOSE_LATEST_RELEASE_API,
+                    label="latest sc-compose release metadata",
+                    opener=opener,
+                )
+
+                self.assertEqual(result, b"{}")
+                self.assertEqual(captured["request"].get_header("Authorization"), expected)
+                self.assertEqual(captured["timeout"], 120)
+
+    def test_sc_compose_latest_release_403_without_token_names_auth_variables(self) -> None:
+        def rate_limited(request, *, timeout):
+            raise bootstrap.urllib.error.HTTPError(request.full_url, 403, "rate limit", None, None)
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            self.assertRaisesRegex(
+                bootstrap.GitHubReleaseMetadataError,
+                "set GITHUB_TOKEN or GH_TOKEN",
+            ),
+        ):
+            bootstrap._download_release(
+                bootstrap.SC_COMPOSE_LATEST_RELEASE_API,
+                opener=rate_limited,
+            )
+
     def test_sc_compose_install_never_uses_cargo(self) -> None:
         source = (SCRIPT.parents[1] / "tools" / "bootstrap.py").read_text(encoding="utf-8")
         self.assertNotIn('cargo", "install", "--locked", "--version", version, "sc-compose"', source)
