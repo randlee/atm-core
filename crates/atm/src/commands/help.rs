@@ -275,7 +275,9 @@ impl HelpTopic {
             Self::Errors => {
                 "How ATM reports typed failures and where to look when delivery degrades."
             }
-            Self::Hooks => "What post-send hooks are for and what they are not allowed to replace.",
+            Self::Hooks => {
+                "How to manage daemon-managed task hooks; see task-hooks.md for the module contract."
+            }
             Self::Identity => "How ATM resolves sender, actor, team, and harness-facing identity.",
             Self::Skills => "How repo-local skills shape agent execution around ATM work.",
         }
@@ -329,7 +331,7 @@ fn doc_link_for_topic(topic: HelpTopic) -> Option<HelpDocLink> {
         HelpTopic::Config => "install-layout.md",
         HelpTopic::Cron => "cron.md",
         HelpTopic::Errors => "troubleshooting.md",
-        HelpTopic::Hooks => "hooks.md",
+        HelpTopic::Hooks => "task-hooks.md",
         HelpTopic::Identity => "identity-and-team.md",
         HelpTopic::Skills => return None,
     };
@@ -370,7 +372,6 @@ The daemon + SQLite release line keeps durable ATM mail and roster state in the
 daemon-owned SQLite store, not in shared inbox JSON.
 
 Use config to control:
-- post-send hooks
 - retained log behavior
 - compatibility export sizing such as `[atm].claude_jsonl_body_export_max_bytes`
 
@@ -403,24 +404,11 @@ fn hooks_body() -> &'static str {
     "\
 ATM Help: hooks
 
-Post-send hooks are ATM-owned automation that run after ATM processes a send.
-They are for notification and integration side effects, not for replacing ATM's
-durable store or command contract.
+ATM task hooks are daemon-managed registrations for handling task commands.
+Use `atm hook --help` to register, disable, and list task hooks. A hook module
+can handle, pass through, decline, or refuse a task command.
 
-Operator examples:
-- add a recipient-scoped hook in `.atm.toml`:
-  [[atm.post_send_hooks]]
-  recipient = \"team-lead\"
-  command = [\"python3\", \"scripts/notify.py\"]
-- keep hooks best-effort: a hook may report a degraded notification path, but
-  it does not redefine whether ATM durably accepted the message
-- use hooks for notification and local integration only; do not use them to
-  emulate message persistence, inbox mutation, or reply-state tracking
-
-Troubleshooting:
-- if a hook does not run, inspect the recipient selector first
-- path-like `command[0]` values resolve relative to the declaring `.atm.toml`
-- combine `ATM_LOG=debug` with `--stderr-logs` when you need hook diagnostics
+Use the installed Task Hooks guide for the module contract and examples.
 "
 }
 
@@ -629,7 +617,8 @@ mod tests {
             result
                 .topics
                 .iter()
-                .any(|topic| topic.name == "hooks" && topic.doc_relative_path == Some("hooks.md"))
+                .any(|topic| topic.name == "hooks"
+                    && topic.doc_relative_path == Some("task-hooks.md"))
         );
         assert!(
             result
@@ -723,9 +712,10 @@ mod tests {
         .render()
         .expect("skills help");
 
-        assert!(hooks.body.contains("[[atm.post_send_hooks]]"));
+        assert!(hooks.body.contains("daemon-managed registrations"));
+        assert!(!hooks.body.contains("post-send"));
         assert!(cron.body.contains("atm cron start --help"));
-        assert!(hooks.body.contains("ATM_LOG=debug"));
+        assert!(hooks.body.contains("atm hook --help"));
         assert!(identity.body.contains("`ATM_IDENTITY`"));
         assert!(identity.body.contains("`atm peek --as alice`"));
         assert!(identity.body.contains("`atm list --as alice`"));
@@ -802,7 +792,7 @@ mod tests {
             result.installed_doc_topic_path.as_deref(),
             Some(
                 canonical_install_root
-                    .join("share/doc/atm/hooks.md")
+                    .join("share/doc/atm/task-hooks.md")
                     .to_string_lossy()
                     .as_ref()
             )

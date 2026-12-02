@@ -300,64 +300,10 @@ pub struct BuiltInPostSendDispatch {
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PostSendEmissionPath {
-    ExternalHook,
     LocalTmux,
     LocalHerdr,
     GraftPort,
     QueuePull,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct HookExecutionSummary {
-    matched_rules: usize,
-    succeeded_rules: usize,
-    failed_rules: usize,
-}
-
-impl HookExecutionSummary {
-    pub fn new(
-        matched_rules: usize,
-        succeeded_rules: usize,
-        failed_rules: usize,
-    ) -> Result<Self, AtmError> {
-        if succeeded_rules + failed_rules > matched_rules {
-            return Err(AtmError::validation(format!(
-                "invalid post-send hook execution summary: succeeded ({succeeded_rules}) + failed ({failed_rules}) exceeds matched ({matched_rules})"
-            )));
-        }
-        Ok(Self {
-            matched_rules,
-            succeeded_rules,
-            failed_rules,
-        })
-    }
-
-    pub const fn matched_rules(&self) -> usize {
-        self.matched_rules
-    }
-
-    pub const fn succeeded_rules(&self) -> usize {
-        self.succeeded_rules
-    }
-
-    pub const fn failed_rules(&self) -> usize {
-        self.failed_rules
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub enum PostSendEmissionOutcome {
-    NoCapability {
-        hook_summary: HookExecutionSummary,
-    },
-    Delivered {
-        path: PostSendEmissionPath,
-        hook_summary: HookExecutionSummary,
-    },
-    Failed {
-        hook_summary: HookExecutionSummary,
-        warning: crate::send::WarningEntry,
-    },
 }
 
 #[cfg(test)]
