@@ -442,24 +442,13 @@ fn render_doctor_peer_config(peer_config: &atm_core::doctor::PeerConfigDoctorRep
 
 fn print_doctor_post_send(report: &DoctorReport) {
     let post_send = &report.post_send;
-    if post_send.config_root.as_os_str().is_empty()
-        && post_send.external_rules.is_empty()
-        && post_send.recipient_paths.is_empty()
-    {
+    if post_send.config_root.as_os_str().is_empty() && post_send.recipient_paths.is_empty() {
         return;
     }
     println!(
         "Post-send configuration: {}",
         post_send.config_root.display()
     );
-    for rule in &post_send.external_rules {
-        println!(
-            "  override recipient={} executable={} argv={:?}",
-            rule.recipient_matcher,
-            rule.executable.display(),
-            rule.argv
-        );
-    }
     for recipient in &post_send.recipient_paths {
         println!(
             "  recipient={} path={:?}",

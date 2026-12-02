@@ -192,25 +192,9 @@ pub struct LegacyLiteralIpPeerDoctorReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PostSendHookRuleReport {
-    pub recipient_matcher: String,
-    pub executable: PathBuf,
-    pub argv: Vec<String>,
-    pub config_root: PathBuf,
-}
-
-/// Stable, zero-based position of an external post-send rule in the active
-/// configuration.  Keeping this distinct from arbitrary integers prevents a
-/// consumer from treating a recipient index as a hook-rule reference.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct PostSendHookRuleIndex(pub u32);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RecipientDeliveryPath {
     BuiltIn,
-    ExternalOverride { rule: PostSendHookRuleIndex },
     Disabled,
 }
 
@@ -223,7 +207,6 @@ pub struct RecipientDeliveryPathReport {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PostSendDoctorReport {
     pub config_root: PathBuf,
-    pub external_rules: Vec<PostSendHookRuleReport>,
     pub recipient_paths: Vec<RecipientDeliveryPathReport>,
 }
 

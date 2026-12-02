@@ -51,9 +51,9 @@ pub use report::{
     GraftReceiversDoctorReport, HerdrBreakerDoctorReport, HerdrBreakerDoctorState,
     HerdrDoctorReport, HerdrEndpointCapabilitiesDoctorReport, HerdrEndpointDoctorReport,
     HerdrQueuePumpDoctorReport, LegacyLiteralIpPeerDoctorReport, PeerAuthorityDoctorReport,
-    PeerConfigDoctorReport, PeerWireSecurityStatus, PostSendDoctorReport, PostSendHookRuleIndex,
-    PostSendHookRuleReport, ReaderPoolDoctorReport, ReaderPoolMetricsDoctorReport,
-    RecipientDeliveryPath, RecipientDeliveryPathReport, TeamEscalationRecipientsDoctorReport,
+    PeerConfigDoctorReport, PeerWireSecurityStatus, PostSendDoctorReport, ReaderPoolDoctorReport,
+    ReaderPoolMetricsDoctorReport, RecipientDeliveryPath, RecipientDeliveryPathReport,
+    TeamEscalationRecipientsDoctorReport,
 };
 pub use team_scope::DoctorTeamScope;
 
@@ -763,22 +763,6 @@ fn post_send_doctor_report(
     let Some(config) = config else {
         return PostSendDoctorReport::default();
     };
-    let external_rules = config
-        .post_send_hooks
-        .iter()
-        .filter_map(|rule| {
-            let (program, argv) = rule.command.split_first()?;
-            Some(PostSendHookRuleReport {
-                recipient_matcher: rule.recipient.to_string(),
-                executable: std::path::PathBuf::from(program),
-                argv: argv.to_vec(),
-                config_root: config.config_root.clone(),
-            })
-        })
-        .collect::<Vec<_>>();
-    // A disabled built-in delivery template is a team-level delivery policy.
-    // Report it before external matching so doctor describes the path that will
-    // actually be emitted, without exposing rendered message content.
     let built_in_delivery_disabled = team
         .and_then(|team| {
             runtime
@@ -802,15 +786,7 @@ fn post_send_doctor_report(
             let path = if built_in_delivery_disabled {
                 RecipientDeliveryPath::Disabled
             } else {
-                config
-                    .post_send_hooks
-                    .iter()
-                    .position(|rule| rule.recipient.matches(&member.name))
-                    .and_then(|index| u32::try_from(index).ok())
-                    .map(|rule| RecipientDeliveryPath::ExternalOverride {
-                        rule: PostSendHookRuleIndex(rule),
-                    })
-                    .unwrap_or(RecipientDeliveryPath::BuiltIn)
+                RecipientDeliveryPath::BuiltIn
             };
             RecipientDeliveryPathReport {
                 recipient: member.name.clone(),
@@ -820,7 +796,6 @@ fn post_send_doctor_report(
         .collect();
     PostSendDoctorReport {
         config_root: config.config_root.clone(),
-        external_rules,
         recipient_paths,
     }
 }
@@ -1109,7 +1084,6 @@ mod tests {
         presence_findings, presence_findings_for_team,
     };
     use crate::config::AtmConfig;
-    use crate::config::types::{HookRecipient, PostSendHookRule};
     use crate::doctor::{
         ClosedHerdrBreakerDoctor, ClosedHerdrEndpointDoctor, DoctorFinding, DoctorQuery,
         DoctorReport, DoctorSeverity, DoctorStatus, HerdrBreakerDoctorReport,
@@ -1891,13 +1865,9 @@ mod tests {
     }
 
     #[test]
-    fn post_send_report_projects_external_override_without_message_content() {
+    fn post_send_report_projects_builtin_without_message_content() {
         let config = AtmConfig {
             config_root: PathBuf::from("/workspace"),
-            post_send_hooks: vec![PostSendHookRule {
-                recipient: HookRecipient::Named(TEST_SENDER.parse().expect("recipient")),
-                command: vec!["hooks/nudge".to_string(), "--quiet".to_string()],
-            }],
             ..AtmConfig::default()
         };
         let roster = MembersList {
@@ -1929,18 +1899,10 @@ mod tests {
             Some(&roster.team),
         );
 
-        assert_eq!(report.external_rules.len(), 1);
-        assert_eq!(
-            report.external_rules[0].executable,
-            PathBuf::from("hooks/nudge")
-        );
-        assert_eq!(report.external_rules[0].argv, ["--quiet"]);
         assert!(matches!(
             report.recipient_paths.as_slice(),
             [crate::doctor::RecipientDeliveryPathReport {
-                path: crate::doctor::RecipientDeliveryPath::ExternalOverride {
-                    rule: crate::doctor::PostSendHookRuleIndex(0),
-                },
+                path: crate::doctor::RecipientDeliveryPath::BuiltIn,
                 ..
             }]
         ));
