@@ -1448,7 +1448,7 @@ async fn shutdown_records_settled_deadline_expiry() {
     assert!(expiry.contains("running=1"), "{expiry}");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn shutdown_waits_for_cleanup_after_worker_stops() {
     struct Dropped {
         entered: std::sync::mpsc::Sender<()>,
@@ -1473,12 +1473,14 @@ async fn shutdown_waits_for_cleanup_after_worker_stops() {
     let worker = CronWorkerHandle::with_settled_for_test(settled);
     let (cleanup_entered, cleanup_started) = std::sync::mpsc::channel();
     let (release, parked) = std::sync::mpsc::channel();
-    let cleanup = std::thread::spawn(move || {
+    let (cleanup_done, cleanup_finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         drop(Dropped {
             entered: cleanup_entered,
             running,
             release: parked,
         });
+        let _ = cleanup_done.send(());
     });
     cleanup_started
         .recv_timeout(HANG_GUARD)
@@ -1489,12 +1491,21 @@ async fn shutdown_waits_for_cleanup_after_worker_stops() {
     let mut context = Context::from_waker(waker);
     let pending_while_held = matches!(shutdown.as_mut().poll(&mut context), Poll::Pending);
     release.send(()).unwrap();
-    cleanup.join().unwrap();
+    cleanup_finished.recv_timeout(HANG_GUARD).unwrap_or_else(|error| {
+        panic!("cleanup completion failed: {error}; shutdown pending={pending_while_held}, running={}", *finished.borrow())
+    });
     assert!(
         pending_while_held,
         "shutdown returned before cleanup finished"
     );
-    shutdown.await;
+    tokio::time::timeout(HANG_GUARD, shutdown)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "hang guard: shutdown did not finish; running={}",
+                *finished.borrow()
+            )
+        });
     assert_eq!(*finished.borrow(), 0);
 }
 
