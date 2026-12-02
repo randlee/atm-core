@@ -424,6 +424,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_close_prevents_following_trigger() {
+        let fixture = fixture(true, None, None);
+        let scheduler = Arc::new(atm_core::boundary::RecordingCronScheduler::default());
+        fixture
+            .router
+            .install_cron_scheduler(scheduler.clone())
+            .unwrap();
+        let store = Arc::new(InMemoryHookRegistrationStore::default());
+        crate::hook_filter::test_support::register(&store, "task.close", "bk", 1);
+        let runner = Arc::new(atm_core::boundary::DummyHookRunner::default());
+        let close = close_request(&fixture, "T-NOT-FOUND");
+        reply(
+            &runner,
+            HookReply::Handled(vec![
+                handled_action(HookActionCommand::TaskClose, &close),
+                HookAction {
+                    command: HookActionCommand::CronTrigger,
+                    run_as: None,
+                    request: serde_json::json!({"phase":"bk", "delay_secs":0}),
+                },
+            ]),
+        );
+        let commands = hooked(&fixture.router, &store, runner);
+        commands
+            .close(TaskClose(Box::new(close)), &sender_ctx())
+            .await
+            .expect_err("close must fail");
+        assert!(scheduler.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn task_close_hook_returning_send_only_returns_hook_actions() {
         let fixture = fixture(true, None, None);
         let store = Arc::new(InMemoryHookRegistrationStore::default());

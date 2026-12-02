@@ -12,8 +12,8 @@ use crate::clear::ClearQuery;
 use crate::doctor::DoctorQuery;
 use crate::error::AtmError;
 use crate::hook::{
-    CronEndRequest, CronListQuery, CronStartRequest, HookActionsResponse, HookDisableRequest,
-    HookListQuery, HookRegisterRequest,
+    CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, HookActionsResponse,
+    HookDisableRequest, HookListQuery, HookRegisterRequest,
 };
 use crate::list::ListQuery;
 use crate::protocol::{
@@ -54,6 +54,7 @@ const HOOK_REGISTER_PATH: &str = "/v1/atm/hooks/register";
 const HOOK_DISABLE_PATH: &str = "/v1/atm/hooks/disable";
 const HOOK_LIST_PATH: &str = "/v1/atm/hooks/list";
 const CRON_START_PATH: &str = "/v1/atm/cron/start";
+const CRON_TRIGGER_PATH: &str = "/v1/atm/cron/trigger";
 const CRON_END_PATH: &str = "/v1/atm/cron/end";
 const CRON_LIST_PATH: &str = "/v1/atm/cron/list";
 const TOOL_SENDERS_PATH: &str = "/v1/atm/tool-senders";
@@ -87,6 +88,7 @@ pub enum HttpRouteKind {
     HookDisable,
     HookList,
     CronStart,
+    CronTrigger,
     CronEnd,
     CronList,
     ToolSenderApply,
@@ -257,6 +259,13 @@ const HTTP_ROUTE_SPECS: &[HttpRouteSpec] = &[
         },
     },
     HttpRouteSpec {
+        kind: HttpRouteKind::CronTrigger,
+        route: HttpRoute {
+            method: "POST",
+            path_template: CRON_TRIGGER_PATH,
+        },
+    },
+    HttpRouteSpec {
         kind: HttpRouteKind::ToolSenderApply,
         route: HttpRoute {
             method: "POST",
@@ -303,8 +312,9 @@ fn route_spec(kind: HttpRouteKind) -> &'static HttpRouteSpec {
         HttpRouteKind::CronStart => &HTTP_ROUTE_SPECS[19],
         HttpRouteKind::CronEnd => &HTTP_ROUTE_SPECS[20],
         HttpRouteKind::CronList => &HTTP_ROUTE_SPECS[21],
-        HttpRouteKind::ToolSenderApply => &HTTP_ROUTE_SPECS[22],
-        HttpRouteKind::ToolSenderUnregister => &HTTP_ROUTE_SPECS[23],
+        HttpRouteKind::CronTrigger => &HTTP_ROUTE_SPECS[22],
+        HttpRouteKind::ToolSenderApply => &HTTP_ROUTE_SPECS[23],
+        HttpRouteKind::ToolSenderUnregister => &HTTP_ROUTE_SPECS[24],
     }
 }
 
@@ -323,6 +333,7 @@ fn route_kind_for_request(request: &RequestEnvelope) -> HttpRouteKind {
         RequestEnvelope::HookDisable(_) => HttpRouteKind::HookDisable,
         RequestEnvelope::HookList(_) => HttpRouteKind::HookList,
         RequestEnvelope::CronStart(_) => HttpRouteKind::CronStart,
+        RequestEnvelope::CronTrigger(_) => HttpRouteKind::CronTrigger,
         RequestEnvelope::CronEnd(_) => HttpRouteKind::CronEnd,
         RequestEnvelope::CronList(_) => HttpRouteKind::CronList,
         RequestEnvelope::ToolSenderApply(_) => HttpRouteKind::ToolSenderApply,
@@ -511,6 +522,7 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, AtmError> {
         RequestEnvelope::HookDisable(value) => serde_json::to_vec(value),
         RequestEnvelope::HookList(value) => serde_json::to_vec(value),
         RequestEnvelope::CronStart(value) => serde_json::to_vec(value),
+        RequestEnvelope::CronTrigger(value) => serde_json::to_vec(value),
         RequestEnvelope::CronEnd(value) => serde_json::to_vec(value),
         RequestEnvelope::CronList(value) => serde_json::to_vec(value),
         RequestEnvelope::ToolSenderApply(value) => serde_json::to_vec(value),
@@ -571,6 +583,7 @@ fn decode_success_response(
         | RequestEnvelope::HookDisable(_)
         | RequestEnvelope::HookList(_)
         | RequestEnvelope::CronStart(_)
+        | RequestEnvelope::CronTrigger(_)
         | RequestEnvelope::CronEnd(_)
         | RequestEnvelope::CronList(_) => decode_control_success_response(body, request),
         RequestEnvelope::ToolSenderApply(_) | RequestEnvelope::ToolSenderUnregister(_) => {
@@ -655,6 +668,9 @@ fn decode_control_success_response(
         RequestEnvelope::CronStart(_) => {
             decode_response_as(body, "cron start", ResponseEnvelope::CronStarted)
         }
+        RequestEnvelope::CronTrigger(_) => {
+            decode_response_as(body, "cron trigger", ResponseEnvelope::CronTriggered)
+        }
         RequestEnvelope::CronEnd(_) => {
             decode_response_as(body, "cron end", ResponseEnvelope::CronEnded)
         }
@@ -712,6 +728,7 @@ pub enum ApiRequest {
     HookDisable(HookDisableRequest),
     HookList(HookListQuery),
     CronStart(CronStartRequest),
+    CronTrigger(CronTriggerRequest),
     CronEnd(CronEndRequest),
     CronList(CronListQuery),
     ToolSenderApply(crate::protocol::ToolInstallerRequest),
@@ -760,6 +777,7 @@ impl ApiRequest {
             Self::HookDisable(request) => RequestEnvelope::HookDisable(request),
             Self::HookList(query) => RequestEnvelope::HookList(query),
             Self::CronStart(request) => RequestEnvelope::CronStart(request),
+            Self::CronTrigger(request) => RequestEnvelope::CronTrigger(request),
             Self::CronEnd(request) => RequestEnvelope::CronEnd(request),
             Self::CronList(query) => RequestEnvelope::CronList(query),
             Self::ToolSenderApply(request) => RequestEnvelope::ToolSenderApply(request),
@@ -803,6 +821,7 @@ impl From<RequestEnvelope> for ApiRequest {
             RequestEnvelope::HookDisable(request) => Self::HookDisable(request),
             RequestEnvelope::HookList(query) => Self::HookList(query),
             RequestEnvelope::CronStart(request) => Self::CronStart(request),
+            RequestEnvelope::CronTrigger(request) => Self::CronTrigger(request),
             RequestEnvelope::CronEnd(request) => Self::CronEnd(request),
             RequestEnvelope::CronList(query) => Self::CronList(query),
             RequestEnvelope::ToolSenderApply(request) => Self::ToolSenderApply(request),

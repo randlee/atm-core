@@ -91,13 +91,13 @@ impl AtmCron {
             ));
         }
         let reload = self.reload.subscribe();
+        let rows = store_call(self.deps.store.clone(), |store| store.active_all()).await?;
         let triggers = self
             .trigger_rx
             .lock()
             .await
             .take()
             .ok_or_else(|| AtmError::daemon_unavailable("cron worker already started"))?;
-        let rows = store_call(self.deps.store.clone(), |store| store.active_all()).await?;
         let (shutdown, receiver) = oneshot::channel();
         let (running, settled) = watch::channel(0);
         let cron = self.clone();
@@ -188,6 +188,9 @@ impl CronScheduler for AtmCron {
         delay: TriggerDelay,
     ) -> Result<Vec<CronTriggerResult>, AtmError> {
         self.check_running()?;
+        if self.reload.receiver_count() == 0 {
+            return Err(AtmError::daemon_unavailable("cron worker has not started"));
+        }
         let (reply, receiver) = oneshot::channel();
         self.triggers
             .send(worker::TriggerRequest {

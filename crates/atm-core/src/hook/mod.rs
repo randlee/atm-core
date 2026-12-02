@@ -15,6 +15,6 @@ pub use request::{
     HOOK_SCHEMA_VERSION, HookCaller, HookRequest, HookTarget,
 };
 pub use routes::{
-    CronEndRequest, CronListQuery, CronStartRequest, HookActionsResponse, HookDisableRequest,
-    HookListQuery, HookRegisterRequest,
+    CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, CronTriggerResponse,
+    HookActionsResponse, HookDisableRequest, HookListQuery, HookRegisterRequest,
 };

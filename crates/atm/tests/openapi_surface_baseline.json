@@ -64,6 +64,22 @@
         }
       }
     },
+    "/cron/trigger": {
+      "post": {
+        "operation_id": "triggerCron",
+        "request_required": true,
+        "responses": {
+          "200": {
+            "error": false,
+            "schema": "#/components/schemas/CronTriggerResponse"
+          },
+          "default": {
+            "error": true,
+            "schema": "#/components/responses/AtmError"
+          }
+        }
+      }
+    },
     "/doctor": {
       "get": {
         "operation_id": "doctor",
@@ -581,6 +597,27 @@
         "phase",
         "stop",
         "timeout_ms"
+      ]
+    },
+    "CronTriggerRequest": {
+      "properties": [
+        "caller_identity",
+        "caller_team",
+        "delay_secs",
+        "phase"
+      ],
+      "required": [
+        "caller_identity",
+        "caller_team",
+        "phase"
+      ]
+    },
+    "CronTriggerResponse": {
+      "properties": [
+        "results"
+      ],
+      "required": [
+        "results"
       ]
     },
     "DoctorFinding": {

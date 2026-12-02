@@ -7,7 +7,7 @@ use crate::boundary::{CronSchedule, HookName, HookRegistration, PhaseId, TaskCom
 use crate::error::AtmError;
 use crate::types::{AgentName, HostName, TeamName};
 
-pub const HOOK_SCHEMA_VERSION: &str = "1.0.0";
+pub const HOOK_SCHEMA_VERSION: &str = "1.1.0";
 pub const HOOK_CUSTOM_MAX_BYTES: usize = 65_536;
 pub const HOOK_PATH_MAX_BYTES: usize = 4096;
 pub use atm_storage::CRON_NAME_MAX_BYTES;

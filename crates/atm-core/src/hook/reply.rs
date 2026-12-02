@@ -40,6 +40,14 @@ pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
             })?;
             let actions: Vec<HookAction> = serde_json::from_value(actions.clone())
                 .map_err(|error| AtmError::hook_malformed(&format!("cron atm-action: {error}")))?;
+            if actions
+                .iter()
+                .any(|action| action.command == HookActionCommand::CronTrigger)
+            {
+                return Err(AtmError::hook_malformed(
+                    "cron.trigger is not allowed in cron.tick replies",
+                ));
+            }
             if actions.is_empty() || actions.len() > HOOK_ACTIONS_MAX {
                 return Err(AtmError::hook_malformed(&format!(
                     "cron atm-action must contain 1..={HOOK_ACTIONS_MAX} actions"
@@ -226,6 +234,39 @@ pub enum HookReply {
 }
 
 impl HookReply {
+    /// Validate context-sensitive actions before any action can run.
+    pub fn validate_trigger_barrier(&self, command: &TaskCommand) -> Result<(), AtmError> {
+        let Self::Handled(actions) = self else {
+            return Ok(());
+        };
+        if !actions
+            .iter()
+            .any(|action| action.command == HookActionCommand::CronTrigger)
+        {
+            return Ok(());
+        }
+        let TaskCommand::Close(close) = command else {
+            return Err(AtmError::hook_malformed(
+                "cron.trigger requires a task.close hook",
+            ));
+        };
+        let mut matching_close = false;
+        for action in actions {
+            if action.command == HookActionCommand::TaskClose {
+                let candidate: WriteRequest = action.body()?;
+                if candidate.task_id.is_some() && candidate.task_id == close.0.task_id {
+                    matching_close = true;
+                }
+            }
+            if action.command == HookActionCommand::CronTrigger && !matching_close {
+                return Err(AtmError::hook_malformed(
+                    "cron.trigger requires an earlier matching task.close action",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn parse(stdout: &[u8]) -> Result<Self, AtmError> {
         let value: Value = serde_json::from_slice(stdout)
             .map_err(|error| AtmError::hook_malformed(&format!("reply JSON: {error}")))?;
@@ -276,6 +317,7 @@ pub enum HookActionCommand {
     TaskList,
     TaskEvents,
     TaskHistory,
+    CronTrigger,
     Read,
     Peek,
     Clear,
@@ -284,7 +326,7 @@ pub enum HookActionCommand {
 }
 
 impl HookActionCommand {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Send,
         Self::Ack,
         Self::TaskAssign,
@@ -294,6 +336,7 @@ impl HookActionCommand {
         Self::TaskList,
         Self::TaskEvents,
         Self::TaskHistory,
+        Self::CronTrigger,
         Self::Read,
         Self::Peek,
         Self::Clear,
@@ -312,6 +355,7 @@ impl HookActionCommand {
             Self::TaskList => "task.list",
             Self::TaskEvents => "task.events",
             Self::TaskHistory => "task.history",
+            Self::CronTrigger => "cron.trigger",
             Self::Read => "read",
             Self::Peek => "peek",
             Self::Clear => "clear",
@@ -452,6 +496,25 @@ impl HookAction {
             | HookActionCommand::TaskAssign
             | HookActionCommand::TaskStart
             | HookActionCommand::TaskClose => self.write_request(team, identity),
+            HookActionCommand::CronTrigger => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct TriggerBody {
+                    phase: crate::boundary::PhaseId,
+                    #[serde(default = "default_delay")]
+                    delay_secs: Value,
+                }
+                fn default_delay() -> Value {
+                    Value::from(10)
+                }
+                let body: TriggerBody = self.body()?;
+                Ok(ApiRequest::CronTrigger(super::CronTriggerRequest {
+                    caller_identity: identity.clone(),
+                    caller_team: team.clone(),
+                    phase: body.phase,
+                    delay_secs: body.delay_secs,
+                }))
+            }
             HookActionCommand::TaskMove => {
                 let mut request: TaskMoveRequest = self.body()?;
                 self.check_team(&request.caller_team, team)?;
@@ -783,6 +846,43 @@ mod tests {
                 action(HookActionCommand::Doctor, body).into_api_request(&team(), &identity()),
             );
         }
+    }
+
+    #[test]
+    fn previous_hook_reply_without_trigger_remains_valid() {
+        assert!(matches!(
+            HookReply::parse(br#"{"result":"pass-through"}"#).unwrap(),
+            HookReply::PassThrough
+        ));
+    }
+
+    #[test]
+    fn trigger_requires_earlier_matching_close() {
+        let mut body = write_body();
+        body["task_id"] = json!("work-1");
+        let hooked = TaskCommand::Close(crate::boundary::TaskClose(Box::new(
+            serde_json::from_value(body.clone()).unwrap(),
+        )));
+        let close = action(HookActionCommand::TaskClose, body.clone());
+        let trigger = action(
+            HookActionCommand::CronTrigger,
+            json!({"phase":"bv","delay_secs":0}),
+        );
+        assert!(
+            HookReply::Handled(vec![close.clone(), trigger.clone()])
+                .validate_trigger_barrier(&hooked)
+                .is_ok()
+        );
+        malformed(HookReply::Handled(vec![trigger.clone()]).validate_trigger_barrier(&hooked));
+        malformed(
+            HookReply::Handled(vec![trigger.clone(), close]).validate_trigger_barrier(&hooked),
+        );
+        body["task_id"] = json!("other");
+        malformed(
+            HookReply::Handled(vec![action(HookActionCommand::TaskClose, body), trigger])
+                .validate_trigger_barrier(&hooked),
+        );
+        malformed(parse_cron_tick_reply(br#"{"result":"handled","atm-action":[{"command":"cron.trigger","request":{"phase":"bv"}}]}"#));
     }
 
     #[test]

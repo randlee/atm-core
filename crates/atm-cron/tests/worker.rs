@@ -485,6 +485,76 @@ async fn shutdown_before_first_worker_poll_refuses_commands() {
 }
 
 #[tokio::test]
+async fn in_flight_trigger_queues_exactly_one_rerun() {
+    let fixture = Fixture::new();
+    fixture.reply(HookReply::PassThrough);
+    fixture.reply(HookReply::PassThrough);
+    let schedule = fixture
+        .cron
+        .start(fixture.spec("manual-in-flight"))
+        .await
+        .unwrap();
+    let (release, mut entered) = fixture.hold();
+    let worker = fixture.worker().await;
+    fixture.clock.advance(chrono::Duration::seconds(60));
+    wait_for_entered(&mut entered, 1).await;
+    for _ in 0..2 {
+        let results = fixture
+            .cron
+            .trigger(
+                &schedule.team,
+                &schedule.phase,
+                atm_core::boundary::TriggerDelay::parse("0").unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            results.as_slice(),
+            [atm_core::boundary::CronTriggerResult::InFlight { .. }]
+        ));
+    }
+    release.send_replace(true);
+    wait_for_entered(&mut entered, 2).await;
+    shutdown(&worker).await;
+    assert_eq!(fixture.calls(), 2);
+}
+
+#[tokio::test]
+async fn manual_trigger_fires_at_controlled_time_and_keeps_regular_slot() {
+    let fixture = Fixture::new();
+    fixture.reply(HookReply::PassThrough);
+    fixture.reply(HookReply::PassThrough);
+    let schedule = fixture.cron.start(fixture.spec("manual")).await.unwrap();
+    let worker = fixture.worker().await;
+    let parks = fixture.clock.parks();
+    let result = fixture
+        .cron
+        .trigger(
+            &schedule.team,
+            &schedule.phase,
+            atm_core::boundary::TriggerDelay::parse("10").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        result.as_slice(),
+        [atm_core::boundary::CronTriggerResult::Triggered { .. }]
+    ));
+    fixture.clock.wait_parks_above(parks).await;
+    fixture.step(9).await;
+    assert_eq!(fixture.calls(), 0);
+    let first = fixture.cron.register_run_completion(&schedule);
+    fixture.clock.advance(chrono::Duration::seconds(1));
+    first.wait().await.unwrap();
+    assert_eq!(fixture.calls(), 1);
+    let next = fixture.cron.register_run_completion(&schedule);
+    fixture.clock.advance(chrono::Duration::seconds(50));
+    next.wait().await.unwrap();
+    assert_eq!(fixture.calls(), 2);
+    shutdown(&worker).await;
+}
+
+#[tokio::test]
 async fn ticks_fire_only_when_the_manual_clock_reaches_them() {
     let fixture = Fixture::new();
     fixture.reply(HookReply::PassThrough);

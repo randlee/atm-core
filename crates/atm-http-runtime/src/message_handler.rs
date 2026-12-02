@@ -586,6 +586,7 @@ fn decode_framework_request(
             | HttpRouteKind::HookDisable
             | HttpRouteKind::HookList
             | HttpRouteKind::CronStart
+            | HttpRouteKind::CronTrigger
             | HttpRouteKind::CronEnd
             | HttpRouteKind::CronList),
         ) => decode_hook_cron_request(kind, body)
@@ -675,6 +676,11 @@ fn decode_hook_cron_request(
             serde_json::from_slice::<atm_core::hook::CronStartRequest>(body)
                 .map(ApiRequest::CronStart)
                 .map_err(|source| invalid_framework_body("cron start", source))
+        }
+        HttpRouteKind::CronTrigger => {
+            serde_json::from_slice::<atm_core::hook::CronTriggerRequest>(body)
+                .map(ApiRequest::CronTrigger)
+                .map_err(|source| invalid_framework_body("cron trigger", source))
         }
         HttpRouteKind::CronEnd => serde_json::from_slice::<atm_core::hook::CronEndRequest>(body)
             .map(ApiRequest::CronEnd)
@@ -889,6 +895,7 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmErr
         ResponseEnvelope::HookDisabled(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::ToolSenderApplied(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronStarted(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::CronTriggered(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronList(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronEnded(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::HookActions(value) => hook_actions_response(&value),
