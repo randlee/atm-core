@@ -74,8 +74,11 @@ On stdout emit only the one reply; use stderr for diagnostics.
 - **No repo or directory scope.** ATM does not compare the caller's working
   directory or repository with the registration. A hook registered from one
   repository runs for task commands from any repository that resolve to the
-  same team, and it runs in its registered cwd. The request carries no caller
-  cwd. A module that must apply to only some work has to decide from `custom`
+  same team, and it runs in its registered cwd. Five of the six request bodies
+  carry the caller's `current_dir` and `home_dir`: `assign`, `start` and
+  `close` (a `WriteRequest`) and `list` and `events` (a `ListQuery`). `move`
+  (a `TaskMoveRequest`) carries neither. ATM never filters hooks on these
+  fields. A module that must apply to only some work has to decide from `custom`
   or the request fields and return `not-applicable` otherwise.
 - **One row per team, phase, and hook.** Registering an existing team, phase,
   and hook replaces its module, cwd, timeout, and custom object. An active row
