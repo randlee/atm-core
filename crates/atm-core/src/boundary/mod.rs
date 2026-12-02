@@ -114,7 +114,7 @@ pub use cron_lifecycle_nudge_emitter::{
 pub use cron_lifecycle_nudger::CronLifecycleNudger;
 pub use cron_module_mail_delivery::CronModuleMailDelivery;
 pub use cron_run_permit::{CronRunPermit, CronRunPermitIssuer};
-pub use cron_scheduler::{CronScheduler, CronStartSpec, TriggerDelay};
+pub use cron_scheduler::{CronScheduler, CronStartSpec, CronTriggerResult, TriggerDelay};
 pub use hook_action_dispatcher::{DispatchSpec, DispatchedAction, HookActionDispatcher};
 pub use hook_runner::{HookOutcome, HookRunner};
 #[cfg(any(test, feature = "test-utils"))]

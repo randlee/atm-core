@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use super::{CronName, CronSchedule, PhaseId, StopCondition, sealed};
 use crate::error::AtmError;
-use crate::types::{AgentName, TeamName};
+use crate::types::{AgentName, IsoTimestamp, TeamName};
 
 /// A validated manual trigger delay in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,8 +30,22 @@ impl TriggerDelay {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CronTriggerResult {
+    Triggered { name: String, run_at: IsoTimestamp },
+    AlreadyDue { name: String },
+    InFlight { name: String },
+}
+
 #[async_trait]
 pub trait CronScheduler: sealed::Sealed + Send + Sync {
+    async fn trigger(
+        &self,
+        team: &TeamName,
+        phase: &PhaseId,
+        delay: TriggerDelay,
+    ) -> Result<Vec<CronTriggerResult>, AtmError>;
     async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError>;
     async fn end(
         &self,
@@ -75,6 +89,19 @@ impl sealed::Sealed for RecordingCronScheduler {}
 #[cfg(any(test, feature = "test-utils"))]
 #[async_trait]
 impl CronScheduler for RecordingCronScheduler {
+    async fn trigger(
+        &self,
+        _team: &TeamName,
+        _phase: &PhaseId,
+        _delay: TriggerDelay,
+    ) -> Result<Vec<CronTriggerResult>, AtmError> {
+        self.calls
+            .lock()
+            .expect("cron calls mutex poisoned")
+            .push("trigger");
+        Ok(Vec::new())
+    }
+
     async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError> {
         self.calls
             .lock()
