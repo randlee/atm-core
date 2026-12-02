@@ -233,7 +233,9 @@ active schedule of your team and phase. The delay defaults to 10 seconds and
 must be between 0 and 60 seconds. Results identify each schedule as
 `triggered`, `already_due`, or `in_flight`; an empty results list means no
 schedule matched. A request during a tick queues one rerun. Repeated requests
-coalesce, and pending triggers are lost if the daemon restarts.
+coalesce: an existing earlier manual trigger returns `triggered` with its
+pending `run_at`; `already_due` means a regular tick is due within the
+requested window. Pending triggers are lost if the daemon restarts.
 
 A `task.close` hook can return `cron.trigger` after a matching close action in
 the same handled reply. The close must succeed before the trigger runs.

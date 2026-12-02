@@ -5404,7 +5404,9 @@ ADR-065, ADR-067.
   and CLI inputs outside this range return `ATM_CRON_TRIGGER_DELAY_INVALID`.
   The local route checks team membership. Results identify each matching
   schedule as triggered, already_due, or in_flight; no matches yields an
-  empty results array and exit 0.
+  empty results array and exit 0. `already_due` denotes a regular tick due
+  within the requested window; an earlier pending manual trigger returns
+  `triggered` with that trigger's existing `run_at`.
 
 ### 24.2 Scheduler (`REQ-P-CRON-002`)
 

@@ -452,10 +452,13 @@ fn schedule_trigger(
         if slot.in_flight.is_some() {
             slot.trigger_at = Some(slot.trigger_at.map_or(requested, |old| old.min(requested)));
             results.push(CronTriggerResult::InFlight { name });
-        } else if slot.next.is_some_and(|next| next <= requested)
-            || slot.trigger_at.is_some_and(|at| at <= requested)
-        {
+        } else if slot.next.is_some_and(|next| next <= requested) {
             results.push(CronTriggerResult::AlreadyDue { name });
+        } else if let Some(at) = slot.trigger_at.filter(|at| *at <= requested) {
+            results.push(CronTriggerResult::Triggered {
+                name,
+                run_at: at.into(),
+            });
         } else {
             slot.trigger_at = Some(requested);
             results.push(CronTriggerResult::Triggered {
@@ -621,13 +624,62 @@ mod tests {
         assert!(
             again
                 .iter()
-                .all(|result| matches!(result, CronTriggerResult::AlreadyDue { .. }))
+                .all(|result| matches!(result, CronTriggerResult::Triggered { run_at, .. } if *run_at == (now + Duration::seconds(10)).into()))
         );
         slots[0].in_flight = Some(tokio::spawn(std::future::pending()));
         let in_flight = schedule_trigger(&mut slots, &first.team, &first.phase, now, delay);
         assert!(matches!(in_flight[0], CronTriggerResult::InFlight { .. }));
-        assert!(matches!(in_flight[1], CronTriggerResult::AlreadyDue { .. }));
+        assert!(matches!(in_flight[1], CronTriggerResult::Triggered { .. }));
         assert_eq!(slots[0].trigger_at, Some(now + Duration::seconds(10)));
+    }
+
+    #[test]
+    fn pending_trigger_reports_existing_time_and_regular_due_takes_precedence() {
+        let schedule = row();
+        let now = schedule.created_at.into_inner();
+        let pending = now + Duration::seconds(10);
+        let mut slots = vec![Slot {
+            schedule: schedule.clone(),
+            next: Some(now + Duration::hours(1)),
+            trigger_at: Some(pending),
+            in_flight: None,
+            #[cfg(feature = "test-utils")]
+            completion: None,
+        }];
+        let trigger = |slots: &mut [Slot], delay: &str| {
+            schedule_trigger(
+                slots,
+                &schedule.team,
+                &schedule.phase,
+                now,
+                TriggerDelay::parse(delay).unwrap(),
+            )
+        };
+        assert_eq!(
+            trigger(&mut slots, "20"),
+            vec![CronTriggerResult::Triggered {
+                name: schedule.name.clone(),
+                run_at: pending.into()
+            }]
+        );
+        assert_eq!(slots[0].trigger_at, Some(pending));
+        let earlier = now + Duration::seconds(5);
+        assert_eq!(
+            trigger(&mut slots, "5"),
+            vec![CronTriggerResult::Triggered {
+                name: schedule.name.clone(),
+                run_at: earlier.into()
+            }]
+        );
+        assert_eq!(slots[0].trigger_at, Some(earlier));
+        slots[0].next = Some(now + Duration::seconds(8));
+        assert_eq!(
+            trigger(&mut slots, "20"),
+            vec![CronTriggerResult::AlreadyDue {
+                name: schedule.name.clone()
+            }]
+        );
+        assert_eq!(slots[0].trigger_at, Some(earlier));
     }
 
     #[test]
