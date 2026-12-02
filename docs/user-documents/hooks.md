@@ -19,10 +19,10 @@ their wording.
 
 ## Deprecated: post-send hooks
 
-`[[atm.post_send_hooks]]` in `.atm.toml` is deprecated and has no effect. ATM
-still parses the table and `atm doctor` still lists its rules, but no release
-since the Phase AM daemon cutover runs the configured commands after a send.
-Do not rely on it, and remove it from `.atm.toml`.
+`[[atm.post_send_hooks]]` in `.atm.toml` is retired. No release since the
+Phase AM daemon cutover runs the configured commands after a send. Releases
+before #2591 still parse the table and `atm doctor` lists its rules; from
+#2591 on, the table is a config error. Remove it from `.atm.toml`.
 
 ## Installed docs vs runtime state
 
