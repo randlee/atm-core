@@ -1,9 +1,6 @@
-use std::fmt;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-use crate::types::{AgentName, HostName, TeamName};
+use crate::types::{HostName, TeamName};
 
 pub const DEFAULT_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES: u64 = 128 * 1024;
 pub const MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES: u64 = 1_048_576;
@@ -14,8 +11,6 @@ pub const MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES: u64 = 1_048_576;
 /// added around it.
 pub const DEFAULT_MAX_MESSAGE_BYTES: u64 = 1_048_576;
 pub const MAX_MESSAGE_BYTES: u64 = DEFAULT_MAX_MESSAGE_BYTES;
-pub const MAX_POST_SEND_HOOKS: usize = 64;
-pub const MAX_POST_SEND_HOOK_COMMAND_PATH_BYTES: usize = 4096;
 /// Default `$ATM_TEMP` sweep interval (ADR-055 decision (b)): one hour.
 pub const DEFAULT_SWEEP_INTERVAL_SECONDS: u64 = 3600;
 /// Default `$ATM_TEMP` sweep TTL (ADR-055 decision (b)): 30 days.
@@ -71,7 +66,6 @@ pub struct AtmConfig {
     pub obsolete_identity: Option<String>,
     pub default_team: Option<TeamName>,
     pub team_members: Vec<TeamName>,
-    pub post_send_hooks: Vec<PostSendHookRule>,
     /// Bounded message payload policy shared by inline, stdin, and daemon
     /// admission. It deliberately is not a SQLite row-size limit.
     pub max_message_bytes: ByteCount,
@@ -105,7 +99,6 @@ impl Default for AtmConfig {
             obsolete_identity: None,
             default_team: None,
             team_members: Vec::new(),
-            post_send_hooks: Vec::new(),
             max_message_bytes: ByteCount::new(DEFAULT_MAX_MESSAGE_BYTES),
             claude_jsonl_body_export_max_bytes: ByteCount::new(
                 DEFAULT_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES,
@@ -117,57 +110,4 @@ impl Default for AtmConfig {
             config_root: PathBuf::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookRecipient {
-    Wildcard,
-    Named(AgentName),
-}
-
-impl HookRecipient {
-    pub fn matches(&self, candidate: &AgentName) -> bool {
-        matches!(self, Self::Wildcard) || matches!(self, Self::Named(name) if name == candidate)
-    }
-}
-
-impl fmt::Display for HookRecipient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Wildcard => f.write_str("*"),
-            Self::Named(name) => name.fmt(f),
-        }
-    }
-}
-
-impl Serialize for HookRecipient {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.to_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for HookRecipient {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let recipient = String::deserialize(deserializer)?;
-        if recipient == "*" {
-            Ok(Self::Wildcard)
-        } else {
-            recipient
-                .parse()
-                .map(Self::Named)
-                .map_err(serde::de::Error::custom)
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostSendHookRule {
-    pub recipient: HookRecipient,
-    pub command: Vec<String>,
 }

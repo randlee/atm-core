@@ -13,7 +13,6 @@ documentation = "https://docs.rs/agent-team-mail"
 readme = "../../README.md"
 keywords = ["agent", "mail", "cli", "teams", "workflow"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["src/bin/atm_post_send_hook_fixture.rs"]
 
 [[bin]]
 name = "atm"
