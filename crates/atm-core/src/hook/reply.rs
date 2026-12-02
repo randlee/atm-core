@@ -484,6 +484,45 @@ impl HookAction {
         Ok(api_request)
     }
 
+    fn trigger_request(
+        &self,
+        team: &TeamName,
+        identity: &AgentName,
+    ) -> Result<ApiRequest, AtmError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TriggerBody {
+            phase: crate::boundary::PhaseId,
+            #[serde(default = "default_delay")]
+            delay_secs: Value,
+        }
+        fn default_delay() -> Value {
+            Value::from(10)
+        }
+        let body: TriggerBody = self.body()?;
+        Ok(ApiRequest::CronTrigger(super::CronTriggerRequest {
+            caller_identity: identity.clone(),
+            caller_team: team.clone(),
+            phase: body.phase,
+            delay_secs: body.delay_secs,
+        }))
+    }
+
+    fn search_request(&self, team: &TeamName) -> Result<ApiRequest, AtmError> {
+        let mut request: SearchRequest = self.body()?;
+        if self.run_as.is_some()
+            || request
+                .query
+                .team
+                .as_ref()
+                .is_some_and(|actual| actual != team.as_str())
+        {
+            return Err(self.malformed("search requires no as and no foreign query.team"));
+        }
+        request.query.team = Some(team.to_string());
+        Ok(ApiRequest::Search(Box::new(request)))
+    }
+
     pub fn into_api_request(
         &self,
         team: &TeamName,
@@ -496,25 +535,7 @@ impl HookAction {
             | HookActionCommand::TaskAssign
             | HookActionCommand::TaskStart
             | HookActionCommand::TaskClose => self.write_request(team, identity),
-            HookActionCommand::CronTrigger => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct TriggerBody {
-                    phase: crate::boundary::PhaseId,
-                    #[serde(default = "default_delay")]
-                    delay_secs: Value,
-                }
-                fn default_delay() -> Value {
-                    Value::from(10)
-                }
-                let body: TriggerBody = self.body()?;
-                Ok(ApiRequest::CronTrigger(super::CronTriggerRequest {
-                    caller_identity: identity.clone(),
-                    caller_team: team.clone(),
-                    phase: body.phase,
-                    delay_secs: body.delay_secs,
-                }))
-            }
+            HookActionCommand::CronTrigger => self.trigger_request(team, identity),
             HookActionCommand::TaskMove => {
                 let mut request: TaskMoveRequest = self.body()?;
                 self.check_team(&request.caller_team, team)?;
@@ -546,20 +567,7 @@ impl HookAction {
                 request.caller_identity = identity.clone();
                 Ok(ApiRequest::Clear(request))
             }
-            HookActionCommand::Search => {
-                let mut request: SearchRequest = self.body()?;
-                if self.run_as.is_some()
-                    || request
-                        .query
-                        .team
-                        .as_ref()
-                        .is_some_and(|actual| actual != team.as_str())
-                {
-                    return Err(self.malformed("search requires no as and no foreign query.team"));
-                }
-                request.query.team = Some(team.to_string());
-                Ok(ApiRequest::Search(Box::new(request)))
-            }
+            HookActionCommand::Search => self.search_request(team),
             HookActionCommand::Doctor => {
                 let mut request: DoctorQuery = self.body()?;
                 if self.run_as.is_some()

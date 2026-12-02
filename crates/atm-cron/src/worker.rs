@@ -626,6 +626,7 @@ mod tests {
         slots[0].in_flight = Some(tokio::spawn(std::future::pending()));
         let in_flight = schedule_trigger(&mut slots, &first.team, &first.phase, now, delay);
         assert!(matches!(in_flight[0], CronTriggerResult::InFlight { .. }));
+        assert!(matches!(in_flight[1], CronTriggerResult::AlreadyDue { .. }));
         assert_eq!(slots[0].trigger_at, Some(now + Duration::seconds(10)));
     }
 

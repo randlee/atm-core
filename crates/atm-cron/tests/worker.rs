@@ -520,6 +520,44 @@ async fn in_flight_trigger_queues_exactly_one_rerun() {
 }
 
 #[tokio::test]
+async fn trigger_runs_each_matching_schedule_and_reports_each_name() {
+    let fixture = Fixture::new();
+    fixture.reply(HookReply::PassThrough);
+    fixture.reply(HookReply::PassThrough);
+    let first = fixture.cron.start(fixture.spec("first")).await.unwrap();
+    let mut second_spec = fixture.spec("second");
+    second_spec.cron_expr = "0 0 * * * *".into();
+    let second = fixture.cron.start(second_spec).await.unwrap();
+    let worker = fixture.worker().await;
+    let parked = fixture.clock.parks();
+    let results = fixture
+        .cron
+        .trigger(
+            &first.team,
+            &first.phase,
+            atm_core::boundary::TriggerDelay::parse("10").unwrap(),
+        )
+        .await
+        .unwrap();
+    let names: BTreeSet<_> = results
+        .iter()
+        .map(|result| match result {
+            atm_core::boundary::CronTriggerResult::Triggered { name, .. } => name.as_str(),
+            other => panic!("unexpected result: {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, BTreeSet::from(["first", "second"]));
+    fixture.clock.wait_parks_above(parked).await;
+    let first_done = fixture.cron.register_run_completion(&first);
+    let second_done = fixture.cron.register_run_completion(&second);
+    fixture.clock.advance(chrono::Duration::seconds(10));
+    first_done.wait().await.unwrap();
+    second_done.wait().await.unwrap();
+    assert_eq!(fixture.calls(), 2);
+    shutdown(&worker).await;
+}
+
+#[tokio::test]
 async fn manual_trigger_fires_at_controlled_time_and_keeps_regular_slot() {
     let fixture = Fixture::new();
     fixture.reply(HookReply::PassThrough);

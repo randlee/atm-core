@@ -1155,11 +1155,16 @@ pub struct CronStartArgs {
 
 #[derive(Debug, Args)]
 pub struct CronTriggerArgs {
-    #[arg(long)]
+    #[arg(long, help = "Phase whose schedules should run")]
     pub phase: String,
-    #[arg(long, default_value = "10", allow_hyphen_values = true)]
+    #[arg(
+        long,
+        default_value = "10",
+        allow_hyphen_values = true,
+        help = "Delay in seconds, from 0 through 60"
+    )]
     pub delay: String,
-    #[arg(long)]
+    #[arg(long, help = "Emit per-schedule outcomes as JSON")]
     pub json: bool,
 }
 

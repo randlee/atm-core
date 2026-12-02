@@ -2634,13 +2634,19 @@ mod tests {
             phase: phase.clone(),
             name: None,
         });
+        let cron_trigger = RequestEnvelope::CronTrigger(atm_core::hook::CronTriggerRequest {
+            caller_identity: caller.clone(),
+            caller_team: team.clone(),
+            phase: phase.clone(),
+            delay_secs: serde_json::json!(10),
+        });
         let cron_list = RequestEnvelope::CronList(CronListQuery {
             caller_identity: caller,
             caller_team: team,
             phase: None,
         });
 
-        // Each of the six routes encodes, reaches the handler's decoder, and decodes to the
+        // Each route encodes, reaches the handler's decoder, and decodes to the
         // same payload it was encoded from.
         for (request, route) in [
             (&register, "HookRegister"),
@@ -2649,6 +2655,7 @@ mod tests {
             (&task_move, "TaskMove"),
             (&messages_list, "List"),
             (&cron_start, "CronStart"),
+            (&cron_trigger, "CronTrigger"),
             (&cron_end, "CronEnd"),
             (&cron_list, "CronList"),
         ] {
@@ -2664,6 +2671,7 @@ mod tests {
                     _ => panic!("{route} decoded to a different message route"),
                 },
                 ApiRequest::CronStart(value) => serde_json::to_value(value),
+                ApiRequest::CronTrigger(value) => serde_json::to_value(value),
                 ApiRequest::CronEnd(value) => serde_json::to_value(value),
                 ApiRequest::CronList(value) => serde_json::to_value(value),
                 _ => panic!("{route} decoded to a different route"),
@@ -2702,6 +2710,12 @@ mod tests {
                 ResponseEnvelope::HookActions(HookActionsResponse { dispatched: 2 }),
             ),
             (&cron_start, ResponseEnvelope::CronStarted(schedule.clone())),
+            (
+                &cron_trigger,
+                ResponseEnvelope::CronTriggered(atm_core::hook::CronTriggerResponse {
+                    results: vec![],
+                }),
+            ),
             (
                 &cron_list,
                 ResponseEnvelope::CronList(vec![schedule.clone()]),

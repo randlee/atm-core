@@ -1574,8 +1574,24 @@ mod tests {
             .expect("valid trigger");
         assert!(matches!(
             response.into_inner(),
-            ResponseEnvelope::CronTriggered(_)
+            ResponseEnvelope::CronTriggered(atm_core::hook::CronTriggerResponse { results }) if results.is_empty()
         ));
+        let error = routes
+            .router
+            .cron_trigger(
+                atm_core::hook::CronTriggerRequest {
+                    caller_identity: agent("sender"),
+                    caller_team: "foreign".parse().unwrap(),
+                    phase: phase("bk"),
+                    delay_secs: json!(0),
+                },
+                AuthenticatedIngress::Local,
+                deadline(),
+            )
+            .await
+            .expect_err("foreign team must be refused");
+        assert_eq!(error.code(), AtmErrorCode::AgentNotFound);
+        assert_eq!(*routes.cron.calls.lock().unwrap(), vec!["trigger"]);
     }
 
     #[tokio::test]
