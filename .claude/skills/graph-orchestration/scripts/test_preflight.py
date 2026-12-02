@@ -30,12 +30,11 @@ def _module():
 def test_version_floor_is_semver_and_inclusive():
     preflight = _module()
     assert preflight._version("sc-compose 1.2.0") == (1, 2, 0)
-    assert preflight._version("sc-compose 1.7.1") > preflight.MIN_SC_COMPOSE
-    assert preflight._version("sc-compose 1.2.9") < preflight.MIN_SC_COMPOSE
+    assert preflight._version("sc-compose 1.9.1") > preflight.MIN_SC_COMPOSE
+    assert preflight._version("sc-compose 1.8.9") < preflight.MIN_SC_COMPOSE
     assert preflight.is_supported_sc_compose_version(preflight.MIN_SC_COMPOSE)
-    assert preflight.is_supported_sc_compose_version((1, 8, 0))
-    assert not preflight.is_supported_sc_compose_version((1, 6, 9))
-    assert not preflight.is_supported_sc_compose_version((2, 0, 0))
+    assert preflight.is_supported_sc_compose_version((2, 0, 0))
+    assert not preflight.is_supported_sc_compose_version((1, 8, 0))
     assert preflight._version("unknown") is None
 
 
@@ -52,13 +51,12 @@ def test_sc_compose_rejects_old_cli(monkeypatch):
     assert f"required {preflight.MIN_SC_COMPOSE_TEXT}" in result.detail
 
 
-def test_sc_compose_rejects_next_major_cli(monkeypatch):
+def test_sc_compose_accepts_next_major_cli(monkeypatch):
     preflight = _module()
     monkeypatch.setattr(preflight, "_find_command", lambda *_args: "/fake/sc-compose")
     monkeypatch.setattr(preflight, "_run", lambda *_args, **_kwargs: (0, "sc-compose 2.0.0", ""))
     result = preflight.check_sc_compose()
-    assert not result.ok
-    assert f"required {preflight.MIN_SC_COMPOSE_TEXT}" in result.detail
+    assert result.ok
 
 
 def test_binding_rejects_old_python_wheel(monkeypatch):
@@ -74,13 +72,12 @@ def test_binding_rejects_old_python_wheel(monkeypatch):
     assert f"required {preflight.MIN_SC_COMPOSE_BINDING_TEXT}" in result.detail
 
 
-def test_binding_rejects_next_major_python_wheel(monkeypatch):
+def test_binding_accepts_next_major_python_wheel(monkeypatch):
     preflight = _module()
     monkeypatch.setattr(preflight, "_python_candidates", lambda: ["/fake/python3"])
     monkeypatch.setattr(preflight, "_run", lambda *_args, **_kwargs: (0, "2.0.0", ""))
     result = preflight.check_sc_compose_binding()
-    assert not result.ok
-    assert f"required {preflight.MIN_SC_COMPOSE_BINDING_TEXT}" in result.detail
+    assert result.ok
 
 
 def test_binding_failure_has_actionable_install_hint(monkeypatch):

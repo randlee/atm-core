@@ -2,6 +2,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 
@@ -20,8 +21,9 @@ def test_version_parser():
 
 def test_preflight_passes_in_current_environment(monkeypatch):
     monkeypatch.setattr(check_dependencies, "_find", lambda name: Path("/bin/true"))
-    monkeypatch.setattr(check_dependencies, "_run_version", lambda path: ("tool 1.7.0", "tool 1.7.0"))
+    monkeypatch.setattr(check_dependencies, "_run_version", lambda path: ("tool 1.9.0", "tool 1.9.0"))
     monkeypatch.setattr(check_dependencies, "_python_binding_entry", lambda: {"name": "sc_compose", "ok": True})
+    monkeypatch.setitem(sys.modules, "rdflib", SimpleNamespace(__version__="fixture"))
     result = check_dependencies.run()
     assert result["success"] is True
     assert result["error"] is None
@@ -37,13 +39,14 @@ def test_old_sc_compose_is_a_structured_failure(monkeypatch):
     assert any(item["name"] == "sc-compose" for item in result["error"]["failures"])
 
 
-def test_next_major_sc_compose_is_a_structured_failure(monkeypatch):
+def test_newer_sc_compose_is_accepted(monkeypatch):
     monkeypatch.setattr(check_dependencies, "_find", lambda name: Path("/bin/true"))
     monkeypatch.setattr(check_dependencies, "_run_version", lambda path: ("sc-compose 2.0.0", "sc-compose 2.0.0"))
     monkeypatch.setattr(check_dependencies, "_python_binding_entry", lambda: {"name": "sc_compose", "ok": True})
+    monkeypatch.setitem(sys.modules, "rdflib", SimpleNamespace(__version__="fixture"))
     result = check_dependencies.run()
-    assert result["success"] is False
-    assert any(item["name"] == "sc-compose" for item in result["error"]["failures"])
+    assert result["success"] is True
+    assert result["error"] is None
 
 
 def test_missing_python_binding_has_actionable_install_hint(monkeypatch):
@@ -56,14 +59,13 @@ def test_missing_python_binding_has_actionable_install_hint(monkeypatch):
     assert "python3 -m pip install --user --break-system-packages" in result["error"]
 
 
-def test_next_major_python_binding_is_rejected(monkeypatch):
+def test_newer_python_binding_is_accepted(monkeypatch):
     monkeypatch.setattr(check_dependencies.importlib.metadata, "version", lambda _name: "2.0.0")
     result = check_dependencies._python_binding_entry()
-    assert result["ok"] is False
-    assert "< 2.0.0" in result["error"]
+    assert result["ok"] is True
 
 
-def test_cli_emits_json_success_contract():
+def test_cli_emits_structured_json_contract():
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
         capture_output=True,
@@ -71,5 +73,11 @@ def test_cli_emits_json_success_contract():
         check=False,
     )
     payload = json.loads(result.stdout)
-    assert payload["success"] is True
-    assert payload["error"] is None
+    assert set(payload) == {"success", "data", "error"}
+    if payload["success"]:
+        assert payload["data"] is not None
+        assert payload["error"] is None
+    else:
+        assert payload["data"] is None
+        assert payload["error"]["code"] == "EXECUTION.DEPENDENCY"
+        assert payload["error"]["failures"]

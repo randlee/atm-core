@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install and verify the repository's exact CI/bootstrap tool contract."""
+"""Install pinned CI tools and the latest supported sc-compose release."""
 
 from __future__ import annotations
 
@@ -44,8 +44,7 @@ class BootstrapManifest:
     cargo_allowed_strategies: tuple[tuple[str, tuple[str, ...]], ...]
     cargo_binstall: str
     cargo_binstall_checksums: tuple[tuple[str, str], ...]
-    sc_compose: str
-    sc_compose_checksums: tuple[tuple[str, str], ...]
+    sc_compose_minimum: str
     wyvern: str
     wyvern_checksums: tuple[tuple[str, str], ...]
     python_packages: tuple[tuple[str, str], ...]
@@ -77,7 +76,7 @@ def load_manifest(
     cargo = raw["cargo"]
     cargo_allowed = raw["cargo-allowed-strategies"]
     cargo_binstall = raw["cargo-binstall"]
-    sc_compose = raw["sc-compose"]
+    sc_compose_minimum = raw["sc-compose"]["minimum_version"]
     wyvern = raw["wyvern"]
     python = raw["python"]
     if "sc-lint" in python:
@@ -108,8 +107,7 @@ def load_manifest(
         ),
         cargo_binstall=cargo_binstall["version"],
         cargo_binstall_checksums=tuple(sorted(cargo_binstall["checksums"].items())),
-        sc_compose=sc_compose["version"],
-        sc_compose_checksums=tuple(sorted(sc_compose["checksums"].items())),
+        sc_compose_minimum=sc_compose_minimum,
         wyvern=wyvern["version"],
         wyvern_checksums=tuple(sorted(wyvern["checksums"].items())),
         python_packages=tuple(sorted(python.items())),
@@ -132,13 +130,18 @@ def require_version(label: str, actual: str, expected: str) -> None:
 
 
 def sc_compose_version_matches(actual: str, minimum: str) -> bool:
-    """Accept the supported sc-compose release line, not one exact release."""
-    observed = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?", actual)
+    """Accept any sc-compose release at or above the configured minimum."""
+    observed = re.search(
+        r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?(?![0-9A-Za-z.-])",
+        actual,
+    )
     if observed is None:
         return False
     expected = tuple(int(part) for part in minimum.split("."))
-    version = tuple(int(part) for part in observed.groups())
-    return expected <= version < (2, 0, 0)
+    version = tuple(int(part) for part in observed.groups()[:3])
+    if version == expected and observed.group(4) is not None:
+        return False
+    return version >= expected
 
 
 def seed_python_version(manifest: BootstrapManifest) -> str:
@@ -241,14 +244,69 @@ def sc_compose_asset_name(version: str, target: str) -> str:
 
 
 def sc_compose_release_url(version: str, asset: str) -> str:
-    """Return the immutable GitHub release URL for one pinned asset."""
+    """Return the GitHub asset URL for a version resolved from the latest release."""
     return f"https://github.com/{SC_COMPOSE_RELEASE_REPOSITORY}/releases/download/v{version}/{asset}"
 
 
 def sc_compose_install_command(version: str, target: str) -> tuple[str, str]:
-    """Describe the pinned prebuilt release install for dry-run/tests."""
+    """Describe the prebuilt asset selected from a resolved release tag."""
     asset = sc_compose_asset_name(version, target)
     return (asset, sc_compose_release_url(version, asset))
+
+
+SC_COMPOSE_LATEST_RELEASE_API = (
+    f"https://api.github.com/repos/{SC_COMPOSE_RELEASE_REPOSITORY}/releases/latest"
+)
+
+
+def latest_sc_compose_release(
+    manifest: BootstrapManifest,
+    target: str,
+) -> tuple[str, str, str, str]:
+    """Resolve the latest stable GitHub release and its target asset/checksum."""
+    try:
+        payload = json.loads(
+            _download_release(SC_COMPOSE_LATEST_RELEASE_API, label="latest sc-compose release metadata")
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise BootstrapError("latest sc-compose release metadata is invalid JSON.") from error
+    if not isinstance(payload, dict):
+        raise BootstrapError("latest sc-compose release metadata must be a JSON object.")
+    tag = payload.get("tag_name")
+    match = re.fullmatch(r"v?(\d+\.\d+\.\d+)", tag) if isinstance(tag, str) else None
+    version = match.group(1) if match is not None else None
+    if version is None or not sc_compose_version_matches(version, manifest.sc_compose_minimum):
+        raise BootstrapError(
+            f"latest sc-compose release must be >= {manifest.sc_compose_minimum}; found {tag!r}."
+        )
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        raise BootstrapError("latest sc-compose release metadata has no assets list.")
+    asset_urls = {}
+    for entry in assets:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        url = entry.get("browser_download_url")
+        if isinstance(name, str) and isinstance(url, str):
+            asset_urls[name] = url
+    asset, _url = sc_compose_install_command(version, target)
+    asset_url = asset_urls.get(asset)
+    checksums_url = asset_urls.get("checksums.txt")
+    if not isinstance(asset_url, str) or not isinstance(checksums_url, str):
+        raise BootstrapError(f"latest sc-compose release is missing {asset} or checksums.txt.")
+    return version, asset, asset_url, checksums_url
+
+
+def release_asset_checksum(checksums: bytes, asset: str) -> str:
+    """Read the latest release's SHA256 entry for one exact asset name."""
+    for line in checksums.decode("utf-8", errors="strict").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*") == asset:
+            if re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]) is not None:
+                return parts[0].lower()
+            raise BootstrapError(f"checksums.txt has an invalid SHA256 for {asset}.")
+    raise BootstrapError(f"checksums.txt has no SHA256 entry for {asset}.")
 
 
 def cargo_binstall_command(
@@ -314,15 +372,16 @@ def pip_install_command(python: Path) -> list[str]:
 
 
 def sc_compose_wheel_install_command(python: Path, version: str) -> list[str]:
-    """Install the Python binding without leaving its supported release line."""
+    """Upgrade the Python binding to the latest release above the floor."""
     return [
         str(python),
         "-m",
         "pip",
         "install",
+        "--upgrade",
         "--disable-pip-version-check",
         "--no-deps",
-        f"sc-compose>={version},<2.0.0",
+        f"sc-compose>={version}",
     ]
 
 
@@ -333,21 +392,13 @@ def cargo_bin_path(name: str) -> Path:
     return cargo_home / "bin" / f"{name}{suffix}"
 
 
-def _release_checksum(manifest: BootstrapManifest, target: str) -> str:
-    checksums = dict(manifest.sc_compose_checksums)
-    try:
-        return checksums[target]
-    except KeyError as error:
-        raise BootstrapError(f"sc-compose manifest has no checksum for release target {target}.") from error
-
-
 def _download_release(url: str, *, label: str = "release asset") -> bytes:
-    """Download one release asset without invoking a shell or package manager."""
+    """Download one release resource without invoking a shell or package manager."""
     try:
         with urllib.request.urlopen(url, timeout=120) as response:
             return response.read()
     except (OSError, urllib.error.URLError) as error:
-        raise BootstrapError(f"unable to download pinned {label} {url}: {error}") from error
+        raise BootstrapError(f"unable to download {label} {url}: {error}") from error
 
 
 CARGO_BINSTALL_RELEASE_REPOSITORY = "cargo-bins/cargo-binstall"
@@ -491,25 +542,25 @@ def _extract_sc_compose(archive: bytes, asset: str, destination: Path) -> None:
 
 
 def install_sc_compose_release(manifest: BootstrapManifest, *, dry_run: bool) -> None:
-    """Install the pinned GitHub release asset; never compile or fall back."""
+    """Install the latest GitHub release asset above the configured floor."""
     target = sc_compose_target()
-    asset, url = sc_compose_install_command(manifest.sc_compose, target)
-    expected = _release_checksum(manifest, target)
     destination = cargo_bin_path("sc-compose")
-    print(f"+ download {url} -> {destination}")
     if dry_run:
+        print(
+            f"+ resolve latest release from {SC_COMPOSE_LATEST_RELEASE_API} "
+            f"(minimum >= {manifest.sc_compose_minimum}) and install its {target} asset -> {destination}"
+        )
         return
+    version, asset, url, checksums_url = latest_sc_compose_release(manifest, target)
+    print(f"+ download latest sc-compose {version} asset {url} -> {destination}")
     archive = _download_release(url, label="sc-compose release asset")
+    checksums = _download_release(checksums_url, label="latest sc-compose checksums")
+    expected = release_asset_checksum(checksums, asset)
     actual = hashlib.sha256(archive).hexdigest()
     if actual != expected:
         raise BootstrapError(
-            f"sc-compose release checksum mismatch for {asset}: expected {expected}, found {actual}."
+            f"latest sc-compose release checksum mismatch for {asset}: expected {expected}, found {actual}."
         )
-    checksums_url = sc_compose_release_url(manifest.sc_compose, "checksums.txt")
-    checksums = _download_release(checksums_url, label="sc-compose checksums").decode("utf-8", errors="strict")
-    listed = next((parts[0] for line in checksums.splitlines() if (parts := line.split()) and len(parts) >= 2 and parts[-1] == asset), None)
-    if listed != expected:
-        raise BootstrapError(f"checksums.txt does not confirm the pinned checksum for {asset}.")
     _extract_sc_compose(archive, asset, destination)
 
 
@@ -565,20 +616,22 @@ def binstall_tool_matches(name: str, version: str) -> bool:
 
 
 def sc_compose_matches(manifest: BootstrapManifest) -> bool:
-    """Prove the installed release binary is within the supported release line."""
+    """Prove the installed release binary meets the configured minimum."""
     try:
         return sc_compose_version_matches(
             command_output([str(cargo_bin_path("sc-compose")), "--version"]),
-            manifest.sc_compose,
+            manifest.sc_compose_minimum,
         )
     except (BootstrapError, OSError):
         return False
 
 
 def sc_compose_wheel_matches(manifest: BootstrapManifest, python: Path) -> bool:
-    """Prove the isolated Python wheel is within the supported release line."""
+    """Prove the isolated Python wheel meets the configured minimum."""
     try:
-        return sc_compose_version_matches(python_package_version(python, "sc-compose"), manifest.sc_compose)
+        return sc_compose_version_matches(
+            python_package_version(python, "sc-compose"), manifest.sc_compose_minimum
+        )
     except BootstrapError:
         return False
 
@@ -735,13 +788,13 @@ def verify_installed_tools(manifest: BootstrapManifest, python: Path) -> None:
     sc_compose = cargo_bin_path("sc-compose")
     command_output([str(sc_compose), "--version"])
     if not sc_compose_matches(manifest):
-        raise BootstrapError(f"sc-compose must be >= {manifest.sc_compose} and < 2.0.0.")
+        raise BootstrapError(f"sc-compose must be >= {manifest.sc_compose_minimum}.")
     wyvern = cargo_bin_path("wyvern")
     command_output([str(wyvern), "--version"])
     if not wyvern_matches(manifest):
         raise BootstrapError(f"Wyvern is not the exact pinned prebuilt release version {manifest.wyvern}.")
     if not sc_compose_wheel_matches(manifest, python):
-        raise BootstrapError(f"Python package sc-compose must be >= {manifest.sc_compose} and < 2.0.0.")
+        raise BootstrapError(f"Python package sc-compose must be >= {manifest.sc_compose_minimum}.")
     for package, version in manifest.python_packages:
         try:
             actual = python_package_version(python, package)
@@ -772,17 +825,11 @@ def bootstrap(manifest: BootstrapManifest, *, dry_run: bool) -> None:
             ),
             dry_run=dry_run,
         )
-    if not sc_compose_matches(manifest):
-        install_sc_compose_release(manifest, dry_run=dry_run)
-    else:
-        print("bootstrap: keeping installed sc-compose CLI within the supported release line.")
+    install_sc_compose_release(manifest, dry_run=dry_run)
     if not wyvern_matches(manifest):
         install_wyvern_release(manifest, dry_run=dry_run)
     run(pip_install_command(python), dry_run=dry_run)
-    if dry_run or not sc_compose_wheel_matches(manifest, python):
-        run(sc_compose_wheel_install_command(python, manifest.sc_compose), dry_run=dry_run)
-    else:
-        print("bootstrap: keeping installed sc-compose wheel within the supported release line.")
+    run(sc_compose_wheel_install_command(python, manifest.sc_compose_minimum), dry_run=dry_run)
     if not dry_run:
         verify_installed_tools(manifest, python)
 
@@ -797,7 +844,7 @@ def main(argv: Sequence[str]) -> int:
     except (BootstrapError, KeyError, OSError, tomllib.TOMLDecodeError) as error:
         print(f"bootstrap refused: {error}", file=sys.stderr)
         return 1
-    print("bootstrap complete: exact pinned tool contract verified.")
+    print("bootstrap complete: pinned tool versions and sc-compose minimum verified.")
     return 0
 
 

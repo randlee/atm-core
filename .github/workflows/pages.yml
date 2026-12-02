@@ -36,10 +36,10 @@ jobs:
 
       # render_procedure_pages.py imports sc_compose to render the procedure
       # pages --check compares against, so the gate cannot run without it.
-      # Pinned to the same line the repo's tooling uses (bootstrap-requirements
-      # pins sc-lint the same way); bump both together.
       - name: Install procedure renderer dependencies
-        run: python3 -m pip install --disable-pip-version-check sc-compose==1.9.0
+        run: |
+          python3 -m pip install --upgrade --disable-pip-version-check "sc-compose>=1.9.0"
+          python3 -c 'from importlib.metadata import version; import re, sys; value = version("sc-compose"); match = re.match(r"^(\d+)\.(\d+)\.(\d+)", value); sys.exit(0 if match and tuple(map(int, match.groups())) >= (1, 9, 0) else f"sc-compose {value} is below the required >=1.9.0 floor")'
 
       - name: Verify generated site pages and links
         run: |

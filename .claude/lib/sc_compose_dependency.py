@@ -12,16 +12,16 @@ _VERSION_RE = re.compile(
 )
 
 
-def _bootstrap_sc_compose_pin() -> str:
-    """Read the only CLI and wheel version pin from the bootstrap contract."""
+def _bootstrap_sc_compose_minimum() -> str:
+    """Read the supported sc-compose version floor from the bootstrap contract."""
 
     manifest = Path(__file__).resolve().parents[2] / "tools" / "bootstrap.toml"
     try:
-        version = tomllib.loads(manifest.read_text(encoding="utf-8"))["sc-compose"]["version"]
+        version = tomllib.loads(manifest.read_text(encoding="utf-8"))["sc-compose"]["minimum_version"]
     except (KeyError, OSError, tomllib.TOMLDecodeError) as error:
         raise RuntimeError(f"cannot read sc-compose version from {manifest}") from error
     if not isinstance(version, str) or _VERSION_RE.fullmatch(version) is None:
-        raise RuntimeError(f"{manifest} [sc-compose].version must be a release version")
+        raise RuntimeError(f"{manifest} [sc-compose].minimum_version must be a release version")
     return version
 
 
@@ -32,16 +32,15 @@ def _version_tuple(version: str) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())
 
 
-SC_COMPOSE_PIN = _bootstrap_sc_compose_pin()
-MIN_SC_COMPOSE = _version_tuple(SC_COMPOSE_PIN)
-MAX_SC_COMPOSE_EXCLUSIVE = (2, 0, 0)
-MIN_SC_COMPOSE_TEXT = f">= {SC_COMPOSE_PIN}, < 2.0.0"
+SC_COMPOSE_MINIMUM_VERSION = _bootstrap_sc_compose_minimum()
+MIN_SC_COMPOSE = _version_tuple(SC_COMPOSE_MINIMUM_VERSION)
+MIN_SC_COMPOSE_TEXT = f">= {SC_COMPOSE_MINIMUM_VERSION}"
 MIN_SC_COMPOSE_BINDING = MIN_SC_COMPOSE
 MIN_SC_COMPOSE_BINDING_TEXT = MIN_SC_COMPOSE_TEXT
-SC_COMPOSE_INSTALL = f"download sc-compose v{SC_COMPOSE_PIN} prebuilt release asset and verify SHA256"
+SC_COMPOSE_INSTALL = "download the latest sc-compose release asset and verify its SHA256"
 SC_COMPOSE_BINDING_INSTALL = (
     "python3 -m pip install --user --break-system-packages "
-    f"'sc-compose>={SC_COMPOSE_PIN},<2.0.0'"
+    f"'sc-compose>={SC_COMPOSE_MINIMUM_VERSION}'"
 )
 
 
@@ -55,5 +54,5 @@ def parse_version(text: str | None) -> tuple[int, int, int] | None:
 
 
 def is_supported_sc_compose_version(version: tuple[int, int, int] | None) -> bool:
-    """Return whether a CLI or wheel is on the supported 1.x release line."""
-    return version is not None and MIN_SC_COMPOSE <= version < MAX_SC_COMPOSE_EXCLUSIVE
+    """Return whether a CLI or wheel meets the repository version floor."""
+    return version is not None and MIN_SC_COMPOSE <= version

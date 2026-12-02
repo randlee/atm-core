@@ -102,16 +102,42 @@ class BootstrapTests(IsolatedHomeTests):
             with self.assertRaisesRegex(bootstrap.BootstrapError, "not bootstrap.toml"):
                 bootstrap.load_manifest(manifest)
 
-    def test_sc_compose_uses_the_exact_prebuilt_release_asset(self) -> None:
+    def test_sc_compose_resolves_latest_prebuilt_release_above_the_floor(self) -> None:
         manifest = bootstrap.load_manifest()
-        asset, url = bootstrap.sc_compose_install_command(manifest.sc_compose, "aarch64-apple-darwin")
-        self.assertEqual(asset, "sc-compose_1.9.0_aarch64-apple-darwin.tar.gz")
-        self.assertEqual(url, "https://github.com/randlee/sc-compose/releases/download/v1.9.0/" + asset)
-        self.assertEqual(dict(manifest.sc_compose_checksums)["aarch64-apple-darwin"], "10b2d5f43ce6f2df847c31ba9763f4e66fdeae8262e0375784d79460564ddfef")
+        asset = "sc-compose_1.10.2_aarch64-apple-darwin.tar.gz"
+        release = {
+            "tag_name": "v1.10.2",
+            "assets": [
+                {"name": asset, "browser_download_url": f"https://download.example/{asset}"},
+                {"name": "checksums.txt", "browser_download_url": "https://download.example/checksums.txt"},
+            ],
+        }
+        with mock.patch.object(bootstrap, "_download_release", return_value=json.dumps(release).encode()):
+            version, found_asset, url, checksums_url = bootstrap.latest_sc_compose_release(
+                manifest, "aarch64-apple-darwin"
+            )
+        self.assertEqual(manifest.sc_compose_minimum, "1.9.0")
+        self.assertEqual((version, found_asset), ("1.10.2", asset))
+        self.assertEqual(url, f"https://download.example/{asset}")
+        self.assertEqual(checksums_url, "https://download.example/checksums.txt")
+
+    def test_sc_compose_latest_release_refuses_a_version_below_the_floor(self) -> None:
+        manifest = bootstrap.load_manifest()
+        release = {"tag_name": "v1.8.9", "assets": []}
+        with (
+            mock.patch.object(bootstrap, "_download_release", return_value=json.dumps(release).encode()),
+            self.assertRaisesRegex(bootstrap.BootstrapError, "latest sc-compose release must be >= 1.9.0"),
+        ):
+            bootstrap.latest_sc_compose_release(manifest, "aarch64-apple-darwin")
+
+    def test_sc_compose_release_checksum_reads_only_the_named_asset(self) -> None:
+        digest = "a" * 64
         self.assertEqual(
-            dict(manifest.sc_compose_checksums)["x86_64-pc-windows-msvc"],
-            "20349bd3a0618f14601586261fe1b09c05d82642dfb3104bfcca5e51534a8bdd",
+            bootstrap.release_asset_checksum(f"{digest}  other.tar.gz\n{digest} *asset.tar.gz\n".encode(), "asset.tar.gz"),
+            digest,
         )
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "no SHA256 entry"):
+            bootstrap.release_asset_checksum(f"{digest}  other.tar.gz\n".encode(), "asset.tar.gz")
 
     def test_sc_compose_install_never_uses_cargo(self) -> None:
         source = (SCRIPT.parents[1] / "tools" / "bootstrap.py").read_text(encoding="utf-8")
@@ -230,11 +256,23 @@ class BootstrapTests(IsolatedHomeTests):
 
     def test_sc_compose_checksum_mismatch_is_a_hard_failure(self) -> None:
         manifest = bootstrap.load_manifest()
+        asset = "sc-compose_1.9.1_aarch64-apple-darwin.tar.gz"
+        release = {
+            "tag_name": "v1.9.1",
+            "assets": [
+                {"name": asset, "browser_download_url": "https://download.example/asset"},
+                {"name": "checksums.txt", "browser_download_url": "https://download.example/checksums"},
+            ],
+        }
         with (
             mock.patch.object(bootstrap, "sc_compose_target", return_value="aarch64-apple-darwin"),
-            mock.patch.object(bootstrap, "_download_release", return_value=b"tampered"),
+            mock.patch.object(
+                bootstrap,
+                "_download_release",
+                side_effect=[json.dumps(release).encode(), b"tampered", f"{'0' * 64}  {asset}\n".encode()],
+            ),
         ):
-            with self.assertRaisesRegex(bootstrap.BootstrapError, "checksum mismatch"):
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "latest sc-compose release checksum mismatch"):
                 bootstrap.install_sc_compose_release(manifest, dry_run=False)
 
     def test_sc_compose_install_leaves_ambient_cargo_sentinel_untouched(self) -> None:
@@ -253,14 +291,25 @@ class BootstrapTests(IsolatedHomeTests):
         archive = archive_buffer.getvalue()
         checksum = hashlib.sha256(archive).hexdigest()
         manifest = bootstrap.load_manifest()
+        asset = "sc-compose_1.10.0_aarch64-apple-darwin.tar.gz"
+        release = {
+            "tag_name": "v1.10.0",
+            "assets": [
+                {"name": asset, "browser_download_url": "https://download.example/asset"},
+                {"name": "checksums.txt", "browser_download_url": "https://download.example/checksums"},
+            ],
+        }
 
         with (
             mock.patch.object(bootstrap, "sc_compose_target", return_value="aarch64-apple-darwin"),
-            mock.patch.object(bootstrap, "_release_checksum", return_value=checksum),
             mock.patch.object(
                 bootstrap,
                 "_download_release",
-                side_effect=[archive, f"{checksum}  sc-compose_1.9.0_aarch64-apple-darwin.tar.gz\n".encode()],
+                side_effect=[
+                    json.dumps(release).encode(),
+                    archive,
+                    f"{checksum}  {asset}\n".encode(),
+                ],
             ),
         ):
             bootstrap.install_sc_compose_release(manifest, dry_run=False)
@@ -310,7 +359,7 @@ class BootstrapTests(IsolatedHomeTests):
             dict(manifest.cargo_binstall_checksums)["x86_64-pc-windows-msvc"],
             "0950f5a9f3422f74dea181d11f8b4d4447d1e9d1a9fdadcb72ff5b0b63c95207",
         )
-        self.assertEqual(manifest.sc_compose, "1.9.0")
+        self.assertEqual(manifest.sc_compose_minimum, "1.9.0")
         self.assertEqual(manifest.wyvern, "0.8.0")
         self.assertEqual(dict(manifest.python_packages)["maturin"], "1.14.1")
         requirements = (SCRIPT.parents[1] / "tools" / "bootstrap-requirements.txt").read_text(encoding="utf-8")
@@ -373,7 +422,7 @@ class BootstrapTests(IsolatedHomeTests):
             bootstrap.bootstrap(manifest, dry_run=False)
         install_binstall.assert_called_once_with(manifest, dry_run=False)
 
-    def test_bootstrap_keeps_newer_sc_compose_cli_in_the_temporary_cargo_home(self) -> None:
+    def test_bootstrap_installs_latest_sc_compose_cli_even_when_present(self) -> None:
         manifest = bootstrap.load_manifest()
         installed = bootstrap.cargo_bin_path("sc-compose")
         installed.parent.mkdir(parents=True)
@@ -386,7 +435,6 @@ class BootstrapTests(IsolatedHomeTests):
             mock.patch.object(bootstrap, "ensure_bootstrap_venv", return_value=self._test_python),
             mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=True),
             mock.patch.object(bootstrap, "binstall_tool_matches", return_value=True),
-            mock.patch.object(bootstrap, "command_output", return_value="sc-compose 1.9.0"),
             mock.patch.object(bootstrap, "install_sc_compose_release") as install_cli,
             mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
             mock.patch.object(bootstrap, "sc_compose_wheel_matches", return_value=True),
@@ -396,9 +444,8 @@ class BootstrapTests(IsolatedHomeTests):
         ):
             bootstrap.bootstrap(manifest, dry_run=False)
 
-        install_cli.assert_not_called()
+        install_cli.assert_called_once_with(manifest, dry_run=False)
         self.assertEqual(installed.read_bytes(), b"newer-fake-cli")
-        self.assertIn("keeping installed sc-compose CLI", output.getvalue())
 
     def test_bootstrap_replaces_old_sc_compose_cli_in_the_temporary_cargo_home(self) -> None:
         manifest = bootstrap.load_manifest()
@@ -408,7 +455,7 @@ class BootstrapTests(IsolatedHomeTests):
 
         def replace_cli(_: bootstrap.BootstrapManifest, *, dry_run: bool) -> None:
             self.assertFalse(dry_run)
-            installed.write_bytes(b"pinned-replacement")
+            installed.write_bytes(b"latest-release")
 
         with (
             mock.patch.object(bootstrap, "synchronize_macos_seed_tools"),
@@ -426,9 +473,9 @@ class BootstrapTests(IsolatedHomeTests):
             bootstrap.bootstrap(manifest, dry_run=False)
 
         install_cli.assert_called_once_with(manifest, dry_run=False)
-        self.assertEqual(installed.read_bytes(), b"pinned-replacement")
+        self.assertEqual(installed.read_bytes(), b"latest-release")
 
-    def test_bootstrap_keeps_newer_sc_compose_wheel_in_the_temporary_venv(self) -> None:
+    def test_bootstrap_upgrades_sc_compose_wheel_to_latest_even_when_present(self) -> None:
         manifest = bootstrap.load_manifest()
         output = StringIO()
         with (
@@ -437,17 +484,23 @@ class BootstrapTests(IsolatedHomeTests):
             mock.patch.object(bootstrap, "ensure_bootstrap_venv", return_value=self._test_python),
             mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=True),
             mock.patch.object(bootstrap, "binstall_tool_matches", return_value=True),
-            mock.patch.object(bootstrap, "sc_compose_matches", return_value=True),
             mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
-            mock.patch.object(bootstrap, "sc_compose_wheel_matches", return_value=True),
             mock.patch.object(bootstrap, "verify_installed_tools"),
             mock.patch.object(bootstrap, "run") as run,
             redirect_stdout(output),
         ):
             bootstrap.bootstrap(manifest, dry_run=False)
 
-        self.assertEqual(run.call_args_list, [mock.call(bootstrap.pip_install_command(self._test_python), dry_run=False)])
-        self.assertIn("keeping installed sc-compose wheel", output.getvalue())
+        self.assertEqual(
+            run.call_args_list,
+            [
+                mock.call(bootstrap.pip_install_command(self._test_python), dry_run=False),
+                mock.call(
+                    bootstrap.sc_compose_wheel_install_command(self._test_python, manifest.sc_compose_minimum),
+                    dry_run=False,
+                ),
+            ],
+        )
 
     def test_bootstrap_replaces_old_sc_compose_wheel_in_the_temporary_venv(self) -> None:
         manifest = bootstrap.load_manifest()
@@ -469,7 +522,10 @@ class BootstrapTests(IsolatedHomeTests):
             run.call_args_list,
             [
                 mock.call(bootstrap.pip_install_command(self._test_python), dry_run=False),
-                mock.call(bootstrap.sc_compose_wheel_install_command(self._test_python, manifest.sc_compose), dry_run=False),
+                mock.call(
+                    bootstrap.sc_compose_wheel_install_command(self._test_python, manifest.sc_compose_minimum),
+                    dry_run=False,
+                ),
             ],
         )
 
@@ -487,26 +543,44 @@ class BootstrapTests(IsolatedHomeTests):
         python = Path("/repo/.bootstrap-venv/bin/python")
         command = bootstrap.sc_compose_wheel_install_command(python, "1.9.0")
         self.assertEqual(Path(command[0]), python)
-        self.assertIn("sc-compose>=1.9.0,<2.0.0", command)
+        self.assertIn("--upgrade", command)
+        self.assertIn("sc-compose>=1.9.0", command)
         self.assertNotIn("sc-compose==1.9.0", command)
 
-    def test_sc_compose_cli_accepts_the_supported_release_line(self) -> None:
+    def test_sc_compose_cli_accepts_releases_at_or_above_the_floor(self) -> None:
         manifest = bootstrap.load_manifest()
-        with mock.patch.object(bootstrap, "command_output", side_effect=["sc-compose 1.9.0"]):
-            self.assertTrue(bootstrap.sc_compose_matches(manifest))
-        with mock.patch.object(bootstrap, "command_output", side_effect=["sc-compose 1.9.0"]):
-            self.assertTrue(bootstrap.sc_compose_matches(manifest))
-        with mock.patch.object(bootstrap, "command_output", side_effect=["sc-compose 1.6.9"]):
-            self.assertFalse(bootstrap.sc_compose_matches(manifest))
-        with mock.patch.object(bootstrap, "command_output", side_effect=["sc-compose 2.0.0"]):
-            self.assertFalse(bootstrap.sc_compose_matches(manifest))
+        for output, expected in (
+            ("sc-compose 1.9.0", True),
+            ("sc-compose 1.10.2", True),
+            ("sc-compose 2.0.0", True),
+            ("sc-compose 1.9.0-alpha.1", False),
+            ("sc-compose 1.6.9", False),
+        ):
+            with self.subTest(output=output), mock.patch.object(bootstrap, "command_output", return_value=output):
+                self.assertEqual(bootstrap.sc_compose_matches(manifest), expected)
 
-    def test_sc_compose_wheel_accepts_the_supported_release_line(self) -> None:
+    def test_sc_compose_wheel_accepts_releases_at_or_above_the_floor(self) -> None:
         manifest = bootstrap.load_manifest()
         python = Path("/repo/.bootstrap-venv/bin/python")
-        for version, expected in (("1.9.0", True), ("1.9.1", True), ("1.8.0", False), ("2.0.0", False)):
+        for version, expected in (
+            ("1.9.0", True),
+            ("1.10.2", True),
+            ("2.0.0", True),
+            ("1.9.0rc1", False),
+            ("1.8.0", False),
+        ):
             with self.subTest(version=version), mock.patch.object(bootstrap, "python_package_version", return_value=version):
                 self.assertEqual(bootstrap.sc_compose_wheel_matches(manifest, python), expected)
+
+    def test_sc_compose_latest_release_tag_must_be_a_stable_version(self) -> None:
+        manifest = bootstrap.load_manifest()
+        for tag in ("v1.9.0-rc1", "release-1.9.0", "v1.9.0-extra"):
+            with (
+                self.subTest(tag=tag),
+                mock.patch.object(bootstrap, "_download_release", return_value=json.dumps({"tag_name": tag, "assets": []}).encode()),
+                self.assertRaisesRegex(bootstrap.BootstrapError, "latest sc-compose release must be >= 1.9.0"),
+            ):
+                bootstrap.latest_sc_compose_release(manifest, "aarch64-apple-darwin")
 
     def test_seed_version_mismatch_refuses_before_any_installs(self) -> None:
         manifest = bootstrap.load_manifest()

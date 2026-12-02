@@ -5,14 +5,14 @@ description: Orchestrate pre-dispatch QA finding triage as team-lead. Launch one
 requires:
   cli:
     - name: sc-compose
-      minimum_version: 1.7.0
+      minimum_version: 1.9.0
     - name: oxigraph
     - name: rg
   python:
     - package: rdflib
     - package: sc-compose
       import_name: sc_compose
-      minimum_version: 1.7.0
+      minimum_version: 1.9.0
 depends_on:
   codex-orchestration: 0.x
   quality-management-gh: 1.x
@@ -35,8 +35,7 @@ python3 .claude/skills/triaging-findings/scripts/check_dependencies.py
 ```
 
 The preflight requires the released `sc-compose` CLI and Python `sc_compose`
-binding on the `>=` floor and `< 2.0.0` ceiling derived from
-`tools/bootstrap.toml`, plus `oxigraph`, `rg`, and Python `rdflib`. It checks PATH plus
+binding at version >=1.9.0, plus `oxigraph`, `rg`, and Python `rdflib`. It checks PATH plus
 common Homebrew/Cargo/user-install locations and returns a structured result.
 A non-zero result is a hard stop; read
 `references/installation-and-troubleshooting.md`, fix the environment, and
@@ -55,7 +54,7 @@ Before using this workflow:
 2. The target phase has an explicit `phase_id` such as `phase-R`.
 3. The ordered worktree list is known in promotion order.
 4. QA findings exist in a structured form with stable finding ids.
-5. The Step 1 preflight passes: the `tools/bootstrap.toml` sc-compose release line (`>=` pin, `< 2.0.0`) for CLI and Python binding,
+5. The Step 1 preflight passes: sc-compose CLI and Python binding >=1.9.0,
    `oxigraph`, `rg`, and Python `rdflib` are available.
 
 ## Ownership Model

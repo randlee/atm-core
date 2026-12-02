@@ -9,7 +9,7 @@ SECTIONS = (
         "General",
         (
             ("help", "Show this help."),
-            ("bootstrap", "Install and verify the exact pinned CI tool contract."),
+            ("bootstrap", "Install exact CI tools and the latest supported sc-compose release."),
             ("setup", "Install the pinned sc-lint adoption tools."),
             ("upgrade", "Upgrade the managed sc-lint installation."),
             ("build", "Build the full workspace."),

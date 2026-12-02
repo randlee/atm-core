@@ -282,7 +282,7 @@ class EcosystemPinTests(unittest.TestCase):
             self.assertEqual(before, after)
             self.assertFalse(any("pinned back" in finding.summary for finding in findings))
 
-    def test_release_preflight_rejects_a_stale_but_functional_sc_compose_binary(self) -> None:
+    def test_release_preflight_rejects_sc_compose_below_the_minimum(self) -> None:
         findings: list[VALIDATE_RELEASE.Finding] = []
         with mock.patch.object(
             VALIDATE_RELEASE,
@@ -294,16 +294,16 @@ class EcosystemPinTests(unittest.TestCase):
                 stderr="",
             ),
         ):
-            accepted = VALIDATE_RELEASE.validate_pinned_sc_compose_binary(
+            accepted = VALIDATE_RELEASE.validate_sc_compose_binary(
                 REPO_ROOT, findings, "sc-compose"
             )
 
         self.assertFalse(accepted)
         self.assertEqual(len(findings), 1)
-        self.assertIn("does not match", findings[0].summary)
-        self.assertIn("expected exactly 1.9.0", findings[0].detail)
+        self.assertIn("below the bootstrap minimum", findings[0].summary)
+        self.assertIn("required >= 1.9.0", findings[0].detail)
 
-    def test_release_preflight_accepts_the_manifest_sc_compose_binary(self) -> None:
+    def test_release_preflight_accepts_sc_compose_above_the_minimum(self) -> None:
         findings: list[VALIDATE_RELEASE.Finding] = []
         with mock.patch.object(
             VALIDATE_RELEASE,
@@ -311,16 +311,36 @@ class EcosystemPinTests(unittest.TestCase):
             return_value=subprocess.CompletedProcess(
                 args=["sc-compose", "--version"],
                 returncode=0,
-                stdout="sc-compose 1.9.0\n",
+                stdout="sc-compose 2.0.0\n",
                 stderr="",
             ),
         ):
-            accepted = VALIDATE_RELEASE.validate_pinned_sc_compose_binary(
+            accepted = VALIDATE_RELEASE.validate_sc_compose_binary(
                 REPO_ROOT, findings, "sc-compose"
             )
 
         self.assertTrue(accepted)
         self.assertEqual(findings, [])
+
+    def test_release_preflight_rejects_a_prerelease_at_the_minimum(self) -> None:
+        findings: list[VALIDATE_RELEASE.Finding] = []
+        with mock.patch.object(
+            VALIDATE_RELEASE,
+            "run_capture",
+            return_value=subprocess.CompletedProcess(
+                args=["sc-compose", "--version"],
+                returncode=0,
+                stdout="sc-compose 1.9.0rc1\n",
+                stderr="",
+            ),
+        ):
+            accepted = VALIDATE_RELEASE.validate_sc_compose_binary(
+                REPO_ROOT, findings, "sc-compose"
+            )
+
+        self.assertFalse(accepted)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("required >= 1.9.0", findings[0].detail)
 
     def test_pin_rewriters_reject_ambiguous_two_match_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
