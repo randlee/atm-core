@@ -557,7 +557,7 @@ jobs:
             container: quay.io/pypa/manylinux2014_aarch64:latest
             smoke: native
           - name: macOS aarch64
-            os: macos-14
+            os: macos-latest
             artifact: macos-aarch64
             target: aarch64-apple-darwin
             manylinux: "off"
