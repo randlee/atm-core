@@ -102,7 +102,7 @@ refuse it before any task change. Runtime failures fail the command closed.
 When a handled reply returns no action for the original command, the CLI
 prints `hook ran N actions`. Returned actions do not invoke hooks again.
 
-Manage registrations with `atm hook`; see [Hooks](./hooks.md) for the module
+Manage registrations with `atm hook`; see [Task Hooks](./task-hooks.md) for the module
 contract, timeouts, error codes, doctor checks, and `atm cron` schedules.
 
 Return to the [ATM User Guide](./README.md).

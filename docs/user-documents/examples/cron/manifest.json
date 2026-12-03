@@ -682,56 +682,56 @@
     },
     {
       "id": "hook.register-json",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "json",
       "text": "{\n  \"action\": \"hook.register\",\n  \"registration\": {\n    \"team\": \"atm-dev\",\n    \"phase\": \"bk\",\n    \"hook\": \"task.close\",\n    \"module_path\": \"/repo/hooks.py\",\n    \"cwd\": \"/repo\",\n    \"timeout_ms\": 2500,\n    \"custom\": {},\n    \"active\": true,\n    \"registered_by\": \"trinity\",\n    \"registered_at\": \"2026-10-23T00:00:00Z\",\n    \"disabled_at\": null\n  }\n}",
       "registration_id": "register"
     },
     {
       "id": "hook.disable-one",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "json",
       "text": "{\n  \"action\": \"hook.disable\",\n  \"disabled\": [\n    {\n      \"team\": \"atm-dev\",\n      \"phase\": \"bk\",\n      \"hook\": \"task.close\",\n      \"module_path\": \"/repo/hooks.py\",\n      \"cwd\": \"/repo\",\n      \"timeout_ms\": 2500,\n      \"custom\": {},\n      \"active\": false,\n      \"registered_by\": \"trinity\",\n      \"registered_at\": \"2026-10-23T00:00:00Z\",\n      \"disabled_at\": \"2026-10-23T01:00:00Z\"\n    }\n  ],\n  \"count\": 1\n}",
       "registration_id": "disable_one"
     },
     {
       "id": "hook.disable-phase",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "json",
       "text": "{\n  \"action\": \"hook.disable\",\n  \"disabled\": [\n    {\n      \"team\": \"atm-dev\",\n      \"phase\": \"bk\",\n      \"hook\": \"task.close\",\n      \"module_path\": \"/repo/hooks.py\",\n      \"cwd\": \"/repo\",\n      \"timeout_ms\": 2500,\n      \"custom\": {},\n      \"active\": false,\n      \"registered_by\": \"trinity\",\n      \"registered_at\": \"2026-10-23T00:00:00Z\",\n      \"disabled_at\": \"2026-10-23T01:00:00Z\"\n    },\n    {\n      \"team\": \"atm-dev\",\n      \"phase\": \"bj\",\n      \"hook\": \"task.start\",\n      \"module_path\": \"/repo/hooks.py\",\n      \"cwd\": \"/repo\",\n      \"timeout_ms\": 2500,\n      \"custom\": {},\n      \"active\": false,\n      \"registered_by\": \"trinity\",\n      \"registered_at\": \"2026-10-23T00:00:00Z\",\n      \"disabled_at\": \"2026-10-23T01:00:00Z\"\n    }\n  ],\n  \"count\": 2\n}",
       "registration_id": "disable_phase"
     },
     {
       "id": "hook.disable-no-match",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "json",
       "text": "{\n  \"action\": \"hook.disable\",\n  \"disabled\": [],\n  \"count\": 0\n}",
       "registration_id": "disable_no_match"
     },
     {
       "id": "hook.register-command",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "bash",
       "text": "atm hook register task.close --module ./hooks.py --phase bk --json",
       "command_id": "hook-register-json-contract"
     },
     {
       "id": "hook.disable-one-command",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "bash",
       "text": "atm hook disable --phase bk task.close --json",
       "command_id": "hook-disable-one-json-contract"
     },
     {
       "id": "hook.disable-phase-command",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "bash",
       "text": "atm hook disable --phase bk --json",
       "command_id": "hook-disable-phase-json-contract"
     },
     {
       "id": "hook.disable-no-match-command",
-      "file": "hooks.md",
+      "file": "task-hooks.md",
       "language": "bash",
       "text": "atm hook disable --phase missing --json",
       "command_id": "hook-disable-no-match-json-contract"

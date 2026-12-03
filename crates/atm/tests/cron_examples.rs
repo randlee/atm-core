@@ -97,15 +97,15 @@ fn cron_doc_blocks_match_manifest() {
     let manifest = read_manifest();
     let cron_doc = fs::read_to_string(root.join("docs/user-documents/cron.md")).unwrap();
     assert_every_fence_is_marked(&cron_doc, "cron.md");
-    let hooks_doc = fs::read_to_string(root.join("docs/user-documents/hooks.md")).unwrap();
+    let hooks_doc = fs::read_to_string(root.join("docs/user-documents/task-hooks.md")).unwrap();
     let hook_contract = hooks_doc
-        .split_once("## Hook mutation JSON contract")
+        .split_once("### Hook mutation JSON contract")
         .unwrap()
         .1
-        .split_once("## Cron")
+        .split_once("### Errors you will see")
         .unwrap()
         .0;
-    assert_every_fence_is_marked(hook_contract, "hooks.md hook contract");
+    assert_every_fence_is_marked(hook_contract, "task-hooks.md hook contract");
     let nudge_doc =
         fs::read_to_string(root.join("docs/user-documents/nudge-templates.md")).unwrap();
     let cron_nudges = nudge_doc
@@ -136,7 +136,7 @@ fn cron_doc_blocks_match_manifest() {
         );
         assert!(observed.insert((file.to_owned(), id.to_owned())));
     }
-    for file in ["cron.md", "hooks.md", "nudge-templates.md"] {
+    for file in ["cron.md", "task-hooks.md", "nudge-templates.md"] {
         for id in fixture_blocks(&root.join("docs/user-documents").join(file)).keys() {
             assert!(
                 observed.contains(&(file.to_owned(), id.clone())),

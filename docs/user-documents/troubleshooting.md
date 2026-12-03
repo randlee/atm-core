@@ -113,11 +113,10 @@ Symptoms:
 Supported recovery:
 
 - confirm the current repo/team context
-- re-check the supported hook and nudge-template configuration
+- re-check the nudge-template configuration
 - use ATM logs to verify the post-send path
 
-For the configuration model, see [Hooks](./hooks.md) and
-[Nudge Templates](./nudge-templates.md).
+For the configuration model, see [Nudge Templates](./nudge-templates.md).
 
 ### Herdr Agent Not Visible Or Unique-Name Collision
 

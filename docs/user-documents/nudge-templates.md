@@ -77,9 +77,11 @@ transition; a value not applicable to that transition is empty.
 
 Built-in nudge selection uses this order:
 
-1. matching external `[[atm.post_send_hooks]]` command
-2. team-scoped built-in template override for the selected kind
-3. product default template body for that kind
+1. team-scoped built-in template override for the selected kind
+2. product default template body for that kind
+
+`[[atm.post_send_hooks]]` is retired (a config error from #2591 on); see
+[Hooks](./hooks.md#deprecated-post-send-hooks).
 
 ## Override Lifecycle
 
@@ -221,7 +223,7 @@ Example files live in [examples/nudge-templates/](./examples/nudge-templates/).
 
 ## Related Topics
 
-- hook integration: [Hooks](./hooks.md)
+- task hooks: [Task Hooks](./task-hooks.md)
 - mailbox workflows that produce or consume notifications: [Mailbox Workflows](./mailbox-workflows.md)
 - recovery guidance: [Troubleshooting](./troubleshooting.md)
 
