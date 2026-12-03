@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "atm-graft"
 # Keep the wheel metadata aligned with the workspace release version.
-version = "1.6.7"
+version = "1.6.8"
 description = "Python bindings for the ATM graft client: embed an agent host in an ATM team"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
