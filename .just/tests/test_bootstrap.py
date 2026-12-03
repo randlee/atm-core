@@ -462,6 +462,7 @@ class BootstrapTests(IsolatedHomeTests):
             mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=False),
             mock.patch.object(bootstrap, "install_cargo_binstall_release") as install_binstall,
             mock.patch.object(bootstrap, "binstall_tool_matches", return_value=True),
+            mock.patch.object(bootstrap, "install_sc_compose_release") as install_sc_compose,
             mock.patch.object(bootstrap, "sc_compose_matches", return_value=True),
             mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
             mock.patch.object(bootstrap, "sc_compose_wheel_matches", return_value=True),
@@ -470,6 +471,7 @@ class BootstrapTests(IsolatedHomeTests):
         ):
             bootstrap.bootstrap(manifest, dry_run=False)
         install_binstall.assert_called_once_with(manifest, dry_run=False)
+        install_sc_compose.assert_called_once_with(manifest, dry_run=False)
 
     def test_bootstrap_installs_latest_sc_compose_cli_even_when_present(self) -> None:
         manifest = bootstrap.load_manifest()
@@ -533,6 +535,7 @@ class BootstrapTests(IsolatedHomeTests):
             mock.patch.object(bootstrap, "ensure_bootstrap_venv", return_value=self._test_python),
             mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=True),
             mock.patch.object(bootstrap, "binstall_tool_matches", return_value=True),
+            mock.patch.object(bootstrap, "install_sc_compose_release"),
             mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
             mock.patch.object(bootstrap, "verify_installed_tools"),
             mock.patch.object(bootstrap, "run") as run,
@@ -559,6 +562,7 @@ class BootstrapTests(IsolatedHomeTests):
             mock.patch.object(bootstrap, "ensure_bootstrap_venv", return_value=self._test_python),
             mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=True),
             mock.patch.object(bootstrap, "binstall_tool_matches", return_value=True),
+            mock.patch.object(bootstrap, "install_sc_compose_release"),
             mock.patch.object(bootstrap, "sc_compose_matches", return_value=True),
             mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
             mock.patch.object(bootstrap, "sc_compose_wheel_matches", return_value=False),
