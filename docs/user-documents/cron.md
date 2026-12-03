@@ -236,6 +236,8 @@ schedule matched. A request during a tick queues one rerun. Repeated requests
 coalesce: an existing earlier manual trigger returns `triggered` with its
 pending `run_at`; `already_due` means a regular tick is due within the
 requested window. Pending triggers are lost if the daemon restarts.
+If the daemon returns `daemon_unavailable`, the trigger outcome is unknown;
+retrying may cause an additional tick.
 
 A `task.close` hook can return `cron.trigger` after a matching close action in
 the same handled reply. The close must succeed before the trigger runs.

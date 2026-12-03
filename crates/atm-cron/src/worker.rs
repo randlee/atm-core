@@ -514,6 +514,9 @@ pub(crate) async fn run(
                 reload_slots(&cron, &mut slots, &mut reload_retry).await;
             }
             Some(request) = triggers.recv() => {
+                if request.reply.is_closed() {
+                    continue;
+                }
                 let results = schedule_trigger(&mut slots, &request.team, &request.phase, cron.deps.clock.now(), request.delay);
                 let _ = request.reply.send(results);
             }
@@ -572,7 +575,7 @@ mod tests {
 
     #[cfg(feature = "test-utils")]
     #[tokio::test]
-    async fn shutdown_precedes_a_full_trigger_queue() {
+    async fn shutdown_precedes_queue_and_cancelled_trigger_is_skipped() {
         let schedule = row();
         let cron = Arc::new(AtmCron::new(AtmCronDeps {
             store: Arc::new(InMemoryCronScheduleStore::new()),
@@ -597,8 +600,8 @@ mod tests {
         shutdown_tx.send(()).unwrap();
         let (running, _) = watch::channel(0);
         let mut worker = Box::pin(run(
-            cron,
-            vec![schedule],
+            cron.clone(),
+            vec![schedule.clone()],
             reload,
             triggers,
             shutdown,
@@ -610,6 +613,36 @@ mod tests {
             result.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
+
+        let (sender, triggers) = mpsc::channel(2);
+        let (cancelled, receiver) = oneshot::channel();
+        drop(receiver);
+        let (reply, mut result) = oneshot::channel();
+        for (delay, reply) in [("0", cancelled), ("20", reply)] {
+            sender
+                .try_send(TriggerRequest {
+                    team: schedule.team.clone(),
+                    phase: schedule.phase.clone(),
+                    delay: TriggerDelay::parse(delay).unwrap(),
+                    reply,
+                })
+                .unwrap_or_else(|_| panic!("trigger queue must have room"));
+        }
+        let (_reload_tx, reload) = watch::channel(0);
+        let (_shutdown_tx, shutdown) = oneshot::channel();
+        let (running, _) = watch::channel(0);
+        let mut worker = Box::pin(run(
+            cron,
+            vec![schedule.clone()],
+            reload,
+            triggers,
+            shutdown,
+            running,
+        ));
+        assert!(worker.as_mut().poll(&mut context).is_pending());
+        assert!(
+            matches!(result.try_recv().unwrap().as_slice(), [CronTriggerResult::Triggered { run_at, .. }] if *run_at == (schedule.created_at.into_inner() + Duration::seconds(20)).into())
+        );
     }
 
     #[cfg(feature = "test-utils")]
