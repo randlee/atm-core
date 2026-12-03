@@ -124,6 +124,9 @@ const fn hook_guidance(code: AtmErrorCode) -> Option<&'static str> {
         AtmErrorCode::HookModuleInvalid => Some(
             "Register a task hook module path and name the hook from the supported list, then retry.",
         ),
+        AtmErrorCode::CronTriggerDelayInvalid => {
+            Some("Choose a delay between 0 and 60 seconds, then retry.")
+        }
         AtmErrorCode::CronExprInvalid => {
             Some("Use a five-field cron expression or an --until time later than now, then retry.")
         }

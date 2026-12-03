@@ -251,3 +251,10 @@ register emits `action` plus the eleven-field persisted row; disable emits
 `action`, disabled rows and a count equal to array length, including successful
 zero matches. Existing human output, typed failures, and bare list JSON remain
 unchanged.
+
+## BV.1 amendment — ordered cron trigger action
+
+`cron.trigger` is accepted only in a task.close handled reply after a matching
+close action. The whole reply is rejected before dispatch if the close is
+missing or later; a failed close stops the list before the trigger. This
+additive reply action advances `HOOK_SCHEMA_VERSION` to `1.1.0`.

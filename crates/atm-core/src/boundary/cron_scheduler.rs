@@ -4,10 +4,48 @@ use async_trait::async_trait;
 
 use super::{CronName, CronSchedule, PhaseId, StopCondition, sealed};
 use crate::error::AtmError;
-use crate::types::{AgentName, TeamName};
+use crate::types::{AgentName, IsoTimestamp, TeamName};
+
+/// A validated manual trigger delay in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TriggerDelay(u8);
+
+impl TriggerDelay {
+    pub fn parse(value: &str) -> Result<Self, AtmError> {
+        let seconds = value
+            .parse::<u8>()
+            .ok()
+            .filter(|seconds| *seconds <= 60)
+            .ok_or_else(|| {
+                AtmError::new(
+                    crate::error::AtmErrorCode::CronTriggerDelayInvalid,
+                    "cron trigger delay must be between 0 and 60 seconds",
+                )
+            })?;
+        Ok(Self(seconds))
+    }
+
+    pub const fn seconds(self) -> u8 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CronTriggerResult {
+    Triggered { name: String, run_at: IsoTimestamp },
+    AlreadyDue { name: String },
+    InFlight { name: String },
+}
 
 #[async_trait]
 pub trait CronScheduler: sealed::Sealed + Send + Sync {
+    async fn trigger(
+        &self,
+        team: &TeamName,
+        phase: &PhaseId,
+        delay: TriggerDelay,
+    ) -> Result<Vec<CronTriggerResult>, AtmError>;
     async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError>;
     async fn end(
         &self,
@@ -38,11 +76,16 @@ pub struct CronStartSpec {
 }
 
 #[cfg(any(test, feature = "test-utils"))]
+type TriggerObserver = Box<dyn Fn(TriggerDelay) + Send + Sync>;
+
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Default)]
 pub struct RecordingCronScheduler {
     pub rows: std::sync::Mutex<Vec<CronSchedule>>,
     pub calls: std::sync::Mutex<Vec<&'static str>>,
     pub start_pending: std::sync::atomic::AtomicBool,
+    /// Observe the instant a trigger reaches the recorder.
+    pub trigger_observer: std::sync::Mutex<Option<TriggerObserver>>,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -51,6 +94,27 @@ impl sealed::Sealed for RecordingCronScheduler {}
 #[cfg(any(test, feature = "test-utils"))]
 #[async_trait]
 impl CronScheduler for RecordingCronScheduler {
+    async fn trigger(
+        &self,
+        _team: &TeamName,
+        _phase: &PhaseId,
+        delay: TriggerDelay,
+    ) -> Result<Vec<CronTriggerResult>, AtmError> {
+        if let Some(observer) = self
+            .trigger_observer
+            .lock()
+            .expect("observer mutex poisoned")
+            .as_ref()
+        {
+            observer(delay);
+        }
+        self.calls
+            .lock()
+            .expect("cron calls mutex poisoned")
+            .push("trigger");
+        Ok(Vec::new())
+    }
+
     async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError> {
         self.calls
             .lock()
@@ -195,6 +259,18 @@ mod tests {
             )]),
             stop: StopCondition::Hook,
             created_by: "solar".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn trigger_delay_validates_bounds_and_overflow() {
+        assert_eq!(TriggerDelay::parse("0").unwrap().seconds(), 0);
+        assert_eq!(TriggerDelay::parse("60").unwrap().seconds(), 60);
+        for value in ["-1", "61", "999999999999999999999999999"] {
+            assert_eq!(
+                TriggerDelay::parse(value).unwrap_err().code(),
+                crate::error::AtmErrorCode::CronTriggerDelayInvalid
+            );
         }
     }
 

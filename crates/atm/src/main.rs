@@ -131,6 +131,7 @@ fn exit_code_for_atm_error(error: &AtmError) -> i32 {
         | AtmErrorCode::TaskMaxActiveReached
         | AtmErrorCode::HookModuleInvalid
         | AtmErrorCode::CronExprInvalid
+        | AtmErrorCode::CronTriggerDelayInvalid
         | AtmErrorCode::HookRefused
         | MessageIdConflict
         | SelfAddressedSendInvalid

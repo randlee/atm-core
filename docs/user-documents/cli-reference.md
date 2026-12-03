@@ -175,6 +175,23 @@ Usage: atm cron start [OPTIONS] --cron <CRON_EXPR> --module <MODULE> --phase <PH
 | `--custom` | `` | `CUSTOM` | no | `` |  | JSON object passed unchanged to the module in the cron.tick and cron.stop request envelopes. Arrays, scalars, and malformed JSON are rejected. The serialized object is limited by the daemon's hook custom-data limit. |
 | `--stderr-logs` | `` | `STDERR_LOGS` | no | `false` |  | Route retained observability console logs to stderr.  ATM owns normal command stdout output; this flag opts the shared console sink into stderr so retained diagnostics do not pollute stdout. |
 
+#### `atm cron trigger`
+
+Request one near-term tick for each active schedule in a phase
+
+**Usage:**
+
+```text
+Usage: atm cron trigger [OPTIONS] --phase <PHASE>
+```
+
+| Flag | Short | Value | Required | Default | Allowed values | Description |
+|------|-------|-------|----------|---------|----------------|-------------|
+| `--phase` | `` | `PHASE` | yes | `` |  | Phase whose schedules should run |
+| `--delay` | `` | `DELAY` | no | `10` |  | Delay in seconds, from 0 through 60 |
+| `--json` | `` | `JSON` | no | `false` |  | Emit per-schedule outcomes as JSON |
+| `--stderr-logs` | `` | `STDERR_LOGS` | no | `false` |  | Route retained observability console logs to stderr.  ATM owns normal command stdout output; this flag opts the shared console sink into stderr so retained diagnostics do not pollute stdout. |
+
 ### `atm doctor`
 
 Run ATM health and configuration diagnostics

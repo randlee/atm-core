@@ -226,6 +226,22 @@ body and is marked as a BK-15 rejection fixture:
 }
 ```
 
+## Trigger a near-term tick
+
+`atm cron trigger --phase bk --delay 10 --json` requests a tick for every
+active schedule of your team and phase. The delay defaults to 10 seconds and
+must be between 0 and 60 seconds. Results identify each schedule as
+`triggered`, `already_due`, or `in_flight`; an empty results list means no
+schedule matched. A request during a tick queues one rerun. Repeated requests
+coalesce: an existing earlier manual trigger returns `triggered` with its
+pending `run_at`; `already_due` means a regular tick is due within the
+requested window. Pending triggers are lost if the daemon restarts.
+If the daemon returns `daemon_unavailable`, the trigger outcome is unknown;
+retrying may cause an additional tick.
+
+A `task.close` hook can return `cron.trigger` after a matching close action in
+the same handled reply. The close must succeed before the trigger runs.
+
 ## Stop and lifecycle notices
 
 With --until-hook, ATM calls cron.stop before each tick. Return stop false to

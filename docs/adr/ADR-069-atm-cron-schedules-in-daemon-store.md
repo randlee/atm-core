@@ -176,3 +176,11 @@ Cron action sender precedence is explicit ordinary `from`, legacy same-team
 senders, and explicit virtual senders are refused. A scheduler-minted permit
 fences each action admission after manual end/restart. No capability is passed
 to a module or represented by child environment values.
+
+## BV.1 amendment — manual trigger
+
+A trigger for a team and phase requests a near-term run of every active
+schedule through the existing worker. Delays are bounded to 0–60 seconds,
+defaulting to 10. Repeated requests coalesce; a request during a run queues
+one rerun. The next regular run follows the expression and persisted jitter.
+Pending triggers are in-memory and are lost on restart.

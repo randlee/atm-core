@@ -178,6 +178,8 @@ pub enum AtmErrorCode {
     HookModuleInvalid,
     /// A cron expression or until-time is not a valid schedule.
     CronExprInvalid,
+    /// A manual cron trigger delay is outside the supported range.
+    CronTriggerDelayInvalid,
     /// A hook refused the request; its message is returned verbatim.
     HookRefused,
     /// A hook process could not run or exited without a usable reply.
@@ -402,6 +404,7 @@ impl AtmErrorCode {
             Self::HelpTopicNotFound => "ATM_HELP_TOPIC_NOT_FOUND",
             Self::HookModuleInvalid => "ATM_HOOK_MODULE_INVALID",
             Self::CronExprInvalid => "ATM_CRON_EXPR_INVALID",
+            Self::CronTriggerDelayInvalid => "ATM_CRON_TRIGGER_DELAY_INVALID",
             Self::HookRefused => "ATM_HOOK_REFUSED",
             Self::HookExit => "ATM_HOOK_EXIT",
             Self::HookTimeout => "ATM_HOOK_TIMEOUT",
@@ -626,6 +629,7 @@ fn parse_post_send_or_misc_code(value: &str) -> Option<AtmErrorCode> {
         "ATM_HELP_TOPIC_NOT_FOUND" => AtmErrorCode::HelpTopicNotFound,
         "ATM_HOOK_MODULE_INVALID" => AtmErrorCode::HookModuleInvalid,
         "ATM_CRON_EXPR_INVALID" => AtmErrorCode::CronExprInvalid,
+        "ATM_CRON_TRIGGER_DELAY_INVALID" => AtmErrorCode::CronTriggerDelayInvalid,
         "ATM_HOOK_REFUSED" => AtmErrorCode::HookRefused,
         "ATM_HOOK_EXIT" => AtmErrorCode::HookExit,
         "ATM_HOOK_TIMEOUT" => AtmErrorCode::HookTimeout,

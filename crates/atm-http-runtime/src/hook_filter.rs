@@ -290,6 +290,7 @@ async fn run_chain<D: HookActionDispatcher>(run: ChainRun<D>) -> Result<Decision
                 return Err(error);
             }
         };
+        reply.validate_trigger_barrier(&run.body)?;
         log_run(
             &run.team,
             &reg.phase,

@@ -76,6 +76,24 @@ pub struct CronListQuery {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CronTriggerRequest {
+    pub caller_identity: AgentName,
+    pub caller_team: TeamName,
+    pub phase: PhaseId,
+    #[serde(default = "default_trigger_delay")]
+    pub delay_secs: Value,
+}
+
+fn default_trigger_delay() -> Value {
+    Value::from(10)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CronTriggerResponse {
+    pub results: Vec<crate::boundary::CronTriggerResult>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HookActionsResponse {
     pub dispatched: usize,
 }

@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&request).unwrap(),
             json!({
-                "schema_version": "1.0.0", "hook": "doctor", "team": "test-team", "phase": "bk", "custom": {"goal": "ship"}
+                "schema_version": "1.1.0", "hook": "doctor", "team": "test-team", "phase": "bk", "custom": {"goal": "ship"}
             })
         );
         assert_eq!(

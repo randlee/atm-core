@@ -586,6 +586,7 @@ fn decode_framework_request(
             | HttpRouteKind::HookDisable
             | HttpRouteKind::HookList
             | HttpRouteKind::CronStart
+            | HttpRouteKind::CronTrigger
             | HttpRouteKind::CronEnd
             | HttpRouteKind::CronList),
         ) => decode_hook_cron_request(kind, body)
@@ -675,6 +676,11 @@ fn decode_hook_cron_request(
             serde_json::from_slice::<atm_core::hook::CronStartRequest>(body)
                 .map(ApiRequest::CronStart)
                 .map_err(|source| invalid_framework_body("cron start", source))
+        }
+        HttpRouteKind::CronTrigger => {
+            serde_json::from_slice::<atm_core::hook::CronTriggerRequest>(body)
+                .map(ApiRequest::CronTrigger)
+                .map_err(|source| invalid_framework_body("cron trigger", source))
         }
         HttpRouteKind::CronEnd => serde_json::from_slice::<atm_core::hook::CronEndRequest>(body)
             .map(ApiRequest::CronEnd)
@@ -889,6 +895,7 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmErr
         ResponseEnvelope::HookDisabled(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::ToolSenderApplied(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronStarted(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::CronTriggered(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronList(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronEnded(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::HookActions(value) => hook_actions_response(&value),
@@ -2627,13 +2634,19 @@ mod tests {
             phase: phase.clone(),
             name: None,
         });
+        let cron_trigger = RequestEnvelope::CronTrigger(atm_core::hook::CronTriggerRequest {
+            caller_identity: caller.clone(),
+            caller_team: team.clone(),
+            phase: phase.clone(),
+            delay_secs: serde_json::json!(10),
+        });
         let cron_list = RequestEnvelope::CronList(CronListQuery {
             caller_identity: caller,
             caller_team: team,
             phase: None,
         });
 
-        // Each of the six routes encodes, reaches the handler's decoder, and decodes to the
+        // Each route encodes, reaches the handler's decoder, and decodes to the
         // same payload it was encoded from.
         for (request, route) in [
             (&register, "HookRegister"),
@@ -2642,6 +2655,7 @@ mod tests {
             (&task_move, "TaskMove"),
             (&messages_list, "List"),
             (&cron_start, "CronStart"),
+            (&cron_trigger, "CronTrigger"),
             (&cron_end, "CronEnd"),
             (&cron_list, "CronList"),
         ] {
@@ -2657,6 +2671,7 @@ mod tests {
                     _ => panic!("{route} decoded to a different message route"),
                 },
                 ApiRequest::CronStart(value) => serde_json::to_value(value),
+                ApiRequest::CronTrigger(value) => serde_json::to_value(value),
                 ApiRequest::CronEnd(value) => serde_json::to_value(value),
                 ApiRequest::CronList(value) => serde_json::to_value(value),
                 _ => panic!("{route} decoded to a different route"),
@@ -2695,6 +2710,12 @@ mod tests {
                 ResponseEnvelope::HookActions(HookActionsResponse { dispatched: 2 }),
             ),
             (&cron_start, ResponseEnvelope::CronStarted(schedule.clone())),
+            (
+                &cron_trigger,
+                ResponseEnvelope::CronTriggered(atm_core::hook::CronTriggerResponse {
+                    results: vec![],
+                }),
+            ),
             (
                 &cron_list,
                 ResponseEnvelope::CronList(vec![schedule.clone()]),

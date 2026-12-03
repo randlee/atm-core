@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use atm_core::boundary::{PhaseId, StopCondition};
 use atm_core::caller_context::{CallerContext, CallerContextOverrides, resolve_cli_caller_context};
-use atm_core::hook::{CronEndRequest, CronListQuery, CronStartRequest};
+use atm_core::hook::{CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest};
 use atm_core::protocol::{HttpApiVersion, RequestEnvelope, ResponseEnvelope};
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
@@ -144,6 +144,28 @@ mod tests {
             .iter()
             .map(|fixture| fixture["id"].as_str().expect("fixture id").to_owned())
             .collect()
+    }
+
+    #[test]
+    fn trigger_cli_uses_default_and_rejects_invalid_delay() {
+        let command = CronCommand::try_parse_from(["cron", "trigger", "--phase", "bv"]).unwrap();
+        let RequestEnvelope::CronTrigger(request) = command.request(caller()).unwrap() else {
+            panic!("expected trigger");
+        };
+        assert_eq!(request.delay_secs, serde_json::json!(10));
+        for delay in ["-1", "61", "999999999999999999999999"] {
+            let command =
+                CronCommand::try_parse_from(["cron", "trigger", "--phase", "bv", "--delay", delay])
+                    .unwrap();
+            let error = command.request(caller()).unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<atm_core::error::AtmError>()
+                    .unwrap()
+                    .code(),
+                atm_core::error::AtmErrorCode::CronTriggerDelayInvalid
+            );
+        }
     }
 
     #[tokio::test]
@@ -1050,6 +1072,8 @@ pub struct CronCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum CronSubcommand {
+    /// Request one near-term tick for each active schedule in a phase.
+    Trigger(CronTriggerArgs),
     #[command(
         about = "Start a recurring hook schedule",
         long_about = "Start a persistent schedule for a hook module. The expression uses six fields with seconds first, or seven fields with an optional year; the supported aliases are @yearly, @monthly, @weekly, @daily, and @hourly. Five-field expressions are refused. Give exactly one future --until timestamp or --until-hook. The module timeout comes from CRON_TIMEOUT_MS, falling back to TIMEOUT_MS, and is capped at 30 seconds. The daemon stores a fixed jitter offset with the schedule."
@@ -1130,6 +1154,21 @@ pub struct CronStartArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CronTriggerArgs {
+    #[arg(long, help = "Phase whose schedules should run")]
+    pub phase: String,
+    #[arg(
+        long,
+        default_value = "10",
+        allow_hyphen_values = true,
+        help = "Delay in seconds, from 0 through 60"
+    )]
+    pub delay: String,
+    #[arg(long, help = "Emit per-schedule outcomes as JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct CronEndArgs {
     #[arg(
         long,
@@ -1171,7 +1210,12 @@ impl CronCommand {
             InvocationDir::new(&current),
             AtmHomePath::new(&home),
         )?;
-        preflight_daemon_api(&composition, HttpApiVersion::parse("1.13.0")?, "cron").await?;
+        let minimum = if matches!(self.command, CronSubcommand::Trigger(_)) {
+            "1.18.0"
+        } else {
+            "1.13.0"
+        };
+        preflight_daemon_api(&composition, HttpApiVersion::parse(minimum)?, "cron").await?;
         print!("{}", self.execute_request(&composition, request).await?);
         Ok(())
     }
@@ -1180,6 +1224,15 @@ impl CronCommand {
         let caller_identity = caller.caller_identity;
         let caller_team = caller.caller_team;
         Ok(match &self.command {
+            CronSubcommand::Trigger(args) => {
+                let delay = atm_core::boundary::TriggerDelay::parse(&args.delay)?;
+                RequestEnvelope::CronTrigger(CronTriggerRequest {
+                    caller_identity,
+                    caller_team,
+                    phase: PhaseId::parse(&args.phase)?,
+                    delay_secs: Value::from(delay.seconds()),
+                })
+            }
             CronSubcommand::Start(args) => {
                 let (module_path, cwd) = canonical_paths(&args.module, args.cwd.as_deref())?;
                 let timeout_ms = read_cron_timeout_ms(&module_path)?;
@@ -1228,6 +1281,32 @@ impl CronCommand {
     ) -> Result<String> {
         let response = composition.execute_request(request).await?;
         match (&self.command, response) {
+            (CronSubcommand::Trigger(args), ResponseEnvelope::CronTriggered(response)) => {
+                if args.json {
+                    return Ok(format!("{}\n", serde_json::to_string(&response)?));
+                }
+                if response.results.is_empty() {
+                    return Ok("no_schedule\n".into());
+                }
+                Ok(response
+                    .results
+                    .iter()
+                    .map(|item| match item {
+                        atm_core::boundary::CronTriggerResult::Triggered { name, run_at } => {
+                            format!(
+                                "{name}: triggered at {}\n",
+                                run_at.into_inner().with_timezone(&chrono::Local)
+                            )
+                        }
+                        atm_core::boundary::CronTriggerResult::AlreadyDue { name } => {
+                            format!("{name}: already_due\n")
+                        }
+                        atm_core::boundary::CronTriggerResult::InFlight { name } => {
+                            format!("{name}: in_flight\n")
+                        }
+                    })
+                    .collect())
+            }
             (CronSubcommand::Start(_), ResponseEnvelope::CronStarted(row)) => Ok(format!(
                 "started {} for {}/{} (timeout {} ms)\n",
                 row.name, row.team, row.phase, row.timeout_ms

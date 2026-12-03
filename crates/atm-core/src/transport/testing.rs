@@ -162,6 +162,7 @@ impl LoopbackClientTransport {
             | RequestEnvelope::HookDisable(_)
             | RequestEnvelope::HookList(_)
             | RequestEnvelope::CronStart(_)
+            | RequestEnvelope::CronTrigger(_)
             | RequestEnvelope::CronEnd(_)
             | RequestEnvelope::CronList(_) => Err(AtmError::daemon_unavailable(
                 "loopback hook and cron transport is not wired outside the daemon runtime",
