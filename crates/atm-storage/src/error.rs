@@ -115,6 +115,7 @@ impl AtmError {
                 | AtmErrorCode::PeerWirePlaintextAuthenticationRequired
                 | AtmErrorCode::HookModuleInvalid
                 | AtmErrorCode::CronExprInvalid
+                | AtmErrorCode::CronTriggerDelayInvalid
                 | AtmErrorCode::HookRefused
         )
     }

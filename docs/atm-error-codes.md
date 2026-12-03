@@ -478,6 +478,7 @@ surface.
 
 - `ATM_HOOK_MODULE_INVALID`
 - `ATM_CRON_EXPR_INVALID`
+- `ATM_CRON_TRIGGER_DELAY_INVALID`
 - `ATM_HOOK_REFUSED`
 - `ATM_HOOK_EXIT`
 - `ATM_HOOK_TIMEOUT`
@@ -506,6 +507,13 @@ surface.
 - context:
   - raised by `AtmCron::start` before any schedule row is written
   - the CLI exit code is `3`
+
+#### `ATM_CRON_TRIGGER_DELAY_INVALID`
+
+- code: `ATM_CRON_TRIGGER_DELAY_INVALID`
+- description: a cron trigger delay is outside 0 through 60 seconds
+- HTTP status: `400 Bad Request`; CLI exit code: `3`
+- recovery: choose a delay within the supported range
 
 #### 5.11.3 `ATM_HOOK_REFUSED`
 
@@ -761,6 +769,7 @@ Classification rules:
 | `ATM_HELP_TOPIC_NOT_FOUND` | `operator_actionable` |
 | `ATM_HOOK_MODULE_INVALID` | `operator_actionable` |
 | `ATM_CRON_EXPR_INVALID` | `operator_actionable` |
+| `ATM_CRON_TRIGGER_DELAY_INVALID` | `operator_actionable` |
 | `ATM_HOOK_REFUSED` | `operator_actionable` |
 | `ATM_HOOK_EXIT` | `retryable` |
 | `ATM_HOOK_TIMEOUT` | `retryable` |

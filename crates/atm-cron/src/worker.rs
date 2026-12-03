@@ -6,12 +6,15 @@ use std::{
 };
 
 use atm_core::{
-    boundary::{CronSchedule, CronScheduleId, StopCondition},
+    boundary::{
+        CronSchedule, CronScheduleId, CronTriggerResult, PhaseId, StopCondition, TriggerDelay,
+    },
     error::AtmError,
+    types::TeamName,
 };
 use chrono::{DateTime, Duration, Utc};
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::{JoinError, JoinHandle},
 };
 
@@ -23,9 +26,17 @@ use crate::{
     tick::{self, CronRunOutcome},
 };
 
+pub(crate) struct TriggerRequest {
+    pub team: TeamName,
+    pub phase: PhaseId,
+    pub delay: TriggerDelay,
+    pub reply: oneshot::Sender<Vec<CronTriggerResult>>,
+}
+
 struct Slot {
     schedule: CronSchedule,
     next: Option<DateTime<Utc>>,
+    trigger_at: Option<DateTime<Utc>>,
     in_flight: Option<JoinHandle<CronRunOutcome>>,
     #[cfg(feature = "test-utils")]
     completion: Option<RunCompletionTicket>,
@@ -180,6 +191,7 @@ async fn merge(cron: &AtmCron, slots: &mut Vec<Slot>, rows: Vec<CronSchedule>) {
                 Ok(Some(next)) => slots.push(Slot {
                     schedule,
                     next: Some(next),
+                    trigger_at: None,
                     in_flight: None,
                     #[cfg(feature = "test-utils")]
                     completion: None,
@@ -357,6 +369,12 @@ async fn reload_slots(cron: &AtmCron, slots: &mut Vec<Slot>, retry: &mut ReloadR
 
 async fn apply_step(cron: &Arc<AtmCron>, slots: &mut Vec<Slot>, running: &watch::Sender<usize>) {
     let now = cron.deps.clock.now();
+    for slot in slots.iter_mut() {
+        if slot.in_flight.is_none() && slot.trigger_at.is_some_and(|at| at <= now) {
+            slot.next = Some(slot.next.map_or(now, |next| next.min(now)));
+            slot.trigger_at = None;
+        }
+    }
     let step = step_for(slots, now);
     for index in (0..slots.len()).rev() {
         if step.invalid_next.contains(&slots[index].schedule.id) {
@@ -417,10 +435,46 @@ async fn apply_step(cron: &Arc<AtmCron>, slots: &mut Vec<Slot>, running: &watch:
     }
 }
 
+fn schedule_trigger(
+    slots: &mut [Slot],
+    team: &TeamName,
+    phase: &PhaseId,
+    now: DateTime<Utc>,
+    delay: TriggerDelay,
+) -> Vec<CronTriggerResult> {
+    let requested = now + Duration::seconds(i64::from(delay.seconds()));
+    let mut results = Vec::new();
+    for slot in slots
+        .iter_mut()
+        .filter(|slot| &slot.schedule.team == team && &slot.schedule.phase == phase)
+    {
+        let name = slot.schedule.name.clone();
+        if slot.in_flight.is_some() {
+            slot.trigger_at = Some(slot.trigger_at.map_or(requested, |old| old.min(requested)));
+            results.push(CronTriggerResult::InFlight { name });
+        } else if slot.next.is_some_and(|next| next <= requested) {
+            results.push(CronTriggerResult::AlreadyDue { name });
+        } else if let Some(at) = slot.trigger_at.filter(|at| *at <= requested) {
+            results.push(CronTriggerResult::Triggered {
+                name,
+                run_at: at.into(),
+            });
+        } else {
+            slot.trigger_at = Some(requested);
+            results.push(CronTriggerResult::Triggered {
+                name,
+                run_at: requested.into(),
+            });
+        }
+    }
+    results
+}
+
 pub(crate) async fn run(
     cron: Arc<AtmCron>,
     rows: Vec<CronSchedule>,
     mut reload: watch::Receiver<u64>,
+    mut triggers: mpsc::Receiver<TriggerRequest>,
     mut shutdown: oneshot::Receiver<()>,
     running: watch::Sender<usize>,
 ) {
@@ -438,11 +492,16 @@ pub(crate) async fn run(
             step.wake.unwrap_or(DateTime::<Utc>::MAX_UTC)
         };
         let wake = reload_retry.due.map_or(wake, |retry| wake.min(retry));
+        let wake = slots
+            .iter()
+            .filter(|slot| slot.in_flight.is_none())
+            .filter_map(|slot| slot.trigger_at)
+            .fold(wake, |wake, at| wake.min(at));
         tokio::select! {
             biased;
-            result = reload.changed() => {
-                if result.is_err() { break; }
-                reload_slots(&cron, &mut slots, &mut reload_retry).await;
+            _ = &mut shutdown => break,
+            (index, result) = finished(&mut slots) => {
+                finish_run(&cron, &mut slots, index, result).await;
             }
             () = cron.deps.clock.sleep_until(wake) => {
                 if reload_retry.is_due(cron.deps.clock.now()) {
@@ -450,10 +509,17 @@ pub(crate) async fn run(
                 }
                 apply_step(&cron, &mut slots, &running).await;
             }
-            (index, result) = finished(&mut slots) => {
-                finish_run(&cron, &mut slots, index, result).await;
+            result = reload.changed() => {
+                if result.is_err() { break; }
+                reload_slots(&cron, &mut slots, &mut reload_retry).await;
             }
-            _ = &mut shutdown => break,
+            Some(request) = triggers.recv() => {
+                if request.reply.is_closed() {
+                    continue;
+                }
+                let results = schedule_trigger(&mut slots, &request.team, &request.phase, cron.deps.clock.now(), request.delay);
+                let _ = request.reply.send(results);
+            }
         }
     }
     drain_runs(&cron, slots).await;
@@ -509,6 +575,78 @@ mod tests {
 
     #[cfg(feature = "test-utils")]
     #[tokio::test]
+    async fn shutdown_precedes_queue_and_cancelled_trigger_is_skipped() {
+        let schedule = row();
+        let cron = Arc::new(AtmCron::new(AtmCronDeps {
+            store: Arc::new(InMemoryCronScheduleStore::new()),
+            runner: Arc::new(DummyHookRunner::default()),
+            dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
+            clock: Arc::new(crate::ManualClock::new(schedule.created_at.into_inner())),
+            host: None,
+            jitter: Arc::new(SeqJitter::default()),
+        }));
+        let (sender, triggers) = mpsc::channel(1);
+        let (reply, mut result) = oneshot::channel();
+        sender
+            .try_send(TriggerRequest {
+                team: schedule.team.clone(),
+                phase: schedule.phase.clone(),
+                delay: TriggerDelay::parse("0").unwrap(),
+                reply,
+            })
+            .unwrap_or_else(|_| panic!("trigger queue must have room"));
+        let (_reload_tx, reload) = watch::channel(0);
+        let (shutdown_tx, shutdown) = oneshot::channel();
+        shutdown_tx.send(()).unwrap();
+        let (running, _) = watch::channel(0);
+        let mut worker = Box::pin(run(
+            cron.clone(),
+            vec![schedule.clone()],
+            reload,
+            triggers,
+            shutdown,
+            running,
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(worker.as_mut().poll(&mut context).is_ready());
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+
+        let (sender, triggers) = mpsc::channel(2);
+        let (cancelled, receiver) = oneshot::channel();
+        drop(receiver);
+        let (reply, mut result) = oneshot::channel();
+        for (delay, reply) in [("0", cancelled), ("20", reply)] {
+            sender
+                .try_send(TriggerRequest {
+                    team: schedule.team.clone(),
+                    phase: schedule.phase.clone(),
+                    delay: TriggerDelay::parse(delay).unwrap(),
+                    reply,
+                })
+                .unwrap_or_else(|_| panic!("trigger queue must have room"));
+        }
+        let (_reload_tx, reload) = watch::channel(0);
+        let (_shutdown_tx, shutdown) = oneshot::channel();
+        let (running, _) = watch::channel(0);
+        let mut worker = Box::pin(run(
+            cron,
+            vec![schedule.clone()],
+            reload,
+            triggers,
+            shutdown,
+            running,
+        ));
+        assert!(worker.as_mut().poll(&mut context).is_pending());
+        assert!(
+            matches!(result.try_recv().unwrap().as_slice(), [CronTriggerResult::Triggered { run_at, .. }] if *run_at == (schedule.created_at.into_inner() + Duration::seconds(20)).into())
+        );
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[tokio::test]
     async fn merge_keeps_a_due_next_for_an_unchanged_slot() {
         let cron = AtmCron::new(AtmCronDeps {
             store: Arc::new(InMemoryCronScheduleStore::new()),
@@ -523,6 +661,7 @@ mod tests {
         let mut slots = vec![Slot {
             schedule: schedule.clone(),
             next: Some(due),
+            trigger_at: None,
             in_flight: None,
             completion: None,
         }];
@@ -531,6 +670,91 @@ mod tests {
 
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].next, Some(due));
+    }
+
+    #[tokio::test]
+    async fn trigger_coalesces_and_queues_one_in_flight_rerun() {
+        let first = row();
+        let mut second = first.clone();
+        second.name = "other".into();
+        let now = first.created_at.into_inner();
+        let make_slot = |schedule| Slot {
+            schedule,
+            next: Some(now + Duration::hours(1)),
+            trigger_at: None,
+            in_flight: None,
+            #[cfg(feature = "test-utils")]
+            completion: None,
+        };
+        let mut slots = vec![make_slot(first.clone()), make_slot(second)];
+        let delay = TriggerDelay::parse("10").unwrap();
+        let results = schedule_trigger(&mut slots, &first.team, &first.phase, now, delay);
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|result| matches!(result, CronTriggerResult::Triggered { .. }))
+        );
+        let again = schedule_trigger(&mut slots, &first.team, &first.phase, now, delay);
+        assert!(
+            again
+                .iter()
+                .all(|result| matches!(result, CronTriggerResult::Triggered { run_at, .. } if *run_at == (now + Duration::seconds(10)).into()))
+        );
+        slots[0].in_flight = Some(tokio::spawn(std::future::pending()));
+        let in_flight = schedule_trigger(&mut slots, &first.team, &first.phase, now, delay);
+        assert!(matches!(in_flight[0], CronTriggerResult::InFlight { .. }));
+        assert!(matches!(in_flight[1], CronTriggerResult::Triggered { .. }));
+        assert_eq!(slots[0].trigger_at, Some(now + Duration::seconds(10)));
+    }
+
+    #[test]
+    fn pending_trigger_reports_existing_time_and_regular_due_takes_precedence() {
+        let schedule = row();
+        let now = schedule.created_at.into_inner();
+        let pending = now + Duration::seconds(10);
+        let mut slots = vec![Slot {
+            schedule: schedule.clone(),
+            next: Some(now + Duration::hours(1)),
+            trigger_at: Some(pending),
+            in_flight: None,
+            #[cfg(feature = "test-utils")]
+            completion: None,
+        }];
+        let trigger = |slots: &mut [Slot], delay: &str| {
+            schedule_trigger(
+                slots,
+                &schedule.team,
+                &schedule.phase,
+                now,
+                TriggerDelay::parse(delay).unwrap(),
+            )
+        };
+        assert_eq!(
+            trigger(&mut slots, "20"),
+            vec![CronTriggerResult::Triggered {
+                name: schedule.name.clone(),
+                run_at: pending.into()
+            }]
+        );
+        assert_eq!(slots[0].trigger_at, Some(pending));
+        let earlier = now + Duration::seconds(5);
+        assert_eq!(
+            trigger(&mut slots, "5"),
+            vec![CronTriggerResult::Triggered {
+                name: schedule.name.clone(),
+                run_at: earlier.into()
+            }]
+        );
+        assert_eq!(slots[0].trigger_at, Some(earlier));
+        slots[0].next = Some(now + Duration::seconds(8));
+        assert_eq!(
+            trigger(&mut slots, "20"),
+            vec![CronTriggerResult::AlreadyDue {
+                name: schedule.name.clone()
+            }]
+        );
+        assert_eq!(slots[0].trigger_at, Some(earlier));
     }
 
     #[test]

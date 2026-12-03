@@ -15,7 +15,7 @@ use atm_core::{
     },
     error::{AtmError, AtmErrorCode},
     hook::{HookReply, StopReply},
-    test_support::TEST_SENDER,
+    test_support::{HANG_GUARD, TEST_SENDER},
 };
 use atm_cron::{
     AtmCron, AtmCronDeps, AtmCronTestAccess, Clock, CronWorkerHandle, ManualClock, SeqJitter,
@@ -25,8 +25,6 @@ use atm_runtime_test_support::{
 };
 use chrono::{DateTime, Utc};
 use tokio::sync::watch;
-
-const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 thread_local! {
     static LOGS: std::cell::RefCell<Option<Arc<std::sync::Mutex<Vec<String>>>>> = const { std::cell::RefCell::new(None) };
@@ -171,20 +169,31 @@ impl Fixture {
     }
 }
 
+async fn guarded<T>(fixture: &Fixture, operation: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(HANG_GUARD, future)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "hang guard: {operation}; calls={}, clock={}, parks={}",
+                fixture.calls(),
+                fixture.clock.now(),
+                fixture.clock.parks()
+            )
+        })
+}
+
 async fn shutdown(handle: &CronWorkerHandle) {
-    handle
-        .shutdown(tokio::time::Instant::now() + Duration::from_secs(10))
-        .await;
+    tokio::time::timeout(
+        HANG_GUARD,
+        handle.shutdown(tokio::time::Instant::now() + HANG_GUARD),
+    )
+    .await
+    .expect("hang guard: cron worker shutdown did not finish");
 }
 
 async fn wait_for_entered(receiver: &mut watch::Receiver<usize>, expected: usize) {
     let observed = receiver.clone();
-    match tokio::time::timeout(
-        TEST_WAIT_TIMEOUT,
-        receiver.wait_for(|count| *count == expected),
-    )
-    .await
-    {
+    match tokio::time::timeout(HANG_GUARD, receiver.wait_for(|count| *count == expected)).await {
         Ok(result) => {
             result.expect("hook entry sender alive");
         }
@@ -197,7 +206,7 @@ async fn wait_for_entered(receiver: &mut watch::Receiver<usize>, expected: usize
 
 async fn wait_for_release(receiver: &mut watch::Receiver<bool>) {
     let observed = receiver.clone();
-    match tokio::time::timeout(TEST_WAIT_TIMEOUT, receiver.wait_for(|released| *released)).await {
+    match tokio::time::timeout(HANG_GUARD, receiver.wait_for(|released| *released)).await {
         Ok(result) => {
             result.expect("hook release sender alive");
         }
@@ -472,7 +481,12 @@ async fn starting_worker_twice_returns_lifecycle_error_code() {
 async fn shutdown_before_first_worker_poll_refuses_commands() {
     let fixture = Fixture::new();
     let worker = fixture.cron.start_worker().await.unwrap();
-    worker.shutdown(tokio::time::Instant::now()).await;
+    guarded(
+        &fixture,
+        "deadline shutdown",
+        worker.shutdown(tokio::time::Instant::now()),
+    )
+    .await;
     assert!(
         fixture
             .cron
@@ -482,6 +496,129 @@ async fn shutdown_before_first_worker_poll_refuses_commands() {
             .message()
             .contains("cron worker stopped")
     );
+}
+
+#[tokio::test]
+async fn in_flight_trigger_queues_exactly_one_rerun() {
+    let fixture = Fixture::new();
+    fixture.reply(HookReply::PassThrough);
+    fixture.reply(HookReply::PassThrough);
+    let schedule = fixture
+        .cron
+        .start(fixture.spec("manual-in-flight"))
+        .await
+        .unwrap();
+    let (release, mut entered) = fixture.hold();
+    let worker = fixture.worker().await;
+    fixture.clock.advance(chrono::Duration::seconds(60));
+    wait_for_entered(&mut entered, 1).await;
+    for _ in 0..2 {
+        let results = guarded(
+            &fixture,
+            "in-flight trigger reply",
+            fixture.cron.trigger(
+                &schedule.team,
+                &schedule.phase,
+                atm_core::boundary::TriggerDelay::parse("0").unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            results.as_slice(),
+            [atm_core::boundary::CronTriggerResult::InFlight { .. }]
+        ));
+    }
+    release.send_replace(true);
+    wait_for_entered(&mut entered, 2).await;
+    shutdown(&worker).await;
+    assert_eq!(fixture.calls(), 2);
+}
+
+#[tokio::test]
+async fn trigger_runs_each_matching_schedule_and_reports_each_name() {
+    let fixture = Fixture::new();
+    fixture.reply(HookReply::PassThrough);
+    fixture.reply(HookReply::PassThrough);
+    let first = fixture.cron.start(fixture.spec("first")).await.unwrap();
+    let mut second_spec = fixture.spec("second");
+    second_spec.cron_expr = "0 0 * * * *".into();
+    let second = fixture.cron.start(second_spec).await.unwrap();
+    let worker = fixture.worker().await;
+    let parked = fixture.clock.parks();
+    let results = guarded(
+        &fixture,
+        "trigger reply",
+        fixture.cron.trigger(
+            &first.team,
+            &first.phase,
+            atm_core::boundary::TriggerDelay::parse("10").unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let names: BTreeSet<_> = results
+        .iter()
+        .map(|result| match result {
+            atm_core::boundary::CronTriggerResult::Triggered { name, .. } => name.as_str(),
+            other => panic!("unexpected result: {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, BTreeSet::from(["first", "second"]));
+    fixture.clock.wait_parks_above(parked).await;
+    let first_done = fixture.cron.register_run_completion(&first);
+    let second_done = fixture.cron.register_run_completion(&second);
+    fixture.clock.advance(chrono::Duration::seconds(10));
+    guarded(&fixture, "first completion", first_done.wait())
+        .await
+        .unwrap();
+    guarded(&fixture, "second completion", second_done.wait())
+        .await
+        .unwrap();
+    assert_eq!(fixture.calls(), 2);
+    shutdown(&worker).await;
+}
+
+#[tokio::test]
+async fn manual_trigger_fires_at_controlled_time_and_keeps_regular_slot() {
+    let fixture = Fixture::new();
+    fixture.reply(HookReply::PassThrough);
+    fixture.reply(HookReply::PassThrough);
+    let schedule = fixture.cron.start(fixture.spec("manual")).await.unwrap();
+    let worker = fixture.worker().await;
+    let parks = fixture.clock.parks();
+    let result = guarded(
+        &fixture,
+        "manual trigger reply",
+        fixture.cron.trigger(
+            &schedule.team,
+            &schedule.phase,
+            atm_core::boundary::TriggerDelay::parse("10").unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        result.as_slice(),
+        [atm_core::boundary::CronTriggerResult::Triggered { .. }]
+    ));
+    fixture.clock.wait_parks_above(parks).await;
+    fixture.clock.advance(chrono::Duration::seconds(9));
+    fixture.clock.wait_observed(fixture.clock.now()).await;
+    assert_eq!(fixture.calls(), 0);
+    let first = fixture.cron.register_run_completion(&schedule);
+    fixture.clock.advance(chrono::Duration::seconds(1));
+    guarded(&fixture, "manual completion", first.wait())
+        .await
+        .unwrap();
+    assert_eq!(fixture.calls(), 1);
+    let next = fixture.cron.register_run_completion(&schedule);
+    fixture.clock.advance(chrono::Duration::seconds(50));
+    guarded(&fixture, "regular completion", next.wait())
+        .await
+        .unwrap();
+    assert_eq!(fixture.calls(), 2);
+    shutdown(&worker).await;
 }
 
 #[tokio::test]
@@ -522,7 +659,9 @@ async fn completion_waits_for_hook_dispatch_and_durable_outcome_record() {
     assert_eq!(fixture.row().last_outcome, None);
 
     release.send_replace(true);
-    wait.await.expect("run completion follows hook and record");
+    guarded(&fixture, "hook and record completion", wait)
+        .await
+        .expect("run completion follows hook and record");
     assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
     shutdown(&worker).await;
 }
@@ -542,7 +681,9 @@ async fn completion_waiter_resolves_after_a_refusal_is_recorded() {
     let completion = fixture.cron.register_run_completion(&schedule);
 
     fixture.step(60).await;
-    completion.wait().await.expect("refusal is a completed run");
+    guarded(&fixture, "refusal completion", completion.wait())
+        .await
+        .expect("refusal is a completed run");
     assert_eq!(
         fixture.row().last_outcome.as_deref(),
         Some("refused: quota")
@@ -1229,12 +1370,17 @@ async fn shutdown_joins_within_deadline_with_run_in_flight() {
     let worker = fixture.worker().await;
     fixture.step(60).await;
     wait_for_entered(&mut entered, 1).await;
-    worker.shutdown(tokio::time::Instant::now()).await;
+    guarded(
+        &fixture,
+        "deadline shutdown",
+        worker.shutdown(tokio::time::Instant::now()),
+    )
+    .await;
     assert!(fixture.cron.list(None, None).await.is_err());
     assert_eq!(fixture.row().last_outcome, None);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn shutdown_deadline_aborts_the_held_run_before_returning() {
     struct Dropped(watch::Sender<bool>);
     impl Drop for Dropped {
@@ -1261,17 +1407,14 @@ async fn shutdown_deadline_aborts_the_held_run_before_returning() {
     fixture.step(60).await;
     wait_for_release(&mut entered_at_before_reply).await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    let mut shutdown = Box::pin(worker.shutdown(deadline));
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-
-    assert!(matches!(
-        shutdown.as_mut().poll(&mut context),
-        Poll::Pending
-    ));
-    tokio::time::advance(Duration::from_secs(1)).await;
-    shutdown.await;
+    // The run cannot finish while held, so an already-expired deadline
+    // deterministically exercises abort without advancing a real-I/O clock.
+    guarded(
+        &fixture,
+        "deadline shutdown",
+        worker.shutdown(tokio::time::Instant::now()),
+    )
+    .await;
 
     assert!(*finished.borrow(), "aborting the worker drops the held run");
     assert_eq!(fixture.row().last_outcome, None);
@@ -1315,7 +1458,7 @@ async fn shutdown_records_settled_deadline_expiry() {
     assert!(expiry.contains("running=1"), "{expiry}");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn shutdown_waits_for_cleanup_after_worker_stops() {
     struct Dropped {
         entered: std::sync::mpsc::Sender<()>,
@@ -1326,7 +1469,7 @@ async fn shutdown_waits_for_cleanup_after_worker_stops() {
         fn drop(&mut self) {
             self.entered.send(()).expect("cleanup entry was observed");
             self.release
-                .recv_timeout(TEST_WAIT_TIMEOUT)
+                .recv_timeout(HANG_GUARD)
                 .expect("missing cleanup release event (timeout or disconnected)");
             self.running.send_replace(0);
         }
@@ -1340,28 +1483,39 @@ async fn shutdown_waits_for_cleanup_after_worker_stops() {
     let worker = CronWorkerHandle::with_settled_for_test(settled);
     let (cleanup_entered, cleanup_started) = std::sync::mpsc::channel();
     let (release, parked) = std::sync::mpsc::channel();
-    let cleanup = std::thread::spawn(move || {
+    let (cleanup_done, cleanup_finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         drop(Dropped {
             entered: cleanup_entered,
             running,
             release: parked,
         });
+        let _ = cleanup_done.send(());
     });
     cleanup_started
-        .recv_timeout(TEST_WAIT_TIMEOUT)
+        .recv_timeout(HANG_GUARD)
         .expect("missing cleanup entry event (timeout or disconnected)");
 
-    let mut shutdown = Box::pin(worker.shutdown(tokio::time::Instant::now() + TEST_WAIT_TIMEOUT));
+    let mut shutdown = Box::pin(worker.shutdown(tokio::time::Instant::now() + HANG_GUARD));
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
     let pending_while_held = matches!(shutdown.as_mut().poll(&mut context), Poll::Pending);
     release.send(()).unwrap();
-    cleanup.join().unwrap();
+    cleanup_finished.recv_timeout(HANG_GUARD).unwrap_or_else(|error| {
+        panic!("cleanup completion failed: {error}; shutdown pending={pending_while_held}, running={}", *finished.borrow())
+    });
     assert!(
         pending_while_held,
         "shutdown returned before cleanup finished"
     );
-    shutdown.await;
+    tokio::time::timeout(HANG_GUARD, shutdown)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "hang guard: shutdown did not finish; running={}",
+                *finished.borrow()
+            )
+        });
     assert_eq!(*finished.borrow(), 0);
 }
 
@@ -1651,7 +1805,7 @@ fn hold_blocking(fixture: &Fixture) -> (std::sync::mpsc::Sender<()>, watch::Rece
             parked
                 .lock()
                 .unwrap()
-                .recv_timeout(TEST_WAIT_TIMEOUT)
+                .recv_timeout(HANG_GUARD)
                 .expect("missing run release event (timeout or disconnected)");
         })
     }));
@@ -1667,11 +1821,8 @@ async fn shutdown_returns_at_its_deadline_when_a_run_cannot_yield() {
     let worker = fixture.worker().await;
     fixture.step(60).await;
     wait_for_entered(&mut entered, 1).await;
-    let outcome = tokio::time::timeout(
-        TEST_WAIT_TIMEOUT,
-        worker.shutdown(tokio::time::Instant::now()),
-    )
-    .await;
+    let outcome =
+        tokio::time::timeout(HANG_GUARD, worker.shutdown(tokio::time::Instant::now())).await;
     release.send(()).unwrap();
     outcome.expect("shutdown must return at its deadline, not wait for a run that cannot yield");
 }

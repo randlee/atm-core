@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ATM daemon API
-  version: 1.16.0
+  version: 1.18.0
   description: HTTP contract shared by local UDS and future peer HTTPS adapters.
 servers:
   - url: /v1/atm
@@ -228,6 +228,14 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CronEndRequest' } } } }
       responses:
         '200': { description: The ended schedules, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/CronSchedule' } } } } }
+        default: { $ref: '#/components/responses/AtmError' }
+  /cron/trigger:
+    post:
+      operationId: triggerCron
+      description: Local-only trigger for all active schedules in the caller's team and phase; added in HTTP API 1.18.0.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CronTriggerRequest' } } } }
+      responses:
+        '200': { description: Per-schedule outcomes, content: { application/json: { schema: { $ref: '#/components/schemas/CronTriggerResponse' } } } }
         default: { $ref: '#/components/responses/AtmError' }
   /cron/list:
     post:
@@ -861,6 +869,28 @@ components:
         caller_identity: { type: string }
         caller_team: { type: string }
         phase: { type: string }
+    CronTriggerRequest:
+      type: object
+      required: [caller_identity, caller_team, phase]
+      properties:
+        caller_identity: { type: string }
+        caller_team: { type: string }
+        phase: { type: string }
+        delay_secs: { type: integer, minimum: 0, maximum: 60, default: 10 }
+    CronTriggerResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          description: Per-schedule triggered, already_due or in_flight outcomes. An empty array means no schedule.
+          items:
+            type: object
+            required: [outcome, name]
+            properties:
+              outcome: { type: string, enum: [triggered, already_due, in_flight] }
+              name: { type: string }
+              run_at: { type: string, format: date-time, description: Present only when outcome is triggered; UTC time the run is scheduled for. }
     CronSchedule:
       type: object
       required: [id, generation, team, phase, name, cron_expr, module_path, cwd, args, timeout_ms, jitter_s, custom, stop, active, created_by, created_at]

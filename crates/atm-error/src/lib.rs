@@ -63,6 +63,10 @@ mod tests {
         for (code, wire) in [
             (AtmErrorCode::HookModuleInvalid, "ATM_HOOK_MODULE_INVALID"),
             (AtmErrorCode::CronExprInvalid, "ATM_CRON_EXPR_INVALID"),
+            (
+                AtmErrorCode::CronTriggerDelayInvalid,
+                "ATM_CRON_TRIGGER_DELAY_INVALID",
+            ),
             (AtmErrorCode::HookRefused, "ATM_HOOK_REFUSED"),
             (AtmErrorCode::HookExit, "ATM_HOOK_EXIT"),
             (AtmErrorCode::HookTimeout, "ATM_HOOK_TIMEOUT"),

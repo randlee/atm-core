@@ -17,7 +17,7 @@ pub struct SystemClock;
 pub(crate) const MAX_SLEEP_SLICE: Duration = Duration::from_secs(30);
 
 #[cfg(feature = "test-utils")]
-const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+use atm_core::test_support::HANG_GUARD;
 
 pub(crate) fn system_sleep_step(now: DateTime<Utc>, target: DateTime<Utc>) -> Duration {
     (target - now)
@@ -48,6 +48,7 @@ impl Clock for SystemClock {
 pub struct ManualClock {
     now: tokio::sync::watch::Sender<DateTime<Utc>>,
     parks: tokio::sync::watch::Sender<u64>,
+    observed: tokio::sync::watch::Sender<Option<DateTime<Utc>>>,
     monotonic: std::sync::Mutex<std::time::Instant>,
 }
 
@@ -57,6 +58,7 @@ impl ManualClock {
         Self {
             now: tokio::sync::watch::channel(start).0,
             parks: tokio::sync::watch::channel(0).0,
+            observed: tokio::sync::watch::channel(None).0,
             monotonic: std::sync::Mutex::new(std::time::Instant::now()),
         }
     }
@@ -84,16 +86,35 @@ impl ManualClock {
 
     pub async fn wait_parks_above(&self, count: u64) {
         let mut parks = self.parks.subscribe();
-        let settled =
-            tokio::time::timeout(TEST_WAIT_TIMEOUT, parks.wait_for(|value| *value > count))
-                .await
-                .map(|result| result.expect("manual clock sender alive"));
+        let settled = tokio::time::timeout(HANG_GUARD, parks.wait_for(|value| *value > count))
+            .await
+            .map(|result| result.expect("manual clock sender alive"));
         if settled.is_err() {
             panic!(
                 "manual clock park wait timed out: expected count above {count}, observed {}",
                 self.parks()
             );
         }
+    }
+
+    /// Wait until the worker's sleep has examined this clock value. This
+    /// signals that a clock advance before the next wake did not start a tick.
+    pub async fn wait_observed(&self, target: DateTime<Utc>) {
+        let mut observed = self.observed.subscribe();
+        let snapshot = observed.clone();
+        tokio::time::timeout(
+            HANG_GUARD,
+            observed.wait_for(|value| value.is_some_and(|at| at >= target)),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "hang guard: clock target {target}, observed {:?}, parks {}",
+                *snapshot.borrow(),
+                self.parks()
+            )
+        })
+        .expect("manual clock observer alive");
     }
 
     pub async fn advance_settled(&self, duration: chrono::Duration) {
@@ -120,7 +141,9 @@ impl Clock for ManualClock {
     async fn sleep_until(&self, target: DateTime<Utc>) {
         let mut receiver = self.now.subscribe();
         loop {
-            if *receiver.borrow_and_update() >= target {
+            let now = *receiver.borrow_and_update();
+            self.observed.send_replace(Some(now));
+            if now >= target {
                 return;
             }
             self.parks.send_modify(|count| *count += 1);

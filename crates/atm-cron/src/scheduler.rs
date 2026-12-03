@@ -5,15 +5,15 @@ use std::sync::{
 
 use async_trait::async_trait;
 use atm_core::boundary::{
-    CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, HookActionDispatcher,
-    HookRunner, NewCronSchedule, PhaseId,
+    CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, CronTriggerResult,
+    HookActionDispatcher, HookRunner, NewCronSchedule, PhaseId, TriggerDelay,
 };
 use atm_core::{
     error::{AtmError, AtmErrorCode},
     types::{HostName, TeamName},
 };
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -34,6 +34,8 @@ pub struct AtmCron {
     pub(crate) deps: AtmCronDeps,
     pub(crate) typed_engine: Option<CronEngine>,
     reload: watch::Sender<u64>,
+    triggers: mpsc::Sender<worker::TriggerRequest>,
+    trigger_rx: tokio::sync::Mutex<Option<mpsc::Receiver<worker::TriggerRequest>>>,
     start_lock: tokio::sync::Mutex<()>,
     stopped: Arc<AtomicBool>,
     #[cfg(feature = "test-utils")]
@@ -42,7 +44,10 @@ pub struct AtmCron {
 
 impl AtmCron {
     pub fn new(deps: AtmCronDeps) -> Self {
+        let (triggers, trigger_rx) = mpsc::channel(64);
         Self {
+            triggers,
+            trigger_rx: tokio::sync::Mutex::new(Some(trigger_rx)),
             deps,
             typed_engine: None,
             reload: watch::channel(0).0,
@@ -87,6 +92,12 @@ impl AtmCron {
         }
         let reload = self.reload.subscribe();
         let rows = store_call(self.deps.store.clone(), |store| store.active_all()).await?;
+        let triggers = self
+            .trigger_rx
+            .lock()
+            .await
+            .take()
+            .ok_or_else(|| AtmError::daemon_unavailable("cron worker already started"))?;
         let (shutdown, receiver) = oneshot::channel();
         let (running, settled) = watch::channel(0);
         let cron = self.clone();
@@ -97,7 +108,7 @@ impl AtmCron {
         };
         let worker = tokio::spawn(async move {
             let _guard = guard;
-            worker::run(cron, rows, reload, receiver, running).await;
+            worker::run(cron, rows, reload, triggers, receiver, running).await;
         });
         Ok(CronWorkerHandle {
             shutdown: Mutex::new(Some(shutdown)),
@@ -170,6 +181,31 @@ impl atm_core::boundary::sealed::Sealed for AtmCron {}
 
 #[async_trait]
 impl CronScheduler for AtmCron {
+    async fn trigger(
+        &self,
+        team: &TeamName,
+        phase: &PhaseId,
+        delay: TriggerDelay,
+    ) -> Result<Vec<CronTriggerResult>, AtmError> {
+        self.check_running()?;
+        if self.reload.receiver_count() == 0 {
+            return Err(AtmError::daemon_unavailable("cron worker has not started"));
+        }
+        let (reply, receiver) = oneshot::channel();
+        self.triggers
+            .send(worker::TriggerRequest {
+                team: team.clone(),
+                phase: phase.clone(),
+                delay,
+                reply,
+            })
+            .await
+            .map_err(|_| AtmError::daemon_unavailable("cron worker unavailable"))?;
+        receiver
+            .await
+            .map_err(|_| AtmError::daemon_unavailable("cron worker unavailable"))
+    }
+
     async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError> {
         self.check_running()?;
         let _lock = self.start_lock.lock().await;

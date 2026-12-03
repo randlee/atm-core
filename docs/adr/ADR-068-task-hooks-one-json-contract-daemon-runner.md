@@ -68,7 +68,7 @@ phase, D5), the daemon writes a single JSON object to each module's stdin
 before any storage write:
 
 ```json
-{ "schema_version": "1.0.0", "hook": "task.close", "team": "atm-dev",
+{ "schema_version": "1.1.0", "hook": "task.close", "team": "atm-dev",
   "phase": "bk", "caller": { "identity": "cipher", "team": "atm-dev", "host": "mac-1" },
   "request": { "...the bare HTTP request body the CLI sent..." },
   "custom": { "goal": "..." } }
@@ -251,3 +251,10 @@ register emits `action` plus the eleven-field persisted row; disable emits
 `action`, disabled rows and a count equal to array length, including successful
 zero matches. Existing human output, typed failures, and bare list JSON remain
 unchanged.
+
+## BV.1 amendment — ordered cron trigger action
+
+`cron.trigger` is accepted only in a task.close handled reply after a matching
+close action. The whole reply is rejected before dispatch if the close is
+missing or later; a failed close stops the list before the trigger. This
+additive reply action advances `HOOK_SCHEMA_VERSION` to `1.1.0`.

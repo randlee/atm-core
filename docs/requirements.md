@@ -5279,7 +5279,7 @@ Rulings: atm-core #1873 (Rand, 2026-10-18).
 ### 23.2 Request And Reply Contract (`REQ-P-HOOK-001`)
 
 - the daemon must invoke the module as `python3 <module_path> <hook name>`
-  with one JSON object on stdin: `schema_version` (`"1.0.0"`), `hook`,
+  with one JSON object on stdin: `schema_version` (`"1.1.0"`), `hook`,
   `team`, `phase`, `caller { identity, team, host }`, `request` (the bare
   HTTP body of the command the CLI sent) and `custom` (the registration's
   stored `--custom` object, passed unchanged and never read by atm); the
@@ -5317,6 +5317,10 @@ Rulings: atm-core #1873 (Rand, 2026-10-18).
   that route's body; an empty list, an action for another team, or an `as`
   not on the roster is `ATM_HOOK_MALFORMED` and no action runs; a failing
   action stops the list without rollback and names how many committed
+- `cron.trigger` may be returned only by a `task.close` hook, after an
+  earlier matching close action in the same handled list. Missing or later
+  close is malformed before dispatch; a failed close stops the list. This
+  ordering holds even for zero delay.
 - `HOOK_SCHEMA_VERSION` versions the request and reply shapes independently
   of `HTTP_API_VERSION`; the module must tolerate additive fields inside
   `request` (ADR-068 D8)
@@ -5361,6 +5365,8 @@ Rulings: atm-core #1873 (Rand, 2026-10-18).
 ## 24. `atm cron` (Phase BK)
 
 Product requirement IDs:
+- `REQ-P-CRON-006` `atm cron trigger` requests one near-term tick for each
+  active schedule of the caller's team and phase through the normal worker.
 - `REQ-P-CRON-001` `atm cron start|end|list` must manage persistent cron
   schedules per team and phase that run a hook module on a cron expression.
 - `REQ-P-CRON-002` The daemon must tick every active schedule from one
@@ -5393,6 +5399,15 @@ ADR-065, ADR-067.
   `jitter_s`, `last_run_at` and `last_outcome`
 - rows persist across a daemon restart; every active row of every team runs
 
+- `atm cron trigger --phase <phase> [--delay <secs>] [--json]` uses a
+  default delay of 10 seconds and accepts 0 through 60 seconds. HTTP, hook,
+  and CLI inputs outside this range return `ATM_CRON_TRIGGER_DELAY_INVALID`.
+  The local route checks team membership. Results identify each matching
+  schedule as triggered, already_due, or in_flight; no matches yields an
+  empty results array and exit 0. `already_due` denotes a regular tick due
+  within the requested window; an earlier pending manual trigger returns
+  `triggered` with that trigger's existing `run_at`.
+
 ### 24.2 Scheduler (`REQ-P-CRON-002`)
 
 - the `atm-cron` crate is the only implementation of the sealed
@@ -5406,6 +5421,10 @@ ADR-065, ADR-067.
   router for the three cron routes, and keeps its worker in the daemon's
   worker set: the worker loads the active rows at start, reloads them when
   a start or end commits, and drains under the replacement-daemon deadline
+- a manual trigger moves the next run earlier only, coalesces repeated
+  requests, and queues one additional run when a tick is in flight. The
+  following regular time is recomputed from the cron expression and jitter;
+  pending triggers do not survive daemon restart.
 - each schedule's next time is computed from the injected clock after startup and
   after each run, plus its `jitter_s`; a missed occurrence is never
   replayed

@@ -747,39 +747,7 @@ Architectural rules:
   only when their destination has no host, before message-body persistence and
   before `dry-run` can report success; a host-qualified destination proceeds
   to ordinary host routing without a locality lookup
-- ATM-owned post-send hooks are best-effort recipient-scoped helpers, not part
-  of the atomic send boundary
-- the hook runs only after a successful non-`dry-run` send or ack; it fires
-  after both `atm send` and `atm ack`
-- Current runtime addition: the retained hook contract now includes `atm ack` reply
-  writes as hook-producing outbound messages, not only `atm send`
-- each `[[atm.post_send_hooks]]` rule binds one recipient selector and one
-  command argv
-- `recipient = "*"` acts as a wildcard match for all recipients
-- multiple matching rules all execute, in config order
-- relative post-send-hook paths resolve from the discovered `.atm.toml`
-  directory and execute with that same directory as the working directory
-- bare executable names use normal `PATH` lookup
-- the hook receives inherited environment plus one ATM-owned JSON payload in
-  `ATM_POST_SEND`
-- the payload includes `from`, `to`, `sender`, `recipient`, `team`,
-  `message_id`, `requires_ack`, `is_ack` (bool), and optional `task_id`
-- Current runtime addition: `is_ack` is the explicit send-vs-ack discriminator for
-  daemon-owned hook evaluation and downstream nudge logic
-- the hook may optionally emit one structured result object on stdout with a
-  declared log level, message, and optional structured fields; ATM parses it
-  on a best-effort basis for post-send diagnostics
-- absent or invalid hook-result stdout is ignored rather than treated as hook
-  failure
-- recipient non-match is silent
-- retired flat hook keys and `[atm].post_send_hook_members` are configuration
-  errors, not compatibility aliases
-- hook execution is the direct post-persist emission seam; the accepted
-  runtime must not route post-send behavior through `NotificationSink`,
-  `DeliveryPlan`, or Claude mailbox compatibility machinery
-- hook-decision logging must preserve sender, recipient, matched rule selector,
-  and final execution outcome for troubleshooting
-- hook failure or timeout never rolls back a successful send
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 
 ## 5. Persisted Schema
 
@@ -802,10 +770,7 @@ ATM config and team-launch config are distinct concerns:
 - `[atm].team_members` is the ATM-owned baseline roster for doctor/orchestration
   checks
 - `[atm].aliases` is the ATM-owned shorthand map for canonical agent names
-- `[[atm.post_send_hooks]]` is the ATM-owned best-effort post-send automation
-  surface
-- retired flat hook keys and `[atm].post_send_hook_members` must fail fast
-  with migration guidance
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 - `[atm].identity` and the legacy top-level `identity` key are obsolete in the
   retained multi-agent model and must not participate in runtime identity
   resolution
@@ -1596,53 +1561,10 @@ Repair guidance for operators is documented separately in [`persisted-data-repai
 
 ### 13.1 Hook Matching
 
-When `ATM_POST_SEND` is set for a configured post-send hook, the payload must
-contain:
-- `sender`
-- `recipient`
-- `team`
-- `from`
-- `message_id`
-- `description`
-- `task_id` as a string; it may be empty when no task is associated
-- `requires_ack`
-- `is_ack`
-- optional `to`
-- optional `recipient_pane_id` when ATM already knows the authoritative pane
-  mapping for the recipient
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 
-The post-send hook is the steer-nudge path: it runs only after a successful
-outbound mailbox write from `atm send` or `atm ack` — persist, then emit the
-steer nudge; queue-kind nudges defer emission until harness readiness
-(ADR-054), and neither kind ever precedes persistence. It executes once when
-recipient matching succeeds, uses `is_ack = false` for `atm send` and
-`is_ack = true` for `atm ack`, may optionally emit one structured stdout
-result for observability, and never rolls back a successful message write on
-failure or timeout.
-
-Hook configuration lookup note:
-- send/ack must resolve post-send hook configuration from the sender's
-  authoritative ATM roster `home_dir` metadata
-
-Current runtime hook-note:
-- once roster and pane mapping truth move to SQLite, the send path should place
-  the authoritative recipient pane id into `ATM_POST_SEND.recipient_pane_id`
-- post-send hook implementations should prefer that payload field over local
-  file rediscovery when it is present
-- external hook commands consume `ATM_POST_SEND`
-- any retained built-in `atm internal-nudge` helper consumes one separate
-  `ATM_INTERNAL_NUDGE` envelope carrying the canonical event, sink target,
-  resolved template kind, and resolved template body or explicit disabled
-  state; the live production built-in path remains in-process
-- retained compatibility helpers must treat committed `.atm.toml` pane ids as
-  non-authoritative and use roster/payload pane truth or explicit `--pane`
-  only
-
-Supported structured hook-result levels remain:
-- `debug`
-- `info`
-- `warn`
-- `error`
+The retained `atm internal-nudge` helper consumes an `ATM_INTERNAL_NUDGE`
+envelope carrying the canonical event, sink target, and resolved template.
 
 ### 13.2 Caller Context Resolution
 
@@ -2794,8 +2716,6 @@ Architectural rules:
 - resolved built-in template lifecycle is explicit: no row => product
   default, override row => stored text, disabled row => no emission,
   clear/reset => row deletion
-- external `[[atm.post_send_hooks]]` commands remain the explicit full-override
-  path
 - post-send emission failure is logged and returned as a sender-visible warning
 - post-send emission is not durable message delivery and does not redefine send
   success

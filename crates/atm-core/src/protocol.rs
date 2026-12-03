@@ -21,8 +21,8 @@ use crate::error::AtmError;
 use crate::error_codes::AtmErrorCode;
 use crate::home;
 use crate::hook::{
-    CronEndRequest, CronListQuery, CronStartRequest, HookActionsResponse, HookDisableRequest,
-    HookListQuery, HookRegisterRequest,
+    CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, CronTriggerResponse,
+    HookActionsResponse, HookDisableRequest, HookListQuery, HookRegisterRequest,
 };
 use crate::list::{ListOutcome, ListQuery};
 use crate::read::{PeekQuery, ReadOutcome, ReadQuery};
@@ -85,6 +85,7 @@ pub enum RequestEnvelope {
     HookDisable(HookDisableRequest),
     HookList(HookListQuery),
     CronStart(CronStartRequest),
+    CronTrigger(CronTriggerRequest),
     CronEnd(CronEndRequest),
     CronList(CronListQuery),
     ToolSenderApply(ToolInstallerRequest),
@@ -114,6 +115,7 @@ pub enum ResponseEnvelope {
     HookList(Vec<HookRegistration>),
     HookDisabled(Vec<HookRegistration>),
     CronStarted(CronSchedule),
+    CronTriggered(CronTriggerResponse),
     CronList(Vec<CronSchedule>),
     CronEnded(Vec<CronSchedule>),
     ToolSenderApplied(ToolInstallReceipt),
@@ -123,7 +125,7 @@ pub enum ResponseEnvelope {
 }
 
 pub const CLI_SCHEMA_VERSION: u16 = 1;
-pub const HTTP_API_VERSION: &str = "1.17.0";
+pub const HTTP_API_VERSION: &str = "1.18.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskMoveRequest {
@@ -1045,6 +1047,7 @@ mod tests {
             RequestEnvelope::HookDisable(_) => "HookDisable",
             RequestEnvelope::HookList(_) => "HookList",
             RequestEnvelope::CronStart(_) => "CronStart",
+            RequestEnvelope::CronTrigger(_) => "CronTrigger",
             RequestEnvelope::CronEnd(_) => "CronEnd",
             RequestEnvelope::CronList(_) => "CronList",
             RequestEnvelope::ToolSenderApply(_) => "ToolSenderApply",
@@ -1077,6 +1080,7 @@ mod tests {
             ResponseEnvelope::HookDisabled(_) => "HookDisabled",
             ResponseEnvelope::HookActions(_) => "HookActions",
             ResponseEnvelope::CronStarted(_) => "CronStarted",
+            ResponseEnvelope::CronTriggered(_) => "CronTriggered",
             ResponseEnvelope::CronList(_) => "CronList",
             ResponseEnvelope::CronEnded(_) => "CronEnded",
             ResponseEnvelope::ToolSenderApplied(_) => "ToolSenderApplied",

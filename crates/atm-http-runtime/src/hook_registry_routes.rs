@@ -12,8 +12,8 @@ use atm_core::api::{ApiResponse, AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::{CronName, CronScheduler, HookName, HookRegistration};
 use atm_core::error::AtmError;
 use atm_core::hook::{
-    CronEndRequest, CronListQuery, CronStartRequest, HookDisableRequest, HookListQuery,
-    HookRegisterRequest,
+    CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, CronTriggerResponse,
+    HookDisableRequest, HookListQuery, HookRegisterRequest,
 };
 use atm_core::protocol::ResponseEnvelope;
 use atm_core::types::{AgentName, IsoTimestamp, TeamName};
@@ -198,6 +198,29 @@ impl StorageAndNudgeRouter {
             AtmError::daemon_unavailable("request deadline expired during cron schedule start")
         })??;
         Ok(ApiResponse::new(ResponseEnvelope::CronStarted(schedule)))
+    }
+
+    pub(crate) async fn cron_trigger(
+        &self,
+        request: CronTriggerRequest,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+    ) -> Result<ApiResponse, AtmError> {
+        require_local(ingress)?;
+        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        let delay = atm_core::boundary::TriggerDelay::parse(&request.delay_secs.to_string())?;
+        let rows = tokio::time::timeout(
+            cron_scheduler_budget(deadline, "cron schedule trigger")?,
+            self.cron_scheduler()?
+                .trigger(&request.caller_team, &request.phase, delay),
+        )
+        .await
+        .map_err(|_| {
+            AtmError::daemon_unavailable("request deadline expired during cron schedule trigger")
+        })??;
+        Ok(ApiResponse::new(ResponseEnvelope::CronTriggered(
+            CronTriggerResponse { results: rows },
+        )))
     }
 
     pub(crate) async fn cron_end(
@@ -1434,6 +1457,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pinned_1_17_0_cron_requests_still_execute() {
+        use atm_core::test_support::HANG_GUARD;
+
+        let routes = routes();
+        let start: CronStartRequest = serde_json::from_str(
+            r#"{
+            "caller_identity":"sender", "caller_team":"test-team", "phase":"bk",
+            "name":"nightly", "cron_expr":"0 3 * * *", "module_path":"/modules/nightly.wasm",
+            "cwd":"/work", "args":["--quick"], "timeout_ms":5000,
+            "stop":{"kind":"hook"}, "custom":{"owner":"ops"}
+        }"#,
+        )
+        .expect("1.17.0 cron start body");
+        let list: CronListQuery = serde_json::from_str(
+            r#"{"caller_identity":"sender","caller_team":"test-team","phase":"bk"}"#,
+        )
+        .expect("1.17.0 cron list body");
+        let end: CronEndRequest = serde_json::from_str(
+            r#"{"caller_identity":"sender","caller_team":"test-team","phase":"bk","name":"nightly"}"#,
+        )
+        .expect("1.17.0 cron end body");
+        tokio::time::timeout(HANG_GUARD, async {
+            let deadline = || RequestDeadline::after(HANG_GUARD);
+            let started = routes
+                .router
+                .cron_start(start, AuthenticatedIngress::Local, deadline())
+                .await
+                .expect("1.17.0 cron start")
+                .into_inner();
+            let ResponseEnvelope::CronStarted(schedule) = started else {
+                panic!("expected CronStarted: {started:?}")
+            };
+            assert_eq!(schedule.name, "nightly");
+            let listed = routes
+                .router
+                .cron_list(list, AuthenticatedIngress::Local, deadline())
+                .await
+                .expect("1.17.0 cron list")
+                .into_inner();
+            let ResponseEnvelope::CronList(rows) = listed else {
+                panic!("expected CronList: {listed:?}")
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, schedule.id);
+            let ended = routes
+                .router
+                .cron_end(end, AuthenticatedIngress::Local, deadline())
+                .await
+                .expect("1.17.0 cron end")
+                .into_inner();
+            let ResponseEnvelope::CronEnded(rows) = ended else {
+                panic!("expected CronEnded: {ended:?}")
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, schedule.id);
+            assert!(!rows[0].active);
+        })
+        .await
+        .expect("hang guard: 1.17.0 cron request sequence did not finish");
+    }
+
+    #[tokio::test]
     async fn cron_arms_pass_through_to_the_scheduler() {
         let routes = routes();
         let custom = json!({"owner": "ops"});
@@ -1512,6 +1597,67 @@ mod tests {
             *routes.cron.calls.lock().expect("calls"),
             vec!["start", "start", "list", "end"]
         );
+    }
+
+    #[tokio::test]
+    async fn cron_trigger_validates_delay_before_dispatch() {
+        let routes = routes();
+        for value in [
+            json!(-1),
+            json!(61),
+            serde_json::from_str::<Value>("18446744073709551616").unwrap(),
+        ] {
+            let error = routes
+                .router
+                .cron_trigger(
+                    atm_core::hook::CronTriggerRequest {
+                        caller_identity: agent("sender"),
+                        caller_team: team(),
+                        phase: phase("bk"),
+                        delay_secs: value,
+                    },
+                    AuthenticatedIngress::Local,
+                    deadline(),
+                )
+                .await
+                .expect_err("invalid delay");
+            assert_eq!(error.code(), AtmErrorCode::CronTriggerDelayInvalid);
+        }
+        assert!(routes.cron.calls.lock().unwrap().is_empty());
+        let response = routes
+            .router
+            .cron_trigger(
+                atm_core::hook::CronTriggerRequest {
+                    caller_identity: agent("sender"),
+                    caller_team: team(),
+                    phase: phase("bk"),
+                    delay_secs: json!(0),
+                },
+                AuthenticatedIngress::Local,
+                deadline(),
+            )
+            .await
+            .expect("valid trigger");
+        assert!(matches!(
+            response.into_inner(),
+            ResponseEnvelope::CronTriggered(atm_core::hook::CronTriggerResponse { results }) if results.is_empty()
+        ));
+        let error = routes
+            .router
+            .cron_trigger(
+                atm_core::hook::CronTriggerRequest {
+                    caller_identity: agent("sender"),
+                    caller_team: "foreign".parse().unwrap(),
+                    phase: phase("bk"),
+                    delay_secs: json!(0),
+                },
+                AuthenticatedIngress::Local,
+                deadline(),
+            )
+            .await
+            .expect_err("foreign team must be refused");
+        assert_eq!(error.code(), AtmErrorCode::AgentNotFound);
+        assert_eq!(*routes.cron.calls.lock().unwrap(), vec!["trigger"]);
     }
 
     #[tokio::test]
