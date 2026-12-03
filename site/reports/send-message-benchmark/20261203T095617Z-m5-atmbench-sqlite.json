@@ -1,0 +1,72 @@
+{
+  "baseline": {
+    "p50_floor": 35000.0,
+    "revision": 1
+  },
+  "binary_hashes": {
+    "atm": "00183d95233a0396c2034f4382556901433074d13bff83dc7d12b5acad6e9757",
+    "atm-daemon": "8b6a19435d4c333427c33726d5476d67dbe23cc416bf6fc42472499514b09952"
+  },
+  "binary_versions": {},
+  "campaign_id": "20261203T095617Z-m5-atmbench",
+  "direct_sqlite_message_write": {
+    "accepted_count": 933000,
+    "admissions_per_second": 46643.675215592484,
+    "elapsed_seconds": 20.002711958,
+    "kind": "async_storage_admission",
+    "requested_count": 933000,
+    "worker_count": 512
+  },
+  "durability_after_restart": {
+    "expected_accepted_count": 933000,
+    "method": "public_cli_mailbox_count_after_restart",
+    "observed_mailbox_count": 933000,
+    "passed": true
+  },
+  "frames_per_connection": 0,
+  "generated_at": "2026-12-03T09:57:02.926629Z",
+  "host_label": "m5-atmbench",
+  "incomplete_reason": null,
+  "messages_admitted": 933000,
+  "messages_durable": 933000,
+  "messages_requested": 933000,
+  "metrics": {
+    "accepted_count": 933000,
+    "admissions_per_second": {
+      "max": 58400.84129915942,
+      "min": 7414.691655413327,
+      "p50": 46866.57792948801,
+      "p95": 54747.89933678942,
+      "p99": 56513.538524572796
+    },
+    "application_wire_bytes": null,
+    "application_wire_bytes_per_second": null,
+    "connection_count": null,
+    "connections_per_second": null,
+    "first_failure": null,
+    "interval_count": 933,
+    "interval_latency_ms": {
+      "max": 0.0,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0
+    },
+    "passed_interval_count": 933,
+    "request_frames_per_second": null,
+    "requested_count": 933000,
+    "response_count": 933000,
+    "time_to_send_1k_s": {
+      "max": 0.134867375,
+      "min": 0.017123041,
+      "p50": 0.021337167,
+      "p95": 0.025145792,
+      "p99": 0.036938833
+    }
+  },
+  "os": "macos",
+  "schema_version": 4,
+  "source_revision": "c2c5ea6a9decd72cf20781318bfa43c65a26af59",
+  "status": "PASS",
+  "target": "sqlite"
+}

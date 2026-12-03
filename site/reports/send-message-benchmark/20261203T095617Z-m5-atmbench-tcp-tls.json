@@ -1,0 +1,87 @@
+{
+  "baseline": {
+    "p50_floor": 13500.0,
+    "revision": 1
+  },
+  "binary_hashes": {
+    "atm": "00183d95233a0396c2034f4382556901433074d13bff83dc7d12b5acad6e9757",
+    "atm-daemon": "8b6a19435d4c333427c33726d5476d67dbe23cc416bf6fc42472499514b09952"
+  },
+  "binary_versions": {},
+  "campaign_id": "20261203T095617Z-m5-atmbench",
+  "direct_sqlite_message_write": null,
+  "durability_after_restart": {
+    "expected_accepted_count": 296000,
+    "method": "public_cli_mailbox_count_after_restart",
+    "observed_mailbox_count": 296000,
+    "passed": true
+  },
+  "frames_per_connection": 8,
+  "generated_at": "2026-12-03T10:14:30.232882Z",
+  "host_label": "m5-atmbench",
+  "incomplete_reason": null,
+  "messages_admitted": 296000,
+  "messages_durable": 296000,
+  "messages_requested": 296000,
+  "metrics": {
+    "accepted_count": 296000,
+    "admissions_per_second": {
+      "max": 15879.411753230926,
+      "min": 10689.999370420823,
+      "p50": 14891.353628385441,
+      "p95": 15439.415335588445,
+      "p99": 15800.357304900725
+    },
+    "application_wire_bytes": {
+      "request": 251303890,
+      "response": 121951890,
+      "total": 373255780
+    },
+    "application_wire_bytes_per_second": {
+      "max": 19972330.1326262,
+      "min": 13488106.705628473,
+      "p50": 18775337.350887343,
+      "p95": 19471225.256319318,
+      "p99": 19926982.985281456
+    },
+    "connection_count": 37000,
+    "connections_per_second": {
+      "max": 1984.9264691538658,
+      "min": 1336.2499213026028,
+      "p50": 1861.4192035481801,
+      "p95": 1929.9269169485556,
+      "p99": 1975.0446631125906
+    },
+    "first_failure": null,
+    "interval_count": 296,
+    "interval_latency_ms": {
+      "max": 73.93612500163727,
+      "min": 0.781457987613976,
+      "p50": 20.22092699917266,
+      "p95": 45.039791002636775,
+      "p99": 58.73874999815598
+    },
+    "passed_interval_count": 296,
+    "request_frames_per_second": {
+      "max": 15879.411753230926,
+      "min": 10689.999370420823,
+      "p50": 14891.353628385441,
+      "p95": 15439.415335588445,
+      "p99": 15800.357304900725
+    },
+    "requested_count": 296000,
+    "response_count": 296000,
+    "time_to_send_1k_s": {
+      "max": 0.09354537501349114,
+      "min": 0.06297462497605011,
+      "p50": 0.06715306249679998,
+      "p95": 0.07111920800525695,
+      "p99": 0.0778417499968782
+    }
+  },
+  "os": "macos",
+  "schema_version": 4,
+  "source_revision": "c2c5ea6a9decd72cf20781318bfa43c65a26af59",
+  "status": "PASS",
+  "target": "tcp-tls"
+}
