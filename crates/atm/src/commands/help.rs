@@ -295,6 +295,15 @@ impl HelpTopic {
     }
 }
 
+/// Footer appended to clap's `atm --help` output so agents that type
+/// `--help` instead of `atm help` still see the installed docs.
+pub(crate) fn clap_help_footer(executable_path: Option<&Path>) -> String {
+    format!(
+        "\nInstalled user docs: {}\nConcept topics: atm help --list\n",
+        resolved_readme_string(executable_path)
+    )
+}
+
 fn resolved_readme_string(executable_path: Option<&Path>) -> String {
     executable_path
         .and_then(canonical_installed_doc_readme)
@@ -510,7 +519,7 @@ mod tests {
 
     use super::{
         HelpCommand, HelpResultKind, HelpTopic, HelpTopicTier, canonical_installed_doc_root,
-        fallback_doc_readme_hint,
+        clap_help_footer, fallback_doc_readme_hint,
     };
 
     fn write_installed_tree(root: &Path) {
@@ -530,6 +539,22 @@ mod tests {
             "# Troubleshooting\n",
         )
         .expect("troubleshooting");
+    }
+
+    #[test]
+    fn clap_help_footer_names_installed_readme_and_topics() {
+        let temp = TempDir::new().expect("tempdir");
+        write_installed_tree(temp.path());
+        fs::write(temp.path().join("bin/atm"), "").expect("atm binary");
+        let footer = clap_help_footer(Some(&temp.path().join("bin/atm")));
+        let readme = canonical_installed_doc_root(&temp.path().join("bin/atm"))
+            .expect("doc root")
+            .join("README.md");
+        assert!(
+            footer.contains(&format!("Installed user docs: {}", readme.display())),
+            "{footer}"
+        );
+        assert!(footer.contains("atm help --list"), "{footer}");
     }
 
     fn copy_tree(source_root: &Path, destination_root: &Path) {
