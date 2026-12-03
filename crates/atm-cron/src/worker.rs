@@ -499,6 +499,16 @@ pub(crate) async fn run(
             .fold(wake, |wake, at| wake.min(at));
         tokio::select! {
             biased;
+            _ = &mut shutdown => break,
+            (index, result) = finished(&mut slots) => {
+                finish_run(&cron, &mut slots, index, result).await;
+            }
+            () = cron.deps.clock.sleep_until(wake) => {
+                if reload_retry.is_due(cron.deps.clock.now()) {
+                    reload_slots(&cron, &mut slots, &mut reload_retry).await;
+                }
+                apply_step(&cron, &mut slots, &running).await;
+            }
             result = reload.changed() => {
                 if result.is_err() { break; }
                 reload_slots(&cron, &mut slots, &mut reload_retry).await;
@@ -507,16 +517,6 @@ pub(crate) async fn run(
                 let results = schedule_trigger(&mut slots, &request.team, &request.phase, cron.deps.clock.now(), request.delay);
                 let _ = request.reply.send(results);
             }
-            () = cron.deps.clock.sleep_until(wake) => {
-                if reload_retry.is_due(cron.deps.clock.now()) {
-                    reload_slots(&cron, &mut slots, &mut reload_retry).await;
-                }
-                apply_step(&cron, &mut slots, &running).await;
-            }
-            (index, result) = finished(&mut slots) => {
-                finish_run(&cron, &mut slots, index, result).await;
-            }
-            _ = &mut shutdown => break,
         }
     }
     drain_runs(&cron, slots).await;
@@ -568,6 +568,48 @@ mod tests {
             "last_run_at":null,"last_outcome":null,"ended_at":null
         }))
         .unwrap()
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[tokio::test]
+    async fn shutdown_precedes_a_full_trigger_queue() {
+        let schedule = row();
+        let cron = Arc::new(AtmCron::new(AtmCronDeps {
+            store: Arc::new(InMemoryCronScheduleStore::new()),
+            runner: Arc::new(DummyHookRunner::default()),
+            dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
+            clock: Arc::new(crate::ManualClock::new(schedule.created_at.into_inner())),
+            host: None,
+            jitter: Arc::new(SeqJitter::default()),
+        }));
+        let (sender, triggers) = mpsc::channel(1);
+        let (reply, mut result) = oneshot::channel();
+        sender
+            .try_send(TriggerRequest {
+                team: schedule.team.clone(),
+                phase: schedule.phase.clone(),
+                delay: TriggerDelay::parse("0").unwrap(),
+                reply,
+            })
+            .unwrap_or_else(|_| panic!("trigger queue must have room"));
+        let (_reload_tx, reload) = watch::channel(0);
+        let (shutdown_tx, shutdown) = oneshot::channel();
+        shutdown_tx.send(()).unwrap();
+        let (running, _) = watch::channel(0);
+        let mut worker = Box::pin(run(
+            cron,
+            vec![schedule],
+            reload,
+            triggers,
+            shutdown,
+            running,
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(worker.as_mut().poll(&mut context).is_ready());
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
     }
 
     #[cfg(feature = "test-utils")]
