@@ -68,7 +68,7 @@ phase, D5), the daemon writes a single JSON object to each module's stdin
 before any storage write:
 
 ```json
-{ "schema_version": "1.0.0", "hook": "task.close", "team": "atm-dev",
+{ "schema_version": "1.1.0", "hook": "task.close", "team": "atm-dev",
   "phase": "bk", "caller": { "identity": "cipher", "team": "atm-dev", "host": "mac-1" },
   "request": { "...the bare HTTP request body the CLI sent..." },
   "custom": { "goal": "..." } }
