@@ -650,7 +650,9 @@ jobs:
             python:3.11-alpine \
             sh -euxc '
               python -m venv /tmp/atm-wheel-smoke
-              /tmp/atm-wheel-smoke/bin/pip install --disable-pip-version-check --no-deps --requirement /workspace/tools/bootstrap-requirements.txt
+              # sc-lint ships no musllinux wheel and the import smoke does not use it.
+              grep -v "^sc-lint==" /workspace/tools/bootstrap-requirements.txt > /tmp/smoke-requirements.txt
+              /tmp/atm-wheel-smoke/bin/pip install --disable-pip-version-check --no-deps --requirement /tmp/smoke-requirements.txt
               /tmp/atm-wheel-smoke/bin/pip install --no-deps dist/atm_graft*.whl dist/atm_query*.whl dist/hermes_atm*.whl
               /tmp/atm-wheel-smoke/bin/python -c "import atm_graft, atm_query, hermes_atm"
             '
