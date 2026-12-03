@@ -7,20 +7,19 @@ compatibility floor, are in
 [`tools/bootstrap.toml`](../../tools/bootstrap.toml); Python's exact dependency
 closure is in [`tools/bootstrap-requirements.txt`](../../tools/bootstrap-requirements.txt).
 
-The recipe deliberately does not select a latest release, a version range, or
-an M5-specific installation path. It installs the manifest's pinned
+The recipe uses exact versions for the seed and Cargo tools, and resolves the
+latest sc-compose release subject to its manifest minimum. It does not use an
+M5-specific installation path. It installs the manifest's pinned
 `cargo-binstall` from a checksummed upstream release archive, then uses that
 exact binary to install the manifest's Cargo tools from prebuilt artifacts;
 compiling from Cargo source is never allowed. It also installs the released
-`sc-compose` CLI from its platform-matching GitHub release archive (never Cargo
-source or a Git revision). Release archive SHA256 values are pinned in
-`tools/bootstrap.toml`; a mismatch or missing asset is a hard failure. An
-already installed sc-compose CLI or wheel is accepted when it is at least that
-release and below 2.0.0. It creates a
+`sc-compose` CLI from its platform-matching latest GitHub release archive
+(never Cargo source or a Git revision), verifies its checksum from that same
+release, and requires version >= the manifest minimum. It creates a
 repository-local `.bootstrap-venv`, installs the exact Python packages there
 with `--no-deps`, then verifies Cargo and Binstall tools against their exact
-installation receipts; the sc-compose release binary is verified by its pinned
-SHA256 and its supported release line (`>=` the manifest pin, `< 2.0.0`).
+installation receipts; the sc-compose release binary and wheel must meet the
+manifest minimum version.
 
 CI may pre-seed the same pinned `cargo-binstall`, while `just bootstrap` always
 installs or verifies it itself. CI restores the bootstrap outputs (`~/.cargo/bin`, Binstall receipts, and
