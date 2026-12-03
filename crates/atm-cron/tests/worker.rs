@@ -481,7 +481,12 @@ async fn starting_worker_twice_returns_lifecycle_error_code() {
 async fn shutdown_before_first_worker_poll_refuses_commands() {
     let fixture = Fixture::new();
     let worker = fixture.cron.start_worker().await.unwrap();
-    worker.shutdown(tokio::time::Instant::now()).await;
+    guarded(
+        &fixture,
+        "deadline shutdown",
+        worker.shutdown(tokio::time::Instant::now()),
+    )
+    .await;
     assert!(
         fixture
             .cron
@@ -1365,7 +1370,12 @@ async fn shutdown_joins_within_deadline_with_run_in_flight() {
     let worker = fixture.worker().await;
     fixture.step(60).await;
     wait_for_entered(&mut entered, 1).await;
-    worker.shutdown(tokio::time::Instant::now()).await;
+    guarded(
+        &fixture,
+        "deadline shutdown",
+        worker.shutdown(tokio::time::Instant::now()),
+    )
+    .await;
     assert!(fixture.cron.list(None, None).await.is_err());
     assert_eq!(fixture.row().last_outcome, None);
 }
