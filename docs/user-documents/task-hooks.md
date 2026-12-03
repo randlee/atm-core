@@ -103,7 +103,7 @@ The daemon invokes `python3 <module> <hook-name>` with one JSON object on stdin:
 
 ```json
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "hook": "task.close",
   "team": "atm-dev",
   "phase": "bj",
@@ -168,6 +168,10 @@ Returned actions run below the hook filter and never invoke task hooks.
 The caller receives the last action response matching the original command,
 or `hook ran N actions` when no action has that command. A handled dry run
 validates every action but dispatches none.
+
+A `cron.trigger` action is allowed only in a `task.close` reply, after a
+matching `task.close` action in that reply. If the close fails, the remaining
+actions, including the trigger, do not run.
 
 ### Hook mutation JSON contract (`--json`)
 
@@ -311,7 +315,7 @@ correct the issue, and retry.
 the caller team's active hooks and schedules once. Its request is:
 
 ```json
-{"schema_version":"1.0.0","hook":"doctor","team":"atm-dev","phase":"bj","custom":{"goal":"ship"}}
+{"schema_version":"1.1.0","hook":"doctor","team":"atm-dev","phase":"bj","custom":{"goal":"ship"}}
 ```
 
 The example module returns one warning in the standard finding shape:

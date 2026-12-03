@@ -489,6 +489,9 @@ impl HookAction {
         team: &TeamName,
         identity: &AgentName,
     ) -> Result<ApiRequest, AtmError> {
+        if self.run_as.is_some() {
+            return Err(self.malformed("cron.trigger requires no as"));
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct TriggerBody {
@@ -876,6 +879,14 @@ mod tests {
             HookActionCommand::CronTrigger,
             json!({"phase":"bv","delay_secs":0}),
         );
+        let error = HookAction {
+            run_as: Some(identity()),
+            ..trigger.clone()
+        }
+        .into_api_request(&team(), &identity())
+        .unwrap_err();
+        assert_eq!(error.code().as_str(), "ATM_HOOK_MALFORMED");
+        assert!(error.message().contains("cron.trigger requires no as"));
         assert!(
             HookReply::Handled(vec![close.clone(), trigger.clone()])
                 .validate_trigger_barrier(&hooked)
