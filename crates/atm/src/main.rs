@@ -228,6 +228,13 @@ async fn run() -> Result<(), AtmError> {
                 error.print().map_err(|_source| {
                     AtmError::validation("failed to write ATM help/version output")
                 })?;
+                if error.kind() == ErrorKind::DisplayHelp {
+                    let executable = std::env::current_exe().ok();
+                    print!(
+                        "{}",
+                        commands::help::clap_help_footer(executable.as_deref())
+                    );
+                }
                 return Ok(());
             }
             let validation_error = atm_core::error::AtmError::validation(error.to_string());
