@@ -1457,6 +1457,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pinned_1_17_0_cron_requests_still_execute() {
+        use atm_core::test_support::HANG_GUARD;
+
+        let routes = routes();
+        let start: CronStartRequest = serde_json::from_str(
+            r#"{
+            "caller_identity":"sender", "caller_team":"test-team", "phase":"bk",
+            "name":"nightly", "cron_expr":"0 3 * * *", "module_path":"/modules/nightly.wasm",
+            "cwd":"/work", "args":["--quick"], "timeout_ms":5000,
+            "stop":{"kind":"hook"}, "custom":{"owner":"ops"}
+        }"#,
+        )
+        .expect("1.17.0 cron start body");
+        let list: CronListQuery = serde_json::from_str(
+            r#"{"caller_identity":"sender","caller_team":"test-team","phase":"bk"}"#,
+        )
+        .expect("1.17.0 cron list body");
+        let end: CronEndRequest = serde_json::from_str(
+            r#"{"caller_identity":"sender","caller_team":"test-team","phase":"bk","name":"nightly"}"#,
+        )
+        .expect("1.17.0 cron end body");
+        tokio::time::timeout(HANG_GUARD, async {
+            let deadline = || RequestDeadline::after(HANG_GUARD);
+            let started = routes
+                .router
+                .cron_start(start, AuthenticatedIngress::Local, deadline())
+                .await
+                .expect("1.17.0 cron start")
+                .into_inner();
+            let ResponseEnvelope::CronStarted(schedule) = started else {
+                panic!("expected CronStarted: {started:?}")
+            };
+            assert_eq!(schedule.name, "nightly");
+            let listed = routes
+                .router
+                .cron_list(list, AuthenticatedIngress::Local, deadline())
+                .await
+                .expect("1.17.0 cron list")
+                .into_inner();
+            let ResponseEnvelope::CronList(rows) = listed else {
+                panic!("expected CronList: {listed:?}")
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, schedule.id);
+            let ended = routes
+                .router
+                .cron_end(end, AuthenticatedIngress::Local, deadline())
+                .await
+                .expect("1.17.0 cron end")
+                .into_inner();
+            let ResponseEnvelope::CronEnded(rows) = ended else {
+                panic!("expected CronEnded: {ended:?}")
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, schedule.id);
+            assert!(!rows[0].active);
+        })
+        .await
+        .expect("hang guard: 1.17.0 cron request sequence did not finish");
+    }
+
+    #[tokio::test]
     async fn cron_arms_pass_through_to_the_scheduler() {
         let routes = routes();
         let custom = json!({"owner": "ops"});

@@ -234,5 +234,5 @@ and its signed installer, runtime-proof, and peer-attestation schemas in both
 OpenAPI documents. Installer operations are signed register/rotate requests
 for `POST` and signed unregister requests for `DELETE`; peer ingress is
 refused. The endpoint and optional message-proof fields are additive HTTP API
-1.17.0 MINOR. They are implemented on the current 1.17.0 wire; the pinned
+1.17.0 MINOR. They were introduced in 1.17.0 and remain supported; the pinned
 1.16 previous-consumer fixture proves the additive compatibility path.
