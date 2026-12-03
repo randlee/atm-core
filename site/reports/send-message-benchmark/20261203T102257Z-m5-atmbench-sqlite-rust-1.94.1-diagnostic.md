@@ -1,0 +1,7 @@
+# SQLite pinned-toolchain diagnostic
+
+This is a single-target diagnostic, not a replacement for the full campaign 20261203T095617Z-m5-atmbench. It used the SQLite probe built from prerelease/v1.6.9 source c2c5ea6a9 with rustc 1.94.1; probe SHA-256 50b049f6f6001fdd31327692341e4d78108601fd192b813228b7679c7f9710e1. The diagnostic records source revision bbc4dca3f because the full campaign evidence had already been committed; that commit changes report artifacts only, leaving the probe source at the tag unchanged. The installed v1.6.9 product binary hashes match the full campaign. One-minute host load was 1.90 before the run.
+
+The pinned diagnostic passed: p50 46670.18 admissions/s, with 927000 accepted and durable after restart. The last published campaign, 20261022T072457Z-m5-atmbench, has no SQLite measurement. The latest earlier published SQLite measurement, 20261022T050118Z-m5-atmbench, was 42871.31/s, so the pinned diagnostic is 8.86% higher. The original full-campaign SQLite figure, 46866.58/s, used a Rust 1.99.1 probe and is retained separately without claiming toolchain comparability.
+
+For the other groups, against the last published campaign 20261022T072457Z-m5-atmbench: UDS 18989.38 versus 18905.70/s (+0.44%); TCP 16467.42 versus 16572.62/s (-0.63%); TCP+TLS 14891.35 versus 15052.25/s (-1.07%). TCP and TCP+TLS declined, while all three exceed their configured floors. These are observed differences, not attribution of a cause.
