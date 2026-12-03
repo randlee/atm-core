@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Provision the pinned sc-compose Python bindings used by publish-kit scripts."""
+"""Provision the latest supported sc-compose Python bindings for publish-kit scripts."""
 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 
-# The one exact renderer version used by every Python invocation in this
-# package. The published wheel provides bindings only; publisher agents use
-# their consumer's CLI and do not import these bindings directly.
-SC_COMPOSE_VERSION = "1.9.0"
+# The published wheel provides bindings only; publisher agents use their
+# consumer's CLI and do not import these bindings directly.
+SC_COMPOSE_MINIMUM_VERSION = "1.9.0"
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
 
 
 def python_path(venv: Path) -> Path:
@@ -37,43 +38,51 @@ def installed_version(python: Path) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def require_pinned_version(installed: str) -> None:
-    """Fail unless the managed wheel exactly matches the package contract."""
-    if installed != SC_COMPOSE_VERSION:
+def version_meets_minimum(installed: str, minimum: str = SC_COMPOSE_MINIMUM_VERSION) -> bool:
+    """Return whether an installed semantic version meets the supported floor."""
+    observed = _VERSION_RE.fullmatch(installed)
+    required = _VERSION_RE.fullmatch(minimum)
+    if observed is None or required is None:
+        return False
+    return tuple(map(int, observed.groups())) >= tuple(map(int, required.groups()))
+
+
+def require_minimum_version(installed: str) -> None:
+    """Fail unless the managed wheel meets the package's minimum version."""
+    if not version_meets_minimum(installed):
         raise SystemExit(
             "managed environment has incompatible sc-compose wheel: "
-            f"found {installed!r}; required exactly {SC_COMPOSE_VERSION}."
+            f"found {installed!r}; required >= {SC_COMPOSE_MINIMUM_VERSION}."
         )
 
 
-def install_pinned_wheel(python: Path) -> None:
-    """Install the one wheel version the package supports."""
+def install_latest_wheel(python: Path) -> None:
+    """Install the latest published wheel at or above the supported floor."""
     subprocess.run(
         [
             str(python),
             "-m",
             "pip",
             "install",
+            "--upgrade",
             "--disable-pip-version-check",
-            f"sc-compose=={SC_COMPOSE_VERSION}",
+            f"sc-compose>={SC_COMPOSE_MINIMUM_VERSION}",
         ],
         check=True,
         stdout=sys.stderr,
     )
 
 
-def provision_pinned_wheel(python: Path) -> None:
-    """Install or replace a managed wheel until it exactly matches the pin."""
+def provision_latest_wheel(python: Path) -> None:
+    """Upgrade the managed environment to the latest wheel and verify its floor."""
+    install_latest_wheel(python)
     existing = installed_version(python)
-    if existing != SC_COMPOSE_VERSION:
-        install_pinned_wheel(python)
-        existing = installed_version(python)
     if existing is None:
         raise SystemExit(
             "managed environment has incompatible sc-compose wheel: "
             "installation completed but its version could not be determined"
         )
-    require_pinned_version(existing)
+    require_minimum_version(existing)
 
 
 def renderer_cli_path(venv: Path) -> Path:
@@ -83,7 +92,7 @@ def renderer_cli_path(venv: Path) -> Path:
 
 
 def write_cli_wrapper(venv: Path, python: Path) -> Path:
-    """Write a `sc-compose render` compatible CLI that uses the pinned wheel."""
+    """Write a `sc-compose render` compatible CLI that uses the latest wheel."""
     wrapper = renderer_cli_path(venv)
     wrapper.parent.mkdir(parents=True, exist_ok=True)
     wrapper.write_text(
@@ -96,7 +105,7 @@ import sc_compose
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Pinned sc-compose renderer CLI")
+    parser = argparse.ArgumentParser(description="sc-compose renderer CLI")
     parser.add_argument("command", choices=["render"])
     parser.add_argument("--mode", required=True, choices=["file"])
     parser.add_argument("--root", required=True)
@@ -138,7 +147,7 @@ def main() -> int:
     if not python.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
 
-    provision_pinned_wheel(python)
+    provision_latest_wheel(python)
     if args.write_cli:
         write_cli_wrapper(venv, python)
     print(python)

@@ -18,9 +18,9 @@ default: help
 help:
     {{seed_python_cmd}} .just/print_help.py
 
-# Install and verify the exact toolchain/dependency contract shared by CI and
-# deterministic benchmark accounts. The seed Python, Rust, and Just versions
-# must already match tools/bootstrap.toml; this recipe never selects "latest".
+# Install and verify the CI tool contract and deterministic benchmark tools.
+# Seed Python, Rust, and Just are exact; sc-compose is updated to its latest
+# supported release above the minimum in tools/bootstrap.toml.
 bootstrap *args:
     {{seed_python_cmd}} tools/bootstrap.py {{args}}
 

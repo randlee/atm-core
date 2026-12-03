@@ -823,43 +823,59 @@ def semantic_version(value: str) -> tuple[int, int, int] | None:
     return tuple(int(part) for part in match.groups())
 
 
-def pinned_sc_compose_version(root: Path) -> str | None:
-    """Read the canonical standalone CLI pin from the bootstrap manifest."""
+def minimum_sc_compose_version(root: Path) -> str | None:
+    """Read the supported standalone CLI floor from the bootstrap manifest."""
 
     try:
         manifest = tomllib.loads((root / "tools" / "bootstrap.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return None
-    version = manifest.get("sc-compose", {}).get("version")
+    version = manifest.get("sc-compose", {}).get("minimum_version")
     if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
         return None
     return version
 
 
-def validate_pinned_sc_compose_binary(
+def validate_sc_compose_binary(
     root: Path,
     findings: list[Finding],
     compose_binary: str,
 ) -> bool:
-    """Reject a usable renderer when it is not the manifest's exact release."""
+    """Reject a usable renderer below the manifest's minimum release."""
 
-    expected = pinned_sc_compose_version(root)
-    if expected is None:
+    minimum = minimum_sc_compose_version(root)
+    if minimum is None:
         append_ecosystem_finding(
             findings,
-            "sc-compose bootstrap pin is missing or invalid",
-            "tools/bootstrap.toml must declare an exact sc-compose semantic version.",
+            "sc-compose bootstrap minimum is missing or invalid",
+            "tools/bootstrap.toml must declare a sc-compose minimum semantic version.",
         )
         return False
     command = [compose_binary, "--version"]
     completed = run_capture(command, cwd=root)
-    observed = semantic_version(f"{completed.stdout}\n{completed.stderr}")
-    if completed.returncode != 0 or observed != semantic_version(expected):
+    output = f"{completed.stdout}\n{completed.stderr}"
+    observed = semantic_version(output)
+    minimum_tuple = semantic_version(minimum)
+    minimum_is_prerelease = (
+        re.search(
+            rf"(?<!\d){re.escape(minimum)}(?:[-.]?(?:a|b|rc|alpha|beta|pre|preview|dev)\d)",
+            output,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+    if (
+        completed.returncode != 0
+        or observed is None
+        or minimum_tuple is None
+        or observed < minimum_tuple
+        or (observed == minimum_tuple and minimum_is_prerelease)
+    ):
         detail = (completed.stderr or completed.stdout).strip() or "no version output"
         append_ecosystem_finding(
             findings,
-            "sc-compose binary does not match the pinned bootstrap release",
-            f"expected exactly {expected}; observed {detail}",
+            "sc-compose binary is below the bootstrap minimum",
+            f"required >= {minimum}; observed {detail}",
             command,
         )
         return False
@@ -1246,9 +1262,9 @@ def validate_ecosystem_currency(
         append_ecosystem_finding(
             findings,
             "sc-compose is required for ecosystem preflight",
-            "install the pinned sc-compose release before running preflight.",
+            "install the latest sc-compose release meeting the bootstrap minimum before running preflight.",
         )
-    elif validate_pinned_sc_compose_binary(root, findings, compose_binary):
+    elif validate_sc_compose_binary(root, findings, compose_binary):
         compose_tests_passed = run_ecosystem_command(
             root,
             findings,
