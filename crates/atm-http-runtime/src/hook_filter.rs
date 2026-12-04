@@ -524,6 +524,7 @@ pub(crate) mod test_support {
         HookAction {
             command,
             run_as: None,
+            from: None,
             request: serde_json::to_value(request).expect("request json"),
         }
     }

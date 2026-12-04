@@ -1203,3 +1203,90 @@ async fn migrated_cron_stop_false_runs_tick() {
     assert_eq!(schedules[0].last_outcome.as_deref(), Some("ok"));
     world.shutdown().await;
 }
+
+#[tokio::test]
+async fn cron_send_sender_precedence_is_durable() {
+    for mode in ["from", "as", "default"] {
+        let mut world = World::new();
+        world.seed_roster();
+        let mut request = world.write();
+        request.task_id = None;
+        let mut action = json!({"command":"send","request":request});
+        match mode {
+            "from" => {
+                action["from"] = json!(format!("{TEST_SENDER}@{TEST_TEAM}"));
+                action["request"]["to"] = json!(format!("{TEST_RECIPIENT}@{TEST_TEAM}"));
+            }
+            "as" => action["as"] = json!(TEST_SENDER),
+            _ => {}
+        }
+        let probe = json!({"result":"handled","atm-action":[action.clone()]});
+        let parsed = atm_core::hook::parse_cron_tick_reply(probe.to_string().as_bytes()).unwrap();
+        if let atm_core::hook::CronTickReply::Handled { actions, .. } = parsed {
+            actions[0]
+                .into_cron_api_request(&TEST_TEAM.parse().unwrap(), &TEST_SENDER.parse().unwrap())
+                .unwrap();
+        } else {
+            panic!("handled reply expected");
+        }
+        std::fs::write(
+            world.root.path().join("fixture_reply.json"),
+            json!({"result":"handled","atm-action":[action]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(world.root.path().join("fixture_hooks.txt"), "cron.tick\n").unwrap();
+        let clock = Arc::new(ManualClock::new(now()));
+        let cron = world.cron(clock.clone());
+        let mut spec = world.spec();
+        spec.module_path = registration(world.root.path(), TEST_TEAM, "task.assign").module_path;
+        spec.stop = StopCondition::Until {
+            at: (now() + chrono::Duration::hours(1)).into(),
+        };
+        cron.start(spec).await.unwrap();
+        start_cron_worker(&cron, &mut world.workers).await.unwrap();
+        clock.wait_parks_above(0).await;
+        clock.advance_settled(chrono::Duration::minutes(1)).await;
+        world
+            .workers
+            .cron
+            .take()
+            .unwrap()
+            .shutdown(stop_deadline())
+            .await;
+        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(
+            world.root.path().join("runtime/mail.sqlite3"),
+        )
+        .unwrap();
+        let messages = backend
+            .message_store()
+            .list_messages(&atm_storage::MessageQuery {
+                team: TEST_TEAM.parse().unwrap(),
+                agent: TEST_RECIPIENT.parse().unwrap(),
+                sender: None,
+                task_id: None,
+                limit: None,
+            })
+            .unwrap();
+        let schedules = world
+            .runtime
+            .cron_schedule_store()
+            .unwrap()
+            .list(None, None)
+            .unwrap();
+        assert_eq!(messages.len(), 1, "{mode}: {:?}", schedules[0].last_outcome);
+        let envelope = &messages[0].envelope;
+        assert_eq!(
+            envelope.from.as_str(),
+            if mode == "default" {
+                "cron"
+            } else {
+                TEST_SENDER
+            }
+        );
+        assert_eq!(
+            envelope.source_team.as_ref().map(|team| team.as_str()),
+            Some(if mode == "default" { "tool" } else { TEST_TEAM })
+        );
+        world.shutdown().await;
+    }
+}

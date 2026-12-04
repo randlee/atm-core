@@ -779,6 +779,7 @@ mod tests {
                     actions: vec![atm_core::hook::HookAction {
                         command: atm_core::hook::HookActionCommand::Doctor,
                         run_as: None,
+                        from: None,
                         request: serde_json::json!({
                             "home_dir": "/home/test",
                             "current_dir": "/work/test"

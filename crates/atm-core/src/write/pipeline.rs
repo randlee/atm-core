@@ -536,6 +536,7 @@ pub async fn prepare_write_with_preflight_async_runtime(
         None,
         None,
         None,
+        false,
     )
     .await
 }
@@ -559,6 +560,7 @@ pub async fn prepare_write_with_tool_capability_async_runtime(
         Some(capability),
         None,
         None,
+        false,
     )
     .await
 }
@@ -580,10 +582,23 @@ pub fn cron_run_message_write_origin(
 pub async fn prepare_write_with_cron_run_permit_async_runtime(
     request: WriteRequest,
     permit: &crate::boundary::CronRunPermit,
+    cron_sender: bool,
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
 ) -> Result<WriteExecution, AtmError> {
+    if cron_sender
+        && (request.tool_runtime_proof.is_some()
+            || request.tool_sender_attestation.is_some()
+            || request.acknowledges_message_id.is_some()
+            || request.task_id.is_some()
+            || request.task_op.is_some()
+            || request.task_complete.is_some())
+    {
+        return Err(AtmError::validation(
+            "cron sender is only permitted for ordinary send actions",
+        ));
+    }
     prepare_write_with_admission_async_runtime(
         request,
         observability,
@@ -592,6 +607,7 @@ pub async fn prepare_write_with_cron_run_permit_async_runtime(
         None,
         Some((permit.schedule_id(), permit.generation())),
         None,
+        cron_sender,
     )
     .await
 }
@@ -624,6 +640,7 @@ pub async fn prepare_cron_module_mail_async_runtime(
         None,
         Some((permit.schedule_id(), permit.generation())),
         Some(message_id),
+        false,
     )
     .await
 }
@@ -636,6 +653,7 @@ async fn prepare_write_with_admission_async_runtime(
     tool_capability: Option<crate::boundary::ToolSenderCapability>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<AtmMessageId>,
+    cron_sender: bool,
 ) -> Result<WriteExecution, AtmError> {
     validate_async_write_admission(
         &request,
@@ -654,6 +672,7 @@ async fn prepare_write_with_admission_async_runtime(
                 tool_capability,
                 cron_run_fence,
                 stable_message_id,
+                cron_sender,
             },
         )
         .await;
@@ -974,6 +993,7 @@ struct PersistedWritePreparation {
     tool_capability: Option<crate::boundary::ToolSenderCapability>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<AtmMessageId>,
+    cron_sender: bool,
 }
 
 async fn prepare_persisted_write_async(
@@ -988,11 +1008,13 @@ async fn prepare_persisted_write_async(
         tool_capability,
         cron_run_fence,
         stable_message_id,
+        cron_sender,
     } = preparation;
     let mut context = crate::send::prepare_send_context_with_tool_capability(
         runtime,
         &mut request,
         tool_capability.as_ref(),
+        cron_sender,
     )?;
     crate::send::validate_task_request(&mut request)?;
     let task_id = request.task_id.clone();
