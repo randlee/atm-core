@@ -1374,9 +1374,9 @@ Post-send-hook rules:
 - ATM always has one shipped default post-send path in the installed binary:
   the built-in in-process delivery path
 - external `[[atm.post_send_hooks]]` commands were retired by #2591;
-  configurations containing the table fail with a typed removal error and no
+  configurations containing the table are ignored with a typed warning and no
   external post-send command is run
-- retired flat post-send hook keys also fail with guidance to remove them
+- retired flat post-send hook keys are also ignored with a warning and guidance to remove them
 - any retained built-in `atm internal-nudge` helper must not reuse
   `ATM_POST_SEND` as its control contract; it consumes a separate resolved
   `ATM_INTERNAL_NUDGE` envelope carrying the canonical event, sink target,

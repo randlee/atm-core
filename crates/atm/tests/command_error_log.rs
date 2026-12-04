@@ -1,6 +1,52 @@
 //! Regression coverage for retained CLI command-error messages.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
+use std::time::Instant;
+
+fn bounded_output(command: &mut Command) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn CLI");
+    let mut stdout = child.stdout.take().expect("stdout");
+    let mut stderr = child.stderr.take().expect("stderr");
+    let out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).expect("read stdout");
+        bytes
+    });
+    let err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).expect("read stderr");
+        bytes
+    });
+    let deadline = Instant::now() + atm_core::test_support::HANG_GUARD;
+    let (status, expired) = loop {
+        if let Some(status) = child.try_wait().expect("wait for CLI") {
+            break (status, false);
+        }
+        if Instant::now() >= deadline {
+            child.kill().expect("kill stuck CLI");
+            break (child.wait().expect("reap stuck CLI"), true);
+        }
+        std::hint::spin_loop();
+    };
+    let stdout = out.join().expect("stdout reader");
+    let stderr = err.join().expect("stderr reader");
+    assert!(
+        !expired,
+        "CLI hang guard expired; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    );
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
 
 use serde_json::Value;
 
@@ -43,14 +89,14 @@ fn command_succeeds_and_warns_once_for_retired_hooks() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join(".atm.toml");
     std::fs::write(&config, "[[atm.post_send_hooks]]\ncommand = [\"hook\"]\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_atm"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_atm"));
+    command
         .arg("help")
         .current_dir(root.path())
         .env("ATM_HOME", root.path())
         .env("ATM_CONFIG_HOME", root.path().join("config"))
-        .env("ATM_LOG_DIR", root.path().join("logs"))
-        .output()
-        .unwrap();
+        .env("ATM_LOG_DIR", root.path().join("logs"));
+    let output = bounded_output(&mut command);
     assert!(
         output.status.success(),
         "{}",
@@ -58,6 +104,13 @@ fn command_succeeds_and_warns_once_for_retired_hooks() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(&config.display().to_string()), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS")
+            .count(),
+        1,
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("[[atm.post_send_hooks]]").count(),
         1,
