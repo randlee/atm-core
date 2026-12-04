@@ -5,6 +5,18 @@ use std::path::Path;
 use atm_storage::AtmError;
 use rusqlite::{Connection, params};
 
+/// Creates the frozen pre-retry-cause table in an isolated test database.
+#[doc(hidden)]
+pub fn create_legacy_cron_table_for_test(path: &Path) -> Result<(), AtmError> {
+    let connection = Connection::open(path)
+        .map_err(|error| AtmError::mailbox_read(format!("open legacy fixture: {error}")))?;
+    connection
+        .execute_batch(include_str!(
+            "../tests/fixtures/pre_retry_cause_cron_delivery.sql"
+        ))
+        .map_err(|error| AtmError::mailbox_read(format!("create legacy fixture: {error}")))
+}
+
 /// Returns the concrete lower-priority diagnostic queue bound for
 /// cross-crate saturation fixtures.
 #[doc(hidden)]

@@ -65,6 +65,11 @@ Initial crate requirement IDs:
   `crates/atm-storage-rusqlite/tests/hook_schema.rs::pre_bk_ddl_set_reads_and_writes_after_hook_tables_created`:
   the frozen previous DDL and supported reads/writes continue after the peer
   table exists. Satisfies `REQ-P-TOOL-IDENTITY-001`.
+- `REQ-RUSQLITE-MIGRATION-003` schema `2.3.0` additively upgrades existing
+  cron delivery tables with nullable `retry_cause`; legacy unknown handoffs
+  remain reconciliation work, including after a previous writer runs. The
+  frozen pre-retry-cause DDL and old-shape SQL writes are exercised by
+  `legacy_delivery_table_upgrades_and_cron_transitions_work_after_reopen`.
 - `REQ-RUSQLITE-ERROR-001` `atm-storage-rusqlite` must translate SQLite failures into
   typed ATM store errors with stable `AtmErrorCode` mapping. Satisfies:
   `REQ-CORE-BOUNDARY-002`.

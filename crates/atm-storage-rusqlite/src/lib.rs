@@ -125,9 +125,10 @@ use std::sync::Arc;
 use template_catalog_store::template_catalog_store;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{
-    TemplateAdmissionMessage, TemplateAdmissionSnapshot, diagnostic_queue_batches_for_test,
-    inspect_mail_message_state_columns_for_test, inspect_message_ack_state_for_test,
-    inspect_pending_marker_state_for_test, inspect_template_admission_for_test,
+    TemplateAdmissionMessage, TemplateAdmissionSnapshot, create_legacy_cron_table_for_test,
+    diagnostic_queue_batches_for_test, inspect_mail_message_state_columns_for_test,
+    inspect_message_ack_state_for_test, inspect_pending_marker_state_for_test,
+    inspect_template_admission_for_test,
 };
 use tool_sender_peer_admission::tool_sender_peer_admission_store;
 use tool_sender_registry::tool_sender_registry;

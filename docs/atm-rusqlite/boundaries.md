@@ -154,7 +154,8 @@ Purpose:
 
 ## BK-9 additive schema
 
-`STORAGE_SCHEMA_VERSION` is `2.1.0` and is persisted in
+BK-9 recorded `STORAGE_SCHEMA_VERSION` as `2.1.0`; the current version is
+`2.3.0` and is persisted in
 `atm_storage_schema_version` by the SQLite migration path after the schema
 ensure functions run. This additive minor covers `hook_registration`,
 `cron_schedule`, `tool_sender_registry`, `tool_sender_nonce_ledger`, and

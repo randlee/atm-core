@@ -356,6 +356,59 @@ mod tests {
     }
 
     #[test]
+    fn legacy_delivery_table_upgrades_and_cron_transitions_work_after_reopen() {
+        let root = tempdir().expect("tempdir");
+        let path = root.path().join("mail.db");
+        let connection = rusqlite::Connection::open(&path).expect("legacy database");
+        connection
+            .execute_batch(include_str!(
+                "../tests/fixtures/pre_retry_cause_cron_delivery.sql"
+            ))
+            .expect("frozen pre-retry-cause delivery table");
+        drop(connection);
+        for day in [2, 3] {
+            let backend = SqliteStorageBackend::new(&path).expect("upgrade or reopen");
+            let store = backend.cron_transition_store();
+            assert!(store.pending(10).expect("pending query").is_empty());
+            let schedules = backend.cron_schedule_store();
+            let row = if day == 2 {
+                schedules.start(schedule()).expect("schedule")
+            } else {
+                schedules
+                    .active_all()
+                    .expect("schedules")
+                    .pop()
+                    .expect("schedule")
+            };
+            store
+                .commit(CronTransitionWrite {
+                    id: row.id,
+                    generation: row.generation,
+                    at: at(day),
+                    transition: CronRunTransition::Success {
+                        outcome: CronSuccess::Ok,
+                    },
+                    outputs: vec![],
+                })
+                .expect("commit upgraded transition");
+        }
+        let connection = rusqlite::Connection::open(&path).expect("old consumer");
+        let count: i64 = connection
+            .query_row("SELECT count(*) FROM cron_transition_event", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+        let outcome: String = connection
+            .query_row("SELECT last_outcome FROM cron_schedule", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(outcome, "ok");
+        connection.execute("INSERT INTO cron_delivery_intent (schedule_id,generation,transition_seq,kind,payload) VALUES (999,1,1,'lifecycle','{}')", []).expect("old consumer can write without new column");
+    }
+
+    #[test]
     fn repeated_failure_is_persisted_but_only_first_lifecycle_notice_is_emitted() {
         let root = tempdir().expect("tempdir");
         let backend = SqliteStorageBackend::new(root.path().join("mail.db")).expect("backend");
