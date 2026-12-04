@@ -233,6 +233,10 @@ SQLite 2.3.0 additively installs `cron_delivery_intent.retry_cause` on older
 databases. Legacy unknown deliveries remain reconciliation work; the frozen
 pre-retry-cause table and old-shape SQL writes are exercised by
 `legacy_delivery_table_upgrades_and_cron_transitions_work_after_reopen`.
+Rand approved the transition timestamp meaning change for 1.7.1 on 2026-12-04
+(ATM message `01M91PR67F9VGF1WM2G048VH8D`): `transition_at` is an ordering
+timestamp and may be nudged forward on ties or backward clock movement;
+`last_run_at` retains observed time. The table and unique key are unchanged.
 
 - **2026-10-23 — Phase BK.10 signed tool-sender persistence:** additive
   `tool_sender_install_receipt` and `tool_sender_runtime_binding` tables retain

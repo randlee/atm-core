@@ -283,7 +283,17 @@ impl CronTransitionStore for SqliteCronTransitionStore {
                 transaction.query_row("SELECT failure_kind, failure_code, failure_detail FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to read prior cron failure: {error}")))?
             } else { None };
             let next: i64 = transaction.query_row("SELECT COALESCE(MAX(transition_seq), 0) + 1 FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2", params![id, i64::from(write.generation.get())], |row| row.get(0)).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to select cron transition sequence: {error}")))?;
-            transaction.execute("INSERT INTO cron_transition_event (schedule_id, generation, transition_seq, transition_at, transition_kind, failure_kind, failure_code, failure_detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![id, i64::from(write.generation.get()), next, stamp(write.at), kind, failure.map(|f| format!("{:?}", f.kind)), failure.and_then(|f| f.code.map(|code| code.to_string())), failure.map(|f| f.detail.as_str())]).map_err(|error| write_error(&self.db, EVENTS, error))?;
+            // A stop check and its tick can complete at the same clock instant.
+            // Preserve the durable sequence without violating the timestamp key.
+            let previous: Option<String> = transaction.query_row("SELECT transition_at FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| row.get(0)).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to read prior cron transition time: {error}")))?;
+            let mut transition_at = write.at.into_inner();
+            if let Some(previous) = previous {
+                let prior = chrono::DateTime::parse_from_rfc3339(&previous).map_err(|error| internal(EVENTS, format!("invalid transition timestamp: {error}")))?.with_timezone(&chrono::Utc);
+                if transition_at <= prior {
+                    transition_at = prior.checked_add_signed(chrono::Duration::nanoseconds(1)).ok_or_else(|| internal(EVENTS, "transition timestamp overflow"))?;
+                }
+            }
+            transaction.execute("INSERT INTO cron_transition_event (schedule_id, generation, transition_seq, transition_at, transition_kind, failure_kind, failure_code, failure_detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![id, i64::from(write.generation.get()), next, stamp(transition_at.into()), kind, failure.map(|f| format!("{:?}", f.kind)), failure.and_then(|f| f.code.map(|code| code.to_string())), failure.map(|f| f.detail.as_str())]).map_err(|error| write_error(&self.db, EVENTS, error))?;
             if let Some(outcome) = outcome(&write.transition) { transaction.execute("UPDATE cron_schedule SET last_run_at = ?1, last_outcome = ?2, ended_at = CASE WHEN ?3 = 'stopped' THEN ?1 ELSE ended_at END, active = CASE WHEN ?3 = 'stopped' THEN 0 ELSE active END WHERE id = ?4 AND generation = ?5 AND active = 1", params![stamp(write.at), outcome, kind, id, i64::from(write.generation.get())]).map_err(|error| write_error(&self.db, "cron_schedule", error))?; }
             let sequence = u64::try_from(next).map_err(|_| internal(EVENTS, "negative transition sequence"))?;
             let notice_key = CronNoticeKey { schedule_id: write.id, generation: write.generation, transition_seq: sequence };
@@ -406,6 +416,52 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, "ok");
         connection.execute("INSERT INTO cron_delivery_intent (schedule_id,generation,transition_seq,kind,payload) VALUES (999,1,1,'lifecycle','{}')", []).expect("old consumer can write without new column");
+    }
+
+    #[test]
+    fn transition_ordering_time_handles_ties_and_backward_clock() {
+        let root = tempdir().unwrap();
+        let path = root.path().join("mail.db");
+        let backend = SqliteStorageBackend::new(&path).unwrap();
+        let row = backend.cron_schedule_store().start(schedule()).unwrap();
+        let store = backend.cron_transition_store();
+        for observed in [at(3), at(3), at(2)] {
+            store
+                .commit(CronTransitionWrite {
+                    id: row.id,
+                    generation: row.generation,
+                    at: observed,
+                    transition: CronRunTransition::Success {
+                        outcome: CronSuccess::Ok,
+                    },
+                    outputs: vec![],
+                })
+                .unwrap();
+        }
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let mut query = connection
+            .prepare("SELECT transition_at FROM cron_transition_event ORDER BY transition_seq")
+            .unwrap();
+        let stamps = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        let first = at(3).into_inner();
+        assert_eq!(
+            stamps,
+            vec![
+                stamp(first.into()),
+                stamp((first + chrono::Duration::nanoseconds(1)).into()),
+                stamp((first + chrono::Duration::nanoseconds(2)).into())
+            ]
+        );
+        let observed: String = connection
+            .query_row("SELECT last_run_at FROM cron_schedule", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(observed, stamp(at(2)));
     }
 
     #[test]

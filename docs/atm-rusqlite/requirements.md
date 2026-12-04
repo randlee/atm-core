@@ -70,6 +70,9 @@ Initial crate requirement IDs:
   remain reconciliation work, including after a previous writer runs. The
   frozen pre-retry-cause DDL and old-shape SQL writes are exercised by
   `legacy_delivery_table_upgrades_and_cron_transitions_work_after_reopen`.
+  Transition timestamps advance by one nanosecond when necessary to preserve
+  sequence order and the existing unique key; schedule last-run timestamps
+  retain the observed clock time.
 - `REQ-RUSQLITE-ERROR-001` `atm-storage-rusqlite` must translate SQLite failures into
   typed ATM store errors with stable `AtmErrorCode` mapping. Satisfies:
   `REQ-CORE-BOUNDARY-002`.
