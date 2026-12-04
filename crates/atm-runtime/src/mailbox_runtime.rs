@@ -894,6 +894,7 @@ impl StorageAsyncMailboxRuntime {
         self.select_matching(scope, request, limit, deadline).await
     }
 
+    #[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-005), reason = "Mailbox long-poll checks for new messages at bounded intervals until the request deadline. See https://github.com/randlee/atm-core/issues/2510.")]
     async fn select_for_read(
         &self,
         scope: MailboxScope,

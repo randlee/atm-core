@@ -245,6 +245,7 @@ fn signal_ready_sender(ready_tx: &SyncSender<()>) -> Result<(), AtmError> {
     })
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum ResultWait {
     Bounded(Duration),
@@ -252,6 +253,7 @@ pub(crate) enum ResultWait {
     UntilComplete,
 }
 
+#[cfg(test)]
 impl ResultWait {
     fn receive<T>(self, receiver: Receiver<T>) -> Result<T, RecvTimeoutError> {
         match self {
@@ -281,6 +283,7 @@ impl ResultWait {
 struct BoundedHostNudgeInjector {
     injector: Arc<dyn HostNudgeInjector>,
     helper_budget: Arc<HelperThreadBudget>,
+    #[cfg(test)]
     wait: ResultWait,
 }
 
@@ -293,9 +296,15 @@ impl crate::HostNudgeInjector for BoundedHostNudgeInjector {
             nudge.clone(),
             helper_permit,
             result_tx,
+            #[cfg(test)]
             self.wait,
         )?;
-        receive_host_nudge_result(result_rx, &self.helper_budget, self.wait)
+        receive_host_nudge_result(
+            result_rx,
+            &self.helper_budget,
+            #[cfg(test)]
+            self.wait,
+        )
     }
 
     fn inject_cron_nudge(&self, nudge: &HostCronNudge) -> DeliveryReceipt {
@@ -308,18 +317,34 @@ impl crate::HostNudgeInjector for BoundedHostNudgeInjector {
             nudge.clone(),
             helper_permit,
             result_tx,
+            #[cfg(test)]
             self.wait,
         )
         .is_err()
         {
             return unknown_cron_receipt("graft host cron nudge helper could not start");
         }
-        receive_host_cron_nudge_result(result_rx, &self.helper_budget, self.wait)
+        receive_host_cron_nudge_result(
+            result_rx,
+            &self.helper_budget,
+            #[cfg(test)]
+            self.wait,
+        )
     }
 }
 
 impl BoundedHostNudgeInjector {
-    fn spawn(injector: Arc<dyn HostNudgeInjector>, wait: ResultWait) -> Self {
+    fn spawn(injector: Arc<dyn HostNudgeInjector>) -> Self {
+        Self {
+            injector,
+            helper_budget: Arc::new(HelperThreadBudget::new(MAX_HOST_NUDGE_HELPERS)),
+            #[cfg(test)]
+            wait: TEST_RESULT_WAIT.with(|slot| slot.get()),
+        }
+    }
+
+    #[cfg(test)]
+    fn spawn_with_wait(injector: Arc<dyn HostNudgeInjector>, wait: ResultWait) -> Self {
         Self {
             injector,
             helper_budget: Arc::new(HelperThreadBudget::new(MAX_HOST_NUDGE_HELPERS)),
@@ -349,7 +374,7 @@ fn spawn_host_nudge_helper(
     nudge: HostNudge,
     helper_permit: HelperThreadPermit,
     result_tx: SyncSender<Result<(), AtmError>>,
-    wait: ResultWait,
+    #[cfg(test)] wait: ResultWait,
 ) -> Result<(), AtmError> {
     thread::Builder::new()
         .name("atm-graft-host-nudge".to_string())
@@ -357,8 +382,12 @@ fn spawn_host_nudge_helper(
             let _helper_permit = helper_permit;
             let result = injector.inject_nudge(&nudge);
             if result_tx.send(result).is_err() {
+                #[cfg(test)]
+                let timeout_ms = wait.timeout_ms().unwrap_or_default();
+                #[cfg(not(test))]
+                let timeout_ms = HOST_NUDGE_INJECTION_DEADLINE.as_millis();
                 tracing::debug!(
-                    timeout_ms = wait.timeout_ms().unwrap_or_default(),
+                    timeout_ms,
                     "graft host nudge helper dropped its result because the bounded caller already timed out"
                 );
             }
@@ -375,19 +404,36 @@ fn spawn_host_nudge_helper(
 fn receive_host_nudge_result(
     result_rx: Receiver<Result<(), AtmError>>,
     helper_budget: &Arc<HelperThreadBudget>,
-    wait: ResultWait,
+    #[cfg(test)] wait: ResultWait,
 ) -> Result<(), AtmError> {
-    match wait.receive(result_rx) {
+    #[cfg(test)]
+    let received = wait.receive(result_rx);
+    #[cfg(not(test))]
+    let received = result_rx.recv_timeout(HOST_NUDGE_INJECTION_DEADLINE);
+    match received {
         Ok(result) => result,
         Err(RecvTimeoutError::Timeout) => {
+            #[cfg(test)]
+            let timeout_ms = wait.timeout_ms();
+            #[cfg(not(test))]
+            let timeout_ms = Some(HOST_NUDGE_INJECTION_DEADLINE.as_millis());
+            #[cfg(test)]
             let error = AtmError::new(
                 AtmErrorCode::WaitTimeout,
                 format!(
                     "graft host nudge injection exceeded the {}ms delivery deadline",
-                    wait.timeout_ms().expect("only bounded waits can time out")
+                    timeout_ms.expect("bounded timeout")
                 ),
             );
-            warn_host_nudge_result("timeout", &error, helper_budget, wait.timeout_ms());
+            #[cfg(not(test))]
+            let error = AtmError::new(
+                AtmErrorCode::WaitTimeout,
+                format!(
+                    "graft host nudge injection exceeded the {:?} delivery deadline",
+                    HOST_NUDGE_INJECTION_DEADLINE
+                ),
+            );
+            warn_host_nudge_result("timeout", &error, helper_budget, timeout_ms);
             Err(error)
         }
         Err(RecvTimeoutError::Disconnected) => {
@@ -406,7 +452,7 @@ fn spawn_host_cron_nudge_helper(
     nudge: HostCronNudge,
     helper_permit: HelperThreadPermit,
     result_tx: SyncSender<Result<DeliveryReceipt, AtmError>>,
-    wait: ResultWait,
+    #[cfg(test)] wait: ResultWait,
 ) -> Result<(), AtmError> {
     thread::Builder::new()
         .name("atm-graft-host-cron-nudge".to_string())
@@ -414,8 +460,12 @@ fn spawn_host_cron_nudge_helper(
             let _helper_permit = helper_permit;
             let result = Ok(injector.inject_cron_nudge(&nudge));
             if result_tx.send(result).is_err() {
+                #[cfg(test)]
+                let timeout_ms = wait.timeout_ms().unwrap_or_default();
+                #[cfg(not(test))]
+                let timeout_ms = HOST_NUDGE_INJECTION_DEADLINE.as_millis();
                 tracing::debug!(
-                    timeout_ms = wait.timeout_ms().unwrap_or_default(),
+                    timeout_ms,
                     "graft host cron nudge helper dropped its result because the bounded caller already timed out"
                 );
             }
@@ -432,9 +482,13 @@ fn spawn_host_cron_nudge_helper(
 fn receive_host_cron_nudge_result(
     result_rx: Receiver<Result<DeliveryReceipt, AtmError>>,
     helper_budget: &Arc<HelperThreadBudget>,
-    wait: ResultWait,
+    #[cfg(test)] wait: ResultWait,
 ) -> DeliveryReceipt {
-    match wait.receive(result_rx) {
+    #[cfg(test)]
+    let received = wait.receive(result_rx);
+    #[cfg(not(test))]
+    let received = result_rx.recv_timeout(HOST_NUDGE_INJECTION_DEADLINE);
+    match received {
         Ok(Ok(receipt)) => receipt,
         Ok(Err(_)) => unknown_cron_receipt("graft host cron nudge result is unknown"),
         Err(RecvTimeoutError::Timeout) => {
@@ -445,7 +499,16 @@ fn receive_host_cron_nudge_result(
                     "graft host cron nudge injection exceeded its delivery deadline",
                 ),
                 helper_budget,
-                wait.timeout_ms(),
+                {
+                    #[cfg(test)]
+                    {
+                        wait.timeout_ms()
+                    }
+                    #[cfg(not(test))]
+                    {
+                        Some(HOST_NUDGE_INJECTION_DEADLINE.as_millis())
+                    }
+                },
             );
             unknown_cron_receipt("graft host cron nudge handoff result is unknown after timeout")
         }
@@ -526,6 +589,70 @@ pub(crate) fn set_session_state(
     Ok(())
 }
 
+#[cfg(test)]
+struct TestDeadlineClock {
+    now: std::sync::Mutex<Duration>,
+    changed: std::sync::Condvar,
+    events: mpsc::Sender<(&'static str, Duration)>,
+}
+
+#[cfg(test)]
+impl TestDeadlineClock {
+    fn wait_for_timeout<T>(
+        &self,
+        action: &'static str,
+        duration: Duration,
+    ) -> Result<T, RecvTimeoutError> {
+        let mut now = self.now.lock().expect("test clock");
+        let deadline = *now + duration;
+        self.events
+            .send((action, deadline))
+            .expect("deadline observer");
+        while *now < deadline {
+            now = self.changed.wait(now).expect("test clock wait");
+        }
+        Err(RecvTimeoutError::Timeout)
+    }
+
+    fn advance_to(&self, time: Duration) {
+        let mut now = self.now.lock().expect("test clock");
+        assert!(time >= *now);
+        *now = time;
+        self.changed.notify_all();
+    }
+
+    fn wait_for_join<T>(
+        &self,
+        receiver: &Receiver<T>,
+        duration: Duration,
+    ) -> Result<T, RecvTimeoutError> {
+        let mut now = self.now.lock().expect("test clock");
+        let deadline = *now + duration;
+        self.events
+            .send(("join", deadline))
+            .expect("deadline observer");
+        loop {
+            match receiver.try_recv() {
+                Ok(value) => return Ok(value),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(RecvTimeoutError::Disconnected);
+                }
+                Err(mpsc::TryRecvError::Empty) if *now >= deadline => {
+                    return Err(RecvTimeoutError::Timeout);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    now = self.changed.wait(now).expect("test clock wait")
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_JOIN_CLOCK: std::cell::RefCell<Option<Arc<TestDeadlineClock>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn join_receive_loop_with_deadline(
     join_handle: JoinHandle<Result<(), AtmError>>,
 ) -> Result<(), AtmError> {
@@ -551,13 +678,23 @@ fn spawn_receive_loop_join_helper(
     join_handle: JoinHandle<Result<(), AtmError>>,
 ) -> Result<ReceiveLoopJoinHelper, AtmError> {
     let (result_tx, result_rx) = mpsc::sync_channel(1);
+    #[cfg(test)]
+    let test_clock = TEST_JOIN_CLOCK.with(|clock| clock.borrow().clone());
     let join_helper = thread::Builder::new()
         .name("atm-graft-receive-loop-join".to_string())
         .spawn(move || {
             let result = join_handle
                 .join()
                 .unwrap_or_else(|_| Err(receive_loop_panic_error()));
+            #[cfg(test)]
+            let _clock_guard = test_clock
+                .as_ref()
+                .map(|clock| clock.now.lock().expect("test clock"));
             let _ = result_tx.send(result);
+            #[cfg(test)]
+            if let Some(clock) = test_clock.as_ref() {
+                clock.changed.notify_all();
+            }
         })
         .map_err(join_helper_spawn_error)?;
     let join_helper_thread_id = join_helper.thread().id();
@@ -704,45 +841,92 @@ fn run_graft_receiver_loop_with_clock(
     result
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_RESULT_WAIT: std::cell::Cell<ResultWait> = const { std::cell::Cell::new(ResultWait::Bounded(HOST_NUDGE_INJECTION_DEADLINE)) };
+    static TEST_LEASE_CLOCK: std::cell::RefCell<Option<Box<dyn Fn() -> Instant>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn test_lease_now() -> Instant {
+    TEST_LEASE_CLOCK.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(Instant::now, |clock| clock())
+    })
+}
+
+#[cfg(test)]
+fn run_graft_receiver_loop_with_wait(
+    ctx: GraftReceiverLoopContext,
+    wait: ResultWait,
+) -> Result<(), AtmError> {
+    run_graft_receiver_loop_with_clock(ctx, wait, Instant::now)
+}
+
+#[cfg(test)]
+fn run_graft_receiver_loop_with_clock(
+    ctx: GraftReceiverLoopContext,
+    wait: ResultWait,
+    now: impl Fn() -> Instant + 'static,
+) -> Result<(), AtmError> {
+    TEST_RESULT_WAIT.with(|slot| slot.set(wait));
+    TEST_LEASE_CLOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(now)));
+    let result = run_graft_receiver_loop(ctx);
+    TEST_LEASE_CLOCK.with(|slot| *slot.borrow_mut() = None);
+    TEST_RESULT_WAIT.with(|slot| slot.set(ResultWait::Bounded(HOST_NUDGE_INJECTION_DEADLINE)));
+    result
+}
+
 fn listen_for_graft_nudges(
     ctx: &GraftReceiverLoopContext,
     injector: &BoundedHostNudgeInjector,
-    now: &impl Fn() -> Instant,
 ) -> Result<(), AtmError> {
     let listener = activate_graft_receiver(ctx)?;
     publish_receiver_target(ctx, &listener.listener);
     if let Some(ready_tx) = ctx.ready_tx.as_ref() {
         signal_ready_sender(ready_tx)?;
     }
-    serve_registered_receiver_with_clock(ctx, injector, listener, now)
+    serve_registered_receiver(ctx, injector, listener)
 }
 
-#[cfg(test)]
 fn serve_registered_receiver(
     ctx: &GraftReceiverLoopContext,
     injector: &BoundedHostNudgeInjector,
-    listener: RegisteredGraftReceiver,
-) -> Result<(), AtmError> {
-    serve_registered_receiver_with_clock(ctx, injector, listener, &Instant::now)
-}
-
-fn serve_registered_receiver_with_clock(
-    ctx: &GraftReceiverLoopContext,
-    injector: &BoundedHostNudgeInjector,
     mut listener: RegisteredGraftReceiver,
-    now: &impl Fn() -> Instant,
 ) -> Result<(), AtmError> {
     // Non-blocking accept + poll: the loop re-checks its stop signal every
     // ACCEPT_POLL_INTERVAL instead of parking in a blocking accept, so no
     // wake-by-connect machinery is needed to unblock shutdown.
-    let mut lease_backoff = LeaseRefreshBackoff::new(now());
+    #[cfg(test)]
+    let mut lease_backoff = LeaseRefreshBackoff::new(test_lease_now());
+    #[cfg(not(test))]
+    let mut lease_backoff = LeaseRefreshBackoff::new(Instant::now());
     loop {
         if stop_requested(&ctx.stop_rx) {
             return Ok(());
         }
-        tick_lease_refresh(ctx, &mut listener, &mut lease_backoff, now);
-        match listener.listener.poll_accept() {
+        tick_lease_refresh(ctx, &mut listener, &mut lease_backoff);
+        #[cfg(test)]
+        let accepted = if TEST_FORCED_EMPTY_POLLS.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|remaining| {
+                remaining
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                        count.checked_sub(1)
+                    })
+                    .is_ok()
+            })
+        }) {
+            Ok(None)
+        } else {
+            listener.listener.poll_accept()
+        };
+        #[cfg(not(test))]
+        let accepted = listener.listener.poll_accept();
+        match accepted {
             Ok(Some(mut stream)) => {
+                #[cfg(test)]
+                test_receiver_failure()?;
                 if stop_requested(&ctx.stop_rx) {
                     return Ok(());
                 }
@@ -757,7 +941,25 @@ fn serve_registered_receiver_with_clock(
                 }
             }
             Ok(None) => {
-                if wait_for_stop_or_delay(&ctx.stop_rx, GRAFT_RECEIVER_ACCEPT_POLL_INTERVAL) {
+                #[cfg(test)]
+                TEST_POLL_EVENTS.with(|slot| {
+                    if let Some(events) = slot.borrow().as_ref() {
+                        let _ = events.send(TestWakeEvent::EmptyPoll);
+                    }
+                });
+                #[cfg(test)]
+                let stop = TEST_LEASE_WAKE.with(|slot| {
+                    if let Some(wake) = slot.borrow().as_ref() {
+                        wake.recv().expect("test wakes receiver");
+                        stop_requested(&ctx.stop_rx)
+                    } else {
+                        wait_for_stop_or_delay(&ctx.stop_rx, GRAFT_RECEIVER_ACCEPT_POLL_INTERVAL)
+                    }
+                });
+                #[cfg(not(test))]
+                let stop =
+                    wait_for_stop_or_delay(&ctx.stop_rx, GRAFT_RECEIVER_ACCEPT_POLL_INTERVAL);
+                if stop {
                     return Ok(());
                 }
             }
@@ -853,17 +1055,16 @@ fn recover_after_poll_accept_error(
     recover_graft_receiver(ctx)
 }
 
-fn recover_graft_receiver(
-    ctx: &GraftReceiverLoopContext,
-) -> Result<Option<RegisteredGraftReceiver>, AtmError> {
-    recover_graft_receiver_with(ctx, rebind_graft_receiver)
+#[cfg(test)]
+type TestRebind =
+    Box<dyn FnMut(&GraftReceiverLoopContext) -> Result<Option<RegisteredGraftReceiver>, AtmError>>;
+#[cfg(test)]
+thread_local! {
+    static TEST_REBIND: std::cell::RefCell<Option<TestRebind>> = const { std::cell::RefCell::new(None) };
 }
 
-fn recover_graft_receiver_with(
+fn recover_graft_receiver(
     ctx: &GraftReceiverLoopContext,
-    mut rebind: impl FnMut(
-        &GraftReceiverLoopContext,
-    ) -> Result<Option<RegisteredGraftReceiver>, AtmError>,
 ) -> Result<Option<RegisteredGraftReceiver>, AtmError> {
     set_session_state(
         &ctx.snapshot,
@@ -875,7 +1076,14 @@ fn recover_graft_receiver_with(
         if stop_requested(&ctx.stop_rx) {
             return Ok(None);
         }
-        match rebind(ctx) {
+        #[cfg(test)]
+        let rebound = TEST_REBIND.with(|slot| match slot.borrow_mut().as_mut() {
+            Some(rebind) => rebind(ctx),
+            None => rebind_graft_receiver(ctx),
+        });
+        #[cfg(not(test))]
+        let rebound = rebind_graft_receiver(ctx);
+        match rebound {
             Ok(Some(listener)) => {
                 set_session_state(
                     &ctx.snapshot,
@@ -1000,27 +1208,21 @@ fn handle_graft_receiver_connection(
                 event,
                 kind: request.kind,
             };
-            let response = match (GraftReceiveHook {
-                injector,
-                snapshot: &ctx.snapshot,
-                observability: ctx.observability.as_ref(),
-            })
-            .emit_received_message(
-                &dispatch,
-                atm_core::RequestDeadline::after(GRAFT_RECEIVER_IO_DEADLINE),
-            ) {
-                Ok(_) => GraftPostSendResponse::Delivered,
-                Err(error) => GraftPostSendResponse::Error(error),
-            };
+            let response =
+                match GraftReceiveHook::new(injector, &ctx.snapshot, ctx.observability.as_ref())
+                    .emit_received_message(
+                        &dispatch,
+                        atm_core::RequestDeadline::after(GRAFT_RECEIVER_IO_DEADLINE),
+                    ) {
+                    Ok(_) => GraftPostSendResponse::Delivered,
+                    Err(error) => GraftPostSendResponse::Error(error),
+                };
             listener.write_response(stream, &response)
         }
         GraftReceiverRequest::CronLifecycle(request) => {
-            let receipt = (GraftReceiveHook {
-                injector,
-                snapshot: &ctx.snapshot,
-                observability: ctx.observability.as_ref(),
-            })
-            .deliver_cron_lifecycle(request);
+            let receipt =
+                GraftReceiveHook::new(injector, &ctx.snapshot, ctx.observability.as_ref())
+                    .deliver_cron_lifecycle(request);
             listener.write_cron_lifecycle_receipt(stream, &receipt)
         }
     }
@@ -1032,8 +1234,7 @@ mod tests {
     use atm_core::error::{AtmError, AtmErrorCode};
     use atm_core::graft::{
         GraftPostSendRequest, GraftPostSendResponse, GraftPostSendWireRequest,
-        GraftReceiverListener, deliver_graft_post_send, read_graft_post_send_message,
-        write_graft_post_send_message,
+        GraftReceiverListener, read_graft_post_send_message, write_graft_post_send_message,
     };
     use atm_core::protocol::{
         CLI_SCHEMA_VERSION, CompatibilityVerdict, HttpApiVersion, LocalCapability, OwnerGeneration,
@@ -1045,6 +1246,7 @@ mod tests {
     use atm_core::types::{AgentName, ChatId, TeamName};
     use std::collections::HashMap;
     use std::fs;
+    use std::io::Write;
     use std::net::{SocketAddr, TcpStream};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1066,9 +1268,6 @@ mod tests {
         wait_for_stop_or_delay,
     };
     use crate::{GraftSessionState, SessionSnapshot};
-
-    const DELIVER_CONNECT_DEADLINE: Duration = Duration::from_secs(2);
-    const DELIVER_IO_DEADLINE: Duration = Duration::from_secs(3);
 
     fn compatible_response() -> ResponseEnvelope {
         ResponseEnvelope::CompatibilityVerdict(CompatibilityVerdict::Compatible {
@@ -1166,14 +1365,16 @@ mod tests {
     #[derive(Debug)]
     struct AlwaysBlocksInjector {
         release: Mutex<mpsc::Receiver<()>>,
-        started: mpsc::Sender<()>,
+        started: mpsc::Sender<Result<(), String>>,
+        entered: Arc<AtomicBool>,
         call_count: AtomicUsize,
     }
 
     impl HostNudgeInjector for AlwaysBlocksInjector {
         fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), AtmError> {
             self.call_count.fetch_add(1, Ordering::SeqCst);
-            self.started.send(()).expect("signal helper started");
+            self.entered.store(true, Ordering::SeqCst);
+            self.started.send(Ok(())).expect("signal helper started");
             self.release
                 .lock()
                 .expect("release lock")
@@ -1181,6 +1382,32 @@ mod tests {
                 .expect("release helper");
             Ok(())
         }
+    }
+
+    struct DeliveryEntryGuard {
+        entered: Arc<AtomicBool>,
+        started: mpsc::Sender<Result<(), String>>,
+    }
+
+    impl Drop for DeliveryEntryGuard {
+        fn drop(&mut self) {
+            if !self.entered.load(Ordering::SeqCst) {
+                let _ = self
+                    .started
+                    .send(Err("delivery exited before injector entry".to_owned()));
+            }
+        }
+    }
+
+    fn spawn_observed_delivery<T: Send + 'static>(
+        entered: Arc<AtomicBool>,
+        started: mpsc::Sender<Result<(), String>>,
+        deliver: impl FnOnce() -> T + Send + 'static,
+    ) -> std::thread::JoinHandle<T> {
+        std::thread::spawn(move || {
+            let _entry_guard = DeliveryEntryGuard { entered, started };
+            deliver()
+        })
     }
 
     struct TestPaths {
@@ -1193,6 +1420,116 @@ mod tests {
         std::thread::JoinHandle<Result<(), AtmError>>,
         Arc<RwLock<SessionSnapshot>>,
         (SocketAddr, LocalCapability),
+    );
+
+    #[derive(Clone)]
+    struct TestWake {
+        wake: mpsc::Sender<()>,
+        events_tx: mpsc::Sender<super::TestWakeEvent>,
+        events_rx: Arc<Mutex<mpsc::Receiver<super::TestWakeEvent>>>,
+        state: Arc<Mutex<TestWakeState>>,
+    }
+
+    #[derive(Default)]
+    struct TestWakeState {
+        receiver_exit: Option<String>,
+        active_stream: Option<TcpStream>,
+        exit_watchers: Vec<mpsc::Sender<Result<(), String>>>,
+    }
+
+    impl TestWake {
+        fn send(&self, value: ()) -> Result<(), mpsc::SendError<()>> {
+            self.wake.send(value)
+        }
+
+        fn receiver_exited(&self, reason: String) {
+            let mut state = self.state.lock().expect("test wake state");
+            if let Some(stream) = state.active_stream.take() {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            state.receiver_exit = Some(reason.clone());
+            for watcher in state.exit_watchers.drain(..) {
+                let _ = watcher.send(Err(reason.clone()));
+            }
+            let _ = self
+                .events_tx
+                .send(super::TestWakeEvent::ReceiverExited(reason));
+        }
+
+        fn watch_exit(&self, watcher: mpsc::Sender<Result<(), String>>) {
+            let mut state = self.state.lock().expect("test wake state");
+            if let Some(reason) = &state.receiver_exit {
+                let _ = watcher.send(Err(reason.clone()));
+            } else {
+                state.exit_watchers.push(watcher);
+            }
+        }
+    }
+
+    fn test_wake() -> (TestWake, mpsc::Receiver<()>) {
+        let (wake, wake_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::channel();
+        (
+            TestWake {
+                wake,
+                events_tx,
+                events_rx: Arc::new(Mutex::new(events_rx)),
+                state: Arc::new(Mutex::new(TestWakeState::default())),
+            },
+            wake_rx,
+        )
+    }
+
+    struct ActiveTestDelivery(TestWake);
+
+    impl Drop for ActiveTestDelivery {
+        fn drop(&mut self) {
+            if let Some(stream) = self
+                .0
+                .state
+                .lock()
+                .expect("test wake state")
+                .active_stream
+                .take()
+            {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+
+    struct TestReceiverExit {
+        wake: TestWake,
+        reason: String,
+    }
+
+    impl Drop for TestReceiverExit {
+        fn drop(&mut self) {
+            self.wake.receiver_exited(self.reason.clone());
+        }
+    }
+
+    fn run_test_receiver(
+        wake: TestWake,
+        run: impl FnOnce() -> Result<(), AtmError>,
+    ) -> Result<(), AtmError> {
+        let mut exit = TestReceiverExit {
+            wake,
+            reason: "receiver panicked".to_owned(),
+        };
+        let result = run();
+        exit.reason = match &result {
+            Ok(()) => "receiver exited".to_owned(),
+            Err(error) => format!("receiver failed: {error}"),
+        };
+        result
+    }
+
+    type WakeSpawnedReceiver = (
+        mpsc::Sender<()>,
+        std::thread::JoinHandle<Result<(), AtmError>>,
+        Arc<RwLock<SessionSnapshot>>,
+        (SocketAddr, LocalCapability),
+        TestWake,
     );
 
     fn test_paths() -> TestPaths {
@@ -1226,23 +1563,73 @@ mod tests {
         )
     }
 
-    fn deliver_request(
+    fn deliver_request_with_wake(
         endpoint: SocketAddr,
         capability: &LocalCapability,
         event: PostSendHookEvent,
+        wake: &TestWake,
     ) -> GraftPostSendResponse {
-        deliver_graft_post_send(
-            endpoint,
-            capability,
-            &GraftPostSendRequest {
+        try_deliver_request_with_wake(endpoint, capability, event, wake).expect("deliver request")
+    }
+
+    fn try_deliver_request_with_wake(
+        endpoint: SocketAddr,
+        capability: &LocalCapability,
+        event: PostSendHookEvent,
+        wake: &TestWake,
+    ) -> Result<GraftPostSendResponse, AtmError> {
+        let mut stream = TcpStream::connect(endpoint)
+            .map_err(|error| AtmError::daemon_unavailable("connect receiver").with_cause(error))?;
+        {
+            let mut state = wake.state.lock().expect("test wake state");
+            if let Some(reason) = &state.receiver_exit {
+                return Err(AtmError::daemon_unavailable(reason.clone()));
+            }
+            state.active_stream = Some(stream.try_clone().map_err(|error| {
+                AtmError::daemon_unavailable("clone delivery socket").with_cause(error)
+            })?);
+        }
+        let _active = ActiveTestDelivery(wake.clone());
+        let request = GraftPostSendWireRequest {
+            capability_base64url: capability.to_base64url(),
+            request: GraftPostSendRequest {
                 event,
                 kind: NudgeKind::Steer,
-                rendered_nudge: "<atm>test nudge</atm>".to_string(),
+                rendered_nudge: "<atm>test nudge</atm>".to_owned(),
             },
-            DELIVER_CONNECT_DEADLINE,
-            DELIVER_IO_DEADLINE,
-        )
-        .expect("deliver graft post-send")
+        };
+        write_graft_post_send_message(&mut stream, &request, "write request", "oversize request")?;
+        stream
+            .flush()
+            .map_err(|error| AtmError::daemon_unavailable("flush request").with_cause(error))?;
+        let events = wake.events_rx.lock().expect("one delivery at a time");
+        let response_events = wake.events_tx.clone();
+        let reader = std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                read_graft_post_send_message(&mut stream, "read response", "oversize response")
+            }))
+            .unwrap_or_else(|_| {
+                Err(AtmError::daemon_unavailable(
+                    "test response reader panicked",
+                ))
+            });
+            let _ = response_events.send(super::TestWakeEvent::Response(result));
+        });
+        let _ = wake.send(());
+        let response = loop {
+            match events.recv().expect("receiver event") {
+                super::TestWakeEvent::EmptyPoll => {
+                    let _ = wake.send(());
+                }
+                super::TestWakeEvent::Response(result) => break result,
+                super::TestWakeEvent::ReceiverExited(reason) => {
+                    break Err(AtmError::daemon_unavailable(reason));
+                }
+            }
+        };
+        reader.join().expect("response reader thread");
+        wake.state.lock().expect("test wake state").active_stream = None;
+        response
     }
 
     fn request_event() -> PostSendHookEvent {
@@ -1276,7 +1663,7 @@ mod tests {
     fn spawn_receiver(
         graft_root: PathBuf,
         injector: Arc<dyn HostNudgeInjector>,
-    ) -> SpawnedReceiver {
+    ) -> WakeSpawnedReceiver {
         spawn_receiver_with_client(graft_root, injector, None)
     }
 
@@ -1284,8 +1671,21 @@ mod tests {
         graft_root: PathBuf,
         injector: Arc<dyn HostNudgeInjector>,
         client: Option<GraftClient>,
-    ) -> SpawnedReceiver {
+    ) -> WakeSpawnedReceiver {
+        spawn_receiver_with_forced_empty(graft_root, injector, client, None, false)
+    }
+
+    fn spawn_receiver_with_forced_empty(
+        graft_root: PathBuf,
+        injector: Arc<dyn HostNudgeInjector>,
+        client: Option<GraftClient>,
+        forced_empty: Option<Arc<AtomicUsize>>,
+        fail_before_response: bool,
+    ) -> WakeSpawnedReceiver {
         let (stop_tx, stop_rx) = mpsc::channel();
+        let (wake, wake_rx) = test_wake();
+        let poll_events = wake.events_tx.clone();
+        let exit_wake = wake.clone();
         let mut ready_latch = ReceiverReadyLatch::new();
         let (target_tx, target_rx) = mpsc::sync_channel(1);
         let snapshot = Arc::new(RwLock::new(SessionSnapshot {
@@ -1308,15 +1708,17 @@ mod tests {
             receiver_target_tx: Some(target_tx),
         };
         let join = std::thread::spawn(move || {
-            super::run_graft_receiver_loop_with_wait(ctx, ResultWait::UntilComplete)
+            super::TEST_LEASE_WAKE.with(|slot| *slot.borrow_mut() = Some(wake_rx));
+            super::TEST_POLL_EVENTS.with(|slot| *slot.borrow_mut() = Some(poll_events));
+            super::TEST_FORCED_EMPTY_POLLS.with(|slot| *slot.borrow_mut() = forced_empty);
+            super::TEST_FAIL_BEFORE_RESPONSE.with(|flag| flag.set(fail_before_response));
+            run_test_receiver(exit_wake, || {
+                super::run_graft_receiver_loop_with_wait(ctx, ResultWait::UntilComplete)
+            })
         });
-        ready_latch
-            .wait_until_listening(RECEIVE_LOOP_READY_DEADLINE)
-            .expect("receiver ready");
-        let target = target_rx
-            .recv_timeout(RECEIVE_LOOP_READY_DEADLINE)
-            .expect("receiver target");
-        (stop_tx, join, snapshot, target)
+        ready_latch.ready_rx.recv().expect("receiver ready");
+        let target = target_rx.recv().expect("receiver target");
+        (stop_tx, join, snapshot, target, wake)
     }
 
     struct LeaseTickObserver {
@@ -1467,11 +1869,15 @@ mod tests {
     fn stop_receiver(
         stop_tx: std::sync::mpsc::Sender<()>,
         join: std::thread::JoinHandle<Result<(), AtmError>>,
+        wake: TestWake,
     ) {
         // The non-blocking accept loop observes the stop signal within one poll
         // interval, so no wake-by-connect is required to unblock shutdown.
         stop_tx.send(()).expect("stop");
-        join_receive_loop_with_deadline(join).expect("join receiver");
+        wake.send(()).expect("wake stopped receiver");
+        join.join()
+            .expect("receiver thread")
+            .expect("join receiver");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1623,7 +2029,7 @@ mod tests {
     fn bounded_host_nudge_injector_timeout_does_not_wedge_future_delivery() {
         let (gate_tx, gate_rx) = mpsc::channel();
         let (started_tx, started_rx) = mpsc::channel();
-        let mut injector = BoundedHostNudgeInjector::spawn(
+        let mut injector = BoundedHostNudgeInjector::spawn_with_wait(
             Arc::new(FirstCallBlocksInjector {
                 first_call_gate: Mutex::new(Some(gate_rx)),
                 first_started: started_tx,
@@ -1743,9 +2149,10 @@ mod tests {
         let blocking_injector = Arc::new(AlwaysBlocksInjector {
             release: Mutex::new(release_rx),
             started: started_tx,
+            entered: Arc::new(AtomicBool::new(false)),
             call_count: AtomicUsize::new(0),
         });
-        let injector = BoundedHostNudgeInjector::spawn(
+        let injector = BoundedHostNudgeInjector::spawn_with_wait(
             Arc::clone(&blocking_injector) as Arc<dyn HostNudgeInjector>,
             ResultWait::Bounded(Duration::ZERO),
         );
@@ -1755,7 +2162,10 @@ mod tests {
                 .inject_nudge(&request_nudge())
                 .expect_err("blocked helper should time out");
             assert_eq!(error.code(), AtmErrorCode::WaitTimeout);
-            started_rx.recv().expect("blocked helper started");
+            started_rx
+                .recv()
+                .expect("blocked helper signal")
+                .expect("blocked helper started");
         }
 
         let error = injector
@@ -1782,13 +2192,13 @@ mod tests {
     fn receiver_loop_delivers_direct_nudge_and_returns_ack_under_repeated_load() {
         let paths = test_paths();
         let injector = Arc::new(RecordingInjector::default());
-        let (stop_tx, join, snapshot, (endpoint, capability)) = spawn_receiver(
+        let (stop_tx, join, snapshot, (endpoint, capability), wake) = spawn_receiver(
             paths.workspace_root.clone(),
             injector.clone() as Arc<dyn HostNudgeInjector>,
         );
 
         for _ in 0..100 {
-            let response = deliver_request(endpoint, &capability, request_event());
+            let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
             assert_eq!(response, GraftPostSendResponse::Delivered);
         }
         let nudges = injector.nudges.lock().expect("nudges lock");
@@ -1799,14 +2209,97 @@ mod tests {
             GraftSessionState::Listening
         );
 
-        stop_receiver(stop_tx, join);
+        stop_receiver(stop_tx, join, wake);
+    }
+
+    #[test]
+    fn delivery_wakes_again_after_controlled_empty_accepts() {
+        let paths = test_paths();
+        let injector = Arc::new(RecordingInjector::default());
+        // The first empty poll parks the loop; two more emulate readiness
+        // arriving only after the test has sent its initial wake.
+        let forced_empty = Arc::new(AtomicUsize::new(3));
+        let (stop_tx, join, _snapshot, (endpoint, capability), wake) =
+            spawn_receiver_with_forced_empty(
+                paths.workspace_root.clone(),
+                injector.clone(),
+                None,
+                Some(Arc::clone(&forced_empty)),
+                false,
+            );
+        assert_eq!(
+            deliver_request_with_wake(endpoint, &capability, request_event(), &wake),
+            GraftPostSendResponse::Delivered
+        );
+        assert_eq!(forced_empty.load(Ordering::SeqCst), 0);
+        assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
+        stop_receiver(stop_tx, join, wake);
+    }
+
+    #[test]
+    fn receiver_panic_signals_waiter_without_a_timer() {
+        let (wake, _wake_rx) = test_wake();
+        let (watcher, waiter) = mpsc::channel();
+        wake.watch_exit(watcher);
+        let join = std::thread::spawn(move || {
+            run_test_receiver(wake, || panic!("injected receiver panic"))
+        });
+        let reason = waiter
+            .recv()
+            .expect("receiver exit signal")
+            .expect_err("receiver panicked");
+        assert!(reason.contains("receiver panicked"));
+        assert!(join.join().is_err());
+    }
+
+    #[test]
+    fn delivery_returns_typed_error_when_receiver_exits_before_response() {
+        let paths = test_paths();
+        let injector = Arc::new(RecordingInjector::default());
+        let (_stop_tx, join, _snapshot, (endpoint, capability), wake) =
+            spawn_receiver_with_forced_empty(
+                paths.workspace_root.clone(),
+                injector,
+                None,
+                None,
+                true,
+            );
+        let (watcher, wake_waiter) = mpsc::channel();
+        wake.watch_exit(watcher);
+        let error = try_deliver_request_with_wake(endpoint, &capability, request_event(), &wake)
+            .expect_err("receiver failure must terminate delivery");
+        let exit = wake_waiter
+            .recv()
+            .expect("receiver exit signal")
+            .expect_err("receiver failed");
+        assert!(exit.contains("injected receiver failure before response"));
+        assert_eq!(
+            error.code(),
+            atm_core::error::AtmErrorCode::DaemonUnavailable
+        );
+        let receiver_error = join
+            .join()
+            .expect("receiver thread")
+            .expect_err("injected receiver failure");
+        assert!(
+            receiver_error
+                .message()
+                .contains("injected receiver failure before response")
+        );
+        assert!(
+            wake.state
+                .lock()
+                .expect("test wake state")
+                .receiver_exit
+                .is_some()
+        );
     }
 
     #[test]
     fn hard_accept_failure_rebinds_and_resumes_authenticated_delivery() {
         let paths = test_paths();
         let injector = Arc::new(RecordingInjector::default());
-        let (_stop_tx, stop_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
         let snapshot = Arc::new(RwLock::new(SessionSnapshot {
             team: TeamName::from_validated(TEST_TEAM),
             agent: AgentName::from_validated(TEST_QA),
@@ -1845,39 +2338,24 @@ mod tests {
         );
         let endpoint = listener.listener.local_addr().expect("rebound endpoint");
         let capability = listener.listener.capability().clone();
-        // A completed connect queues this loopback peer before the single
-        // nonblocking accept, without polling or relying on another thread.
-        let mut client = TcpStream::connect_timeout(&endpoint, DELIVER_CONNECT_DEADLINE)
-            .expect("connect to rebound listener");
-        client
-            .set_read_timeout(Some(DELIVER_IO_DEADLINE))
-            .expect("set response deadline");
-        client
-            .set_write_timeout(Some(DELIVER_IO_DEADLINE))
-            .expect("set request deadline");
-        let wire = GraftPostSendWireRequest {
-            capability_base64url: capability.to_base64url(),
-            request: GraftPostSendRequest {
-                event: request_event(),
-                kind: NudgeKind::Steer,
-                rendered_nudge: "<atm>test nudge</atm>".to_string(),
-            },
-        };
-        write_graft_post_send_message(&mut client, &wire, "write request", "oversize request")
-            .expect("write authenticated request");
-        let mut stream = listener
-            .listener
-            .poll_accept()
-            .expect("poll rebound listener")
-            .expect("connected loopback peer");
-        let bounded_injector =
-            BoundedHostNudgeInjector::spawn(injector.clone(), ResultWait::UntilComplete);
-        handle_graft_receiver_connection(&ctx, &bounded_injector, &listener.listener, &mut stream)
-            .expect("deliver through rebound listener");
-        let response: GraftPostSendResponse =
-            read_graft_post_send_message(&mut client, "read response", "oversize response")
-                .expect("read delivered response");
+        // Serve the actual rebound listener; empty accepts are reported to the
+        // test, which supplies the next wake without a timer or polling guess.
+        let (wake, wake_rx) = test_wake();
+        let poll_events = wake.events_tx.clone();
+        let exit_wake = wake.clone();
+        let loop_injector = injector.clone();
+        let join = std::thread::spawn(move || {
+            super::TEST_LEASE_WAKE.with(|slot| *slot.borrow_mut() = Some(wake_rx));
+            super::TEST_POLL_EVENTS.with(|slot| *slot.borrow_mut() = Some(poll_events));
+            let bounded =
+                BoundedHostNudgeInjector::spawn_with_wait(loop_injector, ResultWait::UntilComplete);
+            run_test_receiver(exit_wake, || {
+                super::serve_registered_receiver(&ctx, &bounded, listener)
+            })
+        });
+        let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
         assert_eq!(response, GraftPostSendResponse::Delivered);
+        stop_receiver(stop_tx, join, wake);
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
     }
 
@@ -1907,25 +2385,31 @@ mod tests {
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_in_recovery = Arc::clone(&attempts);
         let recovery = std::thread::spawn(move || {
-            let listener = recover_graft_receiver_with(&ctx, |ctx| {
-                assert_eq!(
-                    read_snapshot(&ctx.snapshot)
-                        .expect("read rebind snapshot")
-                        .state,
-                    GraftSessionState::Degraded,
-                    "rebind must start only after publishing Degraded"
-                );
-                attempts_in_recovery.fetch_add(1, Ordering::SeqCst);
-                stop_tx.send(()).expect("stop recovery");
-                Err(AtmError::daemon_unavailable("simulated rebind failure"))
-            })?;
+            super::TEST_REBIND.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move |ctx| {
+                    assert_eq!(
+                        read_snapshot(&ctx.snapshot)
+                            .expect("read rebind snapshot")
+                            .state,
+                        GraftSessionState::Degraded,
+                        "rebind must start only after publishing Degraded"
+                    );
+                    attempts_in_recovery.fetch_add(1, Ordering::SeqCst);
+                    stop_tx.send(()).expect("stop recovery");
+                    Err(AtmError::daemon_unavailable("simulated rebind failure"))
+                }))
+            });
+            let listener = recover_graft_receiver(&ctx)?;
             assert!(
                 listener.is_none(),
                 "stop must end recovery without a listener"
             );
-            Ok(())
+            Ok::<(), AtmError>(())
         });
-        join_receive_loop_with_deadline(recovery).expect("join recovery");
+        recovery
+            .join()
+            .expect("join recovery thread")
+            .expect("recovery result");
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert_eq!(
             read_snapshot(&snapshot).expect("read retry snapshot").state,
@@ -1962,10 +2446,10 @@ mod tests {
     #[test]
     fn receiver_loop_returns_typed_error_when_injector_fails() {
         let paths = test_paths();
-        let (stop_tx, join, snapshot, (endpoint, capability)) =
+        let (stop_tx, join, snapshot, (endpoint, capability), wake) =
             spawn_receiver(paths.workspace_root.clone(), Arc::new(FailingInjector));
 
-        let response = deliver_request(endpoint, &capability, request_event());
+        let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
 
         match response {
             GraftPostSendResponse::Delivered => panic!("expected typed failure response"),
@@ -1982,7 +2466,7 @@ mod tests {
             GraftSessionState::Listening
         );
 
-        stop_receiver(stop_tx, join);
+        stop_receiver(stop_tx, join, wake);
     }
 
     // ---------------------------------------------------------------------
@@ -2359,7 +2843,7 @@ mod tests {
         registry.seed_stale_lease(team.clone(), agent.clone(), stale_generation.clone());
         let stale_lease = registry.lease(&team, &agent).expect("seeded stale lease");
 
-        let (stop_tx, join, _snapshot, _target) = spawn_receiver_with_client(
+        let (stop_tx, join, _snapshot, _target, wake) = spawn_receiver_with_client(
             paths.workspace_root.clone(),
             Arc::new(RecordingInjector::default()),
             Some(registry.client()),
@@ -2387,7 +2871,7 @@ mod tests {
             "displacement happens on the successor's first registration tick"
         );
 
-        stop_receiver(stop_tx, join);
+        stop_receiver(stop_tx, join, wake);
     }
 
     // Drive each due refresh tick explicitly so a foreign owner is installed
@@ -2433,7 +2917,7 @@ mod tests {
             let mut backoff = super::LeaseRefreshBackoff::new(
                 Instant::now() - super::lease_client::GRAFT_LEASE_REFRESH_INTERVAL,
             );
-            super::tick_lease_refresh(&ctx, &mut receiver, &mut backoff, &Instant::now);
+            super::tick_lease_refresh(&ctx, &mut receiver, &mut backoff);
         };
         due_tick();
         assert_eq!(registry.refresh_failure_count(), failures_before + 1);
@@ -2457,16 +2941,24 @@ mod tests {
         let endpoint = receiver.listener.local_addr().expect("endpoint");
         let capability = receiver.listener.capability().clone();
         let loop_injector = injector.clone();
+        let (wake, wake_rx) = test_wake();
+        let poll_events = wake.events_tx.clone();
+        let exit_wake = wake.clone();
         let join = std::thread::spawn(move || {
-            let bounded = BoundedHostNudgeInjector::spawn(loop_injector, ResultWait::UntilComplete);
-            super::serve_registered_receiver(&ctx, &bounded, receiver)
+            super::TEST_LEASE_WAKE.with(|slot| *slot.borrow_mut() = Some(wake_rx));
+            super::TEST_POLL_EVENTS.with(|slot| *slot.borrow_mut() = Some(poll_events));
+            let bounded =
+                BoundedHostNudgeInjector::spawn_with_wait(loop_injector, ResultWait::UntilComplete);
+            run_test_receiver(exit_wake, || {
+                super::serve_registered_receiver(&ctx, &bounded, receiver)
+            })
         });
         assert_eq!(
-            deliver_request(endpoint, &capability, request_event()),
+            deliver_request_with_wake(endpoint, &capability, request_event(), &wake),
             GraftPostSendResponse::Delivered
         );
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
-        stop_receiver(stop_tx, join);
+        stop_receiver(stop_tx, join, wake);
         assert_eq!(registry.refresh_count(), refreshes_before);
         assert_eq!(registry.refresh_failure_count(), failures_before + 1);
     }
@@ -2536,6 +3028,7 @@ mod tests {
         )
         .await;
         assert_eq!(registry.registration_count(), 1);
+        ticks.wake.watch_exit(started_tx.clone());
 
         receiver.expect_lease_event("ok", GraftSessionState::Listening);
         receiver.expect_lease_event("ok", GraftSessionState::Listening);
@@ -2583,8 +3076,6 @@ mod tests {
     // unregister call past the outer receive-loop join deadline.
     #[test]
     fn rsh001_stalled_daemon_calls_never_delay_stop_past_the_join_deadline() {
-        const STALLED_CALL_SIGNAL_DEADLINE: Duration = Duration::from_secs(15);
-
         let paths = test_paths();
         let (refresh_started_tx, refresh_started_rx) = mpsc::sync_channel(1);
         let (refresh_release_tx, refresh_release_rx) = mpsc::channel();
@@ -2675,14 +3166,44 @@ mod tests {
             .expect("receive loop initializes its lease clock");
         *clock.lock().expect("controlled clock lock") = start + Duration::from_secs(30);
         refresh_started_rx
-            .recv_timeout(STALLED_CALL_SIGNAL_DEADLINE)
+            .recv()
             .expect("timed out waiting for periodic refresh to enter the stalled refresh call");
 
+        let (action, refresh_deadline) = deadline_rx.recv().expect("refresh deadline registered");
+        assert_eq!(action, "lease_refresh");
         stop_tx.send(()).expect("stop");
-        join_receive_loop_with_deadline(join).expect("join receiver despite stalled lease calls");
+        ticks.wake.send(()).expect("wake stopped receiver");
+        let join_clock = Arc::clone(&clock);
+        let (joined_tx, joined_rx) = mpsc::channel();
+        let join_waiter = std::thread::spawn(move || {
+            super::TEST_JOIN_CLOCK.with(|slot| *slot.borrow_mut() = Some(join_clock));
+            joined_tx
+                .send(super::join_receive_loop_with_deadline(join))
+                .expect("report join");
+        });
+        let (action, join_deadline) = deadline_rx.recv().expect("join deadline registered");
+        assert_eq!(action, "join");
+        assert!(
+            refresh_deadline < join_deadline,
+            "refresh must expire before the outer join deadline"
+        );
+        clock.advance_to(refresh_deadline);
         unregister_started_rx
-            .recv_timeout(STALLED_CALL_SIGNAL_DEADLINE)
-            .expect("timed out waiting for shutdown to enter the stalled unregister call");
+            .recv()
+            .expect("shutdown entered stalled unregister");
+        let (action, unregister_deadline) =
+            deadline_rx.recv().expect("unregister deadline registered");
+        assert_eq!(action, "lease_unregister");
+        assert!(
+            unregister_deadline < join_deadline,
+            "both lease deadlines must fit within the outer join deadline"
+        );
+        clock.advance_to(unregister_deadline);
+        joined_rx
+            .recv()
+            .expect("join returned")
+            .expect("receiver exits before join deadline");
+        join_waiter.join().expect("join waiter thread");
         assert_eq!(
             stalled_calls.load(Ordering::SeqCst),
             2,

@@ -140,6 +140,16 @@ fn owner_generation(listener: &GraftReceiverListener) -> OwnerGeneration {
     listener.owner_generation().clone()
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LEASE_TIMEOUTS: std::cell::RefCell<Option<Arc<super::TestDeadlineClock>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn install_test_lease_timeouts(timeouts: Arc<super::TestDeadlineClock>) {
+    TEST_LEASE_TIMEOUTS.with(|slot| *slot.borrow_mut() = Some(timeouts));
+}
+
 /// Runs a possibly-blocking daemon client call on a helper thread and gives up
 /// waiting on it after `deadline` instead of blocking the caller indefinitely.
 ///
@@ -336,22 +346,30 @@ pub(super) fn tick_lease_refresh(
     ctx: &GraftReceiverLoopContext,
     listener: &mut RegisteredGraftReceiver,
     lease_backoff: &mut LeaseRefreshBackoff,
-    now: &impl Fn() -> Instant,
 ) {
-    let current = now();
+    #[cfg(test)]
+    let current = super::test_lease_now();
+    #[cfg(not(test))]
+    let current = Instant::now();
     if !lease_backoff.due(current) {
         return;
     }
     match listener.refresh() {
         Ok(()) => {
-            lease_backoff.record_success(now());
+            #[cfg(test)]
+            lease_backoff.record_success(super::test_lease_now());
+            #[cfg(not(test))]
+            lease_backoff.record_success(Instant::now());
             if let Ok(snapshot) = read_snapshot(&ctx.snapshot) {
                 ctx.observability
                     .receiver_ownership(&snapshot, "refresh_receiver_lease", "ok");
             }
         }
         Err(error) => {
-            lease_backoff.record_failure(now());
+            #[cfg(test)]
+            lease_backoff.record_failure(super::test_lease_now());
+            #[cfg(not(test))]
+            lease_backoff.record_failure(Instant::now());
             warn_runtime_error("refresh_graft_receiver", Some(&ctx.graft_root), &error);
             let outcome = if error.code() == AtmErrorCode::GraftReceiverNotOwner {
                 "displaced"
@@ -401,6 +419,24 @@ mod tests {
         finished_rx
             .recv()
             .expect("lease helper exits after release");
+    }
+
+    #[test]
+    fn bounded_lease_call_reports_immediate_timeout_for_a_blocked_helper() {
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::sync_channel(1);
+        let error = super::run_bounded_lease_call("test", Duration::ZERO, move || {
+            started_tx.send(()).expect("helper starts");
+            release_rx.recv().expect("release helper");
+            finished_tx.send(()).expect("helper finished");
+            Ok(())
+        })
+        .expect_err("blocked helper must time out at zero budget");
+        assert_eq!(error.code(), atm_core::error::AtmErrorCode::WaitTimeout);
+        started_rx.recv().expect("helper started");
+        release_tx.send(()).expect("release helper");
+        finished_rx.recv().expect("helper finished");
     }
 
     // rust-service-hardening RSH-002: the refresh backoff grows on repeated
