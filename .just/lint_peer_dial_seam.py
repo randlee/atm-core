@@ -23,14 +23,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from lint_common import build_report
-from lint_common import discover_repo_root
-from lint_common import is_code_line
-from lint_common import iter_workspace_rust_files
-from lint_common import monotonic_now
-from lint_common import print_report
-from lint_common import rust_file_test_scope
-from lint_common import workspace_crate_section_lines
+from sc_lint.lint_common import build_report
+from sc_lint.lint_common import discover_repo_root
+from sc_lint.lint_common import is_code_line
+from sc_lint.lint_common import iter_workspace_rust_files
+from sc_lint.lint_common import monotonic_now
+from sc_lint.lint_common import print_report
+from atm_lint_test_scope import rust_file_test_scope
+from sc_lint.lint_common import workspace_crate_section_lines
 
 LINT_NAME = "peer-dial-seam"
 SEAM = "crates/atm-http-runtime/src/peer_dial.rs"
@@ -38,8 +38,9 @@ RESOLUTION_RE = re.compile(r"\blookup_host\s*\(|\bto_socket_addrs\s*\(|\bToSocke
 RESOLUTION_ALLOWED = {
     SEAM,
     # ADR-040: CLI literal-IP input is authorized by a fresh lookup of the
-    # registered hostnames. It is an authorization check, not a dial.
-    "crates/atm/src/commands/send.rs",
+    # registered hostnames. The implementation lives in the extracted
+    # peer-resolution module; it is an authorization check, not a dial.
+    "crates/atm/src/commands/send/peer_resolution.rs",
 }
 DIAL_RE = re.compile(r"\b(?:TcpStream::connect(?:_timeout)?|TcpSocket::connect)\s*\(")
 DIAL_SCOPE_PREFIX = "crates/atm-http-runtime/"

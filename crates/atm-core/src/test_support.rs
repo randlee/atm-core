@@ -19,6 +19,9 @@ use crate::atm_temp::EnvSource;
 #[doc(hidden)]
 pub use atm_storage::*;
 
+/// Diagnostic backstop for a hung test, never a behavioral timing assertion.
+pub const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(1800);
+
 pub const TEST_TEAM: &str = "test-team";
 pub const TEST_SENDER: &str = "sender-a";
 pub const TEST_RECIPIENT: &str = "recipient";

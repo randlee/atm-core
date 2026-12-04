@@ -15,12 +15,13 @@ JUST_DIR = Path(__file__).resolve().parents[1] / ".just"
 if str(JUST_DIR) not in sys.path:
     sys.path.insert(0, str(JUST_DIR))
 
-from lint_common import build_report, discover_repo_root, monotonic_now, print_report
+from sc_lint.lint_common import build_report, discover_repo_root, monotonic_now, print_report
 
 
 LINT_NAME = "daemon-singleton"
 CONFIG_PATH = Path("scripts/lint_daemon_singleton.toml")
 KNOWN_TEST_ENV_NAMES = frozenset({
+    "ATM_TIMELINE_CONCURRENT_ATTACH_TEST_CHILD",
     "ATM_TEST_FAIL_RESTORE_INBOX_STAGE",
     "ATM_TEST_FAIL_RESTORE_MARKER_REMOVE",
     "ATM_TEST_FAIL_TEAM_CONFIG_WRITE",

@@ -1,8 +1,11 @@
 use super::ops_envelope::StorageEnvelope;
 use super::stmt_cache::WriterStatementCache;
+
+#[path = "ops_admission.rs"]
+mod ops_admission;
 use crate::search_schema::{
-    InsertedMessageProjection, sync_inserted_message_projection, sync_message_projection_by_key,
-    sync_template_projection,
+    InsertedMessageProjection, delete_message_projection, sync_inserted_message_projection,
+    sync_message_projection_by_key, sync_template_projection,
 };
 use crate::shared_db::{SharedDbTarget, serialize_json, sqlite_error, sqlite_thread_mode};
 use atm_storage::TaskCloseOutcome;
@@ -18,7 +21,7 @@ use atm_storage::{
     MessageWriteOrigin, TemplateMessageAdmission, TemplateRegistration,
     TemplateRegistrationOutcome,
 };
-use atm_storage::{MoveTarget, QueuePosition, TaskId};
+use atm_storage::{MoveTarget, TaskId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::sync::Arc;
@@ -44,6 +47,11 @@ pub(crate) enum WriteOp {
         mailbox: MailboxScope,
         message_ids: Vec<MessageKey>,
         seen_watermark: Option<IsoTimestamp>,
+        provenance: MessageWriteOrigin,
+    },
+    DeleteMessage {
+        key: MessageKey,
+        provenance: MessageWriteOrigin,
     },
     UpsertMessage {
         record: Box<Message>,
@@ -56,6 +64,7 @@ pub(crate) enum WriteOp {
     Acknowledge {
         source: AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
+        provenance: MessageWriteOrigin,
     },
     TaskMove {
         team: TeamName,
@@ -63,6 +72,7 @@ pub(crate) enum WriteOp {
         actor: AgentName,
         target: MoveTarget,
         at: IsoTimestamp,
+        provenance: MessageWriteOrigin,
     },
     RegisterTemplate(Box<TemplateRegistration>),
     AdmitDecomposedMessage(Box<DecomposedMessageAdmission>),
@@ -82,12 +92,16 @@ impl std::fmt::Debug for WriteOp {
                 mailbox,
                 message_ids,
                 seen_watermark,
+                ..
             } => formatter
                 .debug_struct("ApplyReadDisplayState")
                 .field("mailbox", mailbox)
                 .field("message_ids", &message_ids.len())
                 .field("seen_watermark", seen_watermark)
                 .finish(),
+            Self::DeleteMessage { key, .. } => {
+                formatter.debug_tuple("DeleteMessage").field(key).finish()
+            }
             Self::UpsertMessage { .. } => formatter.write_str("UpsertMessage(..)"),
             Self::UpsertMessages(_) => formatter.write_str("UpsertMessages(..)"),
             Self::Acknowledge { source, .. } => formatter
@@ -134,6 +148,7 @@ impl std::fmt::Debug for WriteOp {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum WriteOpResult {
     ReadDisplayStateApplied,
+    MessageDeleted,
     UpsertMessage {
         inserted: bool,
         /// Populated only when an immutable-key duplicate won the admission
@@ -149,10 +164,11 @@ pub(crate) enum WriteOpResult {
         /// Populated when task governance rejected the operation after
         /// retaining its report as ordinary mail.
         task_rejection: Option<AtmError>,
+        task_events: Vec<atm_storage::TaskEventRow>,
     },
     UpsertMessages,
     Acknowledged(Box<AcknowledgementCommit>),
-    TaskMoved((AgentName, QueuePosition, QueuePosition)),
+    TaskMoved(atm_storage::TaskMoveRecord),
     TemplateRegistration(TemplateRegistrationOutcome),
     DecomposedMessageAdmission(DecomposedMessageAdmissionOutcome),
     TemplateMessageAdmission {
@@ -162,6 +178,7 @@ pub(crate) enum WriteOpResult {
         queued_position: Option<u32>,
         reassign_notice: Option<Box<Message>>,
         task_rejection: Option<AtmError>,
+        task_events: Vec<atm_storage::TaskEventRow>,
     },
     DiagnosticsRecorded,
     DiagnosticsPruned(u64),
@@ -174,18 +191,12 @@ pub(crate) fn execute(
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, AtmError> {
     match op {
-        WriteOp::ApplyReadDisplayState {
-            mailbox,
-            message_ids,
-            seen_watermark,
-        } => super::read_display_state::execute_read_display_state(
-            mailbox,
-            message_ids,
-            *seen_watermark,
-            connection,
-            cache,
-            target,
-        ),
+        WriteOp::ApplyReadDisplayState { .. } => {
+            execute_read_display_state_op(op, connection, cache, target)
+        }
+        WriteOp::DeleteMessage { key, provenance } => {
+            execute_delete_message(key, *provenance, connection, target)
+        }
         WriteOp::UpsertMessage { record, provenance } => {
             super::message_admission::execute_upsert_message(
                 record,
@@ -196,30 +207,39 @@ pub(crate) fn execute(
             )
         }
         WriteOp::UpsertMessages(records) => {
-            for record in records {
-                let _ = super::message_admission::execute_upsert_message(
-                    record,
-                    MessageWriteOrigin::Local,
-                    connection,
-                    cache,
-                    target,
-                )?;
-            }
-            Ok(WriteOpResult::UpsertMessages)
+            execute_upsert_messages(records, connection, cache, target)
         }
-        WriteOp::Acknowledge { source, builder } => {
-            execute_acknowledgement(source, builder, connection, cache, target)
-        }
+        WriteOp::Acknowledge {
+            source,
+            builder,
+            provenance,
+        } => ops_admission::execute_acknowledgement_with_fence(
+            source,
+            builder,
+            *provenance,
+            connection,
+            cache,
+            target,
+        ),
         WriteOp::TaskMove {
             team,
             task_id,
             actor,
             target: target_pos,
             at,
-        } => super::task_ops::apply_task_move(
-            team, task_id, actor, target_pos, *at, connection, target,
-        )
-        .map(WriteOpResult::TaskMoved),
+            provenance,
+        } => ops_admission::execute_task_move_with_fence(
+            ops_admission::TaskMoveDetails {
+                team,
+                task_id,
+                actor,
+                target: target_pos,
+                at: *at,
+            },
+            *provenance,
+            connection,
+            target,
+        ),
         WriteOp::RegisterTemplate(request) => {
             execute_template_registration(request, connection, target)
         }
@@ -227,7 +247,7 @@ pub(crate) fn execute(
             execute_decomposed_message_admission(admission, connection, target)
         }
         WriteOp::AdmitTemplateMessage(admission) => {
-            execute_admit_template_message(admission, connection, cache, target)
+            ops_admission::execute_admit_template_message(admission, connection, cache, target)
         }
         WriteOp::RecordDiagnostics(events) => execute_diagnostic_batch(events, connection, target),
         WriteOp::PruneDiagnostics { now_unix_ms } => {
@@ -236,60 +256,71 @@ pub(crate) fn execute(
     }
 }
 
-/// Admits a template-sourced message, then persists its decomposition when
-/// the record is newly inserted.
-///
-/// Returns the same [`WriteOpResult::TemplateMessageAdmission`] outcome the
-/// inline `execute` match arm previously produced, with no behavior change.
-fn execute_admit_template_message(
-    admission: &TemplateMessageAdmission,
+fn execute_read_display_state_op(
+    op: &WriteOp,
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, AtmError> {
-    admission.validate()?;
-    match super::message_admission::execute_upsert_message(
-        &admission.record,
-        admission.provenance,
+    let WriteOp::ApplyReadDisplayState {
+        mailbox,
+        message_ids,
+        seen_watermark,
+        provenance,
+    } = op
+    else {
+        unreachable!("read display helper only receives read display operations")
+    };
+    super::read_display_state::execute_read_display_state(
+        mailbox,
+        message_ids,
+        *seen_watermark,
+        *provenance,
         connection,
         cache,
         target,
-    )? {
-        WriteOpResult::UpsertMessage {
-            inserted: false,
-            existing,
-            ..
-        } => Ok(WriteOpResult::TemplateMessageAdmission {
-            inserted: false,
-            existing,
-            task_assignee: None,
-            queued_position: None,
-            reassign_notice: None,
-            task_rejection: None,
-        }),
-        WriteOpResult::UpsertMessage {
-            inserted: true,
-            task_assignee,
-            queued_position,
-            reassign_notice,
-            task_rejection,
-            ..
-        } => {
-            let _ =
-                execute_decomposed_message_admission(&admission.decomposition, connection, target)?;
-            Ok(WriteOpResult::TemplateMessageAdmission {
-                inserted: true,
-                existing: None,
-                task_assignee,
-                queued_position,
-                reassign_notice,
-                task_rejection,
-            })
-        }
-        other => Err(AtmError::daemon_unavailable(format!(
-            "sqlite writer returned the wrong result while admitting a template message: {other:?}"
-        ))),
+    )
+}
+
+fn execute_delete_message(
+    key: &MessageKey,
+    provenance: MessageWriteOrigin,
+    connection: &Connection,
+    target: &SharedDbTarget,
+) -> Result<WriteOpResult, AtmError> {
+    super::message_admission::validate_cron_generation_fence(provenance, connection)?;
+    delete_message_projection(connection, target, key.as_str())?;
+    connection
+        .execute(
+            "DELETE FROM mail_message_states WHERE message_key = ?1;",
+            params![key.as_ref()],
+        )
+        .map_err(|error| sqlite_error(target, "failed to delete sqlite message state", error))?;
+    connection
+        .execute(
+            "DELETE FROM mail_messages WHERE message_key = ?1;",
+            params![key.as_ref()],
+        )
+        .map_err(|error| sqlite_error(target, "failed to delete sqlite message", error))?;
+    Ok(WriteOpResult::MessageDeleted)
+}
+
+fn execute_upsert_messages(
+    records: &[Message],
+    connection: &Connection,
+    cache: &mut WriterStatementCache,
+    target: &SharedDbTarget,
+) -> Result<WriteOpResult, AtmError> {
+    for record in records {
+        let _ = super::message_admission::execute_upsert_message(
+            record,
+            MessageWriteOrigin::Local,
+            connection,
+            cache,
+            target,
+        )?;
     }
+    Ok(WriteOpResult::UpsertMessages)
 }
 
 fn execute_diagnostic_batch(
@@ -315,7 +346,7 @@ fn execute_diagnostic_prune(
     let expired_rows = connection
         .execute(
             "DELETE FROM diagnostic_events WHERE id IN (SELECT id FROM diagnostic_events WHERE ts_unix_ms < ?1 ORDER BY id LIMIT ?2)",
-            params![cutoff, crate::DIAGNOSTIC_PRUNE_BATCH],
+            params![cutoff, crate::sqlite_integer(crate::DIAGNOSTIC_PRUNE_BATCH, "diagnostic prune batch")?],
         )
         .map_err(|error| sqlite_error(target, "failed to prune expired diagnostic events", error))?;
     if expired_rows > 0 {
@@ -323,7 +354,7 @@ fn execute_diagnostic_prune(
     }
     let excess_rows = connection.execute(
         "DELETE FROM diagnostic_events WHERE id IN (SELECT id FROM diagnostic_events ORDER BY ts_unix_ms DESC, id DESC LIMIT ?1 OFFSET ?2)",
-        params![crate::DIAGNOSTIC_PRUNE_BATCH, crate::DIAGNOSTIC_MAX_ROWS],
+        params![crate::sqlite_integer(crate::DIAGNOSTIC_PRUNE_BATCH, "diagnostic prune batch")?, crate::sqlite_integer(crate::DIAGNOSTIC_MAX_ROWS, "diagnostic max rows")?],
     ).map_err(|error| sqlite_error(target, "failed to prune excess diagnostic events", error))?;
     Ok(WriteOpResult::DiagnosticsPruned(excess_rows as u64))
 }

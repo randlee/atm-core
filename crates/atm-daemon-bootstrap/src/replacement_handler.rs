@@ -9,21 +9,27 @@
 //! plus the peer connection pool and daemon execution context, into the
 //! router the runtime serves.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use atm_core::api::RequestDeadline;
+use atm_core::atm_temp::ProcessEnvSource;
+use atm_core::boundary::HookRunner;
 use atm_core::doctor::{HerdrEndpointDoctor, HerdrEndpointObservation, HerdrRosterMember};
 use atm_core::error::AtmError;
 use atm_core::observability::ObservabilityPort;
 use atm_core::peer_wire::PeerWireMode;
 use atm_core::team_admin::MembersList;
+use atm_core::types::HostName;
 use atm_herdr::{
     HerdrBreakerState, HerdrClientConfig, HerdrDoctorProbe, HerdrProcessAdapter,
     HerdrProcessInvoker, HerdrSpawnBreaker,
 };
+#[cfg(test)]
+use atm_http_runtime::HookedTaskCommands;
 use atm_http_runtime::{
-    HerdrQueueWakePump, PeerConnectionPool, PeerPoolConfig, PeerStreamAdapter, RuntimeHealth,
-    StorageAndNudgeRouter, shared_direct_peer_client,
+    ActiveHookSnapshot, HerdrQueueWakePump, PeerConnectionPool, PeerPoolConfig, PeerStreamAdapter,
+    RuntimeHealth, StorageAndNudgeRouter, UnhookedRouter, shared_direct_peer_client,
 };
 use atm_runtime::RuntimeAssembly;
 use atm_runtime::{DoctorProjectionConfig, HandoffConfig, StorageDoctorProjection};
@@ -32,6 +38,29 @@ use crate::DaemonLaunchIdentity;
 use crate::bare_cli_runtime::BareCliRuntime;
 use crate::herdr_config::DaemonHerdrConfig;
 use crate::queue_drain;
+use crate::received_hook_selector::ReceivedHookTransports;
+
+struct ComposedStorageRouter {
+    handler: StorageAndNudgeRouter,
+    runner: Arc<dyn HookRunner>,
+    cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
+    dispatcher: Arc<UnhookedRouter>,
+    local_host: Option<HostName>,
+    #[cfg(test)]
+    hook_filter: Arc<HookedTaskCommands>,
+}
+
+pub(crate) struct ReplacementHandler {
+    pub(crate) handler: Arc<StorageAndNudgeRouter>,
+    pub(crate) recovery_sweep: queue_drain::RecoverySweepHandle,
+    pub(crate) runner: Arc<dyn HookRunner>,
+    pub(crate) cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
+    pub(crate) dispatcher: Arc<UnhookedRouter>,
+    pub(crate) local_host: Option<HostName>,
+    pub(crate) lifecycle_nudge_emitter: Arc<dyn atm_core::boundary::CronLifecycleNudgeEmitter>,
+    #[cfg(test)]
+    pub(crate) hook_filter: Arc<HookedTaskCommands>,
+}
 
 /// The bootstrap-owned peer transport selection passed as one coherent unit
 /// into replacement-daemon composition. Runtime code receives only the
@@ -53,6 +82,11 @@ pub(crate) struct ReplacementHandlerConfig<F> {
     pub(crate) bare_cli: BareCliRuntime,
     pub(crate) herdr_config: DaemonHerdrConfig,
     pub(crate) herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
+    /// ATM home for daemon-originated writes: the router's normalized request
+    /// roots and the queue-wake pump's escalation mail.
+    pub(crate) daemon_home: PathBuf,
+    #[cfg(feature = "test-support")]
+    pub(crate) controlled_hook_deadline: Option<Arc<crate::hook_runner::ControlledHookDeadline>>,
 }
 
 fn compose_queue_workers<F>(
@@ -63,6 +97,7 @@ fn compose_queue_workers<F>(
     bare_cli: BareCliRuntime,
 ) -> (
     Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
+    Arc<dyn atm_core::boundary::CronLifecycleNudgeEmitter>,
     queue_drain::RecoverySweepHandle,
 )
 where
@@ -71,17 +106,21 @@ where
         Arc<dyn HerdrProcessAdapter>,
         RuntimeHealth,
         BareCliRuntime,
-    ) -> Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
+    ) -> ReceivedHookTransports,
 {
-    let selector = selector_factory(
+    let transports = selector_factory(
         runtime.clone(),
         herdr_process,
         runtime_health.clone(),
         bare_cli,
     );
     let recovery_sweep =
-        queue_drain::spawn_recovery_sweep(runtime, selector.clone(), runtime_health);
-    (selector, recovery_sweep)
+        queue_drain::spawn_recovery_sweep(runtime, transports.selector.clone(), runtime_health);
+    (
+        transports.selector,
+        transports.lifecycle_nudge_emitter,
+        recovery_sweep,
+    )
 }
 
 struct HerdrBreakerDoctorAdapter {
@@ -205,9 +244,9 @@ pub(crate) fn build_replacement_handler(
             Arc<dyn HerdrProcessAdapter>,
             RuntimeHealth,
             BareCliRuntime,
-        ) -> Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
+        ) -> ReceivedHookTransports,
     >,
-) -> Result<(Arc<StorageAndNudgeRouter>, queue_drain::RecoverySweepHandle), AtmError> {
+) -> Result<ReplacementHandler, AtmError> {
     let ReplacementHandlerConfig {
         observability,
         selector_factory,
@@ -219,10 +258,13 @@ pub(crate) fn build_replacement_handler(
         bare_cli,
         herdr_config,
         herdr_process,
+        daemon_home,
+        #[cfg(feature = "test-support")]
+        controlled_hook_deadline,
     } = config;
     let herdr_process = resolve_herdr_process(&mut assembly, herdr_process, herdr_config.client);
     let queue_wake_process = Arc::clone(&herdr_process);
-    let (selector, recovery_sweep) = compose_queue_workers(
+    let (selector, lifecycle_nudge_emitter, recovery_sweep) = compose_queue_workers(
         assembly.service_runtime.clone(),
         selector_factory,
         herdr_process,
@@ -240,9 +282,11 @@ pub(crate) fn build_replacement_handler(
         selector.clone(),
         runtime_health.clone(),
         queue_wake_process,
+        daemon_home.clone(),
     )?;
-    let handler = compose_storage_router(
+    let composed = compose_storage_router(
         assembly,
+        daemon_home,
         observability,
         selector,
         runtime_health,
@@ -253,13 +297,26 @@ pub(crate) fn build_replacement_handler(
         daemon_launch_identity,
         peer_wire_mode,
         peer_adapter_selection,
+        #[cfg(feature = "test-support")]
+        controlled_hook_deadline,
     )?;
-    Ok((Arc::new(handler), recovery_sweep))
+    Ok(ReplacementHandler {
+        handler: Arc::new(composed.handler),
+        recovery_sweep,
+        runner: composed.runner,
+        cron_runner: composed.cron_runner,
+        dispatcher: composed.dispatcher,
+        local_host: composed.local_host,
+        lifecycle_nudge_emitter,
+        #[cfg(test)]
+        hook_filter: composed.hook_filter,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn compose_storage_router(
     assembly: RuntimeAssembly,
+    daemon_home: PathBuf,
     observability: Arc<dyn ObservabilityPort + Send + Sync>,
     selector: Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
     runtime_health: RuntimeHealth,
@@ -272,19 +329,32 @@ fn compose_storage_router(
     daemon_launch_identity: DaemonLaunchIdentity,
     peer_wire_mode: PeerWireMode,
     peer_adapter_selection: SelectedPeerAdapterSelection,
-) -> Result<StorageAndNudgeRouter, AtmError> {
+    #[cfg(feature = "test-support")] controlled_hook_deadline: Option<
+        Arc<crate::hook_runner::ControlledHookDeadline>,
+    >,
+) -> Result<ComposedStorageRouter, AtmError> {
+    let snapshot = Arc::new(ActiveHookSnapshot::deferred(
+        assembly.service_runtime.hook_registration_store()?,
+    ));
+    let (runner, cron_runner) = compose_hook_runners(
+        #[cfg(feature = "test-support")]
+        controlled_hook_deadline,
+    );
     let async_mailbox_runtime = assembly
         .async_mailbox_runtime
         .clone()
         .with_state_handoff(HandoffConfig::default())?;
     let doctor_projection = build_doctor_projection(&assembly, Arc::clone(&observability))?;
+    let task_telemetry = assembly.task_telemetry.clone();
+    let peer_port_resolver = assembly.peer_port_resolver();
     let handler = StorageAndNudgeRouter::new(
         assembly.service_runtime,
         observability,
         selector,
-        atm_core::home::atm_home()?,
+        daemon_home,
     )
     .with_async_mailbox_runtime(Arc::new(async_mailbox_runtime))
+    .with_peer_port_resolver(peer_port_resolver)
     .with_doctor_projection(Arc::new(doctor_projection))
     .with_maintenance(queue_wake_pump)
     .with_runtime_health(runtime_health, assembly.doctor_ports)
@@ -299,8 +369,51 @@ fn compose_storage_router(
         http_api_version: Some(atm_core::protocol::HttpApiVersion::current()),
         peer_wire_security: Some(peer_wire_mode.security().into()),
     })
-    .with_shared_direct_peer_client(shared_direct_peer_client()?);
-    Ok(add_peer_connection_pool(handler, peer_adapter_selection))
+    .with_shared_direct_peer_client(shared_direct_peer_client()?)
+    .with_task_telemetry(task_telemetry);
+    let mut handler = add_peer_connection_pool(handler, peer_adapter_selection);
+    let local_host =
+        crate::daemon_atm_config(&ProcessEnvSource).and_then(|config| config.local_host);
+    if let Some(host) = local_host.clone() {
+        handler = handler.with_local_host(host);
+    }
+    let dispatcher = Arc::new(handler.unhooked());
+    let filter = handler.compose_hook_filter(snapshot, runner.clone(), dispatcher.clone());
+    Ok(ComposedStorageRouter {
+        handler: handler.with_hook_filter(Arc::clone(&filter)),
+        runner,
+        cron_runner,
+        dispatcher,
+        local_host,
+        #[cfg(test)]
+        hook_filter: filter,
+    })
+}
+
+fn compose_hook_runners(
+    #[cfg(feature = "test-support")] controlled_hook_deadline: Option<
+        Arc<crate::hook_runner::ControlledHookDeadline>,
+    >,
+) -> (
+    Arc<dyn HookRunner>,
+    Arc<dyn atm_core::boundary::CronHookRunner>,
+) {
+    let daemon_runner = Arc::new({
+        #[cfg(feature = "test-support")]
+        if let Some(deadline) = controlled_hook_deadline {
+            crate::hook_runner::DaemonHookRunner::with_controlled_deadline(
+                &ProcessEnvSource,
+                deadline,
+            )
+        } else {
+            crate::hook_runner::DaemonHookRunner::new(&ProcessEnvSource)
+        }
+        #[cfg(not(feature = "test-support"))]
+        crate::hook_runner::DaemonHookRunner::new(&ProcessEnvSource)
+    });
+    let runner: Arc<dyn HookRunner> = daemon_runner.clone();
+    let cron_runner: Arc<dyn atm_core::boundary::CronHookRunner> = daemon_runner;
+    (runner, cron_runner)
 }
 
 fn build_queue_wake_pump(
@@ -308,16 +421,55 @@ fn build_queue_wake_pump(
     selector: Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
     runtime_health: RuntimeHealth,
     herdr_process: Arc<dyn HerdrProcessAdapter>,
+    daemon_home: PathBuf,
 ) -> Result<Arc<HerdrQueueWakePump>, AtmError> {
-    Ok(Arc::new(
-        HerdrQueueWakePump::new(
-            assembly.service_runtime.clone(),
-            selector,
-            runtime_health,
-            herdr_process,
-        )
-        .with_daemon_home(atm_core::home::atm_home()?),
-    ))
+    let pump = HerdrQueueWakePump::new(
+        assembly.service_runtime.clone(),
+        selector,
+        runtime_health,
+        herdr_process,
+    )
+    .with_daemon_home(daemon_home)
+    .with_task_telemetry(assembly.task_telemetry.clone());
+    #[cfg(test)]
+    let pump = queue_wake_probe::attach(pump);
+    Ok(Arc::new(pump))
+}
+
+/// Test-only access to the composed queue-wake pump. A test arms a clock on
+/// its own thread before composing; composition installs it on the pump and
+/// keeps a clone, which shares every piece of pump state.
+#[cfg(test)]
+pub(crate) mod queue_wake_probe {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use atm_core::types::IsoTimestamp;
+    use atm_http_runtime::HerdrQueueWakePump;
+
+    pub(crate) type Clock = Arc<dyn Fn() -> IsoTimestamp + Send + Sync>;
+
+    thread_local! {
+        static ARMED: RefCell<Option<Clock>> = const { RefCell::new(None) };
+        static COMPOSED: RefCell<Option<HerdrQueueWakePump>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn arm(clock: Clock) {
+        ARMED.with(|armed| *armed.borrow_mut() = Some(clock));
+    }
+
+    pub(super) fn attach(pump: HerdrQueueWakePump) -> HerdrQueueWakePump {
+        let Some(clock) = ARMED.with(|armed| armed.borrow_mut().take()) else {
+            return pump;
+        };
+        let pump = pump.with_clock(clock);
+        COMPOSED.with(|composed| *composed.borrow_mut() = Some(pump.clone()));
+        pump
+    }
+
+    pub(crate) fn take() -> Option<HerdrQueueWakePump> {
+        COMPOSED.with(|composed| composed.borrow_mut().take())
+    }
 }
 
 fn build_doctor_projection(

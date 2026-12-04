@@ -94,6 +94,28 @@ orchestration alert or sprint-plan violation or merge-conflict notice:
 - [`.claude/skills/phase-orchestration/SKILL.md`](./.claude/skills/phase-orchestration/SKILL.md) - phased sprint orchestration with fresh `scrum-master` coordinators
 - [`.claude/skills/quality-management-gh/SKILL.md`](./.claude/skills/quality-management-gh/SKILL.md) - multi-pass QA status, CI monitoring, and PR report conventions
 - [`.claude/skills/sprint-report/SKILL.md`](./.claude/skills/sprint-report/SKILL.md) - sprint status reporting templates for current phase and integration PR state
+- [`.claude/skills/atm-beads/SKILL.md`](./.claude/skills/atm-beads/SKILL.md) - the phase plan as a beads graph (`validate-plan`, `bd import`); installed from the atm-bd-orchestration package (https://github.com/randlee/atm-bd-orchestration), never edited here
+- [`.claude/skills/atm-bd-orchestration/SKILL.md`](./.claude/skills/atm-bd-orchestration/SKILL.md) - dispatch, dev-sanity, QA and stack landing driven by `bd ready`
+- [`.claude/project/quality-policy.md`](./.claude/project/quality-policy.md) - repository QA policy: reviewer sets per round, validation commands, governed interfaces
+- [`.claude/agents/ceremony-qa.md`](./.claude/agents/ceremony-qa.md) - plan QA-1 reviewer that flags process artifacts with no consumer (with `ceremony-finding-screen` on every round's findings)
+
+Beads orchestration (`atm-beads` + `atm-bd-orchestration`) is the workflow
+for phases planned in beads; the Workflow sections below describe the
+markdown-plan workflow.
+
+---
+
+## Honest Work, No Ceremony (binding on agents and humans)
+
+Goal: working, deployable capability. Process serves it and never becomes the product.
+
+- **Process artifacts** (certificates, ledgers, dashboards, matrices, meta-reports, speculative checks) need four things to exist: a named consumer, the feature it gates, the observed defect class that justifies it, and a deletion condition. Missing any of these → don't create it. Test: if running code branches on it, it's product. If only humans or reports read it, it's process and needs the four things. Writing code just to flip that answer is itself the pathology. Exception: a minimal integrity/recovery control (crash-recovery state, provenance snapshot) that prevents a named evidence-loss or corruption mode.
+- **Real code + real tests in the same unit of work.** Forbidden: faked tests, mocks/fixtures presented as live proof, weakened assertions, regenerating goldens to force green, hard-coded success paths, placeholder macros in commits, editing the spec instead of implementing it, narrowing scope while claiming full success.
+- **No self-certification.** An independent verifier closes the work, citing evidence at an exact revision. In solo sessions, re-verify by re-running, and state what wasn't independently verified.
+- **Typed refusal beats fabrication but is worth less than real capability.** Work that ends only in a refusal stays open and says so.
+- **Null results are successes** ("checked X, found no material increment"). Unsupported claims are worse than silence.
+- **Metrics** predeclare their denominator and countermetric. Agreement between agents can raise confidence but is never independent evidence. Never silence stderr in commands that produce evidence.
+- **Name pathologies when they occur:** gate self-weakening, proof-class inflation, golden regeneration, tolerance widening, suppression-pragma laundering, refusal farming, follow-up laundering. The full catalog and countermeasures are in the `just-say-no-to-process-porn-and-ceremony` skill. Ask the operator for it if you can't find it.
 
 ---
 

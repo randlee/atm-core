@@ -1,5 +1,6 @@
 use super::*;
 
+#[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-006), reason = "The SQLite writer owns a current-thread Tokio runtime on its dedicated OS thread to receive and batch work. See https://github.com/randlee/atm-core/issues/2509.")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn writer_loop(
     target: Arc<SharedDbTarget>,
@@ -31,6 +32,9 @@ pub(crate) fn writer_loop(
                     &mut shutting_down,
                     batch_time_budget,
                 ));
+                for item in &batch {
+                    item.timing.start();
+                }
                 serial_queue.with_connection(|connection| {
                     process_batch(&target, connection, &mut cache, batch);
                 });
@@ -74,8 +78,8 @@ pub(crate) async fn receive_next_work(
 ) -> Option<WriterWork> {
     if shutting_down {
         match receiver.try_recv() {
-            Ok(WriterMessage::Submit { op, reply }) => {
-                Some(WriterWork::Primary(QueuedWrite { op, reply }))
+            Ok(WriterMessage::Submit { op, reply, timing }) => {
+                Some(WriterWork::Primary(QueuedWrite { op, reply, timing }))
             }
             Ok(WriterMessage::Shutdown) => {
                 drain_submit_replies(receiver);
@@ -88,8 +92,8 @@ pub(crate) async fn receive_next_work(
         }
     } else {
         match receiver.try_recv() {
-            Ok(WriterMessage::Submit { op, reply }) => {
-                Some(WriterWork::Primary(QueuedWrite { op, reply }))
+            Ok(WriterMessage::Submit { op, reply, timing }) => {
+                Some(WriterWork::Primary(QueuedWrite { op, reply, timing }))
             }
             Ok(WriterMessage::Shutdown) => {
                 drain_submit_replies(receiver);
@@ -100,7 +104,7 @@ pub(crate) async fn receive_next_work(
                 tokio::select! {
                     biased;
                     message = receiver.recv() => match message {
-                        Some(WriterMessage::Submit { op, reply }) => Some(WriterWork::Primary(QueuedWrite { op, reply })),
+                        Some(WriterMessage::Submit { op, reply, timing }) => Some(WriterWork::Primary(QueuedWrite { op, reply, timing })),
                         Some(WriterMessage::Shutdown) => {
                             drain_submit_replies(receiver);
                             None
@@ -215,8 +219,8 @@ pub(crate) async fn collect_batch(
     // window is not expanded by host scheduler granularity.
     loop {
         match receiver.try_recv() {
-            Ok(WriterMessage::Submit { op, reply }) => {
-                batch.push(QueuedWrite { op, reply });
+            Ok(WriterMessage::Submit { op, reply, timing }) => {
+                batch.push(QueuedWrite { op, reply, timing });
                 continue;
             }
             Ok(WriterMessage::Shutdown) => {
@@ -256,8 +260,10 @@ pub(crate) fn process_batch(
         }
     };
 
-    let mut replies: Vec<(ReplyTx, Result<WriteOpResult, AtmError>)> =
-        Vec::with_capacity(batch_len);
+    let mut replies: Vec<(
+        ReplyTx,
+        Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+    )> = Vec::with_capacity(batch_len);
     let mut queued_writes = batch.into_iter().peekable();
     while let Some(queued) = queued_writes.next() {
         if !is_batchable_message_admission(&queued) {
@@ -306,15 +312,28 @@ pub(crate) fn process_batch(
         )
     });
     for (reply, result) in replies {
-        let final_result = if let Some(error) = &commit_error {
-            match result {
-                Ok(_) => Err(copy_error(target, error)),
-                Err(existing) => Err(existing),
-            }
-        } else {
-            result
-        };
-        reply.send(final_result);
+        reply.send(finalize_committed_reply(
+            target,
+            result,
+            commit_error.as_ref(),
+        ));
+    }
+}
+
+fn finalize_committed_reply(
+    target: &SharedDbTarget,
+    result: Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+    commit_error: Option<&AtmError>,
+) -> Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError> {
+    let Some(error) = commit_error else {
+        return result;
+    };
+    match result {
+        Ok(committed) => Err(committed
+            .operation
+            .err()
+            .unwrap_or_else(|| copy_error(target, error))),
+        Err(existing) => Err(existing),
     }
 }
 
@@ -334,7 +353,10 @@ pub(crate) fn process_message_admission_group(
     transaction: &mut rusqlite::Transaction<'_>,
     cache: &mut stmt_cache::WriterStatementCache,
     admissions: Vec<QueuedWrite>,
-) -> Vec<(ReplyTx, Result<WriteOpResult, AtmError>)> {
+) -> Vec<(
+    ReplyTx,
+    Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+)> {
     let savepoint = match transaction.savepoint() {
         Ok(savepoint) => savepoint,
         Err(error) => {
@@ -374,7 +396,15 @@ pub(crate) fn process_message_admission_group(
         Ok(()) => admissions
             .into_iter()
             .zip(results)
-            .map(|(queued, result)| (queued.reply, Ok(result)))
+            .map(|(queued, result)| {
+                (
+                    queued.reply,
+                    Ok(atm_storage::CommittedTaskWrite {
+                        operation: Ok(result),
+                        task_events: Vec::new(),
+                    }),
+                )
+            })
             .collect(),
         Err(error) => {
             let error = sqlite_error(
@@ -410,7 +440,10 @@ pub(crate) fn process_queued_write(
     transaction: &mut rusqlite::Transaction<'_>,
     cache: &mut stmt_cache::WriterStatementCache,
     queued: QueuedWrite,
-) -> (ReplyTx, Result<WriteOpResult, AtmError>) {
+) -> (
+    ReplyTx,
+    Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+) {
     let savepoint = match transaction.savepoint() {
         Ok(savepoint) => savepoint,
         Err(error) => {
@@ -433,11 +466,19 @@ pub(crate) fn process_queued_write(
         Ok(Err(error)) => {
             drop(savepoint);
             match task_ops::append_rejected_task_event(&queued.op, transaction, target, &error) {
-                Ok(()) => Err(error),
+                Ok(event) => Ok(atm_storage::CommittedTaskWrite {
+                    operation: Err(error),
+                    task_events: event.into_iter().collect(),
+                }),
                 Err(audit_error) => Err(audit_error),
             }
         }
-        result => finalize_queued_write(target, savepoint, result),
+        result => finalize_queued_write(target, savepoint, result).map(|operation| {
+            atm_storage::CommittedTaskWrite {
+                operation: Ok(operation),
+                task_events: Vec::new(),
+            }
+        }),
     };
     (reply, result)
 }

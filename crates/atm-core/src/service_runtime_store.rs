@@ -1,8 +1,3 @@
-#![allow(
-    deprecated,
-    reason = "the retained runtime bridge still consumes the transitional shared storage traits until the direct boundary fully replaces it"
-)]
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -76,7 +71,7 @@ pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, AtmError> {
         .cloned()
         .ok_or_else(|| {
             AtmError::daemon_unavailable(
-                "sqlite-backed retained runtime is unavailable because no default runtime factory is installed",
+                "durable retained runtime is unavailable because no default runtime factory is installed",
             )
 
         })
@@ -102,7 +97,7 @@ pub(crate) trait RetainedMailboxRuntime {
         team: &TeamName,
         agent: &AgentName,
         limit: Option<usize>,
-    ) -> Result<Vec<boundary::MailStoreMailboxMetadataRow>, AtmError>;
+    ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError>;
     fn query_mailbox_bucket_counts(
         &self,
         _team: &TeamName,
@@ -129,23 +124,6 @@ pub(crate) trait RetainedMailboxRuntime {
         let _ = (message_key, message_id);
         Ok(envelope.clone())
     }
-    /// Atomically admits a new immutable record or returns the existing record
-    /// for duplicate classification. The default retains compatibility for
-    /// narrow test runtimes; the production SQLite runtime overrides it to
-    /// keep the normal admission path on its writer lane.
-    fn admit_message_record(
-        &self,
-        home_dir: &Path,
-        record: boundary::Message,
-    ) -> Result<Option<boundary::Message>, AtmError> {
-        if let Some(existing) =
-            self.load_message_record(home_dir, &record.team, &record.agent, &record.message_key)?
-        {
-            return Ok(Some(existing));
-        }
-        self.persist_message_record(record)?;
-        Ok(None)
-    }
     /// Provenance-aware admission with the governed task-close result from
     /// the same durable writer transaction.
     fn admit_message_record_with_outcome(
@@ -153,11 +131,7 @@ pub(crate) trait RetainedMailboxRuntime {
         home_dir: &Path,
         record: boundary::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::MessageAdmissionOutcome, AtmError> {
-        let _ = provenance;
-        self.admit_message_record(home_dir, record)
-            .map(atm_storage::MessageAdmissionOutcome::passive)
-    }
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>;
     fn persist_message_record(&self, record: boundary::Message) -> Result<(), AtmError>;
     fn persist_message_records_atomically(
         &self,
@@ -169,6 +143,19 @@ pub(crate) trait RetainedMailboxRuntime {
         Ok(())
     }
     fn persist_message_state(&self, state: boundary::MailMessageState) -> Result<(), AtmError>;
+    fn persist_message_state_with_origin(
+        &self,
+        state: boundary::MailMessageState,
+        origin: atm_storage::MessageWriteOrigin,
+    ) -> Result<(), AtmError> {
+        if origin == atm_storage::MessageWriteOrigin::Local {
+            self.persist_message_state(state)
+        } else {
+            Err(AtmError::validation(
+                "mailbox runtime does not implement fenced message-state transition",
+            ))
+        }
+    }
 }
 
 impl RetainedMailboxRuntime for LocalServiceRuntime {
@@ -187,7 +174,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         team: &TeamName,
         agent: &AgentName,
         limit: Option<usize>,
-    ) -> Result<Vec<boundary::MailStoreMailboxMetadataRow>, AtmError> {
+    ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
         self.message_store
             .list_messages(&MessageQuery {
                 team: team.clone(),
@@ -244,27 +231,13 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         )
     }
 
-    fn admit_message_record(
-        &self,
-        _home_dir: &Path,
-        record: boundary::Message,
-    ) -> Result<Option<boundary::Message>, AtmError> {
-        self.message_store
-            .save_message_if_absent(&SharedMessage {
-                team: record.team,
-                agent: record.agent,
-                message_key: record.message_key,
-                envelope: record.envelope,
-            })
-            .map(|existing| existing.map(shared_message_to_record))
-    }
-
     fn admit_message_record_with_outcome(
         &self,
         _home_dir: &Path,
         record: boundary::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::MessageAdmissionOutcome, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
         self.message_store
             .admit_message_with_provenance(&record, provenance)
     }
@@ -295,8 +268,23 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
     }
 
     fn persist_message_state(&self, state: boundary::MailMessageState) -> Result<(), AtmError> {
+        self.persist_message_state_with_origin(state, atm_storage::MessageWriteOrigin::Local)
+    }
+
+    fn persist_message_state_with_origin(
+        &self,
+        state: boundary::MailMessageState,
+        origin: atm_storage::MessageWriteOrigin,
+    ) -> Result<(), AtmError> {
         if state.deleted_at.is_some() {
-            return self.message_store.delete_message(&state.message_key);
+            return self
+                .message_store
+                .delete_message_with_origin(&state.message_key, origin);
+        }
+        if origin != atm_storage::MessageWriteOrigin::Local {
+            return Err(AtmError::validation(
+                "cron provenance is supported only for atomic mailbox deletion",
+            ));
         }
 
         let mut message = self
@@ -328,9 +316,9 @@ fn shared_message_to_record(message: SharedMessage) -> boundary::Message {
     }
 }
 
-fn shared_message_to_metadata_row(message: SharedMessage) -> boundary::MailStoreMailboxMetadataRow {
+fn shared_message_to_metadata_row(message: SharedMessage) -> boundary::MailboxMetadataRow {
     let ack_requirement = derive_ack_requirement(&message.envelope);
-    boundary::MailStoreMailboxMetadataRow {
+    boundary::MailboxMetadataRow {
         message_key: message.message_key.clone(),
         message_id: message.envelope.message_id,
         parent_message_id: message.envelope.parent_message_id,

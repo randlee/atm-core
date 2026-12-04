@@ -20,7 +20,8 @@ io_forbidden = ["database_io", "process_spawn", "daemon_request_dispatch"]
 
 [dependencies]
 allowed_dependents = ["atm-daemon-bootstrap"]
-allowed_dependencies = ["atm-core", "tokio"]
+allowed_dependencies = ["atm-core", "atm-herdr", "atm-runtime", "tokio"]
+allowed_dev_dependencies = ["atm-observability", "atm-runtime-test-support"]
 forbidden_edges = ["atm-http-runtime -> atm-daemon-bootstrap", "atm-http-runtime -> atm-storage-rusqlite"]
 
 [references]
@@ -36,10 +37,6 @@ notes = ["The callback is invoked only after the canonical roster mutation lock 
 [testing]
 allowed_test_double_paths = ["atm_http_runtime::runtime_health::tests"]
 forbidden_test_bypasses = ["inline_storage_claim"]
-
-[enforcement]
-lint_rules = ["LINT-BOUNDARY-HTTP-RUNTIME-DEPENDENCIES"]
-review_gates = ["sealed_trait", "post_roster_lock_callback", "best_effort_only", "recovery_backstop"]
 
 [status]
 state = "concrete_landed"

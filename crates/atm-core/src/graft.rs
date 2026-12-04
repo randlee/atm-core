@@ -20,8 +20,8 @@ use ulid::Ulid;
 
 use crate::api::RequestDeadline;
 use crate::boundary::{
-    BuiltInPostSendDispatch, GraftNudgeTarget, NudgeKind, PostSendBuiltInTarget,
-    PostSendEmissionPath, PostSendHookEvent,
+    BuiltInPostSendDispatch, CronNoticeKey, DeliveryReceipt, GraftNudgeTarget, NudgeKind,
+    PostSendBuiltInTarget, PostSendEmissionPath, PostSendHookEvent,
 };
 use crate::error::{AtmError, AtmErrorCode};
 use crate::list::{ListOutcome, ListQuery};
@@ -31,6 +31,7 @@ use crate::read::{ReadOutcome, ReadQuery};
 use crate::send::{SendOutcome, SendRequest};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, ChatId, TeamName};
+use atm_storage::DeliveryRetryCause;
 
 pub const MAX_GRAFT_POST_SEND_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -48,6 +49,92 @@ pub struct GraftPostSendRequest {
     /// Canonical database-resolved `<atm …>` nudge text. The receiver must
     /// inject this text, never substitute the stored message description.
     pub rendered_nudge: String,
+}
+
+/// A cron lifecycle nudge sent directly to a Graft receiver.
+///
+/// This request is intentionally separate from [`GraftPostSendRequest`]: a
+/// durable cron transition has its own replay key and must not be represented
+/// as a fabricated received-message event.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CronLifecycleGraftRequest {
+    pub key: CronNoticeKey,
+    pub team: TeamName,
+    pub recipient: AgentName,
+    pub rendered_nudge: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GraftCronLifecycleWireRequest {
+    pub capability_base64url: String,
+    pub request: CronLifecycleGraftRequest,
+}
+
+/// Wire-only representation of the existing durable receipt contract.
+///
+/// `DeliveryReceipt` deliberately does not derive serde. Keeping the adapter
+/// here makes the new Graft frame explicit while preserving that storage API.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "receipt", rename_all = "snake_case")]
+enum GraftCronLifecycleReceipt {
+    Accepted { receipt_id: String },
+    Suppressed,
+    RecipientUnavailable,
+    Unknown { retry_cause: String },
+}
+
+impl From<&DeliveryReceipt> for GraftCronLifecycleReceipt {
+    fn from(receipt: &DeliveryReceipt) -> Self {
+        match receipt {
+            DeliveryReceipt::Accepted { receipt_id } => Self::Accepted {
+                receipt_id: receipt_id.clone(),
+            },
+            DeliveryReceipt::Suppressed => Self::Suppressed,
+            DeliveryReceipt::RecipientUnavailable => Self::RecipientUnavailable,
+            DeliveryReceipt::Unknown { retry_cause } => Self::Unknown {
+                retry_cause: retry_cause.as_str().to_owned(),
+            },
+        }
+    }
+}
+
+impl TryFrom<GraftCronLifecycleReceipt> for DeliveryReceipt {
+    type Error = AtmError;
+
+    fn try_from(receipt: GraftCronLifecycleReceipt) -> Result<Self, Self::Error> {
+        Ok(match receipt {
+            GraftCronLifecycleReceipt::Accepted { receipt_id } => {
+                DeliveryReceipt::Accepted { receipt_id }
+            }
+            GraftCronLifecycleReceipt::Suppressed => DeliveryReceipt::Suppressed,
+            GraftCronLifecycleReceipt::RecipientUnavailable => {
+                DeliveryReceipt::RecipientUnavailable
+            }
+            GraftCronLifecycleReceipt::Unknown { retry_cause } => DeliveryReceipt::Unknown {
+                retry_cause: DeliveryRetryCause::parse(retry_cause)?,
+            },
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct GraftCronLifecycleWireResponse {
+    receipt: GraftCronLifecycleReceipt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+/// A capability-authenticated receiver request, preserving the legacy
+/// post-send payload alongside direct keyed lifecycle delivery.
+pub enum GraftReceiverRequest {
+    PostSend(GraftPostSendRequest),
+    CronLifecycle(CronLifecycleGraftRequest),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct GraftReceiverWireRequest {
+    capability_base64url: String,
+    request: GraftReceiverRequest,
 }
 
 const fn default_graft_kind() -> NudgeKind {
@@ -82,6 +169,91 @@ pub fn deliver_published_receiver_hook_from_local_runtime(
     deliver_published_receiver_hook(runtime, dispatch, deadline)
 }
 
+/// Delivers a committed cron lifecycle notice to its resolved Graft receiver.
+///
+/// Unlike post-send delivery, this returns the keyed durable receipt directly.
+/// Transport failures and ambiguous handoffs are reported as `Unknown`, never
+/// as a successful delivery.
+pub fn deliver_published_cron_lifecycle_from_local_runtime(
+    runtime: &crate::LocalServiceRuntime,
+    key: CronNoticeKey,
+    target: &GraftNudgeTarget,
+    deadline: RequestDeadline,
+) -> DeliveryReceipt {
+    deliver_published_cron_lifecycle(runtime, key, target, deadline)
+}
+
+pub(crate) fn deliver_published_cron_lifecycle<R>(
+    runtime: &R,
+    key: CronNoticeKey,
+    target: &GraftNudgeTarget,
+    deadline: RequestDeadline,
+) -> DeliveryReceipt
+where
+    R: RetainedServiceRuntime + ?Sized,
+{
+    if runtime
+        .load_roster_member(&target.recipient_team, &target.recipient)
+        .is_none()
+    {
+        return DeliveryReceipt::RecipientUnavailable;
+    }
+    let lease = match runtime.graft_receiver_lease(
+        &target.recipient_team,
+        &target.recipient,
+        GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE,
+    ) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => return DeliveryReceipt::RecipientUnavailable,
+        Err(_) => return unknown_cron_lifecycle_receipt("graft receiver lease lookup failed"),
+    };
+    let request = CronLifecycleGraftRequest {
+        key,
+        team: target.recipient_team.clone(),
+        recipient: target.recipient.clone(),
+        rendered_nudge: target.rendered_nudge.clone(),
+    };
+    let response = deliver_graft_cron_lifecycle_with_deadline(
+        lease.endpoint,
+        &lease.capability,
+        &request,
+        deadline,
+    );
+    if let Err(error) = &response
+        && error.code() == AtmErrorCode::PostSendGraftUnavailable
+        && let Err(mark_error) = runtime.mark_graft_receiver_unreachable(
+            &target.recipient_team,
+            &target.recipient,
+            &lease.owner_generation,
+            chrono::Utc::now(),
+        )
+    {
+        tracing::warn!(
+            recipient = %target.recipient,
+            recipient_team = %target.recipient_team,
+            error_code = %mark_error.code(),
+            error_message = %mark_error.message(),
+            "failed to record unreachable graft receiver for cron lifecycle delivery"
+        );
+    }
+    response.unwrap_or_else(|_| {
+        unknown_cron_lifecycle_receipt("graft lifecycle receiver handoff result is unknown")
+    })
+}
+
+/// Builds a bounded unknown receipt for a Graft cron lifecycle handoff.
+///
+/// Invalid or oversized caller-provided reasons collapse to a stable safe
+/// reason instead of turning a transport uncertainty into a success.
+pub fn unknown_cron_lifecycle_receipt(reason: &str) -> DeliveryReceipt {
+    DeliveryReceipt::Unknown {
+        retry_cause: DeliveryRetryCause::parse(reason.to_owned()).unwrap_or_else(|_| {
+            DeliveryRetryCause::parse("graft lifecycle handoff outcome is unknown".to_owned())
+                .expect("the stable Graft retry cause is valid and bounded")
+        }),
+    }
+}
+
 pub(crate) fn deliver_published_receiver_hook<R>(
     runtime: &R,
     dispatch: &BuiltInPostSendDispatch,
@@ -89,6 +261,29 @@ pub(crate) fn deliver_published_receiver_hook<R>(
 ) -> Result<PostSendEmissionPath, AtmError>
 where
     R: RetainedServiceRuntime + ?Sized,
+{
+    deliver_published_receiver_hook_with_transport(
+        runtime,
+        dispatch,
+        deadline,
+        deliver_graft_post_send_with_deadline,
+    )
+}
+
+fn deliver_published_receiver_hook_with_transport<R, F>(
+    runtime: &R,
+    dispatch: &BuiltInPostSendDispatch,
+    deadline: RequestDeadline,
+    deliver: F,
+) -> Result<PostSendEmissionPath, AtmError>
+where
+    R: RetainedServiceRuntime + ?Sized,
+    F: FnOnce(
+        SocketAddr,
+        &LocalCapability,
+        &GraftPostSendRequest,
+        RequestDeadline,
+    ) -> Result<GraftPostSendResponse, AtmError>,
 {
     let PostSendBuiltInTarget::Graft(GraftNudgeTarget {
         recipient,
@@ -120,7 +315,7 @@ where
             recipient,
         ));
     };
-    let response = deliver_graft_post_send_with_deadline(
+    let response = deliver(
         lease.endpoint,
         &lease.capability,
         &GraftPostSendRequest {
@@ -214,6 +409,44 @@ fn deliver_graft_post_send_with_deadline(
         "failed to read graft post-send response",
         "graft post-send response exceeded the bounded payload cap",
     )
+}
+
+fn deliver_graft_cron_lifecycle_with_deadline(
+    endpoint: SocketAddr,
+    capability: &LocalCapability,
+    request: &CronLifecycleGraftRequest,
+    deadline: RequestDeadline,
+) -> Result<DeliveryReceipt, AtmError> {
+    let connect_deadline = remaining_hook_budget(deadline, RECEIVER_HOOK_CONNECT_DEADLINE)?;
+    let mut stream = TcpStream::connect_timeout(&endpoint, connect_deadline).map_err(|source| {
+        AtmError::new(
+            AtmErrorCode::PostSendGraftUnavailable,
+            "failed to connect to graft cron lifecycle receiver",
+        )
+        .with_cause(source)
+    })?;
+    let io_deadline = remaining_hook_budget(deadline, RECEIVER_HOOK_IO_DEADLINE)?;
+    apply_stream_deadlines(&stream, io_deadline)?;
+    let wire = GraftCronLifecycleWireRequest {
+        capability_base64url: capability.to_base64url(),
+        request: request.clone(),
+    };
+    write_graft_post_send_message(
+        &mut stream,
+        &wire,
+        "failed to write graft cron lifecycle request",
+        "graft cron lifecycle request exceeded the bounded payload cap",
+    )?;
+    stream.flush().map_err(|source| {
+        AtmError::daemon_unavailable("failed to flush graft cron lifecycle request")
+            .with_cause(source)
+    })?;
+    let response: GraftCronLifecycleWireResponse = read_graft_post_send_message(
+        &mut stream,
+        "failed to read graft cron lifecycle receipt",
+        "graft cron lifecycle receipt exceeded the bounded payload cap",
+    )?;
+    response.receipt.try_into()
 }
 
 /// Length-prefixed wire request carrying the caller's loopback capability.
@@ -439,15 +672,58 @@ impl GraftReceiverListener {
         stream: &mut TcpStream,
         io_deadline: Duration,
     ) -> Result<GraftPostSendRequest, AtmError> {
+        match self.read_receiver_request(stream, io_deadline)? {
+            GraftReceiverRequest::PostSend(request) => Ok(request),
+            GraftReceiverRequest::CronLifecycle(_) => Err(AtmError::validation(
+                "graft post-send receiver received a cron lifecycle request",
+            )),
+        }
+    }
+
+    /// Read one authenticated request of either supported Graft delivery
+    /// family. The untagged payload keeps the historical post-send JSON shape
+    /// byte-for-byte compatible while allowing keyed cron lifecycle frames.
+    pub fn read_receiver_request(
+        &self,
+        stream: &mut TcpStream,
+        io_deadline: Duration,
+    ) -> Result<GraftReceiverRequest, AtmError> {
+        #[cfg(test)]
+        if !TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.get()) {
+            apply_stream_deadlines(stream, io_deadline)?;
+        }
+        #[cfg(not(test))]
         apply_stream_deadlines(stream, io_deadline)?;
-        let wire: GraftPostSendWireRequest = read_graft_post_send_message(
+        let wire: GraftReceiverWireRequest = read_graft_post_send_message(
             stream,
-            "failed to read graft post-send request",
-            "graft post-send request exceeded the bounded payload cap",
+            "failed to read graft receiver request",
+            "graft receiver request exceeded the bounded payload cap",
         )?;
         if !self.capability.matches_header(&wire.capability_base64url) {
             return Err(AtmError::validation(
-                "graft post-send request presented an invalid local capability",
+                "graft receiver request presented an invalid local capability",
+            ));
+        }
+        Ok(wire.request)
+    }
+
+    #[cfg(test)]
+    fn read_receiver_request_with_limit(
+        &self,
+        stream: &mut TcpStream,
+        io_deadline: Option<Duration>,
+    ) -> Result<GraftReceiverRequest, AtmError> {
+        if let Some(timeout) = io_deadline {
+            apply_stream_deadlines(stream, timeout)?;
+        }
+        let wire: GraftReceiverWireRequest = read_graft_post_send_message(
+            stream,
+            "failed to read graft receiver request",
+            "graft receiver request exceeded the bounded payload cap",
+        )?;
+        if !self.capability.matches_header(&wire.capability_base64url) {
+            return Err(AtmError::validation(
+                "graft receiver request presented an invalid local capability",
             ));
         }
         Ok(wire.request)
@@ -475,6 +751,27 @@ impl GraftReceiverListener {
         })
     }
 
+    /// Write a lifecycle receipt returned by the receiving host.
+    pub fn write_cron_lifecycle_receipt(
+        &self,
+        stream: &mut TcpStream,
+        receipt: &DeliveryReceipt,
+    ) -> Result<(), AtmError> {
+        let response = GraftCronLifecycleWireResponse {
+            receipt: GraftCronLifecycleReceipt::from(receipt),
+        };
+        write_graft_post_send_message(
+            stream,
+            &response,
+            "failed to write graft cron lifecycle receipt",
+            "graft cron lifecycle receipt exceeded the bounded payload cap",
+        )?;
+        stream.flush().map_err(|source| {
+            AtmError::daemon_unavailable("failed to flush graft cron lifecycle receipt")
+                .with_cause(source)
+        })
+    }
+
     /// Loopback address this receiver is bound to (test/inspection use).
     pub fn local_addr(&self) -> Result<SocketAddr, AtmError> {
         self.listener.local_addr().map_err(|source| {
@@ -492,6 +789,103 @@ impl GraftReceiverListener {
     pub fn owner_generation(&self) -> &OwnerGeneration {
         &self.owner_generation
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HookTransportLimits {
+    connect: Option<Duration>,
+    io: Option<Duration>,
+}
+
+#[cfg(test)]
+const PRODUCTION_HOOK_TRANSPORT_LIMITS: HookTransportLimits = HookTransportLimits {
+    connect: Some(RECEIVER_HOOK_CONNECT_DEADLINE),
+    io: Some(RECEIVER_HOOK_IO_DEADLINE),
+};
+#[cfg(test)]
+fn hook_budget_from_remaining(
+    remaining: Option<Duration>,
+    safety_cap: Duration,
+) -> Result<Duration, AtmError> {
+    remaining
+        .and_then(|remaining| remaining.checked_sub(RECEIVER_HOOK_RESULT_HANDOFF_GRACE))
+        .filter(|remaining| !remaining.is_zero())
+        .map(|remaining| remaining.min(safety_cap))
+        .ok_or_else(|| {
+            AtmError::new(
+                AtmErrorCode::PostSendGraftUnavailable,
+                "received-message hook does not retain enough request budget for endpoint delivery and result handoff",
+            )
+        })
+}
+
+#[cfg(test)]
+fn deliver_graft_post_send_with_limits(
+    endpoint: SocketAddr,
+    capability: &LocalCapability,
+    request: &GraftPostSendRequest,
+    deadline: RequestDeadline,
+    limits: HookTransportLimits,
+) -> Result<GraftPostSendResponse, AtmError> {
+    let connect_deadline = limits
+        .connect
+        .map(|cap| remaining_hook_budget(deadline, cap))
+        .transpose()?;
+    let connection = match connect_deadline {
+        Some(timeout) => TcpStream::connect_timeout(&endpoint, timeout),
+        None => TcpStream::connect(endpoint),
+    };
+    let mut stream = connection.map_err(|source| {
+        let detail =
+            connect_deadline.map_or_else(String::new, |timeout| format!(" within {timeout:?}"));
+        AtmError::new(
+            AtmErrorCode::PostSendGraftUnavailable,
+            format!("failed to connect to graft receiver endpoint {endpoint}{detail}"),
+        )
+        .with_cause(source)
+    })?;
+    notify_test_receiver_connected(&stream);
+    if let Some(cap) = limits.io {
+        apply_stream_deadlines(&stream, remaining_hook_budget(deadline, cap)?)?;
+    }
+    let wire = GraftPostSendWireRequest {
+        capability_base64url: capability.to_base64url(),
+        request: request.clone(),
+    };
+    write_graft_post_send_message(
+        &mut stream,
+        &wire,
+        "failed to write graft post-send request",
+        "graft post-send request exceeded the bounded payload cap",
+    )?;
+    stream.flush().map_err(|source| {
+        AtmError::daemon_unavailable("failed to flush graft post-send request").with_cause(source)
+    })?;
+    read_graft_post_send_message(
+        &mut stream,
+        "failed to read graft post-send response",
+        "graft post-send response exceeded the bounded payload cap",
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_POST_SEND_WITHOUT_DEADLINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_RECEIVER_WITHOUT_DEADLINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_RECEIVER_CONNECTED: std::cell::RefCell<Option<TestConnectHook>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+type TestConnectHook = Box<dyn Fn(&TcpStream)>;
+
+#[cfg(test)]
+fn notify_test_receiver_connected(stream: &TcpStream) {
+    TEST_RECEIVER_CONNECTED.with(|slot| {
+        if let Some(notify) = slot.borrow().as_ref() {
+            notify(stream);
+        }
+    });
 }
 
 /// Deliver one post-send nudge to an embedded agent's loopback receiver.
@@ -512,7 +906,15 @@ pub fn deliver_graft_post_send(
     connect_deadline: Duration,
     io_deadline: Duration,
 ) -> Result<GraftPostSendResponse, AtmError> {
-    let mut stream = TcpStream::connect_timeout(&endpoint, connect_deadline).map_err(|source| {
+    #[cfg(test)]
+    let connection = if TEST_POST_SEND_WITHOUT_DEADLINES.with(|flag| flag.get()) {
+        TcpStream::connect(endpoint)
+    } else {
+        TcpStream::connect_timeout(&endpoint, connect_deadline)
+    };
+    #[cfg(not(test))]
+    let connection = TcpStream::connect_timeout(&endpoint, connect_deadline);
+    let mut stream = connection.map_err(|source| {
         AtmError::new(
             AtmErrorCode::PostSendGraftUnavailable,
             format!(
@@ -522,6 +924,13 @@ pub fn deliver_graft_post_send(
         )
         .with_cause(source)
     })?;
+    #[cfg(test)]
+    notify_test_receiver_connected(&stream);
+    #[cfg(test)]
+    if !TEST_POST_SEND_WITHOUT_DEADLINES.with(|flag| flag.get()) {
+        apply_stream_deadlines(&stream, io_deadline)?;
+    }
+    #[cfg(not(test))]
     apply_stream_deadlines(&stream, io_deadline)?;
     let wire = GraftPostSendWireRequest {
         capability_base64url: capability.to_base64url(),
@@ -632,15 +1041,18 @@ pub trait AtmGraftClient: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::{
-        AtmGraftClient, GraftPostSendRequest, GraftPostSendResponse, GraftPostSendWireRequest,
-        GraftReceiverListener, RECEIVER_HOOK_RESULT_HANDOFF_GRACE, deliver_graft_post_send,
-        deliver_published_receiver_hook, graft_receiver_lock_path_from_root,
-        graft_receiver_not_registered_error, remaining_hook_budget,
+        AtmGraftClient, CronLifecycleGraftRequest, GraftCronLifecycleReceipt, GraftPostSendRequest,
+        GraftPostSendResponse, GraftPostSendWireRequest, GraftReceiverListener,
+        GraftReceiverRequest, GraftReceiverWireRequest, RECEIVER_HOOK_RESULT_HANDOFF_GRACE,
+        deliver_graft_post_send, deliver_published_cron_lifecycle, deliver_published_receiver_hook,
+        deliver_published_receiver_hook_with_transport, graft_receiver_lock_path_from_root,
+        graft_receiver_not_registered_error,
     };
     use crate::api::RequestDeadline;
     use crate::boundary::{
-        BuiltInPostSendDispatch, GraftNudgeTarget, NudgeKind, PostSendBuiltInTarget,
-        PostSendEmissionPath, PostSendHookEvent, RosterEntry, RosterHarness, RosterMemberKind,
+        BuiltInPostSendDispatch, CronGeneration, CronNoticeKey, CronScheduleId, DeliveryReceipt,
+        GraftNudgeTarget, NudgeKind, PostSendBuiltInTarget, PostSendEmissionPath,
+        PostSendHookEvent, RosterEntry, RosterHarness, RosterMemberKind,
     };
     use crate::config::AtmConfig;
     use crate::delivery_policy::DeliveryRecipientSnapshot;
@@ -653,8 +1065,9 @@ mod tests {
     use crate::test_support::{TEST_LEAD, TEST_QA, TEST_TEAM};
     use crate::types::{AgentName, ChatId, IsoTimestamp, ModelName, TeamName};
     use atm_storage::AgentType;
+    use atm_storage::DeliveryRetryCause;
     use std::fs;
-    use std::net::TcpStream;
+    use std::net::{SocketAddr, TcpStream};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -681,21 +1094,44 @@ mod tests {
     }
 
     #[test]
+    fn production_hook_transport_limits_remain_bounded() {
+        assert_eq!(
+            super::PRODUCTION_HOOK_TRANSPORT_LIMITS,
+            super::HookTransportLimits {
+                connect: Some(Duration::from_millis(250)),
+                io: Some(Duration::from_secs(3)),
+            }
+        );
+        let capability = crate::local_http::LocalCapability::generate().expect("capability");
+        let request = GraftPostSendRequest {
+            event: test_event(),
+            kind: NudgeKind::Steer,
+            rendered_nudge: "test".to_owned(),
+        };
+        let endpoint = "127.0.0.1:1".parse().expect("loopback address");
+        let expired = RequestDeadline::after_at(std::time::Instant::now(), Duration::ZERO);
+        let error =
+            super::deliver_graft_post_send_with_deadline(endpoint, &capability, &request, expired)
+                .expect_err("expired request must fail before connecting");
+        assert!(error.message().contains("request budget"));
+    }
+
+    #[test]
     fn graft_hook_budget_reserves_time_for_the_outer_result_handoff() {
-        let short = remaining_hook_budget(
-            RequestDeadline::after(RECEIVER_HOOK_RESULT_HANDOFF_GRACE),
+        let short = super::hook_budget_from_remaining(
+            Some(RECEIVER_HOOK_RESULT_HANDOFF_GRACE),
             Duration::from_secs(1),
         )
         .expect_err("a deadline with no handoff margin must not start socket I/O");
         assert!(short.message().contains("result handoff"));
 
-        let budget = remaining_hook_budget(
-            RequestDeadline::after(Duration::from_secs(1)),
-            Duration::from_secs(1),
-        )
-        .expect("larger request deadline retains socket budget");
-        assert!(budget < Duration::from_secs(1));
-        assert!(budget <= Duration::from_secs(1) - RECEIVER_HOOK_RESULT_HANDOFF_GRACE);
+        let budget =
+            super::hook_budget_from_remaining(Some(Duration::from_secs(1)), Duration::from_secs(1))
+                .expect("larger request deadline retains socket budget");
+        assert_eq!(
+            budget,
+            Duration::from_secs(1) - RECEIVER_HOOK_RESULT_HANDOFF_GRACE
+        );
     }
 
     fn test_event() -> PostSendHookEvent {
@@ -721,8 +1157,8 @@ mod tests {
         team: &TeamName,
         agent: &AgentName,
         owner_chat_id: Option<ChatId>,
-    ) -> Result<GraftReceiverListener, AtmError> {
-        GraftReceiverListener::bind(graft_root, team, agent, owner_chat_id)
+    ) -> Result<Arc<GraftReceiverListener>, AtmError> {
+        GraftReceiverListener::bind(graft_root, team, agent, owner_chat_id).map(Arc::new)
     }
 
     #[test]
@@ -742,36 +1178,119 @@ mod tests {
         };
         let endpoint = listener.local_addr().expect("local addr");
         let capability = listener.capability().clone();
-        let sender = std::thread::spawn({
-            move || {
-                deliver_graft_post_send(
-                    endpoint,
-                    &capability,
-                    &request,
-                    Duration::from_secs(1),
-                    Duration::from_secs(3),
-                )
-            }
+        let (response, received) = exchange_with_test_receiver(&listener, || {
+            super::TEST_POST_SEND_WITHOUT_DEADLINES.with(|flag| flag.set(true));
+            deliver_graft_post_send(
+                endpoint,
+                &capability,
+                &request,
+                Duration::ZERO,
+                Duration::ZERO,
+            )
         });
-
-        let mut stream = loop {
-            if let Some(stream) = listener.poll_accept().expect("poll accept") {
-                break stream;
-            }
-            std::thread::yield_now();
-        };
-        let received = listener
-            .read_request(&mut stream, Duration::from_secs(3))
-            .expect("read request");
+        let response = response.expect("deliver graft post-send");
+        let received = received
+            .expect("receiver request")
+            .expect("request received");
         assert_eq!(received.rendered_nudge, "<atm>test nudge</atm>");
         assert_eq!(received.event.description, "loopback graft transport");
         assert_eq!(received.kind, NudgeKind::Steer);
-        listener
-            .write_response(&mut stream, &GraftPostSendResponse::Delivered)
-            .expect("write response");
-
-        let response = sender.join().expect("join sender").expect("deliver");
         assert_eq!(response, GraftPostSendResponse::Delivered);
+    }
+
+    #[test]
+    fn receiver_request_union_preserves_post_send_wire_and_carries_keyed_cron() {
+        let capability = crate::local_http::LocalCapability::generate().expect("capability");
+        let old = GraftPostSendWireRequest {
+            capability_base64url: capability.to_base64url(),
+            request: GraftPostSendRequest {
+                event: test_event(),
+                kind: NudgeKind::Queue,
+                rendered_nudge: "existing payload".to_owned(),
+            },
+        };
+        let old_json = serde_json::to_value(&old).expect("old wire JSON");
+        assert_eq!(old_json["request"]["kind"], "queue");
+        assert_eq!(old_json["request"]["rendered_nudge"], "existing payload");
+        assert!(old_json["request"].get("key").is_none());
+        let decoded: GraftReceiverWireRequest =
+            serde_json::from_value(old_json).expect("legacy post-send request remains readable");
+        assert!(matches!(decoded.request, GraftReceiverRequest::PostSend(_)));
+
+        let cron = GraftReceiverWireRequest {
+            capability_base64url: capability.to_base64url(),
+            request: GraftReceiverRequest::CronLifecycle(CronLifecycleGraftRequest {
+                key: CronNoticeKey {
+                    schedule_id: CronScheduleId::new(8),
+                    generation: CronGeneration::FIRST,
+                    transition_seq: 13,
+                },
+                team: TeamName::from_validated(TEST_TEAM),
+                recipient: AgentName::from_validated(TEST_QA),
+                rendered_nudge: "cron stopped".to_owned(),
+            }),
+        };
+        let cron_json = serde_json::to_value(&cron).expect("cron wire JSON");
+        assert_eq!(cron_json["request"]["key"]["schedule_id"], 8);
+        assert_eq!(cron_json["request"]["key"]["transition_seq"], 13);
+        let decoded: GraftReceiverWireRequest =
+            serde_json::from_value(cron_json).expect("keyed cron request");
+        assert!(matches!(
+            decoded.request,
+            GraftReceiverRequest::CronLifecycle(_)
+        ));
+    }
+
+    #[test]
+    fn cron_receipt_wire_round_trips_without_accepting_unknown_as_delivered() {
+        let accepted = DeliveryReceipt::Accepted {
+            receipt_id: "receipt-8-1-13".to_owned(),
+        };
+        let encoded = serde_json::to_vec(&GraftCronLifecycleReceipt::from(&accepted))
+            .expect("accepted receipt JSON");
+        let decoded: GraftCronLifecycleReceipt =
+            serde_json::from_slice(&encoded).expect("decode accepted receipt");
+        assert_eq!(
+            DeliveryReceipt::try_from(decoded).expect("receipt"),
+            accepted
+        );
+
+        let unknown = DeliveryReceipt::Unknown {
+            retry_cause: DeliveryRetryCause::parse("receiver handoff uncertain".to_owned())
+                .expect("retry cause"),
+        };
+        let encoded = serde_json::to_vec(&GraftCronLifecycleReceipt::from(&unknown))
+            .expect("unknown receipt JSON");
+        let decoded: GraftCronLifecycleReceipt =
+            serde_json::from_slice(&encoded).expect("decode unknown receipt");
+        assert_eq!(
+            DeliveryReceipt::try_from(decoded).expect("receipt"),
+            unknown
+        );
+    }
+
+    #[test]
+    fn direct_cron_sender_reports_missing_lease_without_attempting_delivery() {
+        let runtime = GraftLeaseTestRuntime::with_lease(None);
+        let key = CronNoticeKey {
+            schedule_id: CronScheduleId::new(55),
+            generation: CronGeneration::FIRST,
+            transition_seq: 21,
+        };
+        let target = GraftNudgeTarget {
+            recipient: AgentName::from_validated(TEST_QA),
+            recipient_team: TeamName::from_validated(TEST_TEAM),
+            rendered_nudge: "cron stopped".to_owned(),
+        };
+        assert_eq!(
+            deliver_published_cron_lifecycle(
+                &runtime,
+                key,
+                &target,
+                RequestDeadline::after(Duration::from_secs(3)),
+            ),
+            DeliveryReceipt::RecipientUnavailable
+        );
     }
 
     #[test]
@@ -818,33 +1337,41 @@ mod tests {
         .expect("bind listener");
         let endpoint = listener.local_addr().expect("local addr");
 
-        let forger = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(endpoint).expect("connect to loopback receiver");
-            let wire = super::GraftPostSendWireRequest {
-                capability_base64url: "not-the-real-capability".to_string(),
-                request: GraftPostSendRequest {
-                    event: test_event(),
-                    kind: NudgeKind::Steer,
-                    rendered_nudge: "<atm>test nudge</atm>".to_string(),
-                },
-            };
-            super::write_graft_post_send_message(&mut stream, &wire, "write", "oversized")
-        });
-
-        let mut stream = loop {
-            if let Some(stream) = listener.poll_accept().expect("poll accept") {
-                break stream;
-            }
-            std::thread::yield_now();
+        // Connect and write before polling: a completed connect queues the
+        // loopback peer, so acceptance does not depend on a racing thread.
+        let mut forger = TcpStream::connect(endpoint).expect("connect to loopback receiver");
+        let wire = super::GraftPostSendWireRequest {
+            capability_base64url: "not-the-real-capability".to_string(),
+            request: GraftPostSendRequest {
+                event: test_event(),
+                kind: NudgeKind::Steer,
+                rendered_nudge: "<atm>test nudge</atm>".to_string(),
+            },
         };
-        let error = listener
-            .read_request(&mut stream, Duration::from_secs(3))
-            .expect_err("forged capability must be rejected");
+        super::write_graft_post_send_message(&mut forger, &wire, "write", "oversized")
+            .expect("write forged request");
+        // EOF is controlled by the test even if a malformed frame is incomplete.
+        forger
+            .shutdown(std::net::Shutdown::Write)
+            .expect("finish forged request");
+        // A successful connect may precede the listener becoming readable.
+        // Blocking accept is safe here: the test has already connected.
+        listener
+            .listener
+            .set_nonblocking(false)
+            .expect("blocking accept");
+        let mut stream = listener
+            .poll_accept()
+            .expect("accept")
+            .expect("connected loopback peer");
+        super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(true));
+        let result = listener.read_request(&mut stream, Duration::ZERO);
+        super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(false));
+        let error = result.expect_err("forged capability must be rejected");
         assert!(
             error.message().contains("invalid local capability"),
             "{error:?}"
         );
-        let _ = forger.join().expect("join forger");
     }
 
     #[test]
@@ -1063,6 +1590,202 @@ mod tests {
         }
     }
 
+    struct ReceiverControl {
+        endpoint: std::net::SocketAddr,
+        state: std::sync::Mutex<ReceiverControlState>,
+        connected: std::sync::mpsc::Sender<bool>,
+    }
+
+    #[derive(Default)]
+    struct ReceiverControlState {
+        cancelled: bool,
+        stream: Option<TcpStream>,
+        sender: Option<TcpStream>,
+    }
+
+    impl ReceiverControl {
+        fn cancel(&self) {
+            let mut state = self.state.lock().expect("receiver control");
+            if state.cancelled {
+                return;
+            }
+            state.cancelled = true;
+            for stream in [state.stream.as_ref(), state.sender.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            // Also release a receiver waiting for a sender connection.
+            let _ = self.connected.send(false);
+        }
+    }
+
+    impl ReceiverControl {
+        fn sender_connected(&self, stream: &TcpStream) {
+            let copy = stream.try_clone().expect("clone test sender stream");
+            let mut state = self.state.lock().expect("receiver control");
+            if state.cancelled {
+                let _ = copy.shutdown(std::net::Shutdown::Both);
+            } else {
+                state.sender = Some(copy);
+                let _ = self.connected.send(true);
+            }
+        }
+    }
+
+    struct ReceiverWorkerGuard {
+        control: Arc<ReceiverControl>,
+        accepted: Option<std::sync::mpsc::Sender<Result<(), &'static str>>>,
+        completed: bool,
+    }
+
+    impl Drop for ReceiverWorkerGuard {
+        fn drop(&mut self) {
+            if let Some(accepted) = self.accepted.take() {
+                let _ = accepted.send(Err("receiver exited before accept"));
+            }
+            if !self.completed {
+                self.control.cancel();
+            }
+        }
+    }
+
+    struct ReceiverCompletionGuard(Arc<ReceiverControl>);
+
+    impl Drop for ReceiverCompletionGuard {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+
+    type TestReceiver = std::thread::JoinHandle<Result<Option<GraftPostSendRequest>, AtmError>>;
+
+    #[derive(Clone, Copy)]
+    enum ReceiverFailure {
+        None,
+        BeforeAccept,
+        AfterAccept,
+        PanicBeforeAccept,
+    }
+
+    fn spawn_test_receiver(
+        listener: &Arc<GraftReceiverListener>,
+    ) -> (
+        TestReceiver,
+        Arc<ReceiverControl>,
+        std::sync::mpsc::Receiver<Result<(), &'static str>>,
+    ) {
+        spawn_test_receiver_with_failure(listener, ReceiverFailure::None)
+    }
+
+    fn spawn_test_receiver_with_failure(
+        listener: &Arc<GraftReceiverListener>,
+        failure: ReceiverFailure,
+    ) -> (
+        TestReceiver,
+        Arc<ReceiverControl>,
+        std::sync::mpsc::Receiver<Result<(), &'static str>>,
+    ) {
+        listener
+            .listener
+            .set_nonblocking(false)
+            .expect("blocking listener");
+        let (connected_tx, connected_rx) = std::sync::mpsc::channel();
+        let control = Arc::new(ReceiverControl {
+            endpoint: listener.local_addr().expect("local addr"),
+            state: std::sync::Mutex::new(ReceiverControlState::default()),
+            connected: connected_tx,
+        });
+        let worker_control = Arc::clone(&control);
+        let listener = Arc::clone(listener);
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+        let join = std::thread::spawn(move || {
+            let mut guard = ReceiverWorkerGuard {
+                control: Arc::clone(&worker_control),
+                accepted: Some(accepted_tx),
+                completed: false,
+            };
+            connected_rx
+                .recv()
+                .expect("connection or cancellation event");
+            if worker_control
+                .state
+                .lock()
+                .expect("receiver control")
+                .cancelled
+            {
+                return Ok(None);
+            }
+            if matches!(failure, ReceiverFailure::PanicBeforeAccept) {
+                panic!("injected receiver panic before accept");
+            }
+            if matches!(failure, ReceiverFailure::BeforeAccept) {
+                return Err(AtmError::daemon_unavailable("injected accept failure"));
+            }
+            let mut stream = listener
+                .poll_accept()?
+                .expect("blocking accept returns a peer");
+            {
+                let mut state = worker_control.state.lock().expect("receiver control");
+                if state.cancelled {
+                    return Ok(None);
+                }
+                state.stream = Some(stream.try_clone().map_err(|source| {
+                    AtmError::daemon_unavailable("clone test receiver stream").with_cause(source)
+                })?);
+            }
+            if let Some(accepted) = guard.accepted.take() {
+                let _ = accepted.send(Ok(()));
+            }
+            if matches!(failure, ReceiverFailure::AfterAccept) {
+                return Err(AtmError::daemon_unavailable("injected exchange failure"));
+            }
+            let GraftReceiverRequest::PostSend(request) =
+                listener.read_receiver_request_with_limit(&mut stream, None)?
+            else {
+                return Err(AtmError::validation("expected post-send request"));
+            };
+            listener.write_response(&mut stream, &GraftPostSendResponse::Delivered)?;
+            guard.completed = true;
+            Ok(Some(request))
+        });
+        (join, control, accepted_rx)
+    }
+
+    fn exchange_with_test_receiver<T>(
+        listener: &Arc<GraftReceiverListener>,
+        send: impl FnOnce() -> T,
+    ) -> (T, Result<Option<GraftPostSendRequest>, AtmError>) {
+        exchange_with_test_receiver_failure(listener, ReceiverFailure::None, send)
+    }
+
+    fn exchange_with_test_receiver_failure<T>(
+        listener: &Arc<GraftReceiverListener>,
+        failure: ReceiverFailure,
+        send: impl FnOnce() -> T,
+    ) -> (T, Result<Option<GraftPostSendRequest>, AtmError>) {
+        let (receiver, control, _accepted) = spawn_test_receiver_with_failure(listener, failure);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let sender_control = Arc::clone(&control);
+            super::TEST_RECEIVER_CONNECTED.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move |stream| {
+                    sender_control.sender_connected(stream)
+                }));
+            });
+            let _completion = ReceiverCompletionGuard(control);
+            send()
+        }));
+        super::TEST_RECEIVER_CONNECTED.with(|slot| *slot.borrow_mut() = None);
+        let request = receiver.join().expect("receiver thread");
+        listener
+            .listener
+            .set_nonblocking(true)
+            .expect("restore nonblocking listener");
+        let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (outcome, request)
+    }
+
     /// Runs one `deliver_published_receiver_hook` call concurrently with a
     /// background thread that serves exactly one accepted connection with
     /// `Delivered`, then joins that thread before returning. Borrows
@@ -1071,58 +1794,249 @@ mod tests {
     /// across a daemon restart" matrix cell).
     fn deliver_through_listener(
         runtime: &GraftLeaseTestRuntime,
-        listener: &GraftReceiverListener,
+        listener: &Arc<GraftReceiverListener>,
     ) -> Result<PostSendEmissionPath, AtmError> {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut stream = loop {
-                    if let Some(stream) = listener.poll_accept().expect("poll accept") {
-                        break stream;
-                    }
-                    std::thread::yield_now();
-                };
-                listener
-                    .read_request(&mut stream, Duration::from_secs(3))
-                    .expect("read request");
-                listener
-                    .write_response(&mut stream, &GraftPostSendResponse::Delivered)
-                    .expect("write response");
-            });
-            deliver_published_receiver_hook(
-                runtime,
-                &dispatch_for(test_event()),
-                RequestDeadline::after(Duration::from_secs(3)),
-            )
-        })
+        deliver_through_listener_capturing_request(runtime, listener).0
     }
 
     fn deliver_through_listener_capturing_request(
         runtime: &GraftLeaseTestRuntime,
-        listener: &GraftReceiverListener,
+        listener: &Arc<GraftReceiverListener>,
     ) -> (Result<PostSendEmissionPath, AtmError>, GraftPostSendRequest) {
-        std::thread::scope(|scope| {
-            let receiver = scope.spawn(|| {
-                let mut stream = loop {
-                    if let Some(stream) = listener.poll_accept().expect("poll accept") {
-                        break stream;
-                    }
-                    std::thread::yield_now();
-                };
-                let request = listener
-                    .read_request(&mut stream, Duration::from_secs(3))
-                    .expect("read request");
-                listener
-                    .write_response(&mut stream, &GraftPostSendResponse::Delivered)
-                    .expect("write response");
-                request
-            });
-            let outcome = deliver_published_receiver_hook(
+        let (outcome, request) = exchange_with_test_receiver(listener, || {
+            deliver_published_receiver_hook_with_transport(
                 runtime,
                 &dispatch_for(test_event()),
-                RequestDeadline::after(Duration::from_secs(3)),
+                RequestDeadline::after_at(std::time::Instant::now(), Duration::ZERO),
+                |endpoint, capability, request, deadline| {
+                    super::deliver_graft_post_send_with_limits(
+                        endpoint,
+                        capability,
+                        request,
+                        deadline,
+                        super::HookTransportLimits {
+                            connect: None,
+                            io: None,
+                        },
+                    )
+                },
+            )
+        });
+        let request = request
+            .expect("receiver thread")
+            .expect("delivery received");
+        (outcome, request)
+    }
+
+    #[test]
+    fn actual_graft_sender_returns_error_when_receiver_fails_after_accept() {
+        let tempdir = TempDir::new().expect("tempdir");
+        let listener = bind_listener(
+            tempdir.path(),
+            &TeamName::from_validated(TEST_TEAM),
+            &AgentName::from_validated(TEST_QA),
+            None,
+        )
+        .expect("bind listener");
+        let endpoint = listener.local_addr().expect("endpoint");
+        let capability = listener.capability().clone();
+        let request = GraftPostSendRequest {
+            event: test_event(),
+            kind: NudgeKind::Steer,
+            rendered_nudge: "failure test".to_owned(),
+        };
+        let (sender_result, receiver_result) =
+            exchange_with_test_receiver_failure(&listener, ReceiverFailure::AfterAccept, || {
+                super::TEST_POST_SEND_WITHOUT_DEADLINES.with(|flag| flag.set(true));
+                deliver_graft_post_send(
+                    endpoint,
+                    &capability,
+                    &request,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                )
+            });
+        assert!(
+            sender_result.is_err(),
+            "sender must report receiver failure"
+        );
+        assert!(
+            receiver_result
+                .expect_err("injected receiver failure")
+                .message()
+                .contains("injected exchange failure")
+        );
+    }
+
+    #[test]
+    fn receiver_failures_signal_waiters_and_close_sender_socket() {
+        use std::io::Read;
+        for failure in [
+            ReceiverFailure::BeforeAccept,
+            ReceiverFailure::AfterAccept,
+            ReceiverFailure::PanicBeforeAccept,
+        ] {
+            let tempdir = TempDir::new().expect("tempdir");
+            let listener = bind_listener(
+                tempdir.path(),
+                &TeamName::from_validated(TEST_TEAM),
+                &AgentName::from_validated(TEST_QA),
+                None,
+            )
+            .expect("bind listener");
+            let (receiver, control, accepted) =
+                spawn_test_receiver_with_failure(&listener, failure);
+            let _completion = ReceiverCompletionGuard(Arc::clone(&control));
+            let mut sender = TcpStream::connect(control.endpoint).expect("connect sender");
+            control.sender_connected(&sender);
+            let status = accepted.recv().expect("receiver signalled accept outcome");
+            assert_eq!(
+                status.is_ok(),
+                matches!(failure, ReceiverFailure::AfterAccept)
             );
-            (outcome, receiver.join().expect("receiver thread"))
+            let joined = receiver.join();
+            if matches!(failure, ReceiverFailure::PanicBeforeAccept) {
+                assert!(joined.is_err());
+            } else {
+                assert!(joined.expect("receiver thread").is_err());
+            }
+            let mut byte = [0];
+            assert!(matches!(sender.read(&mut byte), Ok(0) | Err(_)));
+        }
+    }
+
+    #[test]
+    fn sender_completion_wakes_receiver_without_a_usable_wake_endpoint() {
+        let (connected, receiver_event) = std::sync::mpsc::channel();
+        let control = Arc::new(ReceiverControl {
+            // Port zero cannot be used as a TCP wake endpoint.
+            endpoint: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            state: std::sync::Mutex::new(ReceiverControlState::default()),
+            connected,
+        });
+        drop(ReceiverCompletionGuard(control));
+        assert!(!receiver_event.recv().expect("cancellation event"));
+    }
+
+    #[test]
+    fn receiver_is_released_when_sender_fails_or_panics_before_connect() {
+        let tempdir = TempDir::new().expect("tempdir");
+        let listener = bind_listener(
+            tempdir.path(),
+            &TeamName::from_validated(TEST_TEAM),
+            &AgentName::from_validated(TEST_QA),
+            None,
+        )
+        .expect("bind listener");
+        let (outcome, received) =
+            exchange_with_test_receiver(&listener, || Err::<(), _>("sender failed"));
+        assert_eq!(outcome, Err("sender failed"));
+        assert!(received.expect("receiver exits").is_none());
+        assert!(
+            listener
+                .poll_accept()
+                .expect("no wake connection")
+                .is_none()
+        );
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            exchange_with_test_receiver(&listener, || panic!("sender panic"));
+        }));
+        assert!(panic.is_err());
+        assert!(
+            listener
+                .poll_accept()
+                .expect("no wake connection")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn receiver_is_released_on_sender_exit_after_accept() {
+        for panic_after_accept in [false, true] {
+            let tempdir = TempDir::new().expect("tempdir");
+            let listener = bind_listener(
+                tempdir.path(),
+                &TeamName::from_validated(TEST_TEAM),
+                &AgentName::from_validated(TEST_QA),
+                None,
+            )
+            .expect("bind listener");
+            let (receiver, control, accepted) = spawn_test_receiver(&listener);
+            let completion = ReceiverCompletionGuard(Arc::clone(&control));
+            let sender = TcpStream::connect(control.endpoint).expect("connect sender");
+            control.sender_connected(&sender);
+            accepted
+                .recv()
+                .expect("accept signal")
+                .expect("receiver accepted sender");
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _completion = completion;
+                if panic_after_accept {
+                    panic!("sender panic after accept");
+                }
+                Err::<(), _>("sender error after accept")
+            }));
+            if panic_after_accept {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(
+                    result.expect("sender did not panic"),
+                    Err("sender error after accept")
+                );
+            }
+            assert!(receiver.join().expect("receiver thread").is_err());
+            drop(sender);
+        }
+    }
+
+    #[test]
+    fn receiver_is_released_when_sender_stalls_after_connect() {
+        let tempdir = TempDir::new().expect("tempdir");
+        let listener = bind_listener(
+            tempdir.path(),
+            &TeamName::from_validated(TEST_TEAM),
+            &AgentName::from_validated(TEST_QA),
+            None,
+        )
+        .expect("bind listener");
+        let (receiver, control, accepted) = spawn_test_receiver(&listener);
+        let _completion = ReceiverCompletionGuard(Arc::clone(&control));
+        let sender = TcpStream::connect(control.endpoint).expect("connect sender");
+        control.sender_connected(&sender);
+        accepted
+            .recv()
+            .expect("accept signal")
+            .expect("receiver accepted sender");
+        // The sender is deliberately held before writing; cancel at that
+        // checkpoint and prove shutdown releases the blocked receiver read.
+        control.cancel();
+        assert!(receiver.join().expect("receiver thread").is_err());
+        drop(sender);
+        listener
+            .listener
+            .set_nonblocking(true)
+            .expect("restore listener");
+    }
+
+    fn wait_receiver_completion<T>(
+        receiver: &std::sync::mpsc::Receiver<T>,
+        timeout: Duration,
+    ) -> Result<T, &'static str> {
+        receiver.recv_timeout(timeout).map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => "receiver completion timed out",
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "receiver exited before completion signal"
+            }
         })
+    }
+
+    #[test]
+    fn stuck_receiver_reports_completion_timeout() {
+        let (_held_sender, receiver) = std::sync::mpsc::sync_channel::<()>(1);
+        assert_eq!(
+            wait_receiver_completion(&receiver, Duration::ZERO),
+            Err("receiver completion timed out")
+        );
     }
 
     #[test]
@@ -1210,17 +2124,13 @@ mod tests {
     fn ac3_connect_failure_marks_the_lease_unreachable_and_surfaces_todays_delivery_error() {
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_QA);
-        // A bound-then-dropped loopback listener yields a port nothing is
-        // listening on, deterministically producing a connect failure
-        // without depending on any particular unused-port convention.
-        let dead_port = {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind probe");
-            listener.local_addr().expect("probe addr")
-        };
+        // Drive the transport result directly: a released port can be
+        // claimed by another listener before the hook attempts delivery.
+        let endpoint = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 1));
         let owner_generation =
             OwnerGeneration::new("01J00000000000000000000030").expect("owner generation");
         let lease = atm_storage::GraftReceiverLease {
-            endpoint: dead_port,
+            endpoint,
             capability: crate::local_http::LocalCapability::generate().expect("capability"),
             owner_generation: owner_generation.clone(),
             registered_at: chrono::Utc::now(),
@@ -1229,15 +2139,28 @@ mod tests {
         };
         let runtime = GraftLeaseTestRuntime::with_lease(Some(lease));
 
-        let error = deliver_published_receiver_hook(
+        let connect_error = AtmError::new(
+            crate::error::AtmErrorCode::PostSendGraftUnavailable,
+            "controlled connection refusal",
+        );
+        let expected_error = serde_json::to_value(&connect_error).expect("serialize error");
+        let error = deliver_published_receiver_hook_with_transport(
             &runtime,
             &dispatch_for(test_event()),
             RequestDeadline::after(Duration::from_secs(3)),
+            |actual_endpoint, _, _, _| {
+                assert_eq!(actual_endpoint, endpoint);
+                Err(connect_error)
+            },
         )
-        .expect_err("a dead endpoint must surface today's connect-failure error");
+        .expect_err("a transport failure must surface the original delivery error");
         assert_eq!(
             error.code(),
             crate::error::AtmErrorCode::PostSendGraftUnavailable
+        );
+        assert_eq!(
+            serde_json::to_value(&error).expect("serialize returned error"),
+            expected_error,
         );
 
         let marked = runtime

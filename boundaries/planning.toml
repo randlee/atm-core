@@ -1,0 +1,4 @@
+# Required by the published sc-lint boundary loader. Keep this marker in its
+# <phase>.<step> form and aligned with the active sprint; it is loader metadata.
+[planning]
+current_sprint = "bg.7"

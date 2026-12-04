@@ -475,6 +475,32 @@ Detailed design and implementation shape is owned by:
   for the active Phase L release-alignment decisions, including the L.4 public
   boundary cleanup
 
+## 8.1 Task Telemetry Boundary
+
+Requirement ID:
+- `REQ-CORE-TASK-TELEMETRY-001`
+
+Required rules:
+- `atm-core` owns `TaskTelemetryRecord`, `TaskTelemetryKind`,
+  `TaskHandoffFacts`, the sealed `TaskTelemetrySink`,
+  `TelemetryExportConfig`, `LogDestination` and the `AtmTelemetryExportHealth`
+  projection without importing `sc-observability` or OpenTelemetry crates
+- records carry typed ledger and handoff facts only; no message body, template
+  variable or free-form detail
+- `TelemetryExportConfig::from_env` and `LogDestination::from_env` read only
+  through the injected `EnvSource`; they are the single parsers shared by the
+  CLI and the daemon
+- only the `grpc` protocol is accepted; endpoint scheme, authority, embedded
+  credentials, auth header syntax/size and plain-http credentials to a
+  non-loopback host are validated and rejected with
+  `ATM_TELEMETRY_EXPORT_CONFIG_INVALID`
+- configuration fields are private behind one validated constructor; `Debug`
+  redacts the auth header
+- export is a non-authoritative best-effort projection of durable rows
+
+Detailed decisions are owned by
+[`../adr/ADR-064-task-telemetry-opentelemetry-export.md`](../adr/ADR-064-task-telemetry-opentelemetry-export.md).
+
 ## 9. Config And Team Baseline Semantics
 
 Requirement ID:
@@ -493,12 +519,7 @@ Required config rules:
   present in `config.json`
 - `[atm].aliases` may define ATM-owned shorthand names for canonical agent
   identities
-- `[[atm.post_send_hooks]]` may define ATM-owned external override commands for
-  post-send behavior; they are not the only shipped post-send path
-- retired `[atm].post_send_hook`, `[atm].post_send_hook_senders`,
-  `[atm].post_send_hook_recipients`, and `[atm].post_send_hook_members` must
-  fail with migration guidance to `[[atm.post_send_hooks]]` rather than being
-  treated as compatibility aliases
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 - `[atm].identity` and the legacy top-level `identity` key are obsolete and
   must not participate in runtime identity resolution; doctor should report
   them as configuration drift when present
@@ -544,51 +565,10 @@ Required caller-context rules:
   in the shared `atm-core` send path before persistence and before any
   `dry-run` success result; every syntactically valid host-qualified target
   proceeds to the ordinary host-routing contract
-- each `[[atm.post_send_hooks]]` rule binds one `recipient` selector and one
-  `command` argv
-- `recipient` must be one concrete recipient name or `*`
-- rules with empty recipient or empty command must fail during config loading
-- multiple matching rules may run for one send, in config order
-- recipient non-match is expected behavior and must be silent
-- a relative hook command path resolves from the discovered `.atm.toml`
-  directory, and the hook executes with that same directory as its working
-  directory
-- bare executable names such as `bash`, `python3`, or `tmux` must use normal
-  `PATH` resolution
-- the hook inherits process environment and also receives one ATM-owned JSON
-  payload in `ATM_POST_SEND` with:
-  - `from`
-  - `sender`
-  - `recipient`
-  - `team`
-  - `message_id`
-  - `description`
-  - `task_id` as a string; it may be empty
-  - `requires_ack`
-  - `is_ack`
-  - optional `to`
-  - optional `recipient_pane_id` when authoritative roster truth includes a
-    pane mapping for the recipient
-- the hook must run after successful non-`dry-run` `atm send`
-- the hook must also run after successful `atm ack`, using the reply message as
-  the hook subject when ack emitted a reply
-- if `atm ack` suppresses an unqualified same-agent/same-team historical
-  self-addressed reply, the acknowledgement still succeeds but no ack hook
-  fires because no outbound reply message exists. A host-qualified source is
-  never suppressed and uses the ordinary canonical ACK write.
-- `is_ack` must be `false` for `atm send` and `true` for `atm ack`
-- hook configuration lookup must resolve from the sender's authoritative ATM
-  roster `home_dir` metadata
-- if no matching external rule is configured, `atm-core` must still hand off
-  the canonical post-send event to the shipped built-in in-process delivery
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `atm-core` must hand off the canonical post-send event to the shipped built-in in-process delivery
   path; any retained `atm internal-nudge` helper uses the same resolved event
   shape through `InternalNudgeEnvelope`
-- the hook may optionally emit one structured stdout result with `level`,
-  `message`, and optional `fields`; ATM logs it on a best-effort basis and
-  ignores absent or invalid output
-- hook-rule evaluation and execution outcomes must remain observable through
-  structured diagnostics without creating caller-visible warnings for expected
-  recipient non-match
 - once roster truth is stored in SQLite, `atm-core` must source
   `recipient_pane_id` from the authoritative roster/store boundary rather than
   forcing hooks to rediscover it from local files
@@ -609,14 +589,9 @@ Required caller-context rules:
   - clear/reset => delete the row and fall back to product default
 - empty-string template bodies are invalid ATM input and must not be used as a
   hidden disable signal at any layer
-- any retained built-in helper envelope is separate from the external hook
-  payload:
-  - external hooks receive `ATM_POST_SEND`
-  - retained `atm internal-nudge` helper receives `ATM_INTERNAL_NUDGE`
-  - `ATM_INTERNAL_NUDGE` carries the canonical event, sink target, resolved
-    template kind, and resolved template body or explicit disabled state
-- hook failure or timeout is best-effort only and must not roll back a
-  successful send
+- the retained `atm internal-nudge` helper receives `ATM_INTERNAL_NUDGE`,
+  carrying the canonical event, sink target, resolved template kind, and body
+  or explicit disabled state
 - the reserved sender `atm-identity-missing@<team>` is available only for
   ATM-generated repair/diagnostic notices and must not become a general
   identity fallback

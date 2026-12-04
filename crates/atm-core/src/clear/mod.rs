@@ -89,13 +89,29 @@ pub fn clear_mail_with_runtime(
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
 ) -> Result<ClearOutcome, AtmError> {
-    clear_mail_with_runtime_impl(query, observability, runtime)
+    clear_mail_with_runtime_impl(
+        query,
+        observability,
+        runtime,
+        atm_storage::MessageWriteOrigin::Local,
+    )
+}
+
+/// Clears mail while carrying a scheduler-minted generation fence to each
+/// durable deletion. The backend rechecks the fence inside its writer transaction.
+pub fn clear_mail_with_origin(
+    query: ClearQuery,
+    observability: &dyn ObservabilityPort,
+    runtime: &LocalServiceRuntime,
+    origin: atm_storage::MessageWriteOrigin,
+) -> Result<ClearOutcome, AtmError> {
+    clear_mail_with_runtime_impl(query, observability, runtime, origin)
 }
 
 struct ClearRuntimeContext {
     actor: AgentName,
     target: ResolvedTarget,
-    metadata_rows: Vec<boundary::MailStoreMailboxMetadataRow>,
+    metadata_rows: Vec<boundary::MailboxMetadataRow>,
     removable: Vec<(boundary::MessageKey, InboxMessage, MessageClass)>,
 }
 
@@ -103,10 +119,11 @@ fn clear_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRunti
     query: ClearQuery,
     observability: &dyn ObservabilityPort,
     runtime: &R,
+    origin: atm_storage::MessageWriteOrigin,
 ) -> Result<ClearOutcome, AtmError> {
     let context = load_clear_runtime_context(runtime, &query)?;
     if !query.dry_run {
-        persist_deleted_messages(runtime, &context.target, &context.removable)?;
+        persist_deleted_messages(runtime, &context.target, &context.removable, origin)?;
     }
     let mut removed_by_class = RemovedByClass::default();
     for (_, _, class) in &context.removable {
@@ -155,7 +172,7 @@ fn load_clear_runtime_context<R: RetainedServiceRuntime + RetainedMailboxRuntime
     let cutoff = cutoff_timestamp(query.older_than)?;
     let metadata_rows =
         runtime.query_mailbox_metadata_rows(&query.home_dir, &target.team, &target.agent, None)?;
-    let removable = sqlite_removable_messages(
+    let removable = durable_removable_messages(
         runtime,
         &query.home_dir,
         &target.team,
@@ -176,31 +193,35 @@ fn persist_deleted_messages<R: RetainedMailboxRuntime>(
     runtime: &R,
     target: &ResolvedTarget,
     removable: &[(boundary::MessageKey, InboxMessage, MessageClass)],
+    origin: atm_storage::MessageWriteOrigin,
 ) -> Result<(), AtmError> {
     let deleted_at = IsoTimestamp::now();
     for (message_key, envelope, _) in removable {
-        runtime.persist_message_state(boundary::MailMessageState {
-            team: target.team.clone(),
-            agent: target.agent.clone(),
-            actor: target.agent.clone(),
-            message_key: message_key.clone(),
-            read: envelope.read,
-            pending_ack_at: envelope.pending_ack_at,
-            acknowledged_at: envelope.acknowledged_at,
-            expires_at: envelope.expires_at,
-            deleted_at: Some(deleted_at),
-            updated_at: Some(deleted_at),
-        })?;
+        runtime.persist_message_state_with_origin(
+            boundary::MailMessageState {
+                team: target.team.clone(),
+                agent: target.agent.clone(),
+                actor: target.agent.clone(),
+                message_key: message_key.clone(),
+                read: envelope.read,
+                pending_ack_at: envelope.pending_ack_at,
+                acknowledged_at: envelope.acknowledged_at,
+                expires_at: envelope.expires_at,
+                deleted_at: Some(deleted_at),
+                updated_at: Some(deleted_at),
+            },
+            origin,
+        )?;
     }
     Ok(())
 }
 
-fn sqlite_removable_messages<R: RetainedMailboxRuntime>(
+fn durable_removable_messages<R: RetainedMailboxRuntime>(
     runtime: &R,
     home_dir: &std::path::Path,
     team: &TeamName,
     agent: &AgentName,
-    metadata_rows: &[boundary::MailStoreMailboxMetadataRow],
+    metadata_rows: &[boundary::MailboxMetadataRow],
     cutoff: Option<DateTime<Utc>>,
     idle_only: bool,
 ) -> Result<Vec<(boundary::MessageKey, InboxMessage, MessageClass)>, AtmError> {
@@ -217,7 +238,7 @@ fn sqlite_removable_messages<R: RetainedMailboxRuntime>(
         let Some(record) = runtime.load_message_record(home_dir, team, agent, &row.message_key)?
         else {
             return Err(AtmError::validation(format!(
-                "sqlite mailbox metadata row {} could not be reloaded for clear",
+                "durable mailbox metadata row {} could not be reloaded for clear",
                 row.message_key
             )));
         };
@@ -406,13 +427,23 @@ mod tests {
             unreachable!("clear roster-truth tests do not admit acknowledgements")
         }
 
+        fn admit_message_record_with_outcome(
+            &self,
+            _home_dir: &Path,
+            _record: boundary::Message,
+            _provenance: atm_storage::MessageWriteOrigin,
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+        {
+            unreachable!("clear roster-truth tests do not admit messages")
+        }
+
         fn query_mailbox_metadata_rows(
             &self,
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
             _limit: Option<usize>,
-        ) -> Result<Vec<boundary::MailStoreMailboxMetadataRow>, AtmError> {
+        ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
             Ok(Vec::new())
         }
 
@@ -461,6 +492,7 @@ mod tests {
             clear_query(tempdir.path().to_path_buf(), tempdir.path().to_path_buf()),
             &NullObservability,
             &runtime,
+            atm_storage::MessageWriteOrigin::Local,
         )
         .expect("clear outcome");
 

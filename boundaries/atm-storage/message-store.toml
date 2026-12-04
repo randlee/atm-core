@@ -20,7 +20,7 @@ io_forbidden = ["socket_io", "process_spawn"]
 
 [dependencies]
 allowed_dependents = ["atm", "atm-core", "atm-daemon-bootstrap", "atm-daemon-client", "atm-runtime", "atm-storage-rusqlite", "atm-storage-sqlserver-proof"]
-allowed_dependencies = []
+allowed_dependencies = ["atm-error"]
 forbidden_edges = ["atm-storage -> atm-core"]
 
 [references]
@@ -29,17 +29,14 @@ forbidden = []
 
 [contracts]
 request_types = ["Message", "MessageKey", "MessageQuery"]
-response_types = ["Message", "Vec<Message>", "MessageAdmissionOutcome (task_assignee: Option<AgentName>)"]
+response_types = ["Message", "Vec<Message>", "CommittedTaskWrite<MessageAdmissionOutcome> (operation error and committed rejection rows remain independent; successful admission owns task_events)"]
 error_types = ["AtmError"]
 
 [testing]
-allowed_test_double_paths = []
+# These modules contain inert/counting message-store doubles for unit tests.
+allowed_test_double_paths = ["atm_core::ack::admission_tests", "atm_core::doctor::tests", "atm_core::service_runtime::tests", "atm_core::tests::nudge_mode", "atm_core::tests::task_notice_attribution", "atm_http_runtime::herdr_queue_wake::tests", "atm_runtime::mailbox_runtime::tests", "atm_runtime_test_support", "crate::contract"]
 forbidden_test_bypasses = []
-
-[enforcement]
-lint_rules = ["LINT-BOUNDARY-MESSAGESTORE-REFERENCES"]
-review_gates = ["no_backend_specific_message_contract"]
 
 [status]
 state = "concrete_landed"
-notes = ["AC.1 created the shared audited message-storage trait in crates/atm-storage", "atm-core legacy MailStore remains compile-bridge surface only until AC.4 consumer cutover closes"]
+notes = ["AC.1 created the shared audited message-storage trait in crates/atm-storage", "Phase AC moved the canonical MessageStore contract into atm-storage; consumers use this shared trait directly"]

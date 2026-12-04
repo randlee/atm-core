@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -38,18 +38,26 @@ use crate::composition::{
 use crate::observability::CliObservability;
 use crate::output;
 
+mod peer_resolution;
+#[cfg(test)]
+use peer_resolution::resolve_trusted_ipv4_with_lookup;
+use peer_resolution::{resolve_trusted_host, resolve_trusted_ipv4};
+
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Path-only bodies are admitted for compatibility but recorded as content_format=path-ref and warned on stderr; use `atm send --template <path> --vars <file>` to send rendered content, and `atm compose --template <path>` to preview it. Post-send hooks can be configured in .atm.toml via one or more [[atm.post_send_hooks]] rules with recipient = \"name-or-*\" and command = [\"argv\", ...]. Matching rules run after a successful non-dry-run send, in config order. Path-like command[0] values resolve relative to the declaring .atm.toml; bare executables like bash or python3 use normal PATH resolution. Recipient non-match is silent. For hook troubleshooting, combine --stderr-logs with ATM_LOG=debug to surface debug-level hook diagnostics on stderr."
+    after_help = "Path-only bodies are admitted for compatibility but recorded as content_format=path-ref and warned on stderr; use `atm send --template <path> --vars <file>` to send rendered content, and `atm compose --template <path>` to preview it."
 )]
 /// Send one ATM mailbox message.
 pub struct SendCommand {
+    /// Recipient address for the message.
     #[arg(required_unless_present = "from_json", conflicts_with = "from_json")]
     to: Option<String>,
 
+    /// Message body to send.
     #[arg(index = 2)]
     message: Option<String>,
 
+    /// Override the team resolved from caller context.
     #[arg(long)]
     team: Option<String>,
 
@@ -63,15 +71,24 @@ pub struct SendCommand {
     #[arg(long, value_name = "HOST")]
     host: Option<String>,
 
+    /// Restrict the send to this caller chat ID.
     #[arg(long = "chat-id", conflicts_with = "actor")]
     chat_id: Option<String>,
 
+    /// Act as this member instead of the environment identity.
     #[arg(long = "as")]
     actor: Option<String>,
 
+    /// Assert the authenticated caller as a full ordinary agent@team address.
+    /// This does not select or grant sender identity.
+    #[arg(long, value_name = "AGENT@TEAM", conflicts_with_all = ["actor", "chat_id"])]
+    from: Option<String>,
+
+    /// Read the message body from this file.
     #[arg(long, conflicts_with = "from_json")]
     file: Option<PathBuf>,
 
+    /// Read the message body from standard input.
     #[arg(long, conflicts_with = "from_json")]
     stdin: bool,
 
@@ -121,21 +138,27 @@ pub struct SendCommand {
     #[arg(long = "from-json")]
     from_json: bool,
 
+    /// Classify the message under this category.
     #[arg(long, value_name = "CATEGORY")]
     category: Option<String>,
 
+    /// Add a tag to the message; may be repeated.
     #[arg(long = "tag", value_name = "TAG")]
     tag: Vec<String>,
 
+    /// Record this content format with the message.
     #[arg(long = "content-format", value_name = "FORMAT")]
     content_format: Option<String>,
 
+    /// Store this summary with the message.
     #[arg(long)]
     summary: Option<String>,
 
+    /// Require the recipient to acknowledge the message.
     #[arg(long = "requires-ack", conflicts_with = "task_id")]
     pub(super) requires_ack: bool,
 
+    /// Link this message to the task with this ID.
     #[arg(long = "task-id")]
     pub(super) task_id: Option<TaskId>,
 
@@ -143,9 +166,11 @@ pub struct SendCommand {
     #[arg(long = "task-complete", requires = "task_id")]
     pub(super) task_complete: bool,
 
+    /// Validate and display the send without delivering it.
     #[arg(long)]
     pub(super) dry_run: bool,
 
+    /// Emit the result as JSON.
     #[arg(long)]
     pub(super) json: bool,
 }
@@ -175,6 +200,7 @@ impl SendCommand {
             host: None,
             chat_id: None,
             actor: options.actor,
+            from: None,
             file: options.file,
             stdin: options.stdin,
             template: options.template,
@@ -260,6 +286,14 @@ impl SendCommand {
                     error
                 }
             })?;
+        if let SendMessageSource::Template(source) = &request.message_source {
+            let composer = atm_daemon_bootstrap::template_composer();
+            atm_core::send::preflight_template_send(
+                composer.as_ref(),
+                source,
+                request.max_message_bytes,
+            )?;
+        }
         let peer_host = request
             .to
             .as_ref()
@@ -276,7 +310,13 @@ impl SendCommand {
         if request.task_id.is_some() || request.task_op.is_some() {
             preflight_task_op_compatibility(&composition).await?;
         }
-        let mut outcome = composition.send(request).await?;
+        let mut outcome = match composition.send_hookable(request).await? {
+            crate::composition::HookableOutcome::Normal(outcome) => outcome,
+            crate::composition::HookableOutcome::Actions(response) => {
+                println!("{}", output::print_hook_actions(&response));
+                return Ok(());
+            }
+        };
 
         if let Some(warning) = unrostered_sender_warning(&caller_identity, &caller_team) {
             outcome.warnings.push(warning);
@@ -342,15 +382,7 @@ impl SendCommand {
             })
             .transpose()?
             .unwrap_or(input::default_message_max_bytes());
-        let caller_context = if self.actor.is_some() || self.chat_id.is_some() {
-            resolve_cli_mutation_caller_context_with_overrides(CallerContextOverrides {
-                identity_override: self.actor.as_deref().map(CallerIdentityOverride),
-                chat_id_override: self.chat_id.as_deref().map(CallerChatIdOverride),
-                team_override: self.team.as_deref().map(CallerTeamOverride),
-            })?
-        } else {
-            resolve_cli_mutation_caller_context(self.team.as_deref().map(CallerTeamOverride))?
-        };
+        let caller_context = self.resolve_caller_context()?;
         let target = self.target_with_explicit_host(&caller_context.caller_team)?;
         let classification = self.build_classification()?;
         let message_source =
@@ -666,17 +698,55 @@ impl SendCommand {
     /// (`send_fan_out.rs`, a sibling module: RULE-003 keeps this file under
     /// the 1000-non-test-line cap).
     pub(super) fn resolve_caller_context(&self) -> Result<atm_core::caller_context::CallerContext> {
-        if self.actor.is_some() || self.chat_id.is_some() {
+        let caller_context = if self.actor.is_some() || self.chat_id.is_some() {
             resolve_cli_mutation_caller_context_with_overrides(CallerContextOverrides {
                 identity_override: self.actor.as_deref().map(CallerIdentityOverride),
                 chat_id_override: self.chat_id.as_deref().map(CallerChatIdOverride),
                 team_override: self.team.as_deref().map(CallerTeamOverride),
             })
-            .map_err(Into::into)
         } else {
             resolve_cli_mutation_caller_context(self.team.as_deref().map(CallerTeamOverride))
-                .map_err(Into::into)
+        }?;
+        self.validate_from_assertion(&caller_context)?;
+        Ok(caller_context)
+    }
+
+    fn validate_from_assertion(
+        &self,
+        caller_context: &atm_core::caller_context::CallerContext,
+    ) -> Result<()> {
+        let Some(value) = self.from.as_deref() else {
+            return Ok(());
+        };
+        let address = value.parse::<AgentAddress>().map_err(|_| {
+            Self::message_validation_error(
+                "--from requires a full ordinary <agent>@<team> address",
+                "Use the same full agent@team address as ATM_IDENTITY and the resolved caller team.",
+            )
+        })?;
+        let Some(team) = address.team() else {
+            return Err(Self::message_validation_error(
+                "--from requires a full ordinary <agent>@<team> address",
+                "Use the same full agent@team address as ATM_IDENTITY and the resolved caller team.",
+            ));
+        };
+        if address.chat_id().is_some() || address.host().is_some() || address.to_string() != value {
+            return Err(Self::message_validation_error(
+                "--from accepts only a canonical <agent>@<team> address without chat or host qualification",
+                "Use a canonical full agent@team address.",
+            ));
         }
+        if address.agent() != &caller_context.caller_identity || team != &caller_context.caller_team
+        {
+            return Err(Self::message_validation_error(
+                format!(
+                    "--from ({address}) must match the authenticated caller {}@{}",
+                    caller_context.caller_identity, caller_context.caller_team
+                ),
+                "Use the caller identity from ATM_IDENTITY and the resolved caller team from --team or ATM_TEAM.",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -954,86 +1024,6 @@ fn try_resolve_host_input(
     resolve_trusted_host(host.as_str(), peers)
 }
 
-fn resolve_trusted_ipv4(
-    target_ip: Ipv4Addr,
-    peers: &[TrustedPeer],
-) -> std::result::Result<HostName, AtmError> {
-    resolve_trusted_ipv4_with_lookup(target_ip, peers, |peer| {
-        let authority = (peer.host.as_str(), peer.https_port.get());
-        authority
-            .to_socket_addrs()
-            .map(|addresses| addresses.map(|address| address.ip()).collect())
-            .map_err(|error| {
-                peer_resolution_error(
-                    format!("trusted peer '{}' could not be resolved: {error}", peer.host),
-                    "Verify the registered DNS/mDNS authority is resolvable, then retry the send with its hostname.",
-                )
-            })
-    })
-}
-
-fn resolve_trusted_ipv4_with_lookup(
-    target_ip: Ipv4Addr,
-    peers: &[TrustedPeer],
-    lookup: impl Fn(&TrustedPeer) -> std::result::Result<Vec<IpAddr>, AtmError>,
-) -> std::result::Result<HostName, AtmError> {
-    const MAX_ENABLED_PEER_LOOKUPS: usize = 32;
-
-    let enabled_peers: Vec<&TrustedPeer> = peers.iter().filter(|peer| peer.enabled).collect();
-    if enabled_peers.len() > MAX_ENABLED_PEER_LOOKUPS {
-        return Err(peer_resolution_error(
-            format!(
-                "literal IP authority resolution exceeds the {MAX_ENABLED_PEER_LOOKUPS}-peer lookup bound"
-            ),
-            "Use the registered hostname directly, or reduce the enabled peer set before retrying the literal IP diagnostic.",
-        ));
-    }
-
-    let mut matches = Vec::new();
-    for peer in enabled_peers {
-        if lookup(peer)?.contains(&IpAddr::V4(target_ip)) {
-            matches.push(peer);
-        }
-    }
-    match matches.as_slice() {
-        [peer] => Ok(peer.host.clone()),
-        [] => Err(peer_resolution_error(
-            format!("no enabled trusted peer resolves to literal IP '{target_ip}'"),
-            "Use a registered hostname, or add/enable the exact trusted peer before retrying.",
-        )),
-        _ => Err(peer_resolution_error(
-            format!("literal IP '{target_ip}' resolves to multiple enabled trusted peers"),
-            "Use the exact registered hostname instead of the shared IP address.",
-        )),
-    }
-}
-
-fn resolve_trusted_host(
-    raw_host: &str,
-    peers: &[TrustedPeer],
-) -> std::result::Result<Option<HostName>, AtmError> {
-    let exact_or_local = |host: &HostName| {
-        let canonical_lower = host.as_str().to_ascii_lowercase();
-        host.as_str().eq_ignore_ascii_case(raw_host)
-            || (!raw_host.to_ascii_lowercase().ends_with(".local")
-                && canonical_lower
-                    .strip_suffix(".local")
-                    .is_some_and(|short| short.eq_ignore_ascii_case(raw_host)))
-    };
-    let matches: Vec<&TrustedPeer> = peers
-        .iter()
-        .filter(|peer| peer.enabled && exact_or_local(&peer.host))
-        .collect();
-    match matches.as_slice() {
-        [] => Ok(None),
-        [peer] => Ok(Some(peer.host.clone())),
-        _ => Err(peer_resolution_error(
-            format!("trusted peer shorthand '{raw_host}' is ambiguous"),
-            "Use the exact registered hostname from `atm peer trust list`, or remove the duplicate enabled peer record before retrying.",
-        )),
-    }
-}
-
 fn peer_resolution_error(message: impl Into<String>, recovery: impl Into<String>) -> AtmError {
     AtmError::validation_with_recovery(message, recovery)
 }
@@ -1190,6 +1180,7 @@ mod tests {
             host: host.map(str::to_string),
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -1524,6 +1515,43 @@ mod tests {
     }
 
     #[test]
+    fn cli_accepts_full_from_assertion_and_rejects_mutually_exclusive_overrides() {
+        crate::commands::Cli::try_parse_from([
+            "atm",
+            "send",
+            "recipient-a@test-team",
+            "hello",
+            "--from",
+            "sender-a@test-team",
+        ])
+        .expect("full --from address parses");
+
+        crate::commands::Cli::try_parse_from([
+            "atm",
+            "send",
+            "recipient-a@test-team",
+            "hello",
+            "--from",
+            "sender-a@test-team",
+            "--as",
+            "sender-a",
+        ])
+        .expect_err("--from is mutually exclusive with --as");
+
+        crate::commands::Cli::try_parse_from([
+            "atm",
+            "send",
+            "recipient-a@test-team",
+            "hello",
+            "--from",
+            "sender-a@test-team",
+            "--chat-id",
+            "1234",
+        ])
+        .expect_err("--from is mutually exclusive with --chat-id");
+    }
+
+    #[test]
     fn cli_rejects_from_json_combined_with_a_positional_recipient() {
         crate::commands::Cli::try_parse_from([
             "atm",
@@ -1642,6 +1670,78 @@ mod tests {
             })
         );
         assert_eq!(request.task_complete, None);
+    }
+
+    #[test]
+    #[serial(env)]
+    fn full_from_must_match_authenticated_agent_and_resolved_team() {
+        let _env = EnvGuard::set_many([
+            ("ATM_IDENTITY", Some(TEST_SENDER)),
+            ("ATM_TEAM", Some(TEST_TEAM)),
+        ]);
+
+        let mut matching = send_command("recipient-a@test-team", None);
+        matching.from = Some(format!("{TEST_SENDER}@{TEST_TEAM}"));
+        matching
+            .build_request(".".into(), ".".into())
+            .expect("matching assertion");
+
+        for value in [
+            "sender-a".to_string(),
+            "other-agent@test-team".to_string(),
+            "sender-a@other-team".to_string(),
+            "sender-a:1234@test-team".to_string(),
+            "sender-a@test-team.example-host".to_string(),
+            "sender-a@tool".to_string(),
+        ] {
+            let mut command = send_command("recipient-a@test-team", None);
+            command.from = Some(value.clone());
+            let error = command
+                .build_request(".".into(), ".".into())
+                .expect_err("sender assertion must not select or impersonate a sender");
+            assert!(
+                error.to_string().contains("--from"),
+                "expected --from validation for {value}, got {error}"
+            );
+        }
+    }
+
+    #[test]
+    #[serial(env)]
+    fn full_from_may_equal_an_authenticated_tool_team_caller() {
+        let _env =
+            EnvGuard::set_many([("ATM_IDENTITY", Some("atm-bd")), ("ATM_TEAM", Some("tool"))]);
+        let mut matching = send_command("recipient-a", None);
+        matching.team = Some("tool".to_string());
+        matching.from = Some("atm-bd@tool".to_string());
+        matching
+            .build_request(".".into(), ".".into())
+            .expect("ADR-066 D4: --from equal to the authenticated tool-team caller");
+
+        let mut mismatched = send_command("recipient-a", None);
+        mismatched.team = Some("tool".to_string());
+        mismatched.from = Some("other@tool".to_string());
+        let error = mismatched
+            .build_request(".".into(), ".".into())
+            .expect_err("--from may not assert a different @tool sender");
+        assert!(error.to_string().contains("--from"));
+    }
+
+    #[test]
+    #[serial(env)]
+    fn full_from_must_match_explicitly_resolved_team() {
+        let _env = EnvGuard::set_many([
+            ("ATM_IDENTITY", Some(TEST_SENDER)),
+            ("ATM_TEAM", Some(TEST_TEAM)),
+        ]);
+        let mut command = send_command("recipient-a@test-team", None);
+        command.team = Some("other-team".to_string());
+        command.from = Some(format!("{TEST_SENDER}@{TEST_TEAM}"));
+
+        let error = command
+            .build_request(".".into(), ".".into())
+            .expect_err("--from must match the resolved --team");
+        assert!(error.to_string().contains("--from"));
     }
 
     #[test]
@@ -1794,6 +1894,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -1829,6 +1930,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: Some(PathBuf::from("message.txt")),
             stdin: true,
             template: None,
@@ -1870,6 +1972,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: Some(PathBuf::from("message.md")),
             stdin: true,
             template: None,
@@ -1895,6 +1998,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: true,
             template: None,
@@ -1946,6 +2050,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2177,6 +2282,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2234,6 +2340,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2275,6 +2382,7 @@ mod tests {
             host: None,
             chat_id: Some("1234".to_string()),
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2306,6 +2414,7 @@ mod tests {
             host: None,
             chat_id: Some("1234".to_string()),
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2349,6 +2458,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: Some(format!("{TEST_SENDER}-other:1234")),
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2388,6 +2498,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: None,
             stdin: false,
             template: None,
@@ -2426,6 +2537,7 @@ mod tests {
             host: None,
             chat_id: None,
             actor: None,
+            from: None,
             file: Some(PathBuf::from("incident.md")),
             stdin: false,
             template: None,
@@ -2487,10 +2599,6 @@ mod tests {
     /// gating the fixture itself (not just that test) avoids `dead_code` on
     /// non-unix targets.
     #[cfg(unix)]
-    #[allow(
-        deprecated,
-        reason = "test fixture calls the retained atm-core roster/mail store boundary directly, matching crate::composition::tests::LoopbackFixture's own precedent"
-    )]
     struct FanOutFixture {
         _env_guard: EnvGuard,
         _runtime_guard: atm_runtime_test_support::SqliteRuntimeGuard,
@@ -2500,10 +2608,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[allow(
-        deprecated,
-        reason = "test fixture calls the retained atm-core roster/mail store boundary directly, matching crate::composition::tests::LoopbackFixture's own precedent"
-    )]
     impl FanOutFixture {
         fn new(recipients: &[&str]) -> Self {
             let tempdir = TempDir::new().expect("tempdir");
@@ -2549,13 +2653,17 @@ mod tests {
             let team: TeamName = TEST_TEAM.parse().expect("team");
             let assembly = atm_runtime_test_support::open_isolated_sqlite_boundary(&home_dir)
                 .expect("sqlite db");
-            let roster_store = assembly.roster_store_arc();
+            let roster_store = assembly.shared_roster_store_arc();
             let mut roster_members = vec![Self::roster_entry(&team, TEST_SENDER)];
             for recipient in recipients {
                 roster_members.push(Self::roster_entry(&team, recipient));
             }
             roster_store
-                .replace_roster(&team, &roster_members)
+                .save_roster(&atm_storage::RosterSnapshot {
+                    team_name: team.clone(),
+                    members: roster_members.clone(),
+                    refreshed_at: None,
+                })
                 .expect("seed roster");
 
             Self {
@@ -2618,18 +2726,20 @@ mod tests {
         fn inbox_contains(&self, agent: &str, text_fragment: &str) -> bool {
             let assembly = atm_runtime_test_support::open_isolated_sqlite_boundary(&self.home_dir)
                 .expect("sqlite db");
-            let mail_store = assembly.mail_store_arc();
+            let mail_store = assembly.message_store_arc();
             let team: TeamName = TEST_TEAM.parse().expect("team");
             let agent_name: atm_core::types::AgentName = agent.parse().expect("agent");
-            let rows = mail_store
-                .query_mailbox_metadata(&team, &agent_name, None)
-                .expect("mailbox rows");
-            rows.into_iter().any(|row| {
-                mail_store
-                    .load_message(&team, &agent_name, &row.message_key)
-                    .expect("message record")
-                    .is_some_and(|message| message.envelope.text.contains(text_fragment))
-            })
+            mail_store
+                .list_messages(&atm_storage::MessageQuery {
+                    team,
+                    agent: agent_name,
+                    sender: None,
+                    task_id: None,
+                    limit: None,
+                })
+                .expect("mailbox rows")
+                .into_iter()
+                .any(|message| message.envelope.text.contains(text_fragment))
         }
     }
 

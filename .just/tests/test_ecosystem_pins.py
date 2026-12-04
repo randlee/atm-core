@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -45,11 +46,14 @@ class EcosystemPinTests(unittest.TestCase):
 
     def test_workspace_dependencies_are_visible_to_currency_inventory(self) -> None:
         dependencies = VALIDATE_RELEASE.direct_registry_dependencies(REPO_ROOT)
-        self.assertEqual(dependencies["sc-observability"], "=1.4.1")
-        self.assertEqual(dependencies["sc-observability-log"], "=1.4.1")
-        self.assertEqual(dependencies["sc-observability-types"], "=1.4.1")
+        self.assertEqual(dependencies["sc-observability"], "=1.5.0")
+        self.assertEqual(dependencies["sc-observability-log"], "=1.5.0")
+        self.assertEqual(dependencies["sc-observability-types"], "=1.5.0")
+        for package in ("opentelemetry", "opentelemetry_sdk", "opentelemetry-otlp"):
+            self.assertEqual(dependencies[package], "=0.33.1")
+        self.assertNotIn("sc-observability-otlp", dependencies)
 
-    @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.6.0")
+    @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.8.0")
     @mock.patch.object(VALIDATE_RELEASE, "latest_registry_version")
     @mock.patch.object(VALIDATE_RELEASE.shutil, "which", return_value=None)
     def test_missing_wyvern_is_a_distinct_actionable_blocker(
@@ -59,10 +63,10 @@ class EcosystemPinTests(unittest.TestCase):
         _latest_wyvern: mock.Mock,
     ) -> None:
         latest_registry.side_effect = lambda _root, dependency: {
-            "sc-composer": "1.6.1",
-            "sc-observability": "1.4.1",
-            "sc-observability-log": "1.4.1",
-            "sc-observability-types": "1.4.1",
+            "sc-composer": "1.9.0",
+            "sc-observability": "1.5.0",
+            "sc-observability-log": "1.5.0",
+            "sc-observability-types": "1.5.0",
         }[dependency]
         findings: list[VALIDATE_RELEASE.Finding] = []
 
@@ -85,10 +89,10 @@ class EcosystemPinTests(unittest.TestCase):
         file_issue: mock.Mock,
     ) -> None:
         latest_registry.side_effect = lambda _root, dependency: {
-            "sc-composer": "1.6.1",
-            "sc-observability": "1.5.0",
-            "sc-observability-log": "1.5.0",
-            "sc-observability-types": "1.5.0",
+            "sc-composer": "1.9.0",
+            "sc-observability": "1.6.0",
+            "sc-observability-log": "1.6.0",
+            "sc-observability-types": "1.6.0",
         }[dependency]
         findings: list[VALIDATE_RELEASE.Finding] = []
 
@@ -98,15 +102,15 @@ class EcosystemPinTests(unittest.TestCase):
         file_issue.assert_any_call(
             REPO_ROOT,
             [
-                ("sc-observability", "=1.4.1", "1.5.0"),
-                ("sc-observability-log", "=1.4.1", "1.5.0"),
-                ("sc-observability-types", "=1.4.1", "1.5.0"),
+                ("sc-observability", "=1.5.0", "1.6.0"),
+                ("sc-observability-log", "=1.5.0", "1.6.0"),
+                ("sc-observability-types", "=1.5.0", "1.6.0"),
             ],
         )
 
     @mock.patch.object(VALIDATE_RELEASE, "run_ecosystem_command", return_value=False)
     @mock.patch.object(VALIDATE_RELEASE, "maybe_file_dep_currency_issue", return_value="https://example.test/issue/2")
-    @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.6.0")
+    @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.8.0")
     @mock.patch.object(VALIDATE_RELEASE, "latest_registry_version")
     @mock.patch.object(VALIDATE_RELEASE.shutil, "which", return_value="/usr/bin/tool")
     def test_failed_latest_wyvern_probe_pins_back_and_records_evidence(
@@ -128,14 +132,14 @@ class EcosystemPinTests(unittest.TestCase):
                 destination = root / relative_path
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO_ROOT / relative_path, destination)
-            # Keep the copied workspace at the active 1.4.1 baseline; the
+            # Keep the copied workspace at the active 1.5.0 sc-observability baseline; the
             # known-good map below intentionally models the older recovery pin.
             evidence = root / "evidence.md"
             latest_registry.side_effect = lambda _root, dependency: {
-                "sc-composer": "1.6.1",
-                "sc-observability": "1.4.1",
-                "sc-observability-log": "1.4.1",
-                "sc-observability-types": "1.4.1",
+                "sc-composer": "1.9.0",
+                "sc-observability": "1.5.0",
+                "sc-observability-log": "1.5.0",
+                "sc-observability-types": "1.5.0",
             }[dependency]
             findings: list[VALIDATE_RELEASE.Finding] = []
             with (
@@ -162,7 +166,7 @@ class EcosystemPinTests(unittest.TestCase):
                     return_value=subprocess.CompletedProcess(
                         args=["/usr/bin/tool", "--version"],
                         returncode=0,
-                        stdout="sc-compose 1.6.1\n",
+                        stdout="sc-compose 1.9.0\n",
                         stderr="",
                     ),
                 ),
@@ -172,17 +176,20 @@ class EcosystemPinTests(unittest.TestCase):
             self.assertIn('WYVERN_PIN="0.5.0"', (root / VALIDATE_RELEASE.WYVERN_PIN_FILES[0]).read_text())
             self.assertIn('$wyvernPin = "0.5.0"', (root / VALIDATE_RELEASE.WYVERN_PIN_FILES[1]).read_text())
             cargo_text = (root / "Cargo.toml").read_text()
-            self.assertIn('sc-observability = "=1.1.0"', cargo_text)
-            self.assertIn('sc-observability-types = "=1.1.0"', cargo_text)
+            dependencies = tomllib.loads(cargo_text)["workspace"]["dependencies"]
+            self.assertEqual(dependencies["sc-observability"]["version"], "=1.1.0")
+            self.assertEqual(dependencies["sc-observability-types"]["version"], "=1.1.0")
+            self.assertFalse(dependencies["sc-observability"]["default-features"])
+            self.assertEqual(dependencies["opentelemetry_sdk"]["version"], "=0.33.1")
             compose_text = (root / "crates/atm-template-sc-compose/Cargo.toml").read_text()
-            self.assertIn('sc-composer = "=1.4.1"', compose_text)
-            self.assertIn('sc-sha = "=1.4.1"', compose_text)
+            self.assertIn('sc-composer = "1.4.1"', compose_text)
+            self.assertIn('sc-sha = "1.4.1"', compose_text)
             evidence_text = evidence.read_text()
             self.assertIn("pinned back to last known-good: `0.5.0`", evidence_text)
             self.assertIn("https://example.test/issue/2", evidence_text)
             self.assertTrue(any("pinned back to 0.5.0" in finding.summary for finding in findings))
 
-    @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.6.0")
+    @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.8.0")
     @mock.patch.object(VALIDATE_RELEASE, "latest_registry_version")
     @mock.patch.object(VALIDATE_RELEASE.shutil, "which", return_value="/usr/bin/wyvern")
     def test_healthy_latest_does_not_rewrite_pins(
@@ -192,10 +199,10 @@ class EcosystemPinTests(unittest.TestCase):
         _latest_wyvern: mock.Mock,
     ) -> None:
         latest_registry.side_effect = lambda _root, dependency: {
-            "sc-composer": "1.6.1",
-            "sc-observability": "1.4.1",
-            "sc-observability-types": "1.4.1",
-            "sc-observability-log": "1.4.1",
+            "sc-composer": "1.9.0",
+            "sc-observability": "1.5.0",
+            "sc-observability-types": "1.5.0",
+            "sc-observability-log": "1.5.0",
         }[dependency]
         before = {
             path: path.read_text(encoding="utf-8")
@@ -213,7 +220,7 @@ class EcosystemPinTests(unittest.TestCase):
                 VALIDATE_RELEASE.ECOSYSTEM_KNOWN_GOOD_ENV: json.dumps(
                     # Historical rollback fixture: the known-good map intentionally
                     # models the pre-1.4.1 recovery pin.
-                    {"sc-composer": "1.4.1", "sc-observability": "1.1.0", "wyvern": "0.4.0"}
+                    {"sc-composer": "1.5.0", "sc-observability": "1.1.0", "wyvern": "0.4.0"}
                 ),
             },
             clear=False,
@@ -244,15 +251,15 @@ class EcosystemPinTests(unittest.TestCase):
                 )
             }
             latest_registry = {
-                "sc-composer": "1.6.1",
-                "sc-observability": "1.4.1",
-                "sc-observability-log": "1.4.1",
-                "sc-observability-types": "1.4.1",
+                "sc-composer": "1.9.0",
+                "sc-observability": "1.5.0",
+                "sc-observability-log": "1.5.0",
+                "sc-observability-types": "1.5.0",
             }
             findings: list[VALIDATE_RELEASE.Finding] = []
             with (
                 mock.patch.object(VALIDATE_RELEASE, "latest_registry_version", side_effect=lambda _root, dependency: latest_registry[dependency]),
-                mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.6.0"),
+                mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.8.0"),
                 mock.patch.object(VALIDATE_RELEASE.shutil, "which", return_value="/usr/bin/tool"),
                 mock.patch.object(
                     VALIDATE_RELEASE,
@@ -260,7 +267,7 @@ class EcosystemPinTests(unittest.TestCase):
                     return_value=subprocess.CompletedProcess(
                         args=["/usr/bin/tool", "--version"],
                         returncode=0,
-                        stdout="sc-compose 1.6.1\n",
+                        stdout="sc-compose 1.9.0\n",
                         stderr="",
                     ),
                 ),
@@ -275,7 +282,7 @@ class EcosystemPinTests(unittest.TestCase):
             self.assertEqual(before, after)
             self.assertFalse(any("pinned back" in finding.summary for finding in findings))
 
-    def test_release_preflight_rejects_a_stale_but_functional_sc_compose_binary(self) -> None:
+    def test_release_preflight_rejects_sc_compose_below_the_minimum(self) -> None:
         findings: list[VALIDATE_RELEASE.Finding] = []
         with mock.patch.object(
             VALIDATE_RELEASE,
@@ -287,16 +294,16 @@ class EcosystemPinTests(unittest.TestCase):
                 stderr="",
             ),
         ):
-            accepted = VALIDATE_RELEASE.validate_pinned_sc_compose_binary(
+            accepted = VALIDATE_RELEASE.validate_sc_compose_binary(
                 REPO_ROOT, findings, "sc-compose"
             )
 
         self.assertFalse(accepted)
         self.assertEqual(len(findings), 1)
-        self.assertIn("does not match", findings[0].summary)
-        self.assertIn("expected exactly 1.6.1", findings[0].detail)
+        self.assertIn("below the bootstrap minimum", findings[0].summary)
+        self.assertIn("required >= 1.9.0", findings[0].detail)
 
-    def test_release_preflight_accepts_the_manifest_sc_compose_binary(self) -> None:
+    def test_release_preflight_accepts_sc_compose_above_the_minimum(self) -> None:
         findings: list[VALIDATE_RELEASE.Finding] = []
         with mock.patch.object(
             VALIDATE_RELEASE,
@@ -304,16 +311,36 @@ class EcosystemPinTests(unittest.TestCase):
             return_value=subprocess.CompletedProcess(
                 args=["sc-compose", "--version"],
                 returncode=0,
-                stdout="sc-compose 1.6.1\n",
+                stdout="sc-compose 2.0.0\n",
                 stderr="",
             ),
         ):
-            accepted = VALIDATE_RELEASE.validate_pinned_sc_compose_binary(
+            accepted = VALIDATE_RELEASE.validate_sc_compose_binary(
                 REPO_ROOT, findings, "sc-compose"
             )
 
         self.assertTrue(accepted)
         self.assertEqual(findings, [])
+
+    def test_release_preflight_rejects_a_prerelease_at_the_minimum(self) -> None:
+        findings: list[VALIDATE_RELEASE.Finding] = []
+        with mock.patch.object(
+            VALIDATE_RELEASE,
+            "run_capture",
+            return_value=subprocess.CompletedProcess(
+                args=["sc-compose", "--version"],
+                returncode=0,
+                stdout="sc-compose 1.9.0rc1\n",
+                stderr="",
+            ),
+        ):
+            accepted = VALIDATE_RELEASE.validate_sc_compose_binary(
+                REPO_ROOT, findings, "sc-compose"
+            )
+
+        self.assertFalse(accepted)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("required >= 1.9.0", findings[0].detail)
 
     def test_pin_rewriters_reject_ambiguous_two_match_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -321,7 +348,7 @@ class EcosystemPinTests(unittest.TestCase):
             cargo = root / "Cargo.toml"
             cargo.write_text('sc-observability = "=1.4.0"\nsc-observability = "=1.4.0"\n', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "exactly one"):
-                VALIDATE_RELEASE.replace_cargo_exact_pin(cargo, "sc-observability", "1.3.0")
+                VALIDATE_RELEASE.replace_cargo_pin(cargo, "sc-observability", "1.3.0", exact=True)
             wyvern = root / "send-to.sh"
             wyvern.write_text('WYVERN_PIN="0.5.0"\nWYVERN_PIN="0.5.0"\n', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "exactly one"):
@@ -340,13 +367,13 @@ class EcosystemPinTests(unittest.TestCase):
                 shutil.copy2(REPO_ROOT / relative_path, destination)
             mismatched = root / VALIDATE_RELEASE.WYVERN_PIN_FILES[1]
             mismatched.write_text(
-                mismatched.read_text(encoding="utf-8").replace("0.6.0", "0.4.0"),
+                mismatched.read_text(encoding="utf-8").replace("0.8.0", "0.4.0"),
                 encoding="utf-8",
             )
             findings: list[VALIDATE_RELEASE.Finding] = []
             with (
                 mock.patch.object(VALIDATE_RELEASE, "latest_registry_version", return_value="1.4.1"),
-                mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.6.0"),
+                mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.8.0"),
                 mock.patch.object(VALIDATE_RELEASE.shutil, "which", return_value="/usr/bin/wyvern"),
             ):
                 VALIDATE_RELEASE.validate_ecosystem_currency(root, findings, dry_run=True)

@@ -1,4 +1,5 @@
 use std::path::Path;
+#[cfg(test)]
 use std::thread;
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ impl LogCommand {
                 let snapshot = observability.query(args.build_query(LogMode::Snapshot)?)?;
                 output::print_log_snapshot(&snapshot, args.json)
             }
-            LogModeCommand::Tail(args) => args.run(observability),
+            LogModeCommand::Tail(args) => args.run(observability).await,
         }
     }
 }
@@ -112,7 +113,7 @@ struct QueryArgs {
     #[arg(long)]
     limit: Option<usize>,
 
-    /// Emit machine-readable JSON output.
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
 }
@@ -427,18 +428,19 @@ struct TailArgs {
 
 impl TailArgs {
     #[cfg(not(test))]
-    fn run(self, observability: &CliObservability) -> Result<()> {
+    #[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-005), reason = "Log follow polls the retained store at the configured interval. See https://github.com/randlee/atm-core/issues/2514.")]
+    async fn run(self, observability: &CliObservability) -> Result<()> {
         let mut session = observability.follow(self.query.build_query(LogMode::Tail)?)?;
 
         loop {
             let snapshot = session.poll()?;
             output::print_log_records(snapshot.records, self.query.json)?;
-            thread::sleep(std::time::Duration::from_millis(self.poll_interval_ms));
+            tokio::time::sleep(std::time::Duration::from_millis(self.poll_interval_ms)).await;
         }
     }
 
     #[cfg(test)]
-    fn run(self, observability: &CliObservability) -> Result<()> {
+    async fn run(self, observability: &CliObservability) -> Result<()> {
         let mut session = observability.follow(self.query.build_query(LogMode::Tail)?)?;
         let mut polls = 0usize;
 
@@ -666,6 +668,7 @@ mod tests {
                 jsonl: Default::default(),
                 timeline: Default::default(),
                 degraded: Vec::new(),
+                export: None,
                 detail: None,
             })
         }

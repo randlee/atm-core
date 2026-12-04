@@ -27,8 +27,8 @@ The required runtime dependencies are:
 
 | Dependency | Minimum | Used for |
 |---|---:|---|
-| `sc-compose` CLI | **released v1.6.1 prebuilt release binary** | Rendering fenced Jinja templates and agent prompts |
-| `sc_compose` Python binding | **1.6.1** | Python/maturin rendering integrations and wrappers |
+| `sc-compose` CLI | **at least 1.9.0** | Rendering fenced Jinja templates and agent prompts |
+| `sc_compose` Python binding | **at least 1.9.0** | Python/maturin rendering integrations and wrappers |
 | Python + `rdflib` | **3.11+** | RDF/Turtle parsing and SPARQL queries |
 | `jq` | any current release | Reading the JSON cursor contract |
 | `pytest` | any current release | Unit tests (only required with `--for-tests`) |
@@ -69,22 +69,17 @@ by invoking `query_runner.py` directly; doing so bypasses the dependency gate.
 
 The executable and Python binding are separate artifacts.  Installing the
 PyPI wheel does **not** guarantee that a `sc-compose` executable is on `PATH`.
-Install both and keep them at the same minimum version.
-
-For the CLI, use the pinned prebuilt release asset required by the report templates:
-
-```bash
-Download the platform-matching v1.6.1 archive from `randlee/sc-compose`,
-verify its SHA256 against `checksums.txt`, and unpack `sc-compose` into the
-bootstrap tools directory. `just bootstrap` performs this hard-fail check;
-never compile the CLI from source.
-```
+Install both at version 1.9.0 or newer. For the CLI, use the latest prebuilt
+release from `randlee/sc-compose`, verify its SHA256 against that release's
+`checksums.txt`, and unpack `sc-compose` into the bootstrap tools directory.
+`just bootstrap` performs this hard-fail check; never compile the CLI from
+source.
 
 For the Python/maturin binding (a one-time per-machine setup; no activation
 step):
 
 ```bash
-python3 -m pip install --user --break-system-packages 'sc-compose==1.6.1'
+python3 -m pip install --user --break-system-packages 'sc-compose>=1.9.0'
 brew install jq
 ```
 
@@ -92,31 +87,31 @@ The `--user` target keeps the wheel out of Homebrew-managed site-packages;
 `--break-system-packages` is the explicit Python override for this trusted,
 user-owned install. The wheel is published on PyPI and provides the
 `sc_compose` binding (Python 3.11+; prebuilt platform wheels). It does not install the standalone CLI, so keep the
-source-pinned CLI install above as a separate step. This is done once per machine;
+latest CLI install above as a separate step. This is done once per machine;
 callers only perform a guarded `import sc_compose` on each invocation.
 
 ### Linux
 
 ```bash
-python3 -m pip install --user --break-system-packages 'sc-compose==1.6.1'
+python3 -m pip install --user --break-system-packages 'sc-compose>=1.9.0'
 sudo apt-get install jq                 # Debian/Ubuntu; use the native package manager otherwise
 ```
 
 The PyPI package supplies the `sc_compose` Python binding, not the standalone
-CLI. Install the prebuilt CLI from the pinned release above, then rerun
+CLI. Install the prebuilt CLI from the latest release above, then rerun
 preflight.
 
-The pip wheel above is the Python binding and is not a CLI installation; use
-the source-pinned CLI command above on every platform.
+The pip wheel above is the Python binding and is not a CLI installation; install
+the latest prebuilt CLI separately on every platform.
 If the invoking Python is not `python3`, substitute that interpreter in the
 one-time install command and in the preflight.
 
 ### Windows (PowerShell)
 
 ```powershell
-py -m pip install --user --break-system-packages "sc-compose==1.6.1"
-Download and verify the platform-matching v1.6.1 release archive as described
-above; do not compile the CLI from source.
+py -m pip install --user --break-system-packages "sc-compose>=1.9.0"
+Install the latest platform-matching prebuilt release and verify its SHA256 as
+described above; do not compile the CLI from source.
 winget install jqlang.jq
 ```
 
@@ -132,20 +127,19 @@ python3 -m pytest .claude/skills/graph-orchestration/scripts/test_validate_findi
 ```
 
 The first command must return `"success": true` and report
-the pinned released v1.6.1 `sc-compose` build. A test pass does not override a failed
+the released `sc-compose` build at least version 1.9.0. A test pass does not override a failed
 preflight: dependency errors are distinct from expected validation failures.
 
 ## Known issues
 
-- **The v1.3.0 CLI is rejected for current templates.** Install the pinned
-  v1.6.1 prebuilt release above; the Python binding remains a separate `>=1.6.1`
-  artifact.
+- **An older CLI is rejected for current templates.** Install the latest
+  prebuilt release (at least `1.9.0`); the Python binding is installed separately.
 - **`rdflib` import fails although it was installed.** `pip` and `python3`
   often point at different interpreters.  Compare `command -v python3` with
   `python3 -m pip --version`, then use the same interpreter for installation or
   set `GRAPH_ORCH_PYTHON`.
 - **PEP 668 blocks `pip install`.** Run the sanctioned one-time user install:
-  `python3 -m pip install --user --break-system-packages 'sc-compose==1.6.1'`.
+  `python3 -m pip install --user --break-system-packages 'sc-compose>=1.9.0'`.
   No venv or activation step is required.  If that interpreter is not the one
   used by the skill, repeat the command with the exact invoking interpreter.
 - **The CLI works in Terminal but not in Claude Code.** Add the discovered

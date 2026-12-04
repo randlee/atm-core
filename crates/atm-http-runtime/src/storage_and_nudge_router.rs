@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+#[cfg(test)]
 use std::num::NonZeroU16;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -28,9 +29,13 @@ use atm_core::protocol::{
 };
 use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::send::{
-    NudgeMode, WarningEntry, WriteOutcome, prepare_write_with_preflight_async_runtime,
+    NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
+    prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
+    prepare_write_with_preflight_async_runtime, prepare_write_with_tool_capability_async_runtime,
 };
-use atm_runtime::{AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext};
+use atm_runtime::{
+    AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext, PeerPortResolver,
+};
 
 use crate::CanonicalWriteHandler;
 use crate::PeerConnectionPool;
@@ -43,7 +48,13 @@ use crate::router_support::{
     write_response,
 };
 
+pub(crate) mod hook_wiring;
+mod non_write_dispatch;
+mod peer_port;
 mod roster_ingress;
+mod router_configuration;
+mod router_cron_admission;
+mod tool_sender_routes;
 
 /// The replacement implementation of the canonical write operation.
 ///
@@ -52,10 +63,10 @@ mod roster_ingress;
 /// type has no concrete SQLite, tmux, graft, or legacy-daemon dependency.
 #[derive(Clone)]
 pub struct StorageAndNudgeRouter {
-    service_runtime: LocalServiceRuntime,
+    pub(crate) service_runtime: LocalServiceRuntime,
     observability: Arc<dyn ObservabilityPort + Send + Sync>,
     received_hook_selector: Arc<dyn MessageReceivedHookSelector>,
-    control_path_sync_bridge: ControlPathSyncBridge,
+    pub(crate) control_path_sync_bridge: ControlPathSyncBridge,
     write_source_preflight_bridge: WriteSourcePreflightBridge,
     async_mailbox_runtime: Option<Arc<dyn AsyncMailboxRuntime>>,
     doctor_projection: Option<Arc<dyn DoctorProjection>>,
@@ -64,6 +75,8 @@ pub struct StorageAndNudgeRouter {
     doctor_ports: Option<atm_core::doctor::RuntimeDoctorPorts>,
     daemon_context: Option<atm_core::doctor::DoctorExecutionContext>,
     diagnostic_counters: Option<Arc<dyn DiagnosticCountersSource>>,
+    peer_port_resolver: Option<PeerPortResolver>,
+    #[cfg(test)]
     direct_peer_port: NonZeroU16,
     peer_connection_pool: Option<PeerConnectionPool>,
     shared_direct_peer_client: Option<reqwest::Client>,
@@ -72,9 +85,14 @@ pub struct StorageAndNudgeRouter {
     bare_cli_queue_full_drops: BareCliQueueFullDrops,
     member_state_transition_sink: Option<Arc<dyn crate::MemberStateTransitionSink>>,
     detached_received_hooks: DetachedReceivedHooks,
+    task_telemetry: atm_runtime::TaskTelemetryRuntime,
+    pub(crate) hooks: hook_wiring::HookWiring,
 }
 
 impl StorageAndNudgeRouter {
+    /// Inherent entry point for this module's tests; production callers go
+    /// through `CanonicalWriteHandler::dispatch`.
+    #[cfg(test)]
     pub(crate) fn dispatch(
         &self,
         request: ApiRequest,
@@ -87,14 +105,6 @@ impl StorageAndNudgeRouter {
             deadline,
             atm_core::protocol::next_request_id(),
         )
-    }
-
-    pub(super) async fn list_messages(
-        &self,
-        query: ListQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.list_messages_impl(query, deadline).await
     }
 
     pub(super) async fn peek_messages(
@@ -113,193 +123,83 @@ impl StorageAndNudgeRouter {
         self.receive_messages_impl(query, deadline).await
     }
 
-    #[must_use]
-    pub fn new(
-        service_runtime: LocalServiceRuntime,
-        observability: Arc<dyn ObservabilityPort + Send + Sync>,
-        received_hook_selector: Arc<dyn MessageReceivedHookSelector>,
-        daemon_home: PathBuf,
-    ) -> Self {
-        let runtime_health = RuntimeHealth::default();
-        Self {
-            service_runtime,
-            observability,
-            received_hook_selector,
-            control_path_sync_bridge: ControlPathSyncBridge::new(
-                NonZeroUsize::new(1).expect("one non-storage core bridge operation"),
-                runtime_health.clone(),
-            ),
-            write_source_preflight_bridge: WriteSourcePreflightBridge::new(runtime_health.clone()),
-            async_mailbox_runtime: None,
-            doctor_projection: None,
-            daemon_home,
-            runtime_health,
-            doctor_ports: None,
-            daemon_context: None,
-            diagnostic_counters: None,
-            direct_peer_port: crate::direct_peer_port(),
-            peer_connection_pool: None,
-            shared_direct_peer_client: None,
-            maintenance: None,
-            bare_cli_fifo: Default::default(),
-            bare_cli_queue_full_drops: Default::default(),
-            member_state_transition_sink: None,
-            detached_received_hooks: DetachedReceivedHooks::default(),
-        }
+    pub(crate) async fn list_messages(
+        &self,
+        query: ListQuery,
+        deadline: RequestDeadline,
+    ) -> Result<ApiResponse, AtmError> {
+        self.list_messages_impl(query, deadline).await
     }
 
-    /// Installs the composition-owned Tokio mailbox port.  AV.1b routes the
-    /// read family exclusively through this capability.
-    #[must_use]
-    pub fn with_async_mailbox_runtime(
-        mut self,
-        async_mailbox_runtime: Arc<dyn AsyncMailboxRuntime>,
-    ) -> Self {
-        self.async_mailbox_runtime = Some(async_mailbox_runtime);
-        self
-    }
-
-    /// Installs the bounded, composition-owned doctor projection.  Doctor is
-    /// a control-plane request and must not share the mailbox read bridge.
-    #[must_use]
-    pub fn with_doctor_projection(mut self, doctor_projection: Arc<dyn DoctorProjection>) -> Self {
-        self.doctor_projection = Some(doctor_projection);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_direct_peer_port(mut self, direct_peer_port: NonZeroU16) -> Self {
-        self.direct_peer_port = direct_peer_port;
-        self
-    }
-
-    /// Adds the existing core doctor ports and the process-owned lifecycle
-    /// projection. Both stay behind core interfaces; the HTTP runtime never
-    /// learns a concrete storage backend.
-    #[must_use]
-    pub fn with_runtime_health(
-        mut self,
-        runtime_health: RuntimeHealth,
-        doctor_ports: atm_core::doctor::RuntimeDoctorPorts,
-    ) -> Self {
-        self.control_path_sync_bridge = ControlPathSyncBridge::new(
-            NonZeroUsize::new(1).expect("one non-storage core bridge operation"),
-            runtime_health.clone(),
-        );
-        self.write_source_preflight_bridge =
-            WriteSourcePreflightBridge::new(runtime_health.clone());
-        self.runtime_health = runtime_health;
-        self.doctor_ports = Some(doctor_ports);
-        self
-    }
-
-    /// Installs the process-owned retained-diagnostic counter projection for
-    /// the doctor report. The runtime sees only the core snapshot contract.
-    #[must_use]
-    pub fn with_diagnostic_counters(mut self, counters: Arc<dyn DiagnosticCountersSource>) -> Self {
-        self.diagnostic_counters = Some(counters);
-        self
-    }
-
-    /// Installs the optional bootstrap diagnostic projection without forcing
-    /// focused runtime fixtures to construct a tracing bridge.
-    #[must_use]
-    pub fn with_diagnostic_counters_option(
-        mut self,
-        counters: Option<Arc<dyn DiagnosticCountersSource>>,
-    ) -> Self {
-        self.diagnostic_counters = counters;
-        self
-    }
-
-    /// Attaches the process-owned maintenance task to this composition root.
-    #[must_use]
-    pub fn with_maintenance(mut self, maintenance: Arc<dyn crate::RuntimeMaintenance>) -> Self {
-        self.maintenance = Some(maintenance);
-        self
-    }
-
-    /// Installs the daemon-lifetime bare-CLI FIFO and its overflow counter.
-    #[must_use]
-    pub fn with_bare_cli_fifo(
-        mut self,
-        fifo: BareCliFifo,
-        queue_full_drops: BareCliQueueFullDrops,
-    ) -> Self {
-        self.bare_cli_fifo = fifo;
-        self.bare_cli_queue_full_drops = queue_full_drops;
-        self
-    }
-
-    /// Installs the best-effort idle-transition queue drain owned by daemon
-    /// composition. The runtime only forwards the sealed notification.
-    #[must_use]
-    pub fn with_member_state_transition_sink(
-        mut self,
-        sink: Arc<dyn crate::MemberStateTransitionSink>,
-    ) -> Self {
-        self.member_state_transition_sink = Some(sink);
-        self
-    }
-
-    /// Attaches daemon process identity captured at bootstrap to the doctor
-    /// response. This is intentionally injected: request-time doctor handling
-    /// must not read a mutable process environment to identify its server.
-    #[must_use]
-    pub fn with_daemon_context(
-        mut self,
-        daemon_context: atm_core::doctor::DoctorExecutionContext,
-    ) -> Self {
-        self.daemon_context = Some(daemon_context);
-        self
-    }
-
-    /// Installs the daemon-owned outbound pool paired with the selected
-    /// authenticated stream adapter. The pool is a transport implementation
-    /// detail; canonical request routing remains in this router.
-    #[must_use]
-    pub fn with_peer_connection_pool(mut self, pool: PeerConnectionPool) -> Self {
-        self.peer_connection_pool = Some(pool);
-        self
-    }
-
-    /// Injects the daemon-lifetime reqwest client for direct plaintext peers.
-    /// Clones share reqwest's built-in connection pool; this router never
-    /// creates a second plaintext pooling mechanism.
-    #[must_use]
-    pub fn with_shared_direct_peer_client(mut self, client: reqwest::Client) -> Self {
-        self.shared_direct_peer_client = Some(client);
-        self
-    }
-
-    /// Drains retained authenticated peer connections after HTTP request
-    /// admission has stopped, then the receiver-hook work that peer responses
-    /// deliberately did not wait for. Individual request guards remain
-    /// non-blocking on drop; only this daemon lifecycle path awaits driver
-    /// termination.
-    pub async fn shutdown_peer_connections(&self, deadline: std::time::Duration) {
-        if let Some(pool) = &self.peer_connection_pool {
-            pool.shutdown(deadline).await;
-        }
-        self.detached_received_hooks.drain(deadline).await;
-    }
-
-    async fn commit_write(
+    async fn prepare_and_commit_write(
         &self,
         request: atm_core::send::WriteRequest,
         deadline: RequestDeadline,
+        tool_capability: Option<atm_core::boundary::ToolSenderCapability>,
+        cron_permit: Option<&atm_core::boundary::CronRunPermit>,
+        stable_message_id: Option<atm_core::schema::AtmMessageId>,
     ) -> Result<CommittedWrite, AtmError> {
         let source_preflight = self
             .write_source_preflight_bridge
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
-        let mut prepared = prepare_write_with_preflight_async_runtime(
-            request,
-            self.observability.as_ref(),
-            &self.service_runtime,
-            source_preflight,
-        )
-        .await?;
+        let execution = if let Some(permit) = cron_permit {
+            if tool_capability.is_some() {
+                return Err(AtmError::validation(
+                    "cron action cannot combine a cron permit with tool sender admission",
+                ));
+            }
+            match stable_message_id {
+                Some(message_id) => {
+                    prepare_cron_module_mail_async_runtime(
+                        request,
+                        permit,
+                        message_id,
+                        self.observability.as_ref(),
+                        &self.service_runtime,
+                        source_preflight,
+                    )
+                    .await?
+                }
+                None => {
+                    prepare_write_with_cron_run_permit_async_runtime(
+                        request,
+                        permit,
+                        self.observability.as_ref(),
+                        &self.service_runtime,
+                        source_preflight,
+                    )
+                    .await?
+                }
+            }
+        } else if let Some(capability) = tool_capability {
+            prepare_write_with_tool_capability_async_runtime(
+                request,
+                capability,
+                self.observability.as_ref(),
+                &self.service_runtime,
+                source_preflight,
+            )
+            .await?
+        } else {
+            prepare_write_with_preflight_async_runtime(
+                request,
+                self.observability.as_ref(),
+                &self.service_runtime,
+                source_preflight,
+            )
+            .await?
+        };
+        crate::task_telemetry::project_task_events(&self.task_telemetry, &execution.task_events);
+        self.commit_write(execution.operation?, deadline).await
+    }
+
+    async fn commit_write(
+        &self,
+        prepared: atm_core::send::PreparedWrite,
+        deadline: RequestDeadline,
+    ) -> Result<CommittedWrite, AtmError> {
+        let mut prepared = prepared;
         let newly_persisted = prepared.is_newly_persisted();
         let canonical_request = prepared.outbound_request();
         let message_id = prepared.persisted_message_id();
@@ -369,6 +269,7 @@ impl StorageAndNudgeRouter {
                 "cross-host delivery requires a host-qualified recipient",
             ));
         };
+        let port = self.resolved_peer_port(host, deadline).await?;
         let remaining = deadline.remaining().ok_or_else(|| {
             AtmError::daemon_unavailable(
                 "request deadline expired before cross-host acknowledgement delivery",
@@ -377,28 +278,30 @@ impl StorageAndNudgeRouter {
         let client = match self.peer_connection_pool.as_ref() {
             Some(pool) => crate::client::pooled_peer_stream_write_client(
                 host.clone(),
-                self.direct_peer_port,
+                port,
                 remaining,
                 pool.clone(),
             )?,
             None => match self.shared_direct_peer_client.as_ref() {
                 Some(client) => crate::client::direct_peer_tcp_client_with_shared_client(
                     host.clone(),
-                    self.direct_peer_port,
+                    port,
                     remaining,
                     client.clone(),
                 )?,
-                None => crate::client::direct_peer_tcp_client(
-                    host.clone(),
-                    self.direct_peer_port,
-                    remaining,
-                )?,
+                None => crate::client::direct_peer_tcp_client(host.clone(), port, remaining)?,
             },
+        };
+        let security = if self.peer_connection_pool.is_some() {
+            atm_core::peer_wire::PeerWireSecurity::Mtls
+        } else {
+            atm_core::peer_wire::PeerWireSecurity::PlaintextTest
         };
         let request = request
             .clone()
             .with_origin_metadata(message_id, timestamp)
-            .with_peer_http_api_version();
+            .with_peer_http_api_version()
+            .with_peer_wire_security(security);
         match client
             .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
             .await?
@@ -498,6 +401,7 @@ impl StorageAndNudgeRouter {
                         &dispatch,
                         atm_core::boundary::PromptTrigger::Steer,
                         dispatch.event.message_id.timestamp(),
+                        &self.task_telemetry,
                     )
                     .await;
                 }
@@ -510,75 +414,22 @@ impl StorageAndNudgeRouter {
         warnings
     }
 
-    async fn dispatch_non_write(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        if deadline.expired() {
-            return Err(AtmError::daemon_unavailable(
-                "request deadline expired before replacement route dispatch",
-            ));
-        }
-        match request {
-            ApiRequest::Write(_) => unreachable!("writes use the canonical write path"),
-            ApiRequest::Messages(request) => match *request {
-                atm_core::api::MessageCollectionRequest::List(query) => {
-                    self.list_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Peek(query) => {
-                    self.peek_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Receive(query) => {
-                    self.receive_messages(query, deadline).await
-                }
-            },
-            ApiRequest::Clear(query) => self.clear_messages(query, deadline).await,
-            ApiRequest::Doctor(query) => self.doctor(query, deadline).await,
-            ApiRequest::Search(request) => self.search(*request, ingress, deadline).await,
-            ApiRequest::CompatibilityPreflight(preflight) => Ok(ApiResponse::new(
-                ResponseEnvelope::CompatibilityVerdict(compatibility_verdict(preflight)),
-            )),
-            ApiRequest::Heartbeat(request) => self.heartbeat(request, ingress, deadline).await,
-            ApiRequest::QueueGetNext(request) => {
-                self.queue_get_next(request, ingress, deadline).await
-            }
-            ApiRequest::TaskMove(request) => self.task_move(request, ingress, deadline).await,
-            ApiRequest::GraftReceiverRegister(request) => {
-                self.graft_receiver_register(request, ingress, deadline)
-                    .await
-            }
-            ApiRequest::GraftReceiverRefresh(request) => {
-                self.graft_receiver_refresh(request, ingress, deadline)
-                    .await
-            }
-            ApiRequest::GraftReceiverUnregister(request) => {
-                self.graft_receiver_unregister(request, ingress, deadline)
-                    .await
-            }
-            ApiRequest::GraftReceiverLookup { team, agent } => {
-                self.graft_receiver_lookup(team, agent, ingress, deadline)
-                    .await
-            }
-            ApiRequest::ReloadRuntimeView => self.reload_runtime_view(ingress),
-        }
-    }
-
     async fn clear_messages(
         &self,
         query: ClearQuery,
         deadline: RequestDeadline,
+        origin: atm_core::send::MessageWriteOrigin,
     ) -> Result<ApiResponse, AtmError> {
         let runtime = self.service_runtime.clone();
         let observability = Arc::clone(&self.observability);
         let home = self.daemon_home.clone();
         self.control_path_sync_bridge
             .run(deadline, move || {
-                atm_core::clear::clear_mail_with_runtime(
+                atm_core::clear::clear_mail_with_origin(
                     query.with_daemon_paths(home),
                     observability.as_ref(),
                     &runtime,
+                    origin,
                 )
                 .map(ResponseEnvelope::Clear)
                 .map(ApiResponse::new)
@@ -586,11 +437,12 @@ impl StorageAndNudgeRouter {
             .await
     }
 
-    async fn task_move(
+    pub(crate) async fn task_move(
         &self,
         request: atm_core::protocol::TaskMoveRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
+        cron_permit: Option<&atm_core::boundary::CronRunPermit>,
     ) -> Result<ApiResponse, AtmError> {
         if ingress != AuthenticatedIngress::Local {
             return Err(AtmError::validation(
@@ -598,25 +450,39 @@ impl StorageAndNudgeRouter {
             ));
         }
         let runtime = self.service_runtime.clone();
-        self.control_path_sync_bridge
+        let task_id = request.task_id.clone();
+        let origin = cron_permit
+            .map(atm_core::send::cron_run_message_write_origin)
+            .unwrap_or_default();
+        let committed = self
+            .control_path_sync_bridge
             .run(deadline, move || {
-                let (assignee, from, to) = runtime.task_store()?.move_task(
+                runtime.task_store()?.move_task_with_origin(
                     &request.caller_team,
                     &request.task_id,
                     &request.caller_identity,
                     &request.target,
                     atm_core::types::IsoTimestamp::now(),
-                )?;
-                Ok(ApiResponse::new(ResponseEnvelope::TaskMove(
-                    TaskMoveOutcome {
-                        task_id: request.task_id,
-                        assignee,
-                        from,
-                        to,
-                    },
-                )))
+                    origin,
+                )
             })
-            .await
+            .await?;
+        // A successful move carries its row in the record; the carrier holds
+        // only a committed rejection audit.
+        let mut rows = committed.task_events;
+        if let Ok(record) = &committed.operation {
+            rows.push(record.event.clone());
+        }
+        crate::task_telemetry::project_task_events(&self.task_telemetry, &rows);
+        let record = committed.operation?;
+        Ok(ApiResponse::new(ResponseEnvelope::TaskMove(
+            TaskMoveOutcome {
+                task_id,
+                assignee: record.assignee,
+                from: record.from,
+                to: record.to,
+            },
+        )))
     }
 
     async fn doctor(
@@ -641,6 +507,9 @@ impl StorageAndNudgeRouter {
         let mut initial_runtime_status = runtime_health.snapshot();
         initial_runtime_status.bare_cli_queue_full_drops_total =
             bare_cli_queue_full_drops.load(std::sync::atomic::Ordering::Relaxed);
+        let caller_team = query.caller_team.clone();
+        let team_override = query.team_override.clone();
+        let all_teams = query.all_teams;
         let mut report = doctor_projection
             .project(
                 query.with_daemon_paths(self.daemon_home.clone()),
@@ -672,6 +541,20 @@ impl StorageAndNudgeRouter {
         report.herdr_queue_pump.breaker = report.herdr_breaker.clone();
         project_counter_health(&mut report.observability, diagnostic_counters);
         append_counter_finding(&mut report.findings, diagnostic_counters);
+        let hook_team = crate::doctor_hooks::hook_team(
+            all_teams,
+            report
+                .member_roster
+                .as_ref()
+                .map(|roster| roster.team.clone()),
+            team_override,
+            caller_team,
+        );
+        let hooks = crate::doctor_hooks::collect(self, hook_team.as_ref(), deadline).await;
+        report.hooks = hooks.entries;
+        if !hooks.findings.is_empty() {
+            atm_core::doctor::append_doctor_findings(&mut report, hooks.findings);
+        }
         Ok(ApiResponse::new(ResponseEnvelope::Doctor(Box::new(report))))
     }
 
@@ -891,18 +774,14 @@ impl StorageAndNudgeRouter {
     }
 
     fn reload_runtime_view(&self, ingress: AuthenticatedIngress) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "runtime reload is available only through authenticated local HTTP adapters",
-            ));
-        }
-        // Write-through already keeps the RAM roster mirror synchronized
-        // with every durable mutation; this re-hydration is not the
-        // synchronization mechanism, it only re-derives RAM from durable
-        // state for the rare case of an out-of-band durable change.
-        self.service_runtime.reload_roster_from_durable_store()?;
-        Ok(ApiResponse::new(ResponseEnvelope::RuntimeViewReloaded))
+        self.reload_runtime_view_impl(ingress)
     }
+}
+
+pub(crate) struct CronPermitContext<'a> {
+    pub(crate) permit: &'a atm_core::boundary::CronRunPermit,
+    pub(crate) team: &'a atm_core::types::TeamName,
+    pub(crate) phase: &'a atm_core::boundary::PhaseId,
 }
 
 impl crate::RuntimeMaintenance for StorageAndNudgeRouter {
@@ -943,79 +822,28 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
 
     fn write_with_request_id(
         &self,
-        mut request: atm_core::send::WriteRequest,
+        request: atm_core::send::WriteRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
         Box::pin(async move {
-            if deadline.expired() {
-                return Err(AtmError::daemon_unavailable(
-                    "request deadline expired before replacement storage-writer ingress",
-                ));
-            }
-            // HTTP payload paths are caller metadata, never daemon filesystem
-            // authority. The replacement normalizes both roots before the
-            // shared writer uses them for its state and file-policy paths.
-            request.home_dir = self.daemon_home.clone();
-            request.current_dir = self.daemon_home.clone();
-            if let Some(outcome) = self
-                .dispatch_raw_host_qualified_local_write(&request, &ingress, deadline, request_id)
-                .await?
-            {
-                return Ok(ApiResponse::new(write_response(outcome)));
-            }
-            let mut committed = self.commit_write(request, deadline).await?;
-            // ACK replies may acquire their host-qualified recipient while the
-            // write is prepared.  These must be forwarded after their local
-            // durable record is created; raw host-qualified sends returned
-            // above and therefore never reach this post-commit path.
-            let is_remote_recipient = ingress == AuthenticatedIngress::Local
-                && committed
-                    .canonical_request
-                    .to
-                    .as_ref()
-                    .and_then(|recipient| recipient.host())
-                    .is_some();
-            if committed.newly_persisted && is_remote_recipient {
-                let _ = self
-                    .dispatch_resolved_peer_write(
-                        &committed.canonical_request,
-                        committed.message_id,
-                        committed.persisted_timestamp,
-                        deadline,
-                        request_id,
-                    )
-                    .await?;
-            }
-            if committed.newly_persisted && !is_remote_recipient {
-                // A host-qualified local admission has already been handed to
-                // its peer above. Its receiver hook belongs to that peer's
-                // ingress, not to this sender's local roster.
-                let hook = self.clone();
-                let hook_task = async move {
-                    hook.emit_received_hook(committed.received_hook_dispatches, deadline)
+            let Some(commands) = self.hooks.task_commands.clone() else {
+                return self
+                    .write_unhooked(request, ingress, deadline, request_id)
+                    .await;
+            };
+            match atm_core::boundary::TaskCommand::classify(ApiRequest::Write(Box::new(request))) {
+                Ok(command) => {
+                    self.call_task_command(&*commands, command, ingress, deadline, request_id)
                         .await
-                };
-                if matches!(ingress, AuthenticatedIngress::Peer) {
-                    // Peer writes acknowledge durable persistence immediately; a
-                    // receiver hook (tmux nudge, etc.) must not hold the remote
-                    // request open past its absolute budget. The hook still runs
-                    // and its warnings are logged against this request id.
-                    self.detached_received_hooks.observe(
-                        self.runtime_health.clone(),
-                        request_id,
-                        hook_task,
-                    );
-                } else {
-                    let warnings = hook_task.await;
-                    append_warnings(&mut committed.outcome, warnings);
                 }
+                Err(ApiRequest::Write(request)) => {
+                    self.write_unhooked(*request, ingress, deadline, request_id)
+                        .await
+                }
+                Err(_) => unreachable!("classify returns a write request unchanged"),
             }
-            if let Some(error) = committed.task_rejection {
-                return Err(error);
-            }
-            Ok(ApiResponse::new(write_response(committed.outcome)))
         })
     }
 
@@ -1025,7 +853,12 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        StorageAndNudgeRouter::dispatch(self, request, ingress, deadline)
+        self.dispatch_with_request_id(
+            request,
+            ingress,
+            deadline,
+            atm_core::protocol::next_request_id(),
+        )
     }
 
     fn dispatch_with_request_id(
@@ -1041,9 +874,133 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
                     self.write_with_request_id(*request, ingress, deadline, request_id)
                         .await
                 }
-                request => self.dispatch_non_write(request, ingress, deadline).await,
+                request => {
+                    self.dispatch_non_write(request, ingress, deadline, request_id)
+                        .await
+                }
             }
         })
+    }
+}
+
+impl StorageAndNudgeRouter {
+    /// The un-hooked write body: the single owner of the write path that
+    /// `NormalTaskCommands` and an un-hooked router both call.
+    pub(crate) fn write_unhooked(
+        &self,
+        request: atm_core::send::WriteRequest,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+        request_id: RequestId,
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
+        self.write_unhooked_with_cron_permit(request, ingress, deadline, request_id, None)
+    }
+
+    fn write_unhooked_with_cron_permit<'a>(
+        &'a self,
+        mut request: atm_core::send::WriteRequest,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+        request_id: RequestId,
+        cron_permit: Option<&'a atm_core::boundary::CronRunPermit>,
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + 'a>> {
+        Box::pin(async move {
+            if deadline.expired() {
+                return Err(AtmError::daemon_unavailable(
+                    "request deadline expired before replacement storage-writer ingress",
+                ));
+            }
+            // HTTP payload paths are caller metadata, never daemon filesystem
+            // authority. The replacement normalizes both roots before the
+            // shared writer uses them for its state and file-policy paths.
+            request.home_dir = self.daemon_home.clone();
+            request.current_dir = self.daemon_home.clone();
+            if cron_permit.is_none()
+                && let Some(outcome) = self
+                    .dispatch_raw_host_qualified_local_write(
+                        &request, &ingress, deadline, request_id,
+                    )
+                    .await?
+            {
+                return Ok(ApiResponse::new(write_response(outcome)));
+            }
+            let tool_capability = if cron_permit.is_some() {
+                None
+            } else {
+                self.admit_tool_write(&request, ingress.clone(), deadline)
+                    .await?
+            };
+            let committed = self
+                .prepare_and_commit_write(request, deadline, tool_capability, cron_permit, None)
+                .await?;
+            let (outcome, task_rejection) = self
+                .finish_write_delivery(committed, ingress, deadline, request_id)
+                .await?;
+            if let Some(error) = task_rejection {
+                return Err(error);
+            }
+            Ok(ApiResponse::new(write_response(outcome)))
+        })
+    }
+
+    async fn finish_write_delivery(
+        &self,
+        mut committed: CommittedWrite,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+        request_id: RequestId,
+    ) -> Result<(WriteOutcome, Option<AtmError>), AtmError> {
+        // ACK replies may acquire their host-qualified recipient while the
+        // write is prepared.  These must be forwarded after their local
+        // durable record is created; raw host-qualified sends returned
+        // above and therefore never reach this post-commit path.
+        let is_remote_recipient = ingress == AuthenticatedIngress::Local
+            && committed
+                .canonical_request
+                .to
+                .as_ref()
+                .and_then(|recipient| recipient.host())
+                .is_some();
+        if committed.newly_persisted && is_remote_recipient {
+            let _ = self
+                .dispatch_resolved_peer_write(
+                    &committed.canonical_request,
+                    committed.message_id,
+                    committed.persisted_timestamp,
+                    deadline,
+                    request_id,
+                )
+                .await?;
+        }
+        if committed.newly_persisted && !is_remote_recipient {
+            // A host-qualified local admission has already been handed to
+            // its peer above. Its receiver hook belongs to that peer's
+            // ingress, not to this sender's local roster.
+            let hook = self.clone();
+            let mut outcome = committed.outcome.clone();
+            let task_rejection = committed.task_rejection.take();
+            let hook_task = async move {
+                hook.emit_received_hook(committed.received_hook_dispatches, deadline)
+                    .await
+            };
+            if matches!(ingress, AuthenticatedIngress::Peer) {
+                // Peer writes acknowledge durable persistence immediately; a
+                // receiver hook (tmux nudge, etc.) must not hold the remote
+                // request open past its absolute budget. The hook still runs
+                // and its warnings are logged against this request id.
+                self.detached_received_hooks.observe(
+                    self.runtime_health.clone(),
+                    request_id,
+                    hook_task,
+                );
+                return Ok((outcome, task_rejection));
+            } else {
+                let warnings = hook_task.await;
+                append_warnings(&mut outcome, warnings);
+                return Ok((outcome, task_rejection));
+            }
+        }
+        Ok((committed.outcome, committed.task_rejection))
     }
 }
 
@@ -1096,6 +1053,9 @@ pub(crate) fn require_local_graft_ingress(ingress: AuthenticatedIngress) -> Resu
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod bd3_task_telemetry;
+    mod self_task_assignment;
+
     use std::fs;
     use std::future::Future;
     use std::num::{NonZeroU16, NonZeroUsize};
@@ -1174,6 +1134,19 @@ pub(crate) mod tests {
     }
 
     struct CounterFixture(DiagnosticCounters);
+
+    /// Frozen 1.11 consumer model: it predates the generic variable-resolution
+    /// code and must continue to decode a missing-required-variable rejection.
+    #[derive(Debug, serde::Deserialize, Eq, PartialEq)]
+    enum Pre112ErrorCode {
+        #[serde(rename = "TEMPLATE_REQUIRED_VARIABLE_MISSING")]
+        TemplateRequiredVariableMissing,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct Pre112ErrorResponse {
+        code: Pre112ErrorCode,
+    }
 
     #[derive(Clone, Default)]
     struct PromptHandoffErrorLayer {
@@ -1381,9 +1354,28 @@ pub(crate) mod tests {
         fn render_within_root(
             &self,
             source: &atm_core::TemplateSource,
-            _vars: &serde_json::Map<String, serde_json::Value>,
+            vars: &serde_json::Map<String, serde_json::Value>,
             _root: &atm_core::TemplateRoot,
         ) -> Result<atm_core::RenderedBody, AtmError> {
+            if let Some(required) = self
+                .inspection
+                .frontmatter
+                .required_variables
+                .iter()
+                .find(|required| !vars.contains_key(required.as_str()))
+            {
+                let template = source
+                    .canonical_file_path
+                    .as_deref()
+                    .and_then(std::path::Path::file_name)
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_else(|| "<unknown>".into());
+                let diagnostic = format!(
+                    "ERR_VAL_MISSING_REQUIRED: missing required variable: {} (template {template})",
+                    required.as_str()
+                );
+                return Err(AtmError::template_required_variable_missing(&diagnostic));
+            }
             let text = std::str::from_utf8(&source.raw_file_bytes)
                 .map_err(|_| AtmError::template_content_not_utf8())?
                 .to_owned();
@@ -1399,22 +1391,49 @@ pub(crate) mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct TestSignal {
+        count: Mutex<usize>,
+        changed: Condvar,
+    }
+
+    impl TestSignal {
+        fn signal(&self) {
+            *self.count.lock().expect("test signal lock") += 1;
+            self.changed.notify_all();
+        }
+
+        fn wait_for(&self, expected: usize) {
+            let count = self.count.lock().expect("test signal lock");
+            let count = self
+                .changed
+                .wait_while(count, |count| *count < expected)
+                .expect("test signal wait");
+            assert!(*count >= expected, "test signal reached expected count");
+        }
+    }
+
     struct BlockingTemplateComposer {
         source_bytes: Vec<u8>,
         inspection: atm_core::TemplateInspection,
         release: Arc<(Mutex<bool>, Condvar)>,
-        started: AtomicUsize,
+        started: Arc<TestSignal>,
     }
 
     impl BlockingTemplateComposer {
-        fn new(body: &str) -> Self {
+        fn new(body: &str) -> (Self, Arc<TestSignal>) {
             let fixture = FixtureTemplateComposer::new(body);
-            Self {
-                source_bytes: fixture.source_bytes,
-                inspection: fixture.inspection,
-                release: Arc::new((Mutex::new(false), Condvar::new())),
-                started: AtomicUsize::new(0),
-            }
+            let started = Arc::new(TestSignal::default());
+            let receiver = Arc::clone(&started);
+            (
+                Self {
+                    source_bytes: fixture.source_bytes,
+                    inspection: fixture.inspection,
+                    release: Arc::new((Mutex::new(false), Condvar::new())),
+                    started,
+                },
+                receiver,
+            )
         }
 
         fn release(&self) {
@@ -1434,16 +1453,15 @@ pub(crate) mod tests {
             source: &atm_core::TemplateSource,
         ) -> Result<atm_core::TemplateInspection, AtmError> {
             assert_eq!(source.raw_file_bytes, self.source_bytes);
-            self.started.fetch_add(1, Ordering::SeqCst);
+            self.started.signal();
             let (released, wake) = &*self.release;
-            let mut released = released
+            let released = released
                 .lock()
                 .expect("wait for stalled template verification");
-            while !*released {
-                released = wake
-                    .wait(released)
-                    .expect("stalled template verification wait");
-            }
+            let released = wake
+                .wait_while(released, |released| !*released)
+                .expect("stalled template verification wait");
+            assert!(*released, "test releases stalled template verification");
             Ok(self.inspection.clone())
         }
 
@@ -1491,18 +1509,38 @@ pub(crate) mod tests {
         }
     }
 
-    struct Fixture {
-        _temporary_root: TempDir,
-        router: StorageAndNudgeRouter,
-        message_store: Arc<dyn MessageStore + Send + Sync>,
-        pending_nudge_store: Arc<dyn PendingNudgeStore + Send + Sync>,
-        task_store: Arc<dyn TaskStore + Send + Sync>,
-        async_task_ledger_reader: Arc<atm_runtime_test_support::InMemoryTaskLedgerReader>,
+    pub(crate) struct Fixture {
+        pub(crate) _temporary_root: TempDir,
+        pub(crate) router: StorageAndNudgeRouter,
+        pub(crate) message_store: Arc<dyn MessageStore + Send + Sync>,
+        pub(crate) peer_config_store: Arc<dyn atm_storage::PeerConfigStore + Send + Sync>,
+        pub(crate) peer_port_resolver: atm_runtime::PeerPortResolver,
+        pub(crate) pending_nudge_store: Arc<dyn PendingNudgeStore + Send + Sync>,
+        pub(crate) task_store: Arc<dyn TaskStore + Send + Sync>,
+        pub(crate) async_task_ledger_reader:
+            Arc<atm_runtime_test_support::InMemoryTaskLedgerReader>,
         received_hook: Arc<RecordingReceivedHook>,
-        runtime_health: RuntimeHealth,
-        database_path: PathBuf,
-        home_dir: PathBuf,
-        current_dir: PathBuf,
+        pub(crate) runtime_health: RuntimeHealth,
+        pub(crate) database_path: PathBuf,
+        pub(crate) home_dir: PathBuf,
+        pub(crate) current_dir: PathBuf,
+    }
+
+    fn trust_loopback_at_port(fixture: &Fixture, port: u16) {
+        fixture
+            .peer_config_store
+            .save_trusted_peer(&atm_storage::TrustedPeer {
+                host: "127.0.0.1".parse().expect("loopback host"),
+                fingerprint: "a".repeat(64).parse().expect("test fingerprint"),
+                enabled: true,
+                https_port: NonZeroU16::new(port).expect("non-zero trusted port"),
+            })
+            .expect("persist trusted peer port");
+    }
+
+    fn different_port(port: u16) -> NonZeroU16 {
+        NonZeroU16::new(if port == 43_101 { 43_102 } else { 43_101 })
+            .expect("non-zero fallback test port")
     }
 
     /// Test-only opaque adapter: it preserves the selected authenticated-peer
@@ -1536,7 +1574,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn fixture(
+    pub(crate) fn fixture(
         with_recipient: bool,
         hook_failure: Option<AtmError>,
         cancelled_on_drop: Option<Arc<AtomicBool>>,
@@ -1554,9 +1592,72 @@ pub(crate) mod tests {
         )
     }
 
+    /// The router's `with_local_host` value is the caller host every hook request
+    /// the filter sees carries, so the request's `caller.host` is the router's host.
     #[tokio::test]
-    async fn router_peer_ingress_rejects_task_move() {
+    async fn local_host_is_stamped_into_the_hook_caller_host() {
         let fixture = fixture(true, None, None);
+        let store = Arc::new(atm_runtime_test_support::InMemoryHookRegistrationStore::new());
+        crate::hook_filter::test_support::register(&store, "task.assign", "bk", 1);
+        let runner = Arc::new(atm_core::boundary::DummyHookRunner::default());
+        crate::hook_filter::test_support::reply(&runner, atm_core::hook::HookReply::PassThrough);
+        let host: atm_core::types::HostName = "router-host".parse().expect("host");
+        let snapshot = Arc::new(
+            crate::hook_filter::ActiveHookSnapshot::load(store.clone()).expect("snapshot"),
+        );
+        let router = crate::hook_filter::test_support::install_filter(
+            fixture.router.clone().with_local_host(host.clone()),
+            snapshot,
+            runner.clone(),
+        );
+        router
+            .write_with_request_id(
+                task_write_request(&fixture, "T-HOST"),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(5)),
+                atm_core::protocol::next_request_id(),
+            )
+            .await
+            .expect("write through the filter");
+        let calls = runner.calls.lock().expect("calls");
+        match &calls[0].1 {
+            atm_core::boundary::HookCall::Run(request) => {
+                assert_eq!(request.caller.host, Some(host));
+            }
+            other => panic!("unexpected hook call {other:?}"),
+        }
+    }
+
+    /// Installs `NormalTaskCommands` over this fixture's router when `through` is
+    /// set, so the same task test exercises the hook task-command route.
+    fn route_task_commands(mut fixture: Fixture, through: bool) -> Fixture {
+        if through {
+            let base = fixture.router.clone();
+            fixture.router = base.clone().with_task_commands(Arc::new(
+                crate::task_commands::NormalTaskCommands::new(base),
+            ));
+        }
+        fixture
+    }
+
+    /// Emits the plain task test and its twin that runs the same body through
+    /// `NormalTaskCommands`.
+    macro_rules! through_normal_task_commands {
+        ($plain:ident, $through:ident, $body:ident) => {
+            #[tokio::test]
+            async fn $plain() {
+                $body(false).await;
+            }
+
+            #[tokio::test]
+            async fn $through() {
+                $body(true).await;
+            }
+        };
+    }
+
+    async fn router_peer_ingress_rejects_task_move_body(through: bool) {
+        let fixture = route_task_commands(fixture(true, None, None), through);
         let team: TeamName = "test-team".parse().expect("team");
         let task_id = "T1".parse().expect("task id");
         let before = fixture
@@ -1585,6 +1686,12 @@ pub(crate) mod tests {
             .expect("events after");
         assert_eq!(after, before, "rejection must occur before the writer lane");
     }
+
+    through_normal_task_commands!(
+        router_peer_ingress_rejects_task_move,
+        router_peer_ingress_rejects_task_move_through_normal_task_commands,
+        router_peer_ingress_rejects_task_move_body
+    );
 
     fn fixture_with_selector<F>(
         with_recipient: bool,
@@ -1624,6 +1731,14 @@ pub(crate) mod tests {
         )
     }
 
+    fn fixture_dirs(root: &TempDir) -> (PathBuf, PathBuf) {
+        let home_dir = root.path().join("home");
+        let current_dir = root.path().join("workspace");
+        fs::create_dir_all(&home_dir).expect("create fixture home");
+        fs::create_dir_all(&current_dir).expect("create fixture workspace");
+        (home_dir, current_dir)
+    }
+
     fn fixture_with_selector_and_template_and_pending<F>(
         with_recipient: bool,
         hook_failure: Option<AtmError>,
@@ -1643,6 +1758,8 @@ pub(crate) mod tests {
             seed_fixture_roster(&assembly.shared_roster_store_arc(), &team);
         }
         let message_store = assembly.message_store_arc();
+        let peer_config_store = assembly.peer_config_store();
+        let peer_port_resolver = assembly.peer_port_resolver();
         let pending_nudge_store = assembly
             .service_runtime
             .pending_nudge_store()
@@ -1663,10 +1780,7 @@ pub(crate) mod tests {
             failure: hook_failure,
             cancelled_on_drop,
         });
-        let home_dir = temporary_root.path().join("home");
-        let current_dir = temporary_root.path().join("workspace");
-        fs::create_dir_all(&home_dir).expect("create fixture home");
-        fs::create_dir_all(&current_dir).expect("create fixture workspace");
+        let (home_dir, current_dir) = fixture_dirs(&temporary_root);
         let health = RuntimeHealth::with_owner(99);
         let service_runtime = match template_composer {
             Some(composer) => assembly.service_runtime.with_template_composer(composer),
@@ -1692,6 +1806,8 @@ pub(crate) mod tests {
             _temporary_root: temporary_root,
             router,
             message_store,
+            peer_config_store,
+            peer_port_resolver,
             pending_nudge_store,
             task_store,
             async_task_ledger_reader,
@@ -1718,6 +1834,79 @@ pub(crate) mod tests {
                 .expect("task-ledger reader list")
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn bd2_plain_async_pipeline_retains_success_and_rejected_committed_rows() {
+        let fixture = fixture(true, None, None);
+        assert_async_committed_rows(&fixture, false).await;
+    }
+
+    #[tokio::test]
+    async fn bd2_template_async_pipeline_retains_success_and_rejected_committed_rows() {
+        let fixture = route_task_commands(
+            fixture_with_selector_and_template(
+                true,
+                None,
+                None,
+                Some(template_composer_for("template body")),
+                |received_hook| {
+                    Arc::new(FixedReceivedHookSelector {
+                        emitter: received_hook,
+                    })
+                },
+            ),
+            false,
+        );
+        assert_async_committed_rows(&fixture, true).await;
+    }
+
+    async fn assert_async_committed_rows(fixture: &Fixture, template: bool) {
+        for rejected in [false, true] {
+            let task_id = if rejected { "MISSING" } else { "ASSIGNED" };
+            let mut request = task_write_request(fixture, task_id);
+            if template {
+                request.message_source =
+                    template_write_request(fixture, "template body").message_source;
+            }
+            if rejected {
+                request.task_op = Some(atm_storage::TaskOp::Close {
+                    outcome: atm_storage::TaskCloseOutcome::Completed,
+                    reason: None,
+                });
+            }
+            let runtime = &fixture.router.service_runtime;
+            let preflight =
+                atm_core::send::preflight_write_source_request(runtime, &request).unwrap();
+            let execution = atm_core::send::prepare_write_with_preflight_async_runtime(
+                request,
+                &NullObservability,
+                runtime,
+                preflight,
+            )
+            .await
+            .unwrap();
+            if rejected {
+                assert_eq!(
+                    execution.operation.err().unwrap().code(),
+                    atm_storage::AtmErrorCode::TaskNotFound
+                );
+            } else {
+                assert!(execution.operation.is_ok());
+            }
+            let rows = fixture
+                .task_store
+                .list_task_events(
+                    &"test-team".parse().unwrap(),
+                    &task_id.parse().unwrap(),
+                    None,
+                )
+                .unwrap();
+            // Template rejection has no preexisting audit producer. Preserve
+            // that behavior while returning every row that actually commits.
+            assert_eq!(rows.len(), usize::from(!(template && rejected)));
+            assert_eq!(execution.task_events, rows);
+        }
     }
 
     fn pending_store_with_failures(
@@ -1786,7 +1975,7 @@ pub(crate) mod tests {
         service_runtime.with_graft_receiver_endpoint_store(store)
     }
 
-    fn write_request(home_dir: PathBuf, current_dir: PathBuf) -> WriteRequest {
+    pub(crate) fn write_request(home_dir: PathBuf, current_dir: PathBuf) -> WriteRequest {
         WriteRequest::new(
             home_dir,
             current_dir,
@@ -1802,7 +1991,7 @@ pub(crate) mod tests {
         .expect("write request")
     }
 
-    fn task_write_request(fixture: &Fixture, task_id: &str) -> WriteRequest {
+    pub(crate) fn task_write_request(fixture: &Fixture, task_id: &str) -> WriteRequest {
         let mut request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
         request.task_id = Some(task_id.parse().expect("task id"));
         request.requires_ack = true;
@@ -2041,9 +2230,10 @@ pub(crate) mod tests {
         .expect("serialize mailbox")
     }
 
-    #[tokio::test]
-    async fn non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon() {
-        let fixture = fixture(true, None, None);
+    async fn non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon_body(
+        through: bool,
+    ) {
+        let fixture = route_task_commands(fixture(true, None, None), through);
         let (running, client) = start_task_lifecycle_daemon(&fixture).await;
         let assigned = daemon_request(
             &client,
@@ -2087,14 +2277,15 @@ pub(crate) mod tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("task lifecycle daemon shuts down");
     }
 
-    #[tokio::test]
-    async fn recorded_assigner_reassign_still_succeeds_through_daemon() {
-        let fixture = fixture(true, None, None);
+    through_normal_task_commands!(non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon, non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon_through_normal_task_commands, non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon_body);
+
+    async fn recorded_assigner_reassign_still_succeeds_through_daemon_body(through: bool) {
+        let fixture = route_task_commands(fixture(true, None, None), through);
         let (running, client) = start_task_lifecycle_daemon(&fixture).await;
         for recipient in ["recipient", "third"] {
             let response = daemon_request(
@@ -2122,10 +2313,16 @@ pub(crate) mod tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("task lifecycle daemon shuts down");
     }
+
+    through_normal_task_commands!(
+        recorded_assigner_reassign_still_succeeds_through_daemon,
+        recorded_assigner_reassign_still_succeeds_through_daemon_through_normal_task_commands,
+        recorded_assigner_reassign_still_succeeds_through_daemon_body
+    );
 
     /// Hang detector for two-runtime router tests that dispatch a canonical
     /// write or ACK over a real reqwest client to a real, in-process peer
@@ -2182,15 +2379,14 @@ pub(crate) mod tests {
             RuntimeHealth::default(),
         );
         let (first_started_tx, first_started_rx) = tokio::sync::oneshot::channel();
-        let (release_first_tx, release_first_rx) = tokio::sync::oneshot::channel();
+        let release_first_tx = Arc::new(TestSignal::default());
+        let release_first_rx = Arc::clone(&release_first_tx);
         let first_admission = admission.clone();
         let first = tokio::spawn(async move {
             first_admission
                 .run(RequestDeadline::after(Duration::from_secs(1)), move || {
                     first_started_tx.send(()).expect("signal started job");
-                    release_first_rx
-                        .blocking_recv()
-                        .expect("release started job");
+                    release_first_rx.wait_for(1);
                     Ok("first durable result")
                 })
                 .await
@@ -2217,7 +2413,7 @@ pub(crate) mod tests {
             "a rejected admission never creates its blocking SQLite job"
         );
 
-        release_first_tx.send(()).expect("release first job");
+        release_first_tx.signal();
         assert_eq!(
             first
                 .await
@@ -2251,51 +2447,47 @@ pub(crate) mod tests {
         );
     }
 
-    /// Busy-waits for `duration` on the calling thread.
-    ///
-    /// Test-only stand-in for a slow blocking job. A thread-sleep primitive
-    /// is deliberately avoided: the AL.3 architecture boundary guard forbids
-    /// `atm-http-runtime` sources, including tests, from restoring blocking
-    /// sleep constructs.
-    fn spin_wait(duration: Duration) {
-        let deadline = std::time::Instant::now() + duration;
-        while std::time::Instant::now() < deadline {
-            std::hint::spin_loop();
-        }
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn blocking_core_bridge_records_a_stall_when_a_job_outlives_its_budget() {
         let health = RuntimeHealth::default();
-        let admission = ControlPathSyncBridge::new(
+        let mut admission = ControlPathSyncBridge::new(
             NonZeroUsize::new(1).expect("non-zero capacity"),
             health.clone(),
         );
-
-        // A fake slow job: it runs longer than the remaining budget it was
-        // dispatched with. The bridge must let it run to completion (a
-        // durable write is never abandoned mid-flight) and only record the
-        // stall as an observability event. This busy-waits deliberately
-        // instead of sleeping the blocking thread: the AL.3 boundary guard
-        // forbids `atm-http-runtime` from restoring blocking-runtime sleep
-        // constructs anywhere in its sources, tests included.
-        let result = admission
-            .run(
-                RequestDeadline::after(Duration::from_millis(20)),
-                move || {
-                    spin_wait(Duration::from_millis(150));
-                    Ok("slow job still finished")
-                },
-            )
-            .await
-            .expect("an outrunning job still completes and returns its result");
-
-        assert_eq!(result, "slow job still finished");
+        let advanced = Arc::new(AtomicBool::new(false));
+        let clock_state = Arc::clone(&advanced);
+        let origin = std::time::Instant::now();
+        admission.set_test_clock(Arc::new(move || {
+            origin
+                + if clock_state.load(Ordering::SeqCst) {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::ZERO
+                }
+        }));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let release_tx = Arc::new(TestSignal::default());
+        let release_rx = Arc::clone(&release_tx);
+        let task = tokio::spawn(async move {
+            admission
+                .run(
+                    RequestDeadline::after_at(origin, Duration::from_secs(30)),
+                    move || {
+                        started_tx.send(()).expect("signal started job");
+                        release_rx.wait_for(1);
+                        Ok("slow job still finished")
+                    },
+                )
+                .await
+        });
+        started_rx.await.expect("job starts");
+        advanced.store(true, Ordering::SeqCst);
+        release_tx.signal();
         assert_eq!(
-            health.snapshot().blocking_core_bridge_stalls_total,
-            1,
-            "a job outliving its budget must be recorded as one bridge stall"
+            task.await.expect("job joins").expect("job succeeds"),
+            "slow job still finished"
         );
+        assert_eq!(health.snapshot().blocking_core_bridge_stalls_total, 1);
     }
 
     #[tokio::test]
@@ -2412,6 +2604,7 @@ pub(crate) mod tests {
             &dispatch,
             PromptTrigger::Steer,
             IsoTimestamp::now(),
+            &atm_runtime::TaskTelemetryRuntime::disabled(),
         )
         .await;
 
@@ -2494,23 +2687,27 @@ pub(crate) mod tests {
             NonZeroUsize::new(1).expect("non-zero capacity"),
             RuntimeHealth::default(),
         );
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let started_tx = Arc::new(TestSignal::default());
+        let started_rx = Arc::clone(&started_tx);
+        let release_tx = Arc::new(TestSignal::default());
+        let release_rx = Arc::clone(&release_tx);
         let task = tokio::spawn(async move {
             admission
                 .run(
                     RequestDeadline::after(Duration::from_millis(20)),
                     move || {
-                        started_tx.send(()).expect("signal started job");
-                        release_rx.blocking_recv().expect("release started job");
+                        started_tx.signal();
+                        release_rx.wait_for(1);
                         Ok("actual durable result")
                     },
                 )
                 .await
         });
-        started_rx.await.expect("job starts");
+        tokio::task::spawn_blocking(move || started_rx.wait_for(1))
+            .await
+            .expect("job start waiter joins");
         tokio::time::advance(Duration::from_millis(30)).await;
-        release_tx.send(()).expect("release started job");
+        release_tx.signal();
         assert_eq!(
             task.await.expect("task joins").expect("actual result"),
             "actual durable result",
@@ -2896,6 +3093,165 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn doctor_reports_a_hook_store_read_failure_as_an_error_finding() {
+        let fixture = fixture(true, None, None);
+        // The double fails its next active read, so the failure is deterministic.
+        let hooks = Arc::new(atm_runtime_test_support::InMemoryHookRegistrationStore::default());
+        hooks
+            .fail_active_all
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let assembly =
+            open_sqlite_boundary(&fixture.database_path).expect("reopen doctor boundary");
+        let doctor_projection = StorageDoctorProjection::start(
+            DoctorProjectionConfig::default(),
+            assembly
+                .service_runtime
+                .with_hook_registration_store(hooks.clone()),
+            assembly.doctor_ports,
+            Arc::new(NullObservability),
+        )
+        .expect("start doctor projection");
+        let mut router = fixture.router.clone();
+        router.service_runtime = router
+            .service_runtime
+            .clone()
+            .with_hook_registration_store(hooks.clone());
+        let response = router
+            .with_doctor_projection(Arc::new(doctor_projection))
+            .dispatch(
+                ApiRequest::new(atm_core::protocol::RequestEnvelope::Doctor(
+                    atm_core::doctor::DoctorQuery::default(),
+                )),
+                atm_core::AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("doctor response");
+        let ResponseEnvelope::Doctor(report) = response.into_inner() else {
+            panic!("expected a doctor report");
+        };
+        assert!(report.hooks.is_empty(), "the hook section stays empty");
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.code == atm_core::error::AtmErrorCode::StoreQueryFailed)
+            .expect("a store read error finding");
+        assert_eq!(finding.severity, atm_core::doctor::DoctorSeverity::Error);
+        let error_findings = report
+            .findings
+            .iter()
+            .filter(|finding| finding.severity == atm_core::doctor::DoctorSeverity::Error)
+            .count();
+        assert_eq!(
+            report.summary.error_count, error_findings,
+            "the summary counts the appended finding"
+        );
+    }
+
+    /// One doctor call through the router, with the given hook rows and runner double.
+    async fn doctor_report_with_hooks(
+        fixture: &Fixture,
+        hooks: Arc<atm_runtime_test_support::InMemoryHookRegistrationStore>,
+        runner: Arc<atm_core::boundary::DummyHookRunner>,
+    ) -> atm_core::doctor::DoctorReport {
+        let assembly =
+            open_sqlite_boundary(&fixture.database_path).expect("reopen doctor boundary");
+        let doctor_projection = StorageDoctorProjection::start(
+            DoctorProjectionConfig::default(),
+            assembly
+                .service_runtime
+                .with_hook_registration_store(hooks.clone()),
+            assembly.doctor_ports,
+            Arc::new(NullObservability),
+        )
+        .expect("start doctor projection");
+        let snapshot =
+            crate::hook_filter::ActiveHookSnapshot::load(hooks.clone()).expect("hook snapshot");
+        let mut router = fixture.router.clone();
+        router.service_runtime = router
+            .service_runtime
+            .clone()
+            .with_hook_registration_store(hooks.clone());
+        let router =
+            crate::hook_filter::test_support::install_filter(router, Arc::new(snapshot), runner)
+                .with_doctor_projection(Arc::new(doctor_projection));
+        let response = router
+            .dispatch(
+                ApiRequest::new(atm_core::protocol::RequestEnvelope::Doctor(
+                    atm_core::doctor::DoctorQuery {
+                        all_teams: true,
+                        ..atm_core::doctor::DoctorQuery::default()
+                    },
+                )),
+                atm_core::AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .expect("doctor response");
+        let ResponseEnvelope::Doctor(report) = response.into_inner() else {
+            panic!("expected a doctor report");
+        };
+        *report
+    }
+
+    /// A failed hook doctor call sets only its entry's error. It appends no finding,
+    /// so the report summary matches a report with no hook rows at all.
+    #[tokio::test]
+    async fn doctor_summary_is_unchanged_by_a_failed_hook_doctor_call() {
+        use crate::hook_filter::test_support::{agent, at, hook, phase, team};
+        use atm_core::boundary::HookRegistrationStore as _;
+
+        let fixture = fixture(true, None, None);
+        let baseline = doctor_report_with_hooks(
+            &fixture,
+            Arc::new(atm_runtime_test_support::InMemoryHookRegistrationStore::default()),
+            Arc::new(atm_core::boundary::DummyHookRunner::default()),
+        )
+        .await;
+
+        let hooks = Arc::new(atm_runtime_test_support::InMemoryHookRegistrationStore::default());
+        hooks
+            .register(atm_core::boundary::HookRegistration {
+                team: team(),
+                phase: phase("bj"),
+                hook: hook("task.assign"),
+                module_path: "/modules/bj.wasm".into(),
+                cwd: "/work".into(),
+                timeout_ms: 1_000,
+                custom: serde_json::Map::new(),
+                active: true,
+                registered_by: agent(atm_core::roles::ROLE_TEAM_LEAD),
+                registered_at: at(1),
+                disabled_at: None,
+            })
+            .expect("register");
+        let runner = Arc::new(atm_core::boundary::DummyHookRunner::default());
+        runner
+            .doctor_replies
+            .lock()
+            .expect("replies")
+            .push_back(Err(AtmError::hook_malformed("doctor reply broken")));
+
+        let report = doctor_report_with_hooks(&fixture, hooks, runner).await;
+
+        let error = report
+            .hooks
+            .iter()
+            .find_map(|entry| entry.error.as_ref())
+            .expect("the failed call sets its entry's error");
+        assert_eq!(error.code, atm_core::error::AtmErrorCode::HookMalformed);
+        assert_eq!(
+            report.findings.len(),
+            baseline.findings.len(),
+            "a failed hook call appends no finding"
+        );
+        assert_eq!(
+            report.summary, baseline.summary,
+            "the summary is unchanged by a failed hook call"
+        );
+    }
+
+    #[tokio::test]
     async fn doctor_observability_fields_match_health_projection() {
         let fixture = fixture(true, None, None);
         fixture.runtime_health.record_write_source_preflight_stall();
@@ -3062,62 +3418,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn doctor_projection_rejects_control_lane_overload_explicitly() {
-        let fixture = fixture(true, None, None);
-        let assembly =
-            open_sqlite_boundary(&fixture.database_path).expect("reopen doctor boundary");
-        let projection = Arc::new(
-            StorageDoctorProjection::start(
-                DoctorProjectionConfig {
-                    worker_count: 1,
-                    queue_depth: 1,
-                    ..DoctorProjectionConfig::default()
-                },
-                assembly.service_runtime,
-                assembly.doctor_ports,
-                Arc::new(NullObservability),
-            )
-            .expect("start bounded doctor projection"),
-        );
-        let barrier = Arc::new(tokio::sync::Barrier::new(65));
-        let mut calls = Vec::new();
-        for _ in 0..64 {
-            let projection = Arc::clone(&projection);
-            let barrier = Arc::clone(&barrier);
-            calls.push(tokio::spawn(async move {
-                barrier.wait().await;
-                projection
-                    .project(
-                        atm_core::doctor::DoctorQuery::default(),
-                        DoctorProjectionContext::default(),
-                        RequestDeadline::after(Duration::from_secs(1)),
-                    )
-                    .await
-            }));
-        }
-        barrier.wait().await;
-
-        let mut completed = 0;
-        let mut saturated = 0;
-        for call in calls {
-            match call.await.expect("doctor caller joins") {
-                Ok(_) => completed += 1,
-                Err(error)
-                    if error.code() == atm_storage::AtmErrorCode::DaemonConnectionSaturated =>
-                {
-                    saturated += 1;
-                }
-                Err(error) => panic!("unexpected doctor overload result: {error}"),
-            }
-        }
-        assert!(completed > 0, "admitted doctor calls retain healthy parity");
-        assert!(
-            saturated > 0,
-            "beyond the bounded control lane, doctor rejects explicitly instead of serializing"
-        );
-    }
-
     #[test]
     fn mailbox_and_doctor_handlers_never_enter_the_blocking_core_bridge() {
         let source = [
@@ -3166,9 +3466,10 @@ pub(crate) mod tests {
         assert!(tasks.is_empty());
     }
 
-    #[tokio::test]
-    async fn task_ledger_list_uses_the_installed_async_reader_without_mailbox_runtime() {
-        let fixture = fixture(true, None, None);
+    async fn task_ledger_list_uses_the_installed_async_reader_without_mailbox_runtime_body(
+        through: bool,
+    ) {
+        let fixture = route_task_commands(fixture(true, None, None), through);
         let mut write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
         write.task_id = Some("t-42".parse().expect("task id"));
         write.requires_ack = true;
@@ -3226,6 +3527,12 @@ pub(crate) mod tests {
                 && outcome.task_rows[0].task_id.as_str() == "t-42"
                 && outcome.task_rows[0].state == atm_storage::TaskState::Assigned));
     }
+
+    through_normal_task_commands!(
+        task_ledger_list_uses_the_installed_async_reader_without_mailbox_runtime,
+        task_ledger_list_uses_the_installed_async_reader_without_mailbox_runtime_through_normal_task_commands,
+        task_ledger_list_uses_the_installed_async_reader_without_mailbox_runtime_body
+    );
 
     #[tokio::test]
     async fn mailbox_handlers_use_the_async_runtime_for_list_peek_and_read() {
@@ -3464,13 +3771,7 @@ pub(crate) mod tests {
             )
             .await
             .expect("read response is independent of writer completion");
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while ingress.submissions().is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("read handoff reaches recording ingress");
+        ingress.wait_for_submissions(1).await;
         assert!(
             ingress
                 .submissions()
@@ -3490,17 +3791,14 @@ pub(crate) mod tests {
             )
             .await
             .expect("writer rejection never feeds the read response");
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !ingress
+        ingress.wait_for_submissions(2).await;
+        assert!(
+            ingress
                 .submissions()
                 .iter()
-                .any(|submission| submission.outcome == RecordedWriterOutcome::Rejected)
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("supervisor records the rejecting handoff path");
+                .any(|submission| { submission.outcome == RecordedWriterOutcome::Rejected }),
+            "supervisor records the rejecting handoff path"
+        );
     }
 
     #[tokio::test]
@@ -3535,15 +3833,19 @@ pub(crate) mod tests {
             .with_async_mailbox_runtime(Arc::new(async_mailbox_runtime))
             .with_doctor_projection(Arc::new(doctor_projection));
         let bridge = router.control_path_sync_bridge.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let release_tx = Arc::new(TestSignal::default());
+        let release_rx = Arc::clone(&release_tx);
         let bridge_task = tokio::spawn(async move {
             bridge
-                .run(RequestDeadline::after(Duration::from_secs(1)), || {
-                    spin_wait(Duration::from_millis(250));
+                .run(RequestDeadline::after(Duration::from_secs(30)), move || {
+                    started_tx.send(()).expect("signal occupied bridge");
+                    release_rx.wait_for(1);
                     Ok(())
                 })
                 .await
         });
-        tokio::task::yield_now().await;
+        started_rx.await.expect("bridge started");
 
         let root = fixture.home_dir.clone();
         let list = atm_core::list::ListQuery::new(
@@ -3624,6 +3926,7 @@ pub(crate) mod tests {
                 .expect("fanout task joins")
                 .expect("fanout request completes while bridge is occupied");
         }
+        release_tx.signal();
         bridge_task
             .await
             .expect("bridge task joins")
@@ -3649,50 +3952,56 @@ pub(crate) mod tests {
         .expect("infallible Axum service")
     }
 
-    #[tokio::test]
-    async fn stalled_template_verification_is_bounded_and_does_not_starve_list_or_persist() {
-        let composer = Arc::new(BlockingTemplateComposer::new("template body"));
-        let fixture = fixture_with_selector_and_template(
-            true,
-            None,
-            None,
-            Some(composer.clone()),
-            |received_hook| {
-                Arc::new(FixedReceivedHookSelector {
-                    emitter: received_hook,
-                })
-            },
+    fn stalled_template_fixture(
+        through: bool,
+    ) -> (Fixture, Arc<BlockingTemplateComposer>, Arc<TestSignal>) {
+        let (composer, starts) = BlockingTemplateComposer::new("template body");
+        let composer = Arc::new(composer);
+        let fixture = route_task_commands(
+            fixture_with_selector_and_template(
+                true,
+                None,
+                None,
+                Some(composer.clone()),
+                |received_hook| {
+                    Arc::new(FixedReceivedHookSelector {
+                        emitter: received_hook,
+                    })
+                },
+            ),
+            through,
         );
-        let first_request = template_write_request(&fixture, "template body");
-        let second_request = template_write_request(&fixture, "template body");
-        let first_router = fixture.router.clone();
-        let second_router = fixture.router.clone();
-        let first = tokio::spawn(async move {
-            first_router
-                .dispatch(
-                    ApiRequest::new(RequestEnvelope::Write(Box::new(first_request))),
-                    AuthenticatedIngress::Local,
-                    RequestDeadline::after(Duration::from_millis(250)),
-                )
-                .await
-        });
-        let second = tokio::spawn(async move {
-            second_router
-                .dispatch(
-                    ApiRequest::new(RequestEnvelope::Write(Box::new(second_request))),
-                    AuthenticatedIngress::Local,
-                    RequestDeadline::after(Duration::from_millis(250)),
-                )
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while composer.started.load(Ordering::SeqCst) != 2 {
-                tokio::task::yield_now().await;
-            }
+        (fixture, composer, starts)
+    }
+
+    async fn start_stalled_template_verifications(
+        fixture: &Fixture,
+        starts: Arc<TestSignal>,
+        deadline: Duration,
+    ) -> tokio::task::JoinSet<Result<atm_core::api::ApiResponse, AtmError>> {
+        let mut stalled = tokio::task::JoinSet::new();
+        for _ in 0..2 {
+            let router = fixture.router.clone();
+            let request = template_write_request(fixture, "template body");
+            stalled.spawn(async move {
+                router
+                    .dispatch(
+                        ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+                        AuthenticatedIngress::Local,
+                        RequestDeadline::after(deadline),
+                    )
+                    .await
+            });
+        }
+        tokio::task::spawn_blocking(move || {
+            starts.wait_for(2);
         })
         .await
-        .expect("two template verifications occupy the bounded preflight");
+        .expect("template start waiter joins");
+        stalled
+    }
 
+    async fn assert_task_list_remains_live(fixture: &Fixture, deadline: Duration) {
         let list = atm_core::list::ListQuery::new(
             fixture.home_dir.clone(),
             fixture.current_dir.clone(),
@@ -3709,34 +4018,40 @@ pub(crate) mod tests {
         )
         .expect("task-ledger list query")
         .with_task_ledger(atm_core::list::TaskLedgerQuery::Tasks { member: None });
-        let listed = tokio::time::timeout(
-            Duration::from_millis(100),
-            fixture.router.dispatch(
+        let listed = fixture
+            .router
+            .dispatch(
                 ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
                     list,
                 ))),
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
-            ),
-        )
-        .await
-        .expect("list stays schedulable while template verification is stalled")
-        .expect("list succeeds while template verification is stalled")
-        .into_inner();
+                RequestDeadline::after(deadline),
+            )
+            .await
+            .expect("list succeeds while template verification is stalled")
+            .into_inner();
         assert!(matches!(listed, ResponseEnvelope::List(_)));
+    }
 
-        let blocked = fixture
-            .router
-            .dispatch(
+    async fn assert_template_preflight_fails_before_persistence(
+        fixture: &Fixture,
+        deadline: Duration,
+    ) {
+        let (blocked, ()) = tokio::join!(
+            fixture.router.dispatch(
                 ApiRequest::new(RequestEnvelope::Write(Box::new(template_write_request(
-                    &fixture,
+                    fixture,
                     "template body",
                 )))),
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_millis(25)),
-            )
-            .await
-            .expect_err("a saturated template preflight fails before durable admission");
+                RequestDeadline::after(deadline),
+            ),
+            async {
+                tokio::time::advance(deadline).await;
+            },
+        );
+        let blocked =
+            blocked.expect_err("a saturated template preflight fails before durable admission");
         assert_eq!(
             blocked.code(),
             atm_core::error_codes::AtmErrorCode::DaemonUnavailable
@@ -3759,14 +4074,22 @@ pub(crate) mod tests {
                 .is_empty(),
             "a template verification deadline cannot persist a partial message"
         );
-        let first_error = tokio::time::timeout(Duration::from_secs(1), first)
+    }
+
+    async fn assert_stalled_template_verifications_fail_closed(
+        fixture: &Fixture,
+        stalled: &mut tokio::task::JoinSet<Result<atm_core::api::ApiResponse, AtmError>>,
+    ) {
+        let first_error = stalled
+            .join_next()
             .await
-            .expect("first stalled source preflight reaches its deadline")
+            .expect("first stalled request is present")
             .expect("first stalled request joins")
             .expect_err("first stalled source preflight fails closed");
-        let second_error = tokio::time::timeout(Duration::from_secs(1), second)
+        let second_error = stalled
+            .join_next()
             .await
-            .expect("second stalled source preflight reaches its deadline")
+            .expect("second stalled request is present")
             .expect("second stalled request joins")
             .expect_err("second stalled source preflight fails closed");
         assert_eq!(
@@ -3785,13 +4108,39 @@ pub(crate) mod tests {
             2,
             "each abandoned source preflight remains visible to doctor"
         );
+    }
+
+    async fn stalled_template_verification_is_bounded_and_does_not_starve_list_or_persist_body(
+        through: bool,
+    ) {
+        let (fixture, composer, starts) = stalled_template_fixture(through);
+        let response_deadline = Duration::from_secs(30);
+        let mut stalled =
+            start_stalled_template_verifications(&fixture, starts, response_deadline).await;
+        assert_task_list_remains_live(&fixture, response_deadline).await;
+        assert_template_preflight_fails_before_persistence(&fixture, response_deadline).await;
+        assert_stalled_template_verifications_fail_closed(&fixture, &mut stalled).await;
 
         composer.release();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn stalled_template_verification_is_bounded_and_does_not_starve_list_or_persist() {
+        stalled_template_verification_is_bounded_and_does_not_starve_list_or_persist_body(false)
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_template_verification_is_bounded_and_does_not_starve_list_or_persist_through_normal_task_commands()
+     {
+        stalled_template_verification_is_bounded_and_does_not_starve_list_or_persist_body(true)
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn file_source_preflight_shares_bounded_admission_and_fails_closed() {
-        let composer = Arc::new(BlockingTemplateComposer::new("template body"));
+        let (composer, starts) = BlockingTemplateComposer::new("template body");
+        let composer = Arc::new(composer);
         let fixture = fixture_with_selector_and_template(
             true,
             None,
@@ -3817,25 +4166,26 @@ pub(crate) mod tests {
                     .await
             });
         }
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while composer.started.load(Ordering::SeqCst) != 2 {
-                tokio::task::yield_now().await;
-            }
+        tokio::task::spawn_blocking(move || {
+            starts.wait_for(2);
         })
         .await
-        .expect("two stalled source preflights occupy the bounded bridge");
+        .expect("source start waiter joins");
 
-        let error = fixture
-            .router
-            .dispatch(
+        let response_deadline = Duration::from_secs(30);
+        let (error, ()) = tokio::join!(
+            fixture.router.dispatch(
                 ApiRequest::new(RequestEnvelope::Write(Box::new(file_write_request(
                     &fixture,
                 )))),
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_millis(25)),
-            )
-            .await
-            .expect_err("file preflight cannot bypass saturated bounded admission");
+                RequestDeadline::after(response_deadline),
+            ),
+            async {
+                tokio::time::advance(response_deadline).await;
+            },
+        );
+        let error = error.expect_err("file preflight cannot bypass saturated bounded admission");
         assert_eq!(
             error.code(),
             atm_core::error_codes::AtmErrorCode::DaemonUnavailable
@@ -4423,9 +4773,8 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn steer_emit_records_handoff_with_trigger_steer() {
-        let fixture = fixture(true, None, None);
+    async fn steer_emit_records_handoff_with_trigger_steer_body(through: bool) {
+        let fixture = route_task_commands(fixture(true, None, None), through);
         let write = task_write_request(&fixture, "BB6-STEER");
 
         let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
@@ -4437,6 +4786,12 @@ pub(crate) mod tests {
         assert_eq!(handoffs[0].attempt, 0);
         assert_eq!(handoffs[0].kind.as_str(), "task_queued");
     }
+
+    through_normal_task_commands!(
+        steer_emit_records_handoff_with_trigger_steer,
+        steer_emit_records_handoff_with_trigger_steer_through_normal_task_commands,
+        steer_emit_records_handoff_with_trigger_steer_body
+    );
 
     #[tokio::test]
     async fn steer_of_non_task_message_records_no_handoff() {
@@ -4502,6 +4857,7 @@ pub(crate) mod tests {
             &dispatch,
             PromptTrigger::Steer,
             IsoTimestamp::now(),
+            &atm_runtime::TaskTelemetryRuntime::disabled(),
         )
         .await;
 
@@ -4532,6 +4888,7 @@ pub(crate) mod tests {
             &dispatch,
             PromptTrigger::Steer,
             IsoTimestamp::now(),
+            &atm_runtime::TaskTelemetryRuntime::disabled(),
         )
         .await;
 
@@ -4551,43 +4908,48 @@ pub(crate) mod tests {
         assert!(rows.is_empty(), "expired recording writes no row");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn record_bridge_saturated_logs_and_emission_succeeds() {
         let bridge = crate::BoundedBlockingBridge::new(
             NonZeroUsize::new(1).expect("bridge capacity"),
             RuntimeHealth::default(),
         );
-        let release = Arc::new(AtomicBool::new(false));
-        let worker_release = Arc::clone(&release);
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let release_tx = Arc::new(TestSignal::default());
+        let release_rx = Arc::clone(&release_tx);
+        let started_tx = Arc::new(TestSignal::default());
+        let started_rx = Arc::clone(&started_tx);
         let occupying_bridge = bridge.clone();
         let occupying = tokio::spawn(async move {
             occupying_bridge
                 .run(RequestDeadline::after(Duration::from_secs(2)), move || {
-                    started_tx.send(()).expect("signal occupied bridge");
-                    while !worker_release.load(Ordering::Acquire) {
-                        std::thread::yield_now();
-                    }
+                    started_tx.signal();
+                    release_rx.wait_for(1);
                     Ok(())
                 })
                 .await
         });
-        started_rx.await.expect("bridge job starts");
+        tokio::task::spawn_blocking(move || started_rx.wait_for(1))
+            .await
+            .expect("bridge start waiter joins");
         let dispatch = task_handoff_dispatch(Some("BB6-SATURATED"));
         let layer = PromptHandoffErrorLayer::default();
         let _subscriber =
             tracing::subscriber::set_default(tracing_subscriber::registry().with(layer.clone()));
 
-        crate::prompt_handoff_record::record_prompt_handoff(
-            &bridge,
-            RequestDeadline::after(Duration::from_millis(20)),
-            Ok(Arc::new(atm_storage::DummyTaskStore::default())),
-            &dispatch,
-            PromptTrigger::Steer,
-            IsoTimestamp::now(),
-        )
-        .await;
-        release.store(true, Ordering::Release);
+        let telemetry = atm_runtime::TaskTelemetryRuntime::disabled();
+        tokio::join!(
+            crate::prompt_handoff_record::record_prompt_handoff(
+                &bridge,
+                RequestDeadline::after(Duration::from_millis(20)),
+                Ok(Arc::new(atm_storage::DummyTaskStore::default())),
+                &dispatch,
+                PromptTrigger::Steer,
+                IsoTimestamp::now(),
+                &telemetry,
+            ),
+            async { tokio::time::advance(Duration::from_millis(20)).await },
+        );
+        release_tx.signal();
         occupying
             .await
             .expect("occupying task joins")
@@ -4600,7 +4962,13 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    /// Positive: a prompt-handoff write held inside the store while the
+    /// response deadline passes is recorded as a timeout, and the Tokio worker
+    /// stays live. The write is gated, so it is provably running when the
+    /// paused clock is advanced past the deadline; nothing races a timer.
+    /// Negative: the real-clock deadline is 30s, a failure-only bound, so
+    /// admission can never observe it expired.
+    #[tokio::test(start_paused = true)]
     async fn record_bridge_timeout_logs_and_emission_succeeds() {
         let dispatch = task_handoff_dispatch(Some("BB6-TIMEOUT"));
         let layer = PromptHandoffErrorLayer::default();
@@ -4611,28 +4979,42 @@ pub(crate) mod tests {
             RuntimeHealth::default(),
         );
         let store = Arc::new(atm_storage::DummyTaskStore::default());
-        store.set_prompt_handoff_delay(Duration::from_millis(100));
-        let timer_fired = Arc::new(AtomicBool::new(false));
-        let timer_observed = Arc::clone(&timer_fired);
-        let timer = tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            timer_observed.store(true, Ordering::Release);
+        let (entered, release) = store.hold_next_prompt_handoff();
+        let response_deadline = Duration::from_secs(30);
+        let telemetry = atm_runtime::TaskTelemetryRuntime::disabled();
+        let (probe_start, probe_gate) = tokio::sync::oneshot::channel();
+        let (probe_done, probe_result) = tokio::sync::oneshot::channel();
+        let probe = tokio::spawn(async move {
+            if probe_gate.await.is_ok() {
+                let _ = probe_done.send(());
+            }
         });
-        crate::prompt_handoff_record::record_prompt_handoff(
-            &bridge,
-            RequestDeadline::after(Duration::from_millis(20)),
-            Ok(store),
-            &dispatch,
-            PromptTrigger::Steer,
-            IsoTimestamp::now(),
-        )
-        .await;
-        timer.await.expect("independent timer joins");
-
-        assert!(
-            timer_fired.load(Ordering::Acquire),
-            "Tokio worker remains live"
+        tokio::join!(
+            crate::prompt_handoff_record::record_prompt_handoff(
+                &bridge,
+                RequestDeadline::after(response_deadline),
+                Ok(store),
+                &dispatch,
+                PromptTrigger::Steer,
+                IsoTimestamp::now(),
+                &telemetry,
+            ),
+            async {
+                tokio::task::spawn_blocking(move || entered.recv())
+                    .await
+                    .expect("entered reader joins")
+                    .expect("the store write is held");
+                probe_start
+                    .send(())
+                    .expect("start independent runtime probe");
+                probe_result
+                    .await
+                    .expect("runtime probe completed while store was held");
+                tokio::time::advance(response_deadline).await;
+            },
         );
+        drop(release);
+        probe.await.expect("independent runtime probe joins");
         assert_prompt_handoff_error(
             &layer,
             &dispatch,
@@ -4898,12 +5280,29 @@ pub(crate) mod tests {
         assert_eq!(
             error["code"].as_str(),
             Some("TEMPLATE_REQUIRED_VARIABLE_MISSING"),
-            "the stable admission error explains the rejected write"
+            "the adapter-owned strict-policy error explains the rejected write"
+        );
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("ATM_TEAM")
+        );
+        let pre112: Pre112ErrorResponse = serde_json::from_value(error.clone())
+            .expect("frozen 1.11 consumer decodes a missing-required-variable rejection");
+        assert_eq!(
+            pre112.code,
+            Pre112ErrorCode::TemplateRequiredVariableMissing,
+            "the 1.12 server preserves the frozen 1.11 consumer's required-variable code"
         );
         eprintln!(
             "AN15_DIAGNOSTIC missing-required-input code={} message={}",
-            error["code"].as_str().expect("stable rejection code"),
-            error["message"].as_str().expect("stable rejection message"),
+            error["code"]
+                .as_str()
+                .expect("strict-policy rejection code"),
+            error["message"]
+                .as_str()
+                .expect("strict-policy rejection message"),
         );
 
         let snapshot = inspect_template_admission_for_test(&fixture.database_path, &[])
@@ -5205,7 +5604,7 @@ pub(crate) mod tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("UDS runtime drains");
         assert!(
@@ -5307,7 +5706,7 @@ pub(crate) mod tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("search runtime drains");
     }
@@ -5390,7 +5789,7 @@ pub(crate) mod tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("UDS runtime drains");
     }
@@ -5488,7 +5887,7 @@ pub(crate) mod tests {
         }
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("direct peer runtime drains");
     }
@@ -5513,10 +5912,12 @@ pub(crate) mod tests {
         // The sender need not carry a local roster entry for a recipient
         // resolved to a remote host. That peer owns receiver-hook selection.
         let mut local = fixture(false, None, None);
+        trust_loopback_at_port(&local, remote_port);
         local.router = local
             .router
             .clone()
-            .with_direct_peer_port(NonZeroU16::new(remote_port).expect("non-zero port"))
+            .with_direct_peer_port(different_port(remote_port))
+            .with_peer_port_resolver(local.peer_port_resolver.clone())
             .with_shared_direct_peer_client(
                 shared_direct_peer_client().expect("shared direct peer client"),
             );
@@ -5583,7 +5984,7 @@ pub(crate) mod tests {
         );
         remote_runtime
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("remote runtime drains");
         assert_eq!(
@@ -5598,12 +5999,44 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn host_qualified_write_without_trusted_port_fails_with_peer_config_error() {
+        let mut local = fixture(false, None, None);
+        local.router = local
+            .router
+            .clone()
+            .with_peer_port_resolver(local.peer_port_resolver.clone());
+        let mut outbound = write_request(local.home_dir.clone(), local.current_dir.clone());
+        outbound.to = Some(
+            "recipient@test-team.127.0.0.1"
+                .parse()
+                .expect("host-qualified recipient"),
+        );
+        let error = local
+            .router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Write(Box::new(outbound))),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(TWO_RUNTIME_TEST_REQUEST_BUDGET),
+            )
+            .await
+            .expect_err("missing trusted peer must not dial a default port");
+        assert_eq!(
+            error.code(),
+            atm_core::error_codes::AtmErrorCode::PeerConfigValidationFailed
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn selected_router_reuses_one_opaque_peer_connection_across_three_loopback_writes() {
         let adapter = Arc::new(CountingPassthroughPeerAdapter::default());
         let remote = fixture(true, None, None);
+        // The pooled sender marks these writes as mTLS. Configure the receiver
+        // for the same authenticated-peer mode; the pass-through adapter here
+        // exercises connection reuse, while the live peer gate covers TLS.
         let remote_runtime = HttpRuntimeBuilder::new(
-            direct_peer_runtime_config(&remote, crate::DirectPeerTcpConfig::ephemeral_for_test()),
+            direct_peer_runtime_config(&remote, crate::DirectPeerTcpConfig::ephemeral_for_test())
+                .with_peer_stream_adapter(Arc::new(CountingPassthroughPeerAdapter::default())),
             Arc::new(remote.router.clone()),
         )
         .build()
@@ -5670,7 +6103,7 @@ pub(crate) mod tests {
         pool.shutdown(Duration::from_secs(1)).await;
         remote_runtime
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("remote runtime drains");
     }
@@ -5693,10 +6126,12 @@ pub(crate) mod tests {
             .port();
 
         let mut local = fixture(true, None, None);
+        trust_loopback_at_port(&local, remote_port);
         local.router = local
             .router
             .clone()
-            .with_direct_peer_port(std::num::NonZeroU16::new(remote_port).expect("non-zero port"))
+            .with_direct_peer_port(different_port(remote_port))
+            .with_peer_port_resolver(local.peer_port_resolver.clone())
             .with_shared_direct_peer_client(
                 shared_direct_peer_client().expect("shared direct peer client"),
             );
@@ -5835,12 +6270,12 @@ pub(crate) mod tests {
 
         local_runtime
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("local direct peer runtime drains");
         remote_runtime
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("remote direct peer runtime drains");
     }
@@ -5898,7 +6333,7 @@ pub(crate) mod tests {
 
         remote_runtime
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("remote direct peer runtime drains before acknowledgement");
 
@@ -5941,7 +6376,7 @@ pub(crate) mod tests {
 
         local_runtime
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("local direct peer runtime drains");
     }
@@ -5998,7 +6433,7 @@ pub(crate) mod tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("direct peer runtime drains");
     }
@@ -6271,14 +6706,16 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn failed_steer_sink_records_no_handoff() {
-        let fixture = fixture(
-            true,
-            Some(AtmError::daemon_unavailable(
-                "intentional steer sink failure",
-            )),
-            None,
+    async fn failed_steer_sink_records_no_handoff_body(through: bool) {
+        let fixture = route_task_commands(
+            fixture(
+                true,
+                Some(AtmError::daemon_unavailable(
+                    "intentional steer sink failure",
+                )),
+                None,
+            ),
+            through,
         );
         let write = task_write_request(&fixture, "BB6-FAILED-STEER");
 
@@ -6292,6 +6729,12 @@ pub(crate) mod tests {
             "a failed steer sink writes no handoff"
         );
     }
+
+    through_normal_task_commands!(
+        failed_steer_sink_records_no_handoff,
+        failed_steer_sink_records_no_handoff_through_normal_task_commands,
+        failed_steer_sink_records_no_handoff_body
+    );
 
     #[tokio::test]
     async fn axum_route_without_a_selected_receiver_hook_keeps_durable_success() {
@@ -6467,6 +6910,145 @@ pub(crate) mod tests {
         assert_eq!(
             timed_out_emissions, 1,
             "the hook begins before its dedicated timeout expires"
+        );
+    }
+
+    /// Holds an authenticated stream open after the client closes: its
+    /// shutdown never completes, so the pooled driver stalls.
+    struct StallOnCloseAdapter;
+
+    struct StallOnClose(tokio::net::TcpStream);
+
+    impl tokio::io::AsyncRead for StallOnClose {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for StallOnClose {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl PeerStreamAdapter for StallOnCloseAdapter {
+        fn connect<'a>(
+            &'a self,
+            stream: tokio::net::TcpStream,
+            _peer: &'a atm_core::types::HostName,
+        ) -> PeerStreamFuture<'a, EstablishedPeerStream> {
+            Box::pin(async move { Ok(Box::new(StallOnClose(stream)) as EstablishedPeerStream) })
+        }
+
+        fn accept<'a>(
+            &'a self,
+            _stream: tokio::net::TcpStream,
+        ) -> PeerStreamFuture<'a, AcceptedPeerStream> {
+            Box::pin(async { Err(AtmError::config("test accepts no peers")) })
+        }
+    }
+
+    /// The pooled-driver, detached-hook, and hook-chain drains share the
+    /// caller's one absolute deadline: a stalled driver leaves later drains
+    /// only what remains, never a fresh budget.
+    #[tokio::test]
+    async fn shutdown_peer_connections_spends_one_deadline_across_pool_hooks_and_chains() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("test peer binds");
+        let port = listener.local_addr().expect("test peer address").port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("peer accepts");
+            let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+            let router = axum::Router::new().route(
+                "/v1/atm/messages",
+                axum::routing::post(|| async { StatusCode::CREATED }),
+            );
+            let _ = crate::http1_server::serve_connection(
+                hyper_util::rt::TokioIo::new(stream),
+                router,
+                Duration::from_secs(30),
+                shutdown_rx,
+            )
+            .await;
+        });
+        let pool =
+            PeerConnectionPool::new(PeerPoolConfig::default(), Arc::new(StallOnCloseAdapter));
+        let mut connection = pool
+            .acquire(
+                &"127.0.0.1".parse().expect("peer authority"),
+                NonZeroU16::new(port).expect("non-zero test port"),
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("pooled peer connection");
+        let response = connection
+            .exchange(
+                atm_core::api::HttpRequest {
+                    method: "POST".to_owned(),
+                    path: "/v1/atm/messages".to_owned(),
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                },
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("peer request succeeds");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        drop(connection);
+        assert_eq!(pool.pooled_count(), 1, "the connection is retained idle");
+        let fixture = fixture(true, None, None);
+        let router = fixture.router.clone().with_peer_connection_pool(pool);
+        router.detached_received_hooks.observe(
+            fixture.runtime_health.clone(),
+            atm_core::protocol::next_request_id(),
+            std::future::pending(),
+        );
+        let hook_chain = router
+            .hook_chains()
+            .spawn(std::future::pending::<()>())
+            .expect("hook chain starts before shutdown");
+        // Real I/O set the stall up; virtual time measures the drain.
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        // Shorter than any step's own budget, so a fresh one shows.
+        let deadline = Duration::from_secs(3);
+
+        router.shutdown_peer_connections(started + deadline).await;
+
+        // Timer registrations round up to the 1ms wheel tick.
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= deadline && elapsed <= deadline + Duration::from_millis(10),
+            "{elapsed:?}"
+        );
+        assert!(
+            hook_chain
+                .await
+                .expect_err("shutdown aborts the remaining hook chain")
+                .is_cancelled()
         );
     }
 }

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::address::AgentAddress;
 use crate::boundary::{ConfigDoctorReport, MailStoreDoctorReport, RosterStoreDoctorReport};
+use crate::doctor::hooks::HookDoctorEntry;
 use crate::error_codes::AtmErrorCode;
 use crate::observability::AtmObservabilityHealth;
 use crate::peer_wire::PeerWireSecurity;
@@ -148,6 +149,9 @@ pub struct DaemonRuntimeDoctorReport {
 pub struct PeerConfigDoctorReport {
     pub configured_interface_count: usize,
     pub enabled_interface_count: usize,
+    /// Durable direct-peer listener port selected for this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_direct_peer_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate_fingerprint: Option<String>,
     pub trusted_peer_count: usize,
@@ -188,25 +192,9 @@ pub struct LegacyLiteralIpPeerDoctorReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PostSendHookRuleReport {
-    pub recipient_matcher: String,
-    pub executable: PathBuf,
-    pub argv: Vec<String>,
-    pub config_root: PathBuf,
-}
-
-/// Stable, zero-based position of an external post-send rule in the active
-/// configuration.  Keeping this distinct from arbitrary integers prevents a
-/// consumer from treating a recipient index as a hook-rule reference.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct PostSendHookRuleIndex(pub u32);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RecipientDeliveryPath {
     BuiltIn,
-    ExternalOverride { rule: PostSendHookRuleIndex },
     Disabled,
 }
 
@@ -219,7 +207,6 @@ pub struct RecipientDeliveryPathReport {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PostSendDoctorReport {
     pub config_root: PathBuf,
-    pub external_rules: Vec<PostSendHookRuleReport>,
     pub recipient_paths: Vec<RecipientDeliveryPathReport>,
 }
 
@@ -514,6 +501,8 @@ pub struct DoctorReport {
     pub runtime_status: Option<RuntimeStatusSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_trace: Option<BootstrapTraceReport>,
+    #[serde(default)]
+    pub hooks: Vec<HookDoctorEntry>,
 }
 
 impl DoctorReport {

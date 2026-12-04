@@ -21,6 +21,17 @@ use std::sync::Mutex;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// Keep this SQLite-specific timeout beside its backend implementation rather
+// than in the backend-neutral storage contract. Reserve time within the
+// server's request budget for the transaction body, received-message hook,
+// and response encoding after a writer-lock wait.
+const BUSY_TIMEOUT_MARGIN: std::time::Duration = std::time::Duration::from_millis(500);
+const SQLITE_BUSY_TIMEOUT: std::time::Duration =
+    atm_storage::request_budget::SERVER_REQUEST_BUDGET.saturating_sub(BUSY_TIMEOUT_MARGIN);
+const _: () = assert!(
+    SQLITE_BUSY_TIMEOUT.as_nanos() < atm_storage::request_budget::SERVER_REQUEST_BUDGET.as_nanos()
+);
+
 // Search projection writes touch several B-trees and FTS segments inside the
 // sole durable writer transaction.  The SQLite default is only 2 MiB, which
 // churns cache pages under a concurrent admission burst.  This setting applies
@@ -197,6 +208,21 @@ impl SharedDb {
         self.read_with_deadline(self.read_pool.request_deadline(), operation)
     }
 
+    /// Runs the daemon-startup snapshot read on a dedicated read-only
+    /// connection rather than queueing behind live reader-pool work.
+    ///
+    /// Startup happens before the daemon admits requests, so this preserves
+    /// the bounded shared pool for request traffic while making the snapshot
+    /// independent of reader-worker scheduling.
+    pub(crate) fn read_startup<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T, AtmError>,
+    ) -> Result<T, AtmError> {
+        let connection =
+            crate::shared_db_reader_lanes::open_read_connection_for_target(self.target.as_ref())?;
+        operation(&connection)
+    }
+
     /// Runs one pure synchronous read with the caller's bounded deadline.
     pub(crate) fn read_with_deadline<T>(
         &self,
@@ -306,7 +332,9 @@ impl SharedDb {
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
     ) -> Result<bool, AtmError> {
-        let outcome = self.submit_message_admission(record, provenance)?;
+        let outcome = self
+            .submit_message_admission(record, provenance)?
+            .operation?;
         match outcome.task_rejection {
             Some(error) => Err(error),
             None => Ok(outcome.existing.is_none()),
@@ -317,59 +345,26 @@ impl SharedDb {
         &self,
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<MessageAdmissionOutcome, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
         validate_upsert_message_request(&record)?;
-        let result = self.writer.submit(WriteOp::UpsertMessage {
+        let committed = self.writer.submit_committed(WriteOp::UpsertMessage {
             record: Box::new(record),
             provenance,
         })?;
-        match result {
-            WriteOpResult::UpsertMessage {
-                inserted: true,
-                already_closed,
-                task_assignee,
-                queued_position,
-                reassign_notice,
-                task_rejection,
-                ..
-            } => Ok(MessageAdmissionOutcome {
-                existing: None,
-                already_closed,
-                task_assignee,
-                queued_position,
-                reassign_notice: reassign_notice.map(|notice| *notice),
-                task_rejection,
-            }),
-            WriteOpResult::UpsertMessage {
-                inserted: false,
-                existing: Some(existing),
-                ..
-            } => Ok(MessageAdmissionOutcome::passive(Some(*existing))),
-            WriteOpResult::UpsertMessage {
-                inserted: false,
-                existing: None,
-                ..
-            } => Err(AtmError::daemon_unavailable(
-                "sqlite writer reported a duplicate without its retained record",
-            )),
-            WriteOpResult::ReadDisplayStateApplied
-            | WriteOpResult::UpsertMessages
-            | WriteOpResult::Acknowledged(_)
-            | WriteOpResult::TemplateRegistration(_)
-            | WriteOpResult::DecomposedMessageAdmission(_)
-            | WriteOpResult::TemplateMessageAdmission { .. }
-            | WriteOpResult::TaskMoved(_)
-            | WriteOpResult::DiagnosticsRecorded
-            | WriteOpResult::DiagnosticsPruned(_) => Err(AtmError::daemon_unavailable(
-                "sqlite writer returned the wrong result for message upsert",
-            )),
-        }
+        Ok(committed.and_then(admission_from_upsert_result))
     }
 
     /// Submits a feature-owned writer operation without exposing the writer
     /// handle or its transaction lifecycle outside this state root.
     pub(crate) fn submit_writer_op(&self, operation: WriteOp) -> Result<WriteOpResult, AtmError> {
         self.writer.submit(operation)
+    }
+
+    pub(crate) fn submit_committed_writer_op(
+        &self,
+        operation: WriteOp,
+    ) -> Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError> {
+        self.writer.submit_committed(operation)
     }
 
     pub(crate) fn submit_search(
@@ -412,7 +407,8 @@ impl SharedDb {
         provenance: atm_storage::MessageWriteOrigin,
     ) -> Result<Option<Message>, AtmError> {
         self.submit_message_admission_async(record, provenance)
-            .await
+            .await?
+            .operation
             .map(|outcome| outcome.existing)
     }
 
@@ -420,56 +416,16 @@ impl SharedDb {
         &self,
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<MessageAdmissionOutcome, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
         validate_upsert_message_request(&record)?;
-        match self
+        let committed = self
             .writer
-            .submit_async(WriteOp::UpsertMessage {
+            .submit_committed_async(WriteOp::UpsertMessage {
                 record: Box::new(record),
                 provenance,
             })
-            .await?
-        {
-            WriteOpResult::UpsertMessage {
-                inserted: true,
-                already_closed,
-                task_assignee,
-                queued_position,
-                reassign_notice,
-                task_rejection,
-                ..
-            } => Ok(MessageAdmissionOutcome {
-                existing: None,
-                already_closed,
-                task_assignee,
-                queued_position,
-                reassign_notice: reassign_notice.map(|notice| *notice),
-                task_rejection,
-            }),
-            WriteOpResult::UpsertMessage {
-                inserted: false,
-                existing: Some(existing),
-                ..
-            } => Ok(MessageAdmissionOutcome::passive(Some(*existing))),
-            WriteOpResult::UpsertMessage {
-                inserted: false,
-                existing: None,
-                ..
-            } => Err(AtmError::daemon_unavailable(
-                "sqlite writer reported a duplicate without its retained record",
-            )),
-            WriteOpResult::ReadDisplayStateApplied
-            | WriteOpResult::UpsertMessages
-            | WriteOpResult::Acknowledged(_)
-            | WriteOpResult::TemplateRegistration(_)
-            | WriteOpResult::DecomposedMessageAdmission(_)
-            | WriteOpResult::TemplateMessageAdmission { .. }
-            | WriteOpResult::TaskMoved(_)
-            | WriteOpResult::DiagnosticsRecorded
-            | WriteOpResult::DiagnosticsPruned(_) => Err(AtmError::daemon_unavailable(
-                "sqlite writer returned the wrong result for async message upsert",
-            )),
-        }
+            .await?;
+        Ok(committed.and_then(admission_from_upsert_result))
     }
 
     pub(crate) async fn submit_read_display_state_async(
@@ -477,6 +433,7 @@ impl SharedDb {
         mailbox: atm_storage::MailboxScope,
         message_ids: Vec<atm_storage::MessageKey>,
         seen_watermark: Option<atm_storage::IsoTimestamp>,
+        provenance: atm_storage::MessageWriteOrigin,
     ) -> Result<(), AtmError> {
         match self
             .writer
@@ -484,6 +441,7 @@ impl SharedDb {
                 mailbox,
                 message_ids,
                 seen_watermark,
+                provenance,
             })
             .await?
         {
@@ -494,47 +452,32 @@ impl SharedDb {
         }
     }
 
+    pub(crate) fn submit_delete_message(
+        &self,
+        key: atm_storage::MessageKey,
+        provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<(), AtmError> {
+        match self
+            .writer
+            .submit(WriteOp::DeleteMessage { key, provenance })?
+        {
+            WriteOpResult::MessageDeleted => Ok(()),
+            other => Err(AtmError::daemon_unavailable(format!(
+                "sqlite writer returned the wrong result for message deletion: {other:?}"
+            ))),
+        }
+    }
+
     pub(crate) async fn submit_template_message_admission_async(
         &self,
         admission: TemplateMessageAdmission,
-    ) -> Result<MessageAdmissionOutcome, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
         admission.validate()?;
-        match self
+        let committed = self
             .writer
-            .submit_async(WriteOp::AdmitTemplateMessage(Box::new(admission)))
-            .await?
-        {
-            WriteOpResult::TemplateMessageAdmission {
-                inserted: true,
-                task_assignee,
-                queued_position,
-                reassign_notice,
-                task_rejection,
-                ..
-            } => Ok(MessageAdmissionOutcome {
-                existing: None,
-                already_closed: None,
-                task_assignee,
-                queued_position,
-                reassign_notice: reassign_notice.map(|message| *message),
-                task_rejection,
-            }),
-            WriteOpResult::TemplateMessageAdmission {
-                inserted: false,
-                existing: Some(existing),
-                ..
-            } => Ok(MessageAdmissionOutcome::passive(Some(*existing))),
-            WriteOpResult::TemplateMessageAdmission {
-                inserted: false,
-                existing: None,
-                ..
-            } => Err(AtmError::daemon_unavailable(
-                "sqlite writer reported a duplicate template admission without its retained record",
-            )),
-            other => Err(AtmError::daemon_unavailable(format!(
-                "sqlite writer returned the wrong result for async template message admission: {other:?}"
-            ))),
-        }
+            .submit_committed_async(WriteOp::AdmitTemplateMessage(Box::new(admission)))
+            .await?;
+        Ok(committed.and_then(admission_from_template_result))
     }
 
     pub(crate) fn submit_upsert_messages_atomically(
@@ -551,6 +494,7 @@ impl SharedDb {
         match result {
             WriteOpResult::UpsertMessages => Ok(()),
             WriteOpResult::ReadDisplayStateApplied
+            | WriteOpResult::MessageDeleted
             | WriteOpResult::UpsertMessage { .. }
             | WriteOpResult::Acknowledged(_)
             | WriteOpResult::TemplateRegistration(_)
@@ -569,12 +513,14 @@ impl SharedDb {
         source: AcknowledgementSource,
         builder: std::sync::Arc<dyn AcknowledgementReplyBuilder>,
     ) -> Result<AcknowledgementCommit, AtmError> {
-        match self
-            .writer
-            .submit(WriteOp::Acknowledge { source, builder })?
-        {
+        match self.writer.submit(WriteOp::Acknowledge {
+            source,
+            builder,
+            provenance: atm_storage::MessageWriteOrigin::Local,
+        })? {
             WriteOpResult::Acknowledged(commit) => Ok(*commit),
             WriteOpResult::ReadDisplayStateApplied
+            | WriteOpResult::MessageDeleted
             | WriteOpResult::UpsertMessage { .. }
             | WriteOpResult::UpsertMessages
             | WriteOpResult::TemplateRegistration(_)
@@ -592,14 +538,20 @@ impl SharedDb {
         &self,
         source: AcknowledgementSource,
         builder: std::sync::Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
-        match self
+        provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, AtmError> {
+        let committed = self
             .writer
-            .submit_async(WriteOp::Acknowledge { source, builder })
-            .await?
-        {
+            .submit_committed_async(WriteOp::Acknowledge {
+                source,
+                builder,
+                provenance,
+            })
+            .await?;
+        Ok(committed.and_then(|result| match result {
             WriteOpResult::Acknowledged(commit) => Ok(*commit),
             WriteOpResult::ReadDisplayStateApplied
+            | WriteOpResult::MessageDeleted
             | WriteOpResult::UpsertMessage { .. }
             | WriteOpResult::UpsertMessages
             | WriteOpResult::TemplateRegistration(_)
@@ -610,7 +562,7 @@ impl SharedDb {
             | WriteOpResult::DiagnosticsPruned(_) => Err(AtmError::daemon_unavailable(
                 "sqlite writer returned the wrong result for async acknowledgement admission",
             )),
-        }
+        }))
     }
 
     pub(crate) fn mailbox_reader(&self) -> Arc<dyn AsyncMailboxReader + Send + Sync> {
@@ -672,13 +624,13 @@ pub(crate) fn configure_connection(
 ) -> Result<(), AtmError> {
     // Bound SQLite lock waits so contention returns an actionable ATM timeout
     // instead of hanging an adapter thread indefinitely. This is derived
-    // from `atm_storage::request_budget::SERVER_REQUEST_BUDGET` so a
+    // from the neutral `atm_storage::request_budget::SERVER_REQUEST_BUDGET` so a
     // writer-lock wait can never by itself consume the entire per-request
     // budget the Tokio/Axum server enforces around this call; a busy
     // timeout at or above that budget would mean a lock wait could never
     // succeed inside it.
     connection
-        .busy_timeout(atm_storage::request_budget::SQLITE_BUSY_TIMEOUT)
+        .busy_timeout(SQLITE_BUSY_TIMEOUT)
         .map_err(|error| sqlite_error(target, "failed to configure sqlite busy timeout", error))?;
     connection
         .pragma_update(None, "foreign_keys", "ON")
@@ -776,6 +728,7 @@ pub(crate) fn ensure_schema(
     ensure_mail_message_states_nudge_columns(connection, target)?;
     crate::graft_receiver_endpoint_schema::ensure_schema(connection, target)?;
     crate::task_store::ensure_schema(connection, target)?;
+    crate::hook_schema::ensure_schema(connection, target)?;
     let normalized = crate::writer::normalize_legacy_assignment_markers(connection, target)?;
     if normalized > 0 {
         tracing::info!(
@@ -793,6 +746,7 @@ pub(crate) fn ensure_schema(
         "https_port",
         "ALTER TABLE peer_trusted_peers ADD COLUMN https_port INTEGER NOT NULL DEFAULT 43101 CHECK(https_port BETWEEN 1 AND 65535);",
     )?;
+    crate::schema_version::ensure_schema_version(connection, target)?;
     Ok(())
 }
 
@@ -997,6 +951,89 @@ pub(crate) fn sqlite_thread_mode(mode: Option<ThreadMode>) -> Option<&'static st
     }
 }
 
+/// Maps the writer's committed `UpsertMessage` result to the admission outcome
+/// shared by the sync and async entry points.
+fn admission_from_upsert_result(
+    result: WriteOpResult,
+) -> Result<MessageAdmissionOutcome, AtmError> {
+    match result {
+        WriteOpResult::UpsertMessage {
+            inserted: true,
+            already_closed,
+            task_assignee,
+            queued_position,
+            reassign_notice,
+            task_rejection,
+            task_events,
+            ..
+        } => Ok(MessageAdmissionOutcome {
+            existing: None,
+            already_closed,
+            task_assignee,
+            queued_position,
+            reassign_notice: reassign_notice.map(|notice| *notice),
+            task_rejection,
+            task_events,
+        }),
+        WriteOpResult::UpsertMessage {
+            inserted: false,
+            existing: Some(existing),
+            ..
+        } => Ok(MessageAdmissionOutcome::passive(Some(*existing))),
+        WriteOpResult::UpsertMessage {
+            inserted: false,
+            existing: None,
+            ..
+        } => Err(AtmError::daemon_unavailable(
+            "sqlite writer reported a duplicate without its retained record",
+        )),
+        other => Err(AtmError::daemon_unavailable(format!(
+            "sqlite writer returned the wrong result for message upsert: {other:?}"
+        ))),
+    }
+}
+
+/// Maps the writer's committed template admission result to the admission
+/// outcome.
+fn admission_from_template_result(
+    result: WriteOpResult,
+) -> Result<MessageAdmissionOutcome, AtmError> {
+    match result {
+        WriteOpResult::TemplateMessageAdmission {
+            inserted: true,
+            task_assignee,
+            queued_position,
+            reassign_notice,
+            task_rejection,
+            task_events,
+            ..
+        } => Ok(MessageAdmissionOutcome {
+            existing: None,
+            already_closed: None,
+            task_assignee,
+            queued_position,
+            reassign_notice: reassign_notice.map(|message| *message),
+            task_rejection,
+            task_events,
+        }),
+        WriteOpResult::TemplateMessageAdmission {
+            inserted: false,
+            existing: Some(existing),
+            ..
+        } => Ok(MessageAdmissionOutcome::passive(Some(*existing))),
+        WriteOpResult::TemplateMessageAdmission {
+            inserted: false,
+            existing: None,
+            ..
+        } => Err(AtmError::daemon_unavailable(
+            "sqlite writer reported a duplicate template admission without its retained record",
+        )),
+        other => Err(AtmError::daemon_unavailable(format!(
+            "sqlite writer returned the wrong result for template message admission: {other:?}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1006,6 +1043,88 @@ mod tests {
     use atm_storage::AtmErrorCode;
 
     const SERIAL_WRITER_BORROWS: usize = 32;
+
+    fn committed_task_event() -> atm_storage::TaskEventRow {
+        atm_storage::TaskEventRow {
+            team: "admission-team".parse().expect("team"),
+            task_id: "admission-task".parse().expect("task id"),
+            assignee: "admission-agent".parse().expect("agent"),
+            seq: 1,
+            at: atm_storage::IsoTimestamp::now(),
+            event: atm_storage::TaskEventKind::Assigned,
+            from_state: None,
+            to_state: None,
+            actor: atm_storage::TaskActor::Daemon,
+            message_id: None,
+            outcome: None,
+            marker: None,
+            detail: None,
+        }
+    }
+
+    fn committed(result: WriteOpResult) -> atm_storage::CommittedTaskWrite<WriteOpResult> {
+        atm_storage::CommittedTaskWrite {
+            operation: Ok(result),
+            task_events: vec![committed_task_event()],
+        }
+    }
+
+    /// No-Claim: proves the shared admission mappers and `and_then` carry the
+    /// committed audit rows; it does not prove the writer emits those rows.
+    #[test]
+    fn admission_mappers_keep_committed_task_events_on_success_and_error() {
+        let inserted = committed(WriteOpResult::UpsertMessage {
+            inserted: true,
+            existing: None,
+            already_closed: None,
+            task_assignee: Some("admission-agent".parse().expect("agent")),
+            queued_position: Some(2),
+            reassign_notice: None,
+            task_rejection: None,
+            task_events: vec![committed_task_event()],
+        })
+        .and_then(admission_from_upsert_result);
+        assert_eq!(inserted.task_events.len(), 1);
+        let outcome = inserted.operation.expect("inserted admission");
+        assert!(outcome.existing.is_none());
+        assert_eq!(outcome.queued_position, Some(2));
+        assert_eq!(outcome.task_events.len(), 1);
+
+        let template = committed(WriteOpResult::TemplateMessageAdmission {
+            inserted: false,
+            existing: None,
+            task_assignee: None,
+            queued_position: None,
+            reassign_notice: None,
+            task_rejection: None,
+            task_events: Vec::new(),
+        })
+        .and_then(admission_from_template_result);
+        assert_eq!(template.task_events.len(), 1);
+        assert!(
+            template
+                .operation
+                .expect_err("duplicate without retained record")
+                .message()
+                .contains("duplicate template admission without its retained record")
+        );
+
+        let wrong_upsert =
+            committed(WriteOpResult::DiagnosticsRecorded).and_then(admission_from_upsert_result);
+        assert_eq!(wrong_upsert.task_events.len(), 1);
+        assert!(
+            wrong_upsert
+                .operation
+                .expect_err("wrong result")
+                .message()
+                .contains("wrong result for message upsert")
+        );
+
+        let wrong_template =
+            committed(WriteOpResult::UpsertMessages).and_then(admission_from_template_result);
+        assert_eq!(wrong_template.task_events.len(), 1);
+        assert!(wrong_template.operation.is_err());
+    }
 
     fn count_probe_rows(db: &SharedDb) -> Result<i64, AtmError> {
         db.with_connection(|connection| {
@@ -1188,6 +1307,11 @@ mod tests {
     }
     #[test]
     fn configured_busy_timeout_never_reaches_the_server_request_budget() {
+        assert_eq!(
+            SQLITE_BUSY_TIMEOUT,
+            atm_storage::request_budget::SERVER_REQUEST_BUDGET - BUSY_TIMEOUT_MARGIN
+        );
+
         let target = SharedDbTarget::InMemory {
             uri: format!(
                 "file:atm-storage-rusqlite-busy-timeout-{}?mode=memory&cache=shared",
@@ -1201,8 +1325,7 @@ mod tests {
             .expect("read configured sqlite busy_timeout");
 
         let expected_ms =
-            i64::try_from(atm_storage::request_budget::SQLITE_BUSY_TIMEOUT.as_millis())
-                .expect("busy timeout millis fit in i64");
+            i64::try_from(SQLITE_BUSY_TIMEOUT.as_millis()).expect("busy timeout millis fit in i64");
         assert_eq!(
             configured_ms, expected_ms,
             "sqlite busy_timeout must stay derived from the shared request budget"
@@ -1225,83 +1348,56 @@ mod tests {
 
     #[test]
     fn serial_writer_queue_serializes_blocking_control_path_transactions() {
-        // The serial queue owns the only mutable SQLite connection. A
-        // blocking debug/control-path transaction must therefore wait for an
-        // existing borrower instead of opening a competing writer connection
-        // and relying on SQLite busy-lock retries.
         let tempdir = tempfile::tempdir().expect("create temporary database directory");
         let db_path = tempdir.path().join("busy-timeout-contract.db");
         let db = Arc::new(
             SharedDb::open_with_observability(&db_path, Arc::new(NullSqliteObservability))
                 .expect("open database"),
         );
-
-        let (holder_ready_tx, holder_ready_rx) = mpsc::channel::<()>();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (holder_ready_tx, holder_ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
         let holder_db = Arc::clone(&db);
+        let (holder_done_tx, holder_done_rx) = mpsc::channel();
         let holder = thread::spawn(move || {
             holder_db
                 .with_connection(|connection| {
                     let transaction = connection
                         .transaction_with_behavior(TransactionBehavior::Immediate)
-                        .expect("first writer acquires the immediate transaction lock");
-                    holder_ready_tx
-                        .send(())
-                        .expect("signal that the writer lock is held");
-                    release_rx
-                        .recv()
-                        .expect("wait for the test to release the writer lock");
-                    transaction.commit().expect("release the writer lock");
+                        .expect("acquire transaction");
+                    holder_ready_tx.send(()).expect("signal held lock");
+                    release_rx.recv().expect("test releases writer");
+                    transaction.commit().expect("commit holder");
                     Ok(())
                 })
                 .expect("holder transaction succeeds");
+            holder_done_tx.send(()).expect("holder finished");
         });
-
-        holder_ready_rx
-            .recv()
-            .expect("first writer must confirm it holds the lock before the second write starts");
-
-        let (contender_started_tx, contender_started_rx) = mpsc::channel::<()>();
-        let (result_tx, result_rx) = mpsc::channel();
+        holder_ready_rx.recv().expect("holder acquires lock");
+        let (blocked_tx, blocked_rx) = mpsc::channel();
+        db.writer_queue.signal_next_contention(blocked_tx);
+        let (entered_tx, entered_rx) = mpsc::channel();
         let contender_db = Arc::clone(&db);
+        let (contender_done_tx, contender_done_rx) = mpsc::channel();
         let contender = thread::spawn(move || {
-            contender_started_tx
-                .send(())
-                .expect("signal that the second control-path transaction started");
-            let started_at = std::time::Instant::now();
-            let result = contender_db.with_transaction(|_connection| Ok(()));
-            result_tx
-                .send((result, started_at.elapsed()))
-                .expect("report second control-path transaction result");
+            contender_db
+                .with_transaction(|_transaction| {
+                    entered_tx.send(()).expect("signal acquired queue");
+                    Ok(())
+                })
+                .expect("queued transaction succeeds");
+            contender_done_tx.send(()).expect("contender finished");
         });
-
-        contender_started_rx
-            .recv()
-            .expect("second control-path transaction must start");
+        blocked_rx.recv().expect("contender observes held queue");
         assert!(
-            result_rx
-                .recv_timeout(std::time::Duration::from_millis(25))
-                .is_err(),
-            "the second control-path transaction must remain queued while the first owns the sole writer connection"
+            matches!(entered_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "contender cannot enter while holder owns queue"
         );
-
-        release_tx
-            .send(())
-            .expect("release the held writer lock so the holder thread can finish");
-        holder.join().expect("holder thread panicked");
-
-        let (result, elapsed) = result_rx
-            .recv()
-            .expect("queued control-path transaction must finish after release");
-        contender.join().expect("contender thread panicked");
-        assert!(
-            result.is_ok(),
-            "the queued control-path transaction must reuse the serial writer connection: {result:?}"
-        );
-        assert!(
-            elapsed >= std::time::Duration::from_millis(25),
-            "the second control-path transaction must wait for the queue owner: waited {elapsed:?}"
-        );
+        release_tx.send(()).expect("release holder");
+        entered_rx.recv().expect("contender enters after release");
+        holder_done_rx.recv().expect("holder completes");
+        contender_done_rx.recv().expect("contender completes");
+        holder.join().expect("holder thread completes");
+        contender.join().expect("contender thread completes");
     }
 
     #[test]

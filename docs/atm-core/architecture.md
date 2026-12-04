@@ -401,11 +401,7 @@ ATM-owned `.atm.toml` semantics for the retained multi-agent model:
 - `[atm].team_members` is the baseline roster used for doctor and future
   orchestration-safety checks
 - `[atm].aliases` is an ATM-owned shorthand map for canonical agent names
-- `[[atm.post_send_hooks]]` is the ATM-owned best-effort post-send automation
-  surface
-- each rule binds one recipient selector and one command argv
-- retired flat hook keys and `[atm].post_send_hook_members` are configuration
-  errors with migration guidance, not compatibility aliases
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 - `[atm].identity` is obsolete and ignored by runtime identity resolution
 - launcher-owned sections such as `[rmux]` and future `[scmux]` are outside the
   `atm-core` runtime boundary and are intentionally ignored
@@ -448,52 +444,11 @@ Identity-specific policy:
   sends only when the destination has no host, before any message persistence
   or `dry-run` success outcome is built; host-qualified destinations proceed
   to ordinary host routing without DNS or local-interface inspection
-- post-send-hook execution is outside the atomic mailbox mutation boundary
-- the hook runs only after a successful non-`dry-run` send
-- hook matching is recipient-scoped only
-- `recipient = "*"` matches all recipients
-- multiple matching rules execute in config order
-- a relative hook path resolves from the discovered `.atm.toml` directory and
-  executes with that same directory as working directory
-- bare executable names use normal `PATH` lookup
-- the hook inherits process environment and receives one ATM-owned JSON
-  payload in `ATM_POST_SEND`
-- the `ATM_POST_SEND` payload contains:
-  - `from`
-  - `sender`
-  - `recipient`
-  - `team`
-  - `message_id`
-  - `description`
-  - `task_id` as a string; it may be empty
-  - `requires_ack`
-  - `is_ack`
-  - optional `to`
-  - optional `recipient_pane_id` when authoritative roster truth includes a
-    pane mapping for the recipient
-- hook stdout may optionally carry one structured result object that ATM parses
-  on a best-effort basis for post-send diagnostics
-- supported structured hook-result levels are `debug`, `info`, `warn`, and
-  `error`
-- hook configuration lookup must come from authoritative sender roster home
-  `home_dir` metadata
-- recipient non-match is silent
-- hook-decision evaluation must preserve sender, recipient, matched rule
-  selector, and execution outcome for troubleshooting
-- hook failure or timeout is best-effort only and must not convert a
-  successful send into a command failure
-- the hook fires for successful outbound mailbox writes from `atm send` and
-  `atm ack`; `is_ack = false` for send and `is_ack = true` for ack
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 - historical self-addressed pending-ack cleanup is handled in the shared ack
   path by suppressing reply emission while still completing the source
   acknowledgement state transition
-- suppressed self-ack completion emits no ack hook because no outbound reply
-  write exists
-- after roster migration, the send path should populate
-  `ATM_POST_SEND.recipient_pane_id` from the authoritative roster/store record
-  so hook scripts do not need to rediscover pane mappings from file state
-- any retained built-in helper does not consume `ATM_POST_SEND`; it consumes
-  one resolved `ATM_INTERNAL_NUDGE` envelope carrying:
+- any retained built-in helper consumes one resolved `ATM_INTERNAL_NUDGE` envelope carrying:
   - the canonical post-send event
   - the concrete sink target
   - the resolved template kind
@@ -711,6 +666,18 @@ Required ATM-owned projected surfaces:
 
 The exact design is owned by:
 - [`design/sc-observability-integration.md`](./design/sc-observability-integration.md)
+
+Task telemetry (`REQ-CORE-TASK-TELEMETRY-001`, ADR-064):
+
+- `atm-core` owns the task telemetry record, the sealed `TaskTelemetrySink`
+  (there is no default sink: without an exporter the runtime holds none),
+  `TelemetryExportConfig`, `LogDestination` and the
+  export health projection on `AtmObservabilityHealth.export`
+- `atm-runtime` composes and is the sole holder and caller of the sink;
+  `atm-observability` owns the OpenTelemetry exporter that implements it
+- `TaskTelemetrySink` is the only telemetry sink contract: its synchronous
+  `emit` is called by the runtime's single worker, and the exporter's SDK
+  batch processor is the only export queue
 
 ## 6. Error-Code Registry Boundary
 

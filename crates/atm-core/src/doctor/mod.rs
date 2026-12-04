@@ -1,6 +1,7 @@
 mod ax6;
 pub mod health;
 mod herdr_state;
+pub mod hooks;
 pub mod report;
 mod roster_names;
 mod team_scope;
@@ -18,6 +19,8 @@ use crate::boundary::{ConfigDoctor, MailStoreDoctor, RosterStoreDoctor};
 use crate::config;
 use crate::error_codes::AtmErrorCode;
 use crate::observability::ObservabilityPort;
+use crate::peer_wire::PeerWireSecurity;
+use crate::protocol::HttpApiVersion;
 #[cfg(test)]
 use crate::roles::ROLE_TEAM_LEAD;
 #[cfg(test)]
@@ -48,9 +51,9 @@ pub use report::{
     GraftReceiversDoctorReport, HerdrBreakerDoctorReport, HerdrBreakerDoctorState,
     HerdrDoctorReport, HerdrEndpointCapabilitiesDoctorReport, HerdrEndpointDoctorReport,
     HerdrQueuePumpDoctorReport, LegacyLiteralIpPeerDoctorReport, PeerAuthorityDoctorReport,
-    PeerConfigDoctorReport, PeerWireSecurityStatus, PostSendDoctorReport, PostSendHookRuleIndex,
-    PostSendHookRuleReport, ReaderPoolDoctorReport, ReaderPoolMetricsDoctorReport,
-    RecipientDeliveryPath, RecipientDeliveryPathReport, TeamEscalationRecipientsDoctorReport,
+    PeerConfigDoctorReport, PeerWireSecurityStatus, PostSendDoctorReport, ReaderPoolDoctorReport,
+    ReaderPoolMetricsDoctorReport, RecipientDeliveryPath, RecipientDeliveryPathReport,
+    TeamEscalationRecipientsDoctorReport,
 };
 pub use team_scope::DoctorTeamScope;
 
@@ -103,6 +106,12 @@ pub struct DoctorQuery {
     /// Caller's `ATM_IDENTITY`, captured in the invoking CLI process.
     #[serde(default)]
     pub caller_identity: Option<AgentName>,
+    /// Cross-host HTTP API version supplied by an authenticated peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_http_api_version: Option<HttpApiVersion>,
+    /// Cross-host transport mode supplied by an authenticated peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_wire_security: Option<PeerWireSecurity>,
 }
 
 impl DoctorQuery {
@@ -452,6 +461,13 @@ fn peer_config_doctor_report_inner(
     let peers = store.list_trusted_peers()?;
     let certificate = store.local_certificate()?;
     let findings = peer_config_doctor_warnings(&interfaces, &peers);
+    let mut enabled_ports = interfaces
+        .iter()
+        .filter(|interface| interface.enabled)
+        .map(|interface| interface.bind_addr.port());
+    let claimed_direct_peer_port = enabled_ports
+        .next()
+        .filter(|port| enabled_ports.all(|next| next == *port));
     Ok((
         PeerConfigDoctorReport {
             configured_interface_count: interfaces.len(),
@@ -459,6 +475,7 @@ fn peer_config_doctor_report_inner(
                 .iter()
                 .filter(|interface| interface.enabled)
                 .count(),
+            claimed_direct_peer_port,
             certificate_fingerprint: certificate
                 .map(|certificate| certificate.fingerprint.to_string()),
             trusted_peer_count: peers.len(),
@@ -634,6 +651,7 @@ fn build_doctor_report(
         drift_findings,
         runtime_status,
         bootstrap_trace,
+        hooks: Vec::new(),
     }
 }
 
@@ -745,22 +763,6 @@ fn post_send_doctor_report(
     let Some(config) = config else {
         return PostSendDoctorReport::default();
     };
-    let external_rules = config
-        .post_send_hooks
-        .iter()
-        .filter_map(|rule| {
-            let (program, argv) = rule.command.split_first()?;
-            Some(PostSendHookRuleReport {
-                recipient_matcher: rule.recipient.to_string(),
-                executable: std::path::PathBuf::from(program),
-                argv: argv.to_vec(),
-                config_root: config.config_root.clone(),
-            })
-        })
-        .collect::<Vec<_>>();
-    // A disabled built-in delivery template is a team-level delivery policy.
-    // Report it before external matching so doctor describes the path that will
-    // actually be emitted, without exposing rendered message content.
     let built_in_delivery_disabled = team
         .and_then(|team| {
             runtime
@@ -784,15 +786,7 @@ fn post_send_doctor_report(
             let path = if built_in_delivery_disabled {
                 RecipientDeliveryPath::Disabled
             } else {
-                config
-                    .post_send_hooks
-                    .iter()
-                    .position(|rule| rule.recipient.matches(&member.name))
-                    .and_then(|index| u32::try_from(index).ok())
-                    .map(|rule| RecipientDeliveryPath::ExternalOverride {
-                        rule: PostSendHookRuleIndex(rule),
-                    })
-                    .unwrap_or(RecipientDeliveryPath::BuiltIn)
+                RecipientDeliveryPath::BuiltIn
             };
             RecipientDeliveryPathReport {
                 recipient: member.name.clone(),
@@ -802,7 +796,6 @@ fn post_send_doctor_report(
         .collect();
     PostSendDoctorReport {
         config_root: config.config_root.clone(),
-        external_rules,
         recipient_paths,
     }
 }
@@ -1091,7 +1084,6 @@ mod tests {
         presence_findings, presence_findings_for_team,
     };
     use crate::config::AtmConfig;
-    use crate::config::types::{HookRecipient, PostSendHookRule};
     use crate::doctor::{
         ClosedHerdrBreakerDoctor, ClosedHerdrEndpointDoctor, DoctorFinding, DoctorQuery,
         DoctorReport, DoctorSeverity, DoctorStatus, HerdrBreakerDoctorReport,
@@ -1117,6 +1109,10 @@ mod tests {
         TaskState, TrustedPeer,
     };
 
+    #[expect(
+        clippy::large_enum_variant,
+        reason = "test-only stub; boxing would churn every initializer for no runtime effect"
+    )]
     enum StubHealth {
         Ok(AtmObservabilityHealth),
         Err(AtmError),
@@ -1409,6 +1405,7 @@ mod tests {
                 jsonl: Default::default(),
                 timeline: Default::default(),
                 degraded: Vec::new(),
+                export: None,
                 detail: None,
             }),
         }
@@ -1509,12 +1506,17 @@ mod tests {
         }
     }
 
-    #[allow(
-        deprecated,
-        reason = "doctor tests intentionally exercise the transitional shared storage traits"
-    )]
     impl atm_storage::MessageStore for UnusedMailStore {
         fn save_message(&self, _message: &atm_storage::Message) -> Result<(), AtmError> {
+            unreachable!("doctor tests do not touch the mail store boundary")
+        }
+
+        fn admit_message_with_provenance(
+            &self,
+            _message: &atm_storage::Message,
+            _provenance: atm_storage::MessageWriteOrigin,
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+        {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
 
@@ -1544,10 +1546,6 @@ mod tests {
         }
     }
 
-    #[allow(
-        deprecated,
-        reason = "doctor tests intentionally exercise the transitional shared storage traits"
-    )]
     impl atm_storage::RosterStore for TestRosterStore {
         fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, AtmError> {
             Ok(atm_storage::RosterSnapshot {
@@ -1850,6 +1848,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -1866,13 +1865,9 @@ mod tests {
     }
 
     #[test]
-    fn post_send_report_projects_external_override_without_message_content() {
+    fn post_send_report_projects_builtin_without_message_content() {
         let config = AtmConfig {
             config_root: PathBuf::from("/workspace"),
-            post_send_hooks: vec![PostSendHookRule {
-                recipient: HookRecipient::Named(TEST_SENDER.parse().expect("recipient")),
-                command: vec!["hooks/nudge".to_string(), "--quiet".to_string()],
-            }],
             ..AtmConfig::default()
         };
         let roster = MembersList {
@@ -1904,18 +1899,10 @@ mod tests {
             Some(&roster.team),
         );
 
-        assert_eq!(report.external_rules.len(), 1);
-        assert_eq!(
-            report.external_rules[0].executable,
-            PathBuf::from("hooks/nudge")
-        );
-        assert_eq!(report.external_rules[0].argv, ["--quiet"]);
         assert!(matches!(
             report.recipient_paths.as_slice(),
             [crate::doctor::RecipientDeliveryPathReport {
-                path: crate::doctor::RecipientDeliveryPath::ExternalOverride {
-                    rule: crate::doctor::PostSendHookRuleIndex(0),
-                },
+                path: crate::doctor::RecipientDeliveryPath::BuiltIn,
                 ..
             }]
         ));
@@ -2157,6 +2144,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2320,6 +2308,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2357,6 +2346,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2391,6 +2381,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: Some("query backlog".to_string()),
                 }),
             },
@@ -2422,6 +2413,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: Some("logger unavailable".to_string()),
                 }),
             },
@@ -2484,6 +2476,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2517,6 +2510,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2550,6 +2544,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2583,6 +2578,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2648,6 +2644,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2722,6 +2719,7 @@ mod tests {
                     jsonl: Default::default(),
                     timeline: Default::default(),
                     degraded: Vec::new(),
+                    export: None,
                     detail: None,
                 }),
             },
@@ -2749,6 +2747,7 @@ mod tests {
                 jsonl: Default::default(),
                 timeline: Default::default(),
                 degraded: Vec::new(),
+                export: None,
                 detail: None,
             }),
         }
@@ -2772,6 +2771,8 @@ mod tests {
             all_teams: false,
             caller_team: Some(TEST_TEAM.parse().expect("team")),
             caller_identity: Some(TEST_SENDER.parse().expect("identity")),
+            peer_http_api_version: None,
+            peer_wire_security: None,
         };
 
         let report =
@@ -2839,6 +2840,8 @@ mod tests {
             all_teams: false,
             caller_team: Some(TEST_TEAM.parse().expect("team")),
             caller_identity: Some(TEST_SENDER.parse().expect("identity")),
+            peer_http_api_version: None,
+            peer_wire_security: None,
         };
 
         let report =
@@ -2910,6 +2913,7 @@ mod tests {
         assert!(findings.is_empty());
         assert_eq!(report.configured_interface_count, 1);
         assert_eq!(report.enabled_interface_count, 1);
+        assert_eq!(report.claimed_direct_peer_port, Some(43101));
         assert_eq!(report.trusted_peer_count, 1);
         assert_eq!(report.enabled_trusted_peer_count, 1);
         assert_eq!(
@@ -2920,8 +2924,30 @@ mod tests {
         assert!(report.legacy_literal_ip_peers.is_empty());
 
         let serialized = serde_json::to_string(&report).expect("serialize doctor projection");
+        assert!(serialized.contains("\"claimed_direct_peer_port\":43101"));
         assert!(!serialized.contains("keychain:secret"));
         assert!(!serialized.contains("private_key_ref"));
+    }
+
+    #[test]
+    fn peer_config_doctor_does_not_report_an_ambiguous_listener_port() {
+        let store = StubPeerConfigStore::with_peer_config(
+            vec![
+                HttpsInterface {
+                    bind_addr: "127.0.0.1:43101".parse().expect("first bind"),
+                    advertise_host: "first.example.test".parse().expect("first host"),
+                    enabled: true,
+                },
+                HttpsInterface {
+                    bind_addr: "127.0.0.1:43102".parse().expect("second bind"),
+                    advertise_host: "second.example.test".parse().expect("second host"),
+                    enabled: true,
+                },
+            ],
+            Vec::new(),
+        );
+        let (report, _) = peer_config_doctor_report(&store);
+        assert_eq!(report.claimed_direct_peer_port, None);
     }
 
     #[test]

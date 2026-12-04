@@ -14,9 +14,9 @@ use super::{
     persist_message, prepare_send_context, prepare_threaded_message,
 };
 use crate::boundary::{
-    HerdrNudgeTarget, LocalSteerTarget, LocalTmuxNudgeTarget, MailMessageState,
-    MailStoreMailboxMetadataRow, Message, MessageKey, NonClaudeOutboundDeliveryRequest,
-    PostSendBuiltInTarget, PostSendHookEvent, RosterEntry, RosterHarness, RosterMemberKind,
+    HerdrNudgeTarget, LocalSteerTarget, LocalTmuxNudgeTarget, MailMessageState, MailboxMetadataRow,
+    Message, MessageKey, NonClaudeOutboundDeliveryRequest, PostSendBuiltInTarget,
+    PostSendHookEvent, RosterEntry, RosterHarness, RosterMemberKind,
 };
 use crate::config::AtmConfig;
 use crate::delivery_execution::{DeliveryExecutionDisposition, execute_delivery_plan};
@@ -179,7 +179,7 @@ pub(crate) struct TestRuntime {
     pub(super) appended_messages: Mutex<Vec<InboxMessage>>,
     pub(super) non_claude_deliveries: Mutex<Vec<NonClaudeOutboundDeliveryRequest>>,
     pub(crate) persisted_records: Mutex<Vec<Message>>,
-    pub(super) mailbox_rows: Mutex<Vec<MailStoreMailboxMetadataRow>>,
+    pub(super) mailbox_rows: Mutex<Vec<MailboxMetadataRow>>,
     pub(super) mailbox_metadata_queries: AtomicUsize,
     pub(super) persisted_states: Mutex<Vec<MailMessageState>>,
 }
@@ -389,13 +389,31 @@ impl RetainedMailboxRuntime for TestRuntime {
         })
     }
 
+    fn admit_message_record_with_outcome(
+        &self,
+        home_dir: &Path,
+        record: Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        let existing =
+            self.load_message_record(home_dir, &record.team, &record.agent, &record.message_key)?;
+        if existing.is_none() {
+            self.persist_message_record(record)?;
+        }
+        Ok(atm_storage::CommittedTaskWrite {
+            operation: Ok(atm_storage::MessageAdmissionOutcome::passive(existing)),
+            task_events: Vec::new(),
+        })
+    }
+
     fn query_mailbox_metadata_rows(
         &self,
         _home_dir: &Path,
         _team: &TeamName,
         _agent: &AgentName,
         _limit: Option<usize>,
-    ) -> Result<Vec<MailStoreMailboxMetadataRow>, AtmError> {
+    ) -> Result<Vec<MailboxMetadataRow>, AtmError> {
         self.mailbox_metadata_queries
             .fetch_add(1, Ordering::Relaxed);
         Ok(self.mailbox_rows.lock().expect("mailbox rows lock").clone())
@@ -476,6 +494,32 @@ fn write_ingress_carries_canonical_roster_members_forward() {
     assert_eq!(request.caller_identity.as_str(), "sender");
     assert_eq!(context.canonical_sender.as_str(), "sender");
     assert_eq!(context.recipient.agent.as_str(), "recipient");
+}
+
+#[test]
+fn ordinary_caller_in_team_tool_is_admitted_as_an_ordinary_sender() {
+    let root = tempdir().expect("root");
+    let runtime = TestRuntime::new(None, DeliveryHarnessPath::ClaudeCode);
+    let mut request = send_request(root.path());
+    request.caller_identity = AgentName::from_validated("atm-bd");
+    request.caller_team = TeamName::from_validated("tool");
+
+    let context = prepare_send_context(&runtime, &mut request)
+        .expect("ADR-066 D4: an ordinary tool-team caller sends like any other caller");
+
+    assert_eq!(context.canonical_sender.as_str(), "atm-bd");
+    assert_eq!(context.canonical_sender_team.as_str(), "tool");
+}
+
+#[test]
+fn ordinary_caller_cannot_take_the_daemon_owned_cron_tool_principal() {
+    let root = tempdir().expect("root");
+    let runtime = TestRuntime::new(None, DeliveryHarnessPath::ClaudeCode);
+    let mut request = send_request(root.path());
+    request.caller_identity = AgentName::from_validated("cron");
+    request.caller_team = TeamName::from_validated("tool");
+
+    assert!(prepare_send_context(&runtime, &mut request).is_err());
 }
 
 #[test]
@@ -812,6 +856,8 @@ fn path_body_detection_emits_structured_warning_event() {
             team: TeamName::from_validated(TEST_TEAM),
         },
         canonical_sender: AgentName::from_validated(TEST_SENDER),
+        canonical_sender_team: TeamName::from_validated(TEST_TEAM),
+        canonical_sender_chat_id: None,
         inbox_path: tempdir.path().join("recipient.jsonl"),
         delivery_snapshot: delivery_snapshot(DeliveryHarnessPath::NonClaude),
         delivery_family: DeliveryEventFamily::NewMessage,
@@ -873,6 +919,7 @@ impl ObservabilityPort for RecordingObservability {
             jsonl: Default::default(),
             timeline: Default::default(),
             degraded: Vec::new(),
+            export: None,
             detail: Some("test observer".to_string()),
         })
     }
@@ -1033,6 +1080,8 @@ fn claude_harness_delivery_no_longer_has_append_degradation_path() {
             team: TeamName::from_validated(TEST_TEAM),
         },
         canonical_sender: AgentName::from_validated(TEST_SENDER),
+        canonical_sender_team: TeamName::from_validated(TEST_TEAM),
+        canonical_sender_chat_id: None,
         inbox_path: tempdir.path().join("recipient.jsonl"),
         delivery_snapshot: delivery_snapshot(DeliveryHarnessPath::ClaudeCode),
         delivery_family: DeliveryEventFamily::NewMessage,
@@ -1290,33 +1339,42 @@ fn self_addressed_plain_send_is_rejected_before_persistence() {
 
 #[test]
 #[serial_test::serial(env)]
-fn self_addressed_task_send_is_rejected_before_persistence() {
+fn self_addressed_task_assignment_is_persisted_without_delivery() {
     let runtime = TestRuntime::new(None, DeliveryHarnessPath::NonClaude);
     let observability = RecordingObservability::default();
     let tempdir = tempdir().expect("tempdir");
+    let mut request = self_addressed_send_request(tempdir.path());
+    request.task_id = Some("SELF-1".parse().expect("task id"));
 
-    let error = super::send_mail_with_runtime_impl(
-        self_addressed_send_request(tempdir.path()),
-        &observability,
-        &runtime,
-        None,
-    )
-    .expect_err("self-addressed task send must fail");
+    let outcome = super::send_mail_with_runtime_impl(request, &observability, &runtime, None)
+        .expect("self-addressed task assignment is accepted");
 
-    assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
+    assert!(outcome.task_id.is_some(), "the assignment creates a task");
+    assert_eq!(
+        runtime
+            .persisted_records
+            .lock()
+            .expect("records lock")
+            .len(),
+        1,
+        "the task record is persisted"
+    );
     assert!(
         runtime
-            .appended_messages
+            .persisted_records
             .lock()
-            .expect("append lock")
-            .is_empty()
+            .expect("records lock")
+            .iter()
+            .all(|record| record.envelope.read),
+        "the self-task carrier is born read, so it is never unread"
     );
     assert!(
         runtime
             .non_claude_deliveries
             .lock()
             .expect("non-claude deliveries lock")
-            .is_empty()
+            .is_empty(),
+        "nothing is delivered to the caller's own pane"
     );
 }
 

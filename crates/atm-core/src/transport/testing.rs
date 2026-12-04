@@ -158,6 +158,20 @@ impl LoopbackClientTransport {
             RequestEnvelope::ReloadRuntimeView => Err(AtmError::daemon_unavailable(
                 "runtime reload requires the running daemon control plane",
             )),
+            RequestEnvelope::HookRegister(_)
+            | RequestEnvelope::HookDisable(_)
+            | RequestEnvelope::HookList(_)
+            | RequestEnvelope::CronStart(_)
+            | RequestEnvelope::CronTrigger(_)
+            | RequestEnvelope::CronEnd(_)
+            | RequestEnvelope::CronList(_) => Err(AtmError::daemon_unavailable(
+                "loopback hook and cron transport is not wired outside the daemon runtime",
+            )),
+            RequestEnvelope::ToolSenderApply(_) | RequestEnvelope::ToolSenderUnregister(_) => {
+                Err(AtmError::daemon_unavailable(
+                    "loopback tool sender transport is not wired outside the daemon runtime",
+                ))
+            }
         };
         response.map(ApiResponse::new)
     }
@@ -203,6 +217,7 @@ impl ObservabilityPort for HealthyObservability {
             jsonl: Default::default(),
             timeline: Default::default(),
             degraded: Vec::new(),
+            export: None,
             detail: None,
         })
     }

@@ -20,7 +20,7 @@ io_forbidden = ["direct_sqlite_io", "message_delivery", "process_spawn"]
 
 [dependencies]
 allowed_dependents = ["atm-core", "atm-daemon-bootstrap", "atm-runtime", "atm-storage-rusqlite"]
-allowed_dependencies = []
+allowed_dependencies = ["atm-error"]
 forbidden_edges = ["atm-storage -> atm-core", "atm-storage -> atm-storage-rusqlite", "atm-storage -> atm-daemon"]
 
 [references]
@@ -41,10 +41,6 @@ allowed_test_double_paths = [
     "atm_http_runtime::storage_and_nudge_router::tests::FailingMarkPendingStore",
 ]
 forbidden_test_bypasses = ["rusqlite::Connection"]
-
-[enforcement]
-lint_rules = ["LINT-BOUNDARY-PENDING-NUDGE-STORE-REFERENCES"]
-review_gates = ["no_cli_sqlite_lookup", "no_backend_to_core_edge_for_pending_nudge_store"]
 
 [status]
 state = "concrete_landed"

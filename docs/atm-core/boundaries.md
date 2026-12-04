@@ -154,33 +154,11 @@ Notes:
 
 ## MailStore
 
-Canonical machine-readable boundary source:
-- [../../boundaries/atm-core/mail-store.toml](../../boundaries/atm-core/mail-store.toml)
-
-Transitional status:
-- active legacy compile bridge while retained production callers still route
-  through `atm-runtime::legacy_storage_adapters`
-- the authoritative long-term message contract lives in
-  `crates/atm-storage::MessageStore`
-
-Purpose:
-- Bridges legacy `atm-core::boundary::MailStore` callers onto the
-  storage-owned durable message lifecycle contract.
-
-Notes:
-- This stays the canonical durable truth behind send and receive workflows.
-- Retained command/runtime code now resolves mailbox durability only through the
-  installed store-backed runtime factory.
-- If that runtime factory is unavailable, ATM must fail closed with shared ATM
-  errors instead of selecting a second mailbox backend.
-- Compatibility inbox files remain ingress/export surfaces, not a parallel
-  durable mailbox implementation behind retained command logic.
-- After `Y.3`, retained `send` reaches compatibility rewrite only through the
-  post-commit runtime refresh owner; retained `ack` and `clear` no longer own
-  source-inbox compatibility rewrites.
-- `MailStoreDoctor` is the paired subsystem-owned diagnostics boundary for
-  path resolution, openability, schema/bootstrap/migration readiness, and
-  bounded store findings.
+Historical status:
+- The former `atm-core::boundary::MailStore` compile bridge is retired. The
+canonical durable mailbox contract is `atm_storage::MessageStore`; its
+[boundary record](../../boundaries/atm-storage/message-store.toml) owns the
+storage contract. Compatibility inbox files remain ingress/export surfaces.
 
 ## MailStoreDoctor
 
@@ -193,26 +171,11 @@ Purpose:
 
 ## RosterStore
 
-Canonical machine-readable boundary source:
-- [../../boundaries/atm-core/roster-store.toml](../../boundaries/atm-core/roster-store.toml)
-
-Transitional status:
-- active legacy compile bridge while retained production callers still route
-  through `atm-runtime::legacy_storage_adapters`
-- the authoritative long-term roster contract lives in
-  `crates/atm-storage::RosterStore`
-
-Purpose:
-- Bridges legacy `atm-core::boundary::RosterStore` callers onto the
-  storage-owned durable roster state contract.
-
-Notes:
-- Runtime status remains outside durable roster ownership.
-- Durable roster truth is the canonical team/member model used for daemon
-  runtime hydration; `config.json` documents are ingress inputs and daemon-owned
-  live `pid` state stays outside this boundary.
-- `RosterStoreDoctor` is the paired subsystem-owned diagnostics boundary for
-  bounded roster-store findings.
+Historical status:
+- The former `atm-core::boundary::RosterStore` compile bridge is retired.
+Callers use the canonical `atm_storage::RosterStore` and its
+[boundary record](../../boundaries/atm-storage/roster-store.toml). Runtime
+status remains separate from durable roster ownership.
 
 ## RosterStoreDoctor
 
@@ -272,11 +235,10 @@ Owned shared contracts:
 Notes:
 - `RuntimeDoctorPorts` groups the installed storage-neutral doctor handles
   that callers consume after `atm-runtime` assembles the concrete backend.
-- `RuntimeAssembly` now carries the generic `StorageBackends<M, R>` seam plus
-  the legacy compile-bridge `MailStore` / `RosterStore` handles used during
-  AC.4 consumer cutover.
+- `RuntimeAssembly` provides the canonical storage-owned message and roster
+  contracts through its runtime assembly.
 - `AA.4` relies on these adjunct contracts to remove the direct
-  `atm-daemon -> atm-rusqlite` dependency while keeping shutdown finalization
+  `atm-daemon -> atm-storage-rusqlite` dependency while keeping shutdown finalization
   storage-neutral at the daemon boundary. Any retained lifecycle operation is
   storage-owned; it is not a `RuntimeStorageFinalizer` boundary. ADR-038's
   canonical-record query is a narrow storage trait method, not a
@@ -467,23 +429,28 @@ Notes:
 - Non-Claude outbound payload delivery still uses the dedicated
   `NonClaudeOutbound` boundary rather than any notification surface.
 
-## WorkflowTelemetrySink
+## TaskTelemetrySink
 
 Canonical machine-readable boundary source:
-- [../../boundaries/atm-core/workflow-telemetry-sink.toml](../../boundaries/atm-core/workflow-telemetry-sink.toml)
+- [../../boundaries/atm-core/task-telemetry-sink.toml](../../boundaries/atm-core/task-telemetry-sink.toml)
 
 Purpose:
-- Owns the sealed, object-safe, first-party telemetry projection contract for
-  lifecycle observations. It is intentionally not a public plug-in API.
+- Owns the sealed, object-safe, first-party projection contract for durable
+  task events and prompt handoffs (ADR-064). It is intentionally not a public
+  plug-in API.
 
 Notes:
-- `atm-core` provides only `NoopWorkflowTelemetrySink`; `atm-runtime` is the
-  sole permitted out-of-owner implementation and composition site.
-- Records include immutable workflow snapshot attributes and durable timestamps
-  only. Payload text and merged variables are forbidden.
-- Intake is best effort. A full queue, timeout, sink failure, invalid
-  configuration, or shutdown drop must not affect admission, routing, retry,
-  or query results.
+- `atm-core` provides only the sealed trait and records, with no built-in
+  sink; `atm-runtime` composes
+  through `TaskTelemetryRuntime::start` and is the sole holder and caller of the
+  sink; `atm-observability` owns the OpenTelemetry exporting implementation.
+- Callers that want no export use `TaskTelemetryRuntime::disabled`.
+- Records carry typed task-ledger and handoff facts only. Message bodies,
+  template variables and free-form detail are forbidden.
+- Export is best effort. A full queue, timeout, rejection, exporter failure,
+  invalid configuration or shutdown drop never affects task state, routing,
+  admission or retry.
+- The recording test sink lives only in `atm-runtime-test-support`.
 
 ## ClaudeCompatibilityMailboxWriter
 
@@ -583,3 +550,45 @@ Rules:
 - Endpoint values are already-sanitized symbolic display values. Raw homes,
   config roots, sockets, and named pipes never enter core, report JSON, or
   human output; the separate host-wide breaker report is not endpoint state.
+
+## CronRunPermit
+
+Canonical machine-readable boundary source:
+- [../../boundaries/atm-core/cron-run-permit.toml](../../boundaries/atm-core/cron-run-permit.toml)
+
+Rules:
+- `CronRunPermit` is opaque and non-serializable. Only the private scheduler
+  issuer in `atm-cron` is authorized to project it.
+- Ordinary `HookActionDispatcher::dispatch_actions` remains unchanged.
+  Cron actions use `dispatch_cron_actions` and pass the permit to canonical
+  admission for each action. An adapter that does not implement that contract
+  refuses cron dispatch by default.
+- The architecture test `cron_run_permit_issuer_boundary` compares all issuer
+  implementations against the exact manifest allowlist.
+
+## CronModuleMailDelivery
+
+Canonical machine-readable boundary source:
+- [../../boundaries/atm-core/cron-module-mail-delivery.toml](../../boundaries/atm-core/cron-module-mail-delivery.toml)
+
+Rules:
+- The engine passes only committed module-mail intents and an opaque scheduler
+  permit. The runtime uses canonical writer admission, retaining the intent's
+  stable message ID outside the serialized write request and checking the
+  schedule generation atomically with persistence.
+- Module output is ordinary creator-addressed mail. It cannot create a task or
+  acknowledgement. Pending work may be retried with the same ID;
+  reconciliation-required work is never resent automatically.
+
+## CronLifecycleNudgeEmitter
+
+Canonical machine-readable boundary source:
+- [../../boundaries/atm-core/cron-lifecycle-nudge-emitter.toml](../../boundaries/atm-core/cron-lifecycle-nudge-emitter.toml)
+
+Rules:
+- Runtime renders only the Cron template family, resolves the current creator
+  transport target, and passes the committed key and rendered prompt to the
+  direct emitter. Disabled templates return `Suppressed`; missing creators
+  return `RecipientUnavailable`.
+- Lifecycle prompts do not write mail, tasks, acknowledgements, or post-send
+  telemetry. Unknown external handoffs remain reconciliation-required.

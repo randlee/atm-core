@@ -20,7 +20,7 @@ io_forbidden = ["direct_sqlite_io", "message_delivery", "process_spawn", "task_s
 
 [dependencies]
 allowed_dependents = ["atm", "atm-core", "atm-daemon-bootstrap", "atm-runtime", "atm-storage-rusqlite"]
-allowed_dependencies = []
+allowed_dependencies = ["atm-error"]
 forbidden_edges = ["atm-storage -> atm-core", "atm-storage -> atm-storage-rusqlite", "atm-storage -> atm-daemon", "atm-http-runtime -> atm-storage"]
 
 [references]
@@ -29,9 +29,11 @@ forbidden = ["rusqlite::Connection"]
 
 [contracts]
 request_types = ["MemberKey", "TaskId", "IsoTimestamp", "ReminderOutcome", "MessageWriteOrigin", "EscalationScope", "PromptHandoff"]
-response_types = ["Option<TaskRow>", "Vec<TaskRow>", "Vec<TaskEventRow>", "Vec<PromptHandoff>", "Vec<String>", "bool"]
+response_types = ["Option<TaskRow>", "Vec<TaskRow>", "Vec<TaskEventRow>", "Vec<PromptHandoff>", "Vec<String>", "bool", "CommittedTaskWrite<TaskMoveRecord>", "TaskReminderRecord", "TaskEventRow", "PromptHandoffWrite"]
 error_types = ["AtmError"]
 notes = [
+  "committed outcomes preserve failed operations alongside committed Rejected rows; outer transaction failure exposes no rows",
+  "PromptHandoffWrite::Inserted and Existing both carry the actual persisted row; only Inserted is eligible for projection",
   "state change: only the message writer transaction applies Assigned/Started/Reassigned/Reopened/Completed; no TaskStore method changes tasks.state",
   "audit: task_events is append-only; every accepted transition, rejection, reminder, and lead notification is one row in the acting transaction",
   "prompt handoffs: record_prompt_handoff appends one best-effort task-linked emission observation; list_prompt_handoffs reads them ordered by timestamp then insertion rowid",
@@ -46,10 +48,6 @@ allowed_test_double_paths = [
     "crate::task_store::DummyTaskStore",
 ]
 forbidden_test_bypasses = ["rusqlite::Connection"]
-
-[enforcement]
-lint_rules = ["LINT-BOUNDARY-TASK-STORE-REFERENCES"]
-review_gates = ["no_cli_sqlite_lookup", "no_backend_to_core_edge_for_task_store", "no_task_state_write_outside_writer_transaction", "no_ack_task_coupling", "no_task_state_write_outside_task_ops"]
 
 [status]
 state = "concrete_landed"

@@ -220,8 +220,8 @@ Per D8, the phase-ao2 terminology sweep is cut down to exactly two renames
 in AQ1: `PostSendBuiltInTarget::LocalTmux` → `PostSendBuiltInTarget::LocalSteer`,
 and the two new `NudgeKind`/`NudgeMode` enums. Everything below is
 explicitly **deferred**, not silently dropped, and is enforced by
-`scripts/check-nudge-taxonomy.py` (wired into `just lint` /
-`.just/run_lint.py` as the `nudge-taxonomy` target): any *new*
+`scripts/check-nudge-taxonomy.py` (wired into `just lint` as the
+`nudge-taxonomy` step of `sc-lint.toml`): any *new*
 `nudge`-family identifier introduced outside the script's frozen inventory
 fails CI, so the deferred breadth below cannot grow by accident.
 
@@ -371,8 +371,10 @@ supporting override-lifecycle identifiers introduced above.
   `LocalSteer` rename lands; it enforces both the retired-identifier list
   and the frozen nudge-family inventory this ADR references.
 - Boundary evidence: `boundaries/atm-storage/pending-nudge-store.toml` and
-  `boundaries/atm-core/message-received-hook-emitter.toml` pass
-  `.just/lint_boundaries.py`; `boundary-guard` review recorded before merge
+  `boundaries/atm-core/message-received-hook-emitter.toml` pass the
+  published `sc-lint lint sc-boundary` analyzer (inventory schema and
+  workspace dependency edges) and `.just/lint_boundaries.py` (atm-only
+  boundary rules); `boundary-guard` review recorded before merge
   per (d).
 - `atm queue <to> <msg>` full-surface parity truth-table against `atm send`
   (AC 3), including `--attach` parity arriving free from the shared
@@ -482,3 +484,46 @@ only Herdr queue/drain mechanism: it polls the Herdr roster and prompts from
 the durable ATM pending-marker store. A prompt being accepted does not mean
 that the message was read. Only `atm read`, which clears the pending marker,
 means read; the durable ATM mailbox remains the source of truth.
+
+## BK-9 amendment — cron lifecycle nudge port
+
+BK-9 introduces `CronLifecycleNudger`, `cron_lifecycle_nudger`, and
+`RecordingCronLifecycleNudger` to select and deliver persisted
+`CronNoticeIntent` records. They are lifecycle plumbing for cron terminal,
+error, and custom notices; they do not add a physical nudge kind or alter the
+existing Steer/Queue taxonomy. These three identifiers are therefore admitted
+to the frozen taxonomy inventory.
+
+## BK-12 amendment — cron lifecycle template helpers
+
+BK-12 adds `render_cron_lifecycle_nudge` and
+`validate_cron_nudge_template_body` in `atm-core` for the cron-only built-in
+template family. The renderer uses committed cron lifecycle event values;
+the validator checks cron override placeholders before storage. Like the
+template override cluster in (g), these helpers use nudge in its umbrella
+sense: neither selects nor introduces a Steer/Queue delivery kind. These two
+exact identifiers are therefore admitted to the frozen taxonomy inventory;
+the kind taxonomy and gate for all other new identifiers remain unchanged.
+
+## BK-14 amendment — cron lifecycle transport representation
+
+BK-14 adds the exact identifiers `CronLifecycleNudge` and
+`CronLifecycleNudgeTarget` for the typed lifecycle payload and its explicit
+transport target, plus `CronLifecycleNudgeEmitter` and
+`cron_lifecycle_nudge_emitter` for the sealed core port and module,
+`CronLifecycleNudgerAdapter` and `RecordingCronLifecycleNudgeEmitter` for
+production and test adapters, and `resolve_cron_lifecycle_nudge_target` for
+runtime target resolution. These names represent direct delivery of the
+existing committed cron lifecycle template through an authenticated transport;
+they do not introduce a third nudge kind, a mailbox/task/ack side effect, or a
+change to the Steer/Queue taxonomy. This is a narrow inventory addition under
+the BK-14 authorization recorded in ATM message `01M5NJ8TVNXRFC78ZHKCVR905P`.
+The bootstrap transport wiring also uses `lifecycle_nudge_emitter` and
+`emit_nudge` to carry the same typed payload to its selected transport; these
+identifiers do not change delivery semantics or the nudge-kind taxonomy.
+The associated Graft/Python transport identifiers `HostCronNudge`,
+`inject_cron_nudge`, `spawn_host_cron_nudge_helper`,
+`receive_host_cron_nudge_result`, and `PyCronNudge` are also admitted; they are
+authorized in ATM message `01M5NJCJSK2Q8KZYB6R3NYH96F` and represent the same
+direct lifecycle transport. The frozen identifier gate remains active for
+every other identifier.

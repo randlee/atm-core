@@ -1,6 +1,5 @@
 {
   "precedence": [
-    "matching external [[atm.post_send_hooks]] command",
     "team-scoped built-in template override",
     "built-in product default"
   ],

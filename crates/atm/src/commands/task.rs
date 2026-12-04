@@ -1,4 +1,8 @@
-//! Closed task command surface.
+//! `atm task` command surface: the closed subcommand set `assign`, `start`,
+//! `close`, `move`, `list`, `events`, plus the read-only `history` view
+//! (requirements.md §15.4 rule 9, dated amendment 2026-09-26, issue #1599).
+//! `history` mutates no task, event, or queue state; every other listed
+//! subcommand is a state transition.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -53,15 +57,19 @@ enum TaskSubcommand {
     Close(TaskCloseCommand),
     /// Reorder one member's queue.
     Move(TaskMoveCommand),
+    /// Past N tasks for the team, open and completed, newest first.
+    History(history::TaskHistoryCommand),
 }
 
 /// Start an assigned task: moves it to active and tells the assigner.
 #[derive(Debug, Args)]
 struct TaskStartCommand {
+    /// ID of the assigned task to start.
     task_id: TaskId,
     /// Optional note to the assigner (what you will do first). Also accepts --stdin/--file/--template.
     #[command(flatten)]
     report: MessageSourceArgs,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]
@@ -70,10 +78,13 @@ struct TaskStartCommand {
 
 #[derive(Debug, Args)]
 struct TaskListCommand {
+    /// Include every member's open tasks.
     #[arg(long)]
     all: bool,
+    /// Maximum number of tasks to return.
     #[arg(long, value_name = "N", conflicts_with = "all")]
     limit: Option<usize>,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]
@@ -82,11 +93,15 @@ struct TaskListCommand {
 
 #[derive(Debug, Args)]
 struct TaskEventsCommand {
+    /// ID of the task whose events to show.
     task_id: TaskId,
+    /// Maximum number of events to return.
     #[arg(long, value_name = "N", conflicts_with = "all")]
     limit: Option<usize>,
+    /// Include every event instead of applying the limit.
     #[arg(long)]
     all: bool,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]
@@ -95,15 +110,20 @@ struct TaskEventsCommand {
 
 #[derive(Debug, Args)]
 struct TaskAssignCommand {
+    /// Member address to assign the task to.
     assignee: AgentAddress,
+    /// Explicit ID for the new task.
     #[arg(long = "task-id")]
     task_id: Option<TaskId>,
+    /// Place the task before this task in the assignee's queue.
     #[arg(long, value_name = "OTHER_TASK_ID", group = "placement")]
     before: Option<TaskId>,
+    /// Place the task at the head of the assignee's queue.
     #[arg(long, group = "placement")]
     head: bool,
     #[command(flatten)]
     message: MessageSourceArgs,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]
@@ -125,13 +145,16 @@ impl TaskAssignCommand {
 
 #[derive(Debug, Args)]
 struct TaskCloseCommand {
+    /// ID of the task to close.
     task_id: TaskId,
+    /// Terminal task outcome to record.
     #[arg(value_enum)]
     outcome: OutcomeArg,
     /// Recorded on the close event; also the report body when no source is given.
     reason: Option<String>,
     #[command(flatten)]
     report: MessageSourceArgs,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]
@@ -158,13 +181,18 @@ impl TaskCloseCommand {
         .args(["head", "end", "before"])
 ))]
 struct TaskMoveCommand {
+    /// ID of the task to move.
     task_id: TaskId,
+    /// Move the task to the head of its queue.
     #[arg(long)]
     head: bool,
+    /// Move the task to the end of its queue.
     #[arg(long)]
     end: bool,
+    /// Move the task before this task in its queue.
     #[arg(long, value_name = "OTHER_TASK_ID")]
     before: Option<TaskId>,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]
@@ -191,22 +219,29 @@ impl From<OutcomeArg> for TaskCloseOutcome {
 
 #[derive(Debug, Args)]
 struct CallerArgs {
+    /// Act as this member instead of the environment identity.
     #[arg(long = "as")]
     actor: Option<String>,
+    /// Override the team resolved from caller context.
     #[arg(long)]
     team: Option<String>,
 }
 
 #[derive(Debug, Args)]
 struct MessageSourceArgs {
+    /// Message or report body.
     #[arg(value_name = "MESSAGE", conflicts_with_all = ["file", "stdin", "template"])]
     text: Option<String>,
+    /// Read the message or report body from this file.
     #[arg(long, conflicts_with_all = ["text", "stdin", "template"])]
     file: Option<PathBuf>,
+    /// Read the message or report body from standard input.
     #[arg(long, conflicts_with_all = ["text", "file", "template"])]
     stdin: bool,
+    /// Render the message or report body from this template file.
     #[arg(long, conflicts_with_all = ["text", "file", "stdin"])]
     template: Option<PathBuf>,
+    /// JSON object providing variables for `--template`; `-` reads stdin.
     #[arg(long, requires = "template")]
     vars: Option<String>,
 }
@@ -247,6 +282,7 @@ impl TaskCommand {
             TaskSubcommand::Start(command) => command.run(observability).await,
             TaskSubcommand::Close(command) => command.run(observability).await,
             TaskSubcommand::Move(command) => command.run(observability).await,
+            TaskSubcommand::History(command) => command.run(observability).await,
         }
     }
 }
@@ -308,9 +344,18 @@ impl TaskStartCommand {
         .build_task_start_request(home_dir, current_dir, self.task_id.clone())?;
         atm_core::send::validate_task_request(&mut request)?;
         let result = composition
-            .send(request)
+            .send_hookable(request)
             .await
             .map_err(anyhow::Error::from)?;
+        let result = match result {
+            crate::composition::HookableOutcome::Normal(result) => result,
+            crate::composition::HookableOutcome::Actions(response) => {
+                return Ok(format!(
+                    "{}\n",
+                    crate::output::print_hook_actions(&response)
+                ));
+            }
+        };
         if self.json {
             Ok(format!("{}\n", serde_json::to_string_pretty(&result)?))
         } else {
@@ -354,7 +399,14 @@ impl TaskAssignCommand {
         )?;
         request.placement = placement;
         preflight_daemon_api(composition, HttpApiVersion::parse("1.5.0")?, "task assign").await?;
-        composition.send(request).await?;
+        if let crate::composition::HookableOutcome::Actions(response) =
+            composition.send_hookable(request).await?
+        {
+            return Ok(format!(
+                "{}\n",
+                crate::output::print_hook_actions(&response)
+            ));
+        }
         if json {
             Ok(format!("{}\n", serde_json::json!({ "task_id": task_id })))
         } else {
@@ -436,20 +488,37 @@ impl TaskCloseCommand {
         )?;
         atm_core::send::validate_task_request(&mut request)?;
         let result = composition
-            .send(request)
+            .send_hookable(request)
             .await
             .map_err(anyhow::Error::from)?;
-        if self.json {
-            Ok(format!("{}\n", serde_json::to_string_pretty(&result)?))
-        } else if let Some(closed) = result.already_closed {
-            Ok(format!(
-                "task {} was already closed ({}); report delivered",
-                self.task_id,
-                closed.as_str()
-            ) + "\n")
-        } else {
-            Ok(format!("closed {} ({})\n", self.task_id, outcome.as_str()))
-        }
+        let result = match result {
+            crate::composition::HookableOutcome::Normal(result) => result,
+            crate::composition::HookableOutcome::Actions(response) => {
+                return Ok(format!(
+                    "{}\n",
+                    crate::output::print_hook_actions(&response)
+                ));
+            }
+        };
+        render_task_close_result(self.json, &self.task_id, outcome, result)
+    }
+}
+
+fn render_task_close_result(
+    json: bool,
+    task_id: &str,
+    outcome: TaskCloseOutcome,
+    result: atm_core::send::SendOutcome,
+) -> Result<String> {
+    if json {
+        Ok(format!("{}\n", serde_json::to_string_pretty(&result)?))
+    } else if let Some(closed) = result.already_closed {
+        Ok(format!(
+            "task {task_id} was already closed ({}); report delivered\n",
+            closed.as_str()
+        ))
+    } else {
+        Ok(format!("closed {task_id} ({})\n", outcome.as_str()))
     }
 }
 
@@ -489,7 +558,7 @@ impl TaskListCommand {
         };
         preflight_daemon_api(composition, HttpApiVersion::parse("1.5.0")?, "task list").await?;
         let outcome = composition
-            .list(task_list_request(
+            .list_hookable(task_list_request(
                 home_dir.clone(),
                 current_dir.clone(),
                 caller.caller_identity.clone(),
@@ -498,6 +567,15 @@ impl TaskListCommand {
                 None,
             )?)
             .await?;
+        let outcome = match outcome {
+            crate::composition::HookableOutcome::Normal(outcome) => outcome,
+            crate::composition::HookableOutcome::Actions(response) => {
+                return Ok(format!(
+                    "{}\n",
+                    crate::output::print_hook_actions(&response)
+                ));
+            }
+        };
         let selected = select_task_rows(outcome.task_rows, &contract);
         let runtime = if self.all {
             composition
@@ -508,6 +586,8 @@ impl TaskListCommand {
                     all_teams: false,
                     caller_team: Some(contract.team),
                     caller_identity: Some(caller.caller_identity),
+                    peer_http_api_version: None,
+                    peer_wire_security: None,
                 })
                 .await?
                 .runtime_status
@@ -576,7 +656,15 @@ impl TaskEventsCommand {
             None,
         )?
         .with_task_ledger(ledger.clone());
-        let outcome = composition.list(query).await?;
+        let outcome = match composition.list_hookable(query).await? {
+            crate::composition::HookableOutcome::Normal(outcome) => outcome,
+            crate::composition::HookableOutcome::Actions(response) => {
+                return Ok(format!(
+                    "{}\n",
+                    crate::output::print_hook_actions(&response)
+                ));
+            }
+        };
         let selected = select_task_events(outcome.task_event_rows, &contract);
         let output = render_task_events(&selected.rows, &outcome.handoffs, self.json)?;
         print_omitted_rows(selected.omitted);
@@ -626,6 +714,10 @@ impl TaskMoveCommand {
             }))
             .await?;
         match response {
+            ResponseEnvelope::HookActions(response) => Ok(format!(
+                "{}\n",
+                crate::output::print_hook_actions(&response)
+            )),
             ResponseEnvelope::TaskMove(outcome) if self.json => {
                 Ok(format!("{}\n", serde_json::to_string_pretty(&outcome)?))
             }
@@ -810,7 +902,7 @@ fn render_task_events(
     entries.sort_by_key(|(at, source, rowid, _)| (*at, *source, *rowid));
     for (_, _, _, entry) in entries {
         match entry {
-            TaskEventDisplay::Event(row) => render_task_event_line(&mut output, row),
+            TaskEventDisplay::Event(row) => render_task_event_line(&mut output, row, None),
             TaskEventDisplay::Prompt(row) => render_prompt_handoff_line(&mut output, row),
         }
     }
@@ -822,7 +914,9 @@ enum TaskEventDisplay<'a> {
     Prompt(&'a PromptHandoff),
 }
 
-fn render_task_event_line(output: &mut String, row: &TaskEventRow) {
+/// Renders one `task_events` ledger line, optionally prefixed with its task
+/// id so `atm task history --events` can interleave rows from several tasks.
+fn render_task_event_line(output: &mut String, row: &TaskEventRow, task_id: Option<&TaskId>) {
     let actor = match &row.actor {
         TaskActor::Member(member) => member.as_str(),
         TaskActor::Daemon => DAEMON_ACTOR_NAME,
@@ -835,6 +929,9 @@ fn render_task_event_line(output: &mut String, row: &TaskEventRow) {
         .or_else(|| row.marker.map(|marker| marker.as_str()))
         .or_else(|| row.outcome.map(|outcome| outcome.as_str()))
         .unwrap_or("-");
+    if let Some(task_id) = task_id {
+        write!(output, "{} ", task_id.as_str()).expect("writing to String cannot fail");
+    }
     writeln!(
         output,
         "{} {} {} {}→{} {} {}",
@@ -870,5 +967,129 @@ fn render_prompt_handoff_line(output: &mut String, row: &PromptHandoff) {
     .expect("writing to String cannot fail");
 }
 
+mod history;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hook_action_tests {
+    use super::*;
+    use atm_core::test_support::{TEST_RECIPIENT, TEST_SENDER, TEST_TEAM};
+
+    #[tokio::test]
+    async fn task_write_keeps_hook_actions_distinct_from_send_outcomes() {
+        let directory = tempfile::tempdir().unwrap();
+        let observability = CliObservability::fallback();
+        let (transport, recorded) = crate::commands::hook::tests::transport(
+            ResponseEnvelope::HookActions(atm_core::hook::HookActionsResponse { dispatched: 3 }),
+        );
+        let composition = CliComposition::from_fake_transport(transport, &observability);
+        let request = atm_core::send::SendRequest::new(
+            directory.path().into(),
+            directory.path().into(),
+            TEST_SENDER.parse().unwrap(),
+            &format!("{TEST_RECIPIENT}@{TEST_TEAM}"),
+            TEST_TEAM.parse().unwrap(),
+            atm_core::send::SendMessageSource::Inline("assigned".into()),
+            None,
+            false,
+            Some("hooked-task".parse().unwrap()),
+            false,
+        )
+        .unwrap();
+        let result = composition.send_hookable(request).await.unwrap();
+        let crate::composition::HookableOutcome::Actions(response) = result else {
+            panic!("hook actions were lost")
+        };
+        assert_eq!(response.dispatched, 3);
+        assert!(matches!(
+            recorded.lock().unwrap().as_slice(),
+            [RequestEnvelope::Write(_)]
+        ));
+    }
+
+    #[tokio::test]
+    async fn task_queries_print_hook_actions_without_normal_ledger_results() {
+        let directory = tempfile::tempdir().unwrap();
+        let observability = CliObservability::fallback();
+        let (transport, recorded) = crate::commands::hook::tests::transport(
+            ResponseEnvelope::HookActions(atm_core::hook::HookActionsResponse { dispatched: 4 }),
+        );
+        let composition = CliComposition::from_fake_transport(transport, &observability);
+        let list = TaskListCommand {
+            all: false,
+            limit: None,
+            json: false,
+            caller: CallerArgs {
+                actor: None,
+                team: None,
+            },
+        };
+        assert_eq!(
+            list.execute(
+                &composition,
+                crate::commands::hook::tests::caller(),
+                directory.path().into(),
+                directory.path().into()
+            )
+            .await
+            .unwrap(),
+            "hook ran 4 actions\n"
+        );
+        let events = TaskEventsCommand {
+            task_id: "hooked-task".parse().unwrap(),
+            all: false,
+            limit: None,
+            json: true,
+            caller: CallerArgs {
+                actor: None,
+                team: None,
+            },
+        };
+        assert_eq!(
+            events
+                .execute(
+                    &composition,
+                    crate::commands::hook::tests::caller(),
+                    directory.path().into(),
+                    directory.path().into()
+                )
+                .await
+                .unwrap(),
+            "hook ran 4 actions\n"
+        );
+        assert_eq!(recorded.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn task_move_prints_hook_actions_without_a_normal_move_outcome() {
+        let observability = CliObservability::fallback();
+        let response =
+            ResponseEnvelope::HookActions(atm_core::hook::HookActionsResponse { dispatched: 2 });
+        let (transport, recorded) = crate::commands::hook::tests::transport(response);
+        let composition = CliComposition::from_fake_transport(transport, &observability);
+        let command = TaskMoveCommand {
+            task_id: "move-task".parse().unwrap(),
+            head: true,
+            end: false,
+            before: None,
+            json: false,
+            caller: CallerArgs {
+                actor: None,
+                team: None,
+            },
+        };
+        assert_eq!(
+            command
+                .execute(&composition, crate::commands::hook::tests::caller())
+                .await
+                .unwrap(),
+            "hook ran 2 actions\n"
+        );
+        assert!(matches!(
+            recorded.lock().unwrap().as_slice(),
+            [RequestEnvelope::TaskMove(_)]
+        ));
+    }
+}

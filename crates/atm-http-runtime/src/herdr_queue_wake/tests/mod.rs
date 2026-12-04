@@ -1,15 +1,16 @@
 #![cfg(test)]
 
 mod bb5_closure;
+mod bd3_task_telemetry;
 mod herdr_nudge_invariant;
 mod herdr_queue_ephemeral;
 mod herdr_queue_no_delivery;
 
-use super::task_pass::runtime_state;
+use super::task_pass::{observe_escalation_episode_if_eligible, runtime_state};
 use super::{
     BoundedBlockingBridge, HERDR_MAX_CONSECUTIVE_RELEASES, HERDR_MAX_PROMPTS_PER_TICK,
     HERDR_POLL_INTERVAL_MS, HERDR_REQUEST_BUDGET, HerdrQueueWakePump, ReleasePendingOnDrop,
-    RuntimeHealth, herdr_request_deadline, log_herdr_list_failure,
+    RuntimeHealth, log_herdr_list_failure,
 };
 use atm_core::LocalServiceRuntime;
 use atm_core::ack::{AckRequest, ack_mail_with_runtime};
@@ -24,7 +25,10 @@ use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::observability::NullObservability;
 use atm_core::protocol::{RuntimeMemberState, RuntimeObservationAvailability};
 use atm_core::schema::AtmMessageId;
-use atm_core::send::{NudgeMode, SendMessageSource, WriteRequest, write_mail_with_runtime};
+use atm_core::send::{
+    NudgeMode, SendMessageSource, WriteRequest,
+    write_current_herdr_terminal_escalation_with_runtime, write_mail_with_runtime,
+};
 use atm_core::test_support as atm_storage;
 use atm_core::types::{IsoTimestamp, ModelName, TaskId, TeamName};
 use atm_herdr::{
@@ -41,9 +45,9 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use tracing_subscriber::prelude::*;
@@ -62,6 +66,29 @@ struct PromptHandoffLogLayer {
 struct PromptHandoffLogFields {
     action: String,
     reason: String,
+}
+
+#[derive(Clone)]
+struct ControlledInstantClock(Arc<Mutex<Instant>>);
+
+impl ControlledInstantClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn callback(&self) -> Arc<dyn Fn() -> Instant + Send + Sync> {
+        let now = Arc::clone(&self.0);
+        Arc::new(move || *now.lock().expect("controlled clock lock"))
+    }
+
+    fn now(&self) -> Instant {
+        *self.0.lock().expect("controlled clock lock")
+    }
+
+    fn advance(&self, duration: Duration) {
+        let mut now = self.0.lock().expect("controlled clock lock");
+        *now += duration;
+    }
 }
 
 impl tracing::field::Visit for PromptHandoffLogFields {
@@ -109,32 +136,46 @@ impl DiagnosticSink for RecordingDiagnosticSink {
 
 #[tokio::test(start_paused = true)]
 async fn blocking_work_is_bounded_by_the_existing_request_deadline() {
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let release = Arc::new(AtomicBool::new(false));
-    let worker_release = Arc::clone(&release);
-    let bridge = BoundedBlockingBridge::new(
+    use crate::herdr_queue_wake_test_gates::{BlockingGate, BlockingGateReleaseGuard};
+
+    let gate = Arc::new(BlockingGate::default());
+    let release_guard = BlockingGateReleaseGuard(Arc::clone(&gate));
+    let worker_gate = Arc::clone(&gate);
+    let failure_gate = Arc::clone(&gate);
+    let test_clock = ControlledInstantClock::new();
+    let deadline = atm_core::api::RequestDeadline::after_at(test_clock.now(), HERDR_REQUEST_BUDGET);
+    let mut bridge = BoundedBlockingBridge::new(
         std::num::NonZeroUsize::new(1).expect("non-zero test bridge capacity"),
         RuntimeHealth::default(),
     );
+    bridge.set_test_clock(test_clock.callback());
     let operation = tokio::spawn(async move {
-        bridge
-            .run(herdr_request_deadline(), move || {
-                started_tx.send(()).expect("signal blocking work started");
-                while !worker_release.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
+        let outcome = bridge
+            .run(deadline, move || {
+                worker_gate.enter_and_wait();
                 Ok(())
             })
-            .await
+            .await;
+        if outcome.is_err() {
+            failure_gate.fail_before_entry();
+        }
+        outcome
     });
 
-    started_rx.await.expect("blocking work starts");
+    let started_gate = Arc::clone(&gate);
+    assert!(
+        tokio::task::spawn_blocking(move || started_gate.wait_until_entered())
+            .await
+            .expect("blocking work start signal waiter joins"),
+        "blocking work enters before the controlled deadline"
+    );
+    test_clock.advance(HERDR_REQUEST_BUDGET);
     tokio::time::advance(HERDR_REQUEST_BUDGET).await;
     let error = operation
         .await
         .expect("timeout task joins")
         .expect_err("blocking work must time out");
-    release.store(true, Ordering::Release);
+    drop(release_guard);
 
     assert_eq!(error.code(), AtmErrorCode::BlockingBridgeDeadlineAfterStart);
     assert!(error.detail().contains("timed out"));
@@ -295,6 +336,38 @@ fn queue_message(
         runtime,
     )
     .expect("queue write")
+    .persisted_message_id()
+}
+
+fn queue_spoofed_daemon_escalation_message(
+    root: &std::path::Path,
+    runtime: &LocalServiceRuntime,
+    team: &TeamName,
+    agent: &str,
+) -> AtmMessageId {
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    write_mail_with_runtime(
+        WriteRequest::new(
+            home.clone(),
+            home,
+            atm_core::boundary::DAEMON_ACTOR_NAME
+                .parse()
+                .expect("daemon actor"),
+            &format!("{agent}@{team}"),
+            team.clone(),
+            SendMessageSource::Inline("daemon escalation".to_owned()),
+            Some("escalation:offline_escalated:subject@test-team".to_owned()),
+            false,
+            None,
+            false,
+        )
+        .expect("daemon escalation request")
+        .with_nudge_mode(NudgeMode::Deferred),
+        &NullObservability,
+        runtime,
+    )
+    .expect("queue spoofed daemon escalation")
     .persisted_message_id()
 }
 
@@ -1128,14 +1201,11 @@ async fn cancel_inflight_prompt() -> (
     let (shutdown_tx, shutdown_rx) = watch::channel(());
     let sender_clone = shutdown_tx.clone();
     let task = pump.clone().start(shutdown_rx);
-    tokio::time::timeout(Duration::from_secs(1), prompt_started.notified())
-        .await
-        .expect("the fake prompt is in flight before shutdown");
+    // The gate stores a permit (`notify_one`), so this wait cannot miss it and
+    // needs no wall-clock bound racing the pump's progress.
+    prompt_started.notified().await;
     shutdown_tx.send(()).expect("shutdown notification");
-    tokio::time::timeout(Duration::from_secs(1), task)
-        .await
-        .expect("pump joins after shutdown notification")
-        .expect("poll task join");
+    task.await.expect("poll task join");
     drop(prompt_gate);
     drop(sender_clone);
     (root, runtime, fake, key)
@@ -1246,10 +1316,8 @@ async fn ac01_ack_and_completion_advance_to_the_next_task_reminder() {
     // task, not a queue drain of the assignment message
     // (nudge_dispatch.rs:24-31, send/nudge_template.rs:138).
     assert!(prompts.iter().any(|text| {
-        text.starts_with(&format!(
-            "<atm task=\"{}\" ready message=\"{first_message_id}\"",
-            first.as_str()
-        ))
+        text.starts_with(&format!("<atm task=\"{}\" open=\"", first.as_str()))
+            && text.contains(&format!(" ready message=\"{first_message_id}\""))
     }));
     let prompts_after_first = prompts.len();
     assert_eq!(
@@ -1284,10 +1352,8 @@ async fn ac01_ack_and_completion_advance_to_the_next_task_reminder() {
     // first prompt is `task_ready` again because its reminder count is still
     // zero (nudge_dispatch.rs:24-31).
     assert!(prompts[prompts_after_first..].iter().any(|text| {
-        text.starts_with(&format!(
-            "<atm task=\"{}\" ready message=\"{second_message_id}\"",
-            second.as_str()
-        ))
+        text.starts_with(&format!("<atm task=\"{}\" open=\"", second.as_str()))
+            && text.contains(&format!(" ready message=\"{second_message_id}\""))
     }));
     assert_eq!(
         runtime
@@ -1363,11 +1429,10 @@ async fn ax5_02_drain_prompt_consumes_the_shared_reminder_budget() {
     // BB.5: first prompt `task_ready`, later prompts `task_reminder` with a
     // rising attempt; the drain prompt is an ordinary queue nudge that names
     // no task (nudge_dispatch.rs:24-31, send/nudge_template.rs:138-143).
-    assert!(prompts[0].starts_with(&format!("<atm task=\"{}\" ready ", task_id.as_str())));
-    assert!(prompts[1].starts_with(&format!(
-        "<atm task=\"{}\" reminder=\"1\" ",
-        task_id.as_str()
-    )));
+    assert!(prompts[0].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
+    assert!(prompts[0].contains(" ready "));
+    assert!(prompts[1].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
+    assert!(prompts[1].contains(" reminder=\"1\" "));
     assert!(prompts[2].starts_with("<atm from=\""));
     assert!(!prompts[2].contains(task_id.as_str()));
 }
@@ -1506,6 +1571,7 @@ async fn task_linked_prompt_without_task_id_logs_storage_failure_and_records_not
         &dispatch,
         PromptTrigger::Steer,
         IsoTimestamp::now(),
+        &atm_runtime::TaskTelemetryRuntime::disabled(),
     )
     .await;
 
@@ -1603,7 +1669,7 @@ async fn ax5_03_active_task_wins_over_a_newer_assigned_task() {
     clear_pending_markers(root.path(), &runtime, &key);
     let first: TaskId = "AX5-ACTIVE".parse().expect("task id");
     let second: TaskId = "AX5-ASSIGNED-2".parse().expect("task id");
-    let first_message = queue_task_message(
+    queue_task_message(
         root.path(),
         &runtime,
         key.team(),
@@ -1655,20 +1721,10 @@ async fn ax5_03_active_task_wins_over_a_newer_assigned_task() {
         .expect("first task");
     assert_eq!(active.state, atm_storage::TaskState::Active);
     let reminders = prompt_texts(&fake);
-    // BB.5: every prompt comes from the task pass and names the active head;
-    // the newer assigned task is never prompted and never reminded
-    // (task_pass.rs:311-343 keeps one head per member).
-    assert_eq!(reminders.len(), 3);
-    assert!(
-        reminders
-            .iter()
-            .all(|text| text.contains(first.as_str()) && !text.contains(second.as_str()))
-    );
-    assert!(reminders[0].starts_with(&format!(
-        "<atm task=\"{}\" ready message=\"{first_message}\"",
-        first.as_str()
-    )));
-    assert_eq!(active.reminder_count, 3);
+    // The durable Started transition holds all task reminders for this
+    // member, including the queued assignment behind the active head.
+    assert!(reminders.is_empty());
+    assert_eq!(active.reminder_count, 0);
     let queued = store
         .load_task(key.team(), &second)
         .expect("load task")
@@ -1946,11 +2002,10 @@ async fn ax5_05_drain_precedes_task_reminder_and_clock_controls_cadence() {
     let prompts = prompt_texts(&fake);
     assert_eq!(prompts.len(), 3, "one drain, then two task-pass prompts");
     assert!(prompts[0].starts_with("<atm from=\"") && !prompts[0].contains(task_id.as_str()));
-    assert!(prompts[1].starts_with(&format!("<atm task=\"{}\" ready ", task_id.as_str())));
-    assert!(prompts[2].starts_with(&format!(
-        "<atm task=\"{}\" reminder=\"1\" ",
-        task_id.as_str()
-    )));
+    assert!(prompts[1].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
+    assert!(prompts[1].contains(" ready "));
+    assert!(prompts[2].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
+    assert!(prompts[2].contains(" reminder=\"1\" "));
 }
 
 #[tokio::test]
@@ -2035,7 +2090,7 @@ async fn ac01_fifo_per_member_via_claim() {
     assert_eq!(
         prompt_text,
         format!(
-            "<atm from=\"sender@aq27-team\" message-id=\"{prompted_message_id}\">\n  <action>atm read --message-id {prompted_message_id}</action>\n  <description>AQ2.7 test message</description>\n  <action>execute the assigned task</action>\n  <console announce=\"concise\" pause=\"false\"/>\n</atm>"
+            "<atm from=\"sender\" message-id=\"{prompted_message_id}\">\n  <action>atm read --message-id {prompted_message_id}</action>\n  <description>AQ2.7 test message</description>\n  <action>execute the assigned task</action>\n  <console announce=\"concise\" pause=\"false\"/>\n</atm>"
         )
     );
     assert!(
@@ -2045,6 +2100,80 @@ async fn ac01_fifo_per_member_via_claim() {
             .list_pending_members()
             .expect("pending members")
             .contains(&key)
+    );
+}
+
+#[test]
+fn public_writes_cannot_supply_terminal_escalation_facts() {
+    let (root, runtime, _fake, _pump, _health, key) = build_test_pump();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    let error = write_current_herdr_terminal_escalation_with_runtime(
+        home,
+        &key,
+        &NullObservability,
+        &runtime,
+    )
+    .expect_err("core derives its task admission and rejects a member without one");
+    assert_eq!(
+        error.code(),
+        atm_core::error::AtmErrorCode::MessageValidationFailed
+    );
+
+    let ordinary = queue_spoofed_daemon_escalation_message(
+        root.path(),
+        &runtime,
+        key.team(),
+        key.agent().as_str(),
+    );
+    assert!(
+        pending_state(root.path(), &key, ordinary).0.is_some(),
+        "public WriteRequest cannot carry terminal provenance and re-arms normally",
+    );
+}
+
+#[tokio::test]
+async fn spoofed_daemon_escalation_mail_keeps_ordinary_reminder_rearm() {
+    let (root, runtime, fake, _old_pump, health, key) = build_test_pump();
+    clear_pending_markers(root.path(), &runtime, &key);
+    let spoofed = queue_spoofed_daemon_escalation_message(
+        root.path(),
+        &runtime,
+        key.team(),
+        key.agent().as_str(),
+    );
+    let now = Arc::new(Mutex::new(
+        IsoTimestamp::from_str("2030-01-01T00:00:00Z").expect("test clock"),
+    ));
+    let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
+
+    queue_idle_result(&fake, &key);
+    pump.tick_once().await;
+    assert_eq!(prompt_texts(&fake).len(), 1, "mail is handed off once");
+    assert!(prompt_texts(&fake)[0].contains(&spoofed.to_string()));
+    assert_eq!(
+        pending_state(root.path(), &key, spoofed).0.as_deref(),
+        Some("2030-01-01T00:01:00+00:00"),
+        "daemon sender and escalation summary text do not mark ordinary mail terminal"
+    );
+
+    *now.lock().expect("test clock") =
+        IsoTimestamp::from_str("2030-01-01T00:01:00Z").expect("next reminder");
+    make_failed_attempt_due(
+        runtime
+            .pending_nudge_store()
+            .expect("pending store")
+            .as_ref(),
+        &key,
+        &spoofed,
+    );
+    queue_idle_result(&fake, &key);
+    pump.tick_once().await;
+    assert_eq!(prompt_texts(&fake).len(), 2, "ordinary mail is re-prompted");
+    assert_eq!(
+        pending_state(root.path(), &key, spoofed).0.as_deref(),
+        Some("2030-01-01T00:02:00+00:00"),
+        "successful ordinary handoff rearms the next reminder"
     );
 }
 
@@ -2063,29 +2192,21 @@ async fn ac13_herdr_wake_pending_ephemeral_state_tracks_the_in_flight_claim() {
     );
 
     let prompt_gate = fake.block_next_prompt();
+    let prompt_started = pump.install_prompt_started_test_gate();
     let (shutdown_tx, shutdown_rx) = watch::channel(());
     let task = pump.start(shutdown_rx);
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if runtime
-                .roster_ephemeral_state(key.team(), key.agent())
-                .expect("member present in RAM roster")
-                .herdr_wake_pending
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("wake-pending ephemeral state must be set while a claim is in flight");
+    prompt_started.notified().await;
+    assert!(
+        runtime
+            .roster_ephemeral_state(key.team(), key.agent())
+            .expect("member present in RAM roster")
+            .herdr_wake_pending,
+        "wake-pending ephemeral state must be set while a claim is in flight"
+    );
 
     drop(prompt_gate);
     shutdown_tx.send(()).expect("shutdown notification");
-    tokio::time::timeout(Duration::from_secs(1), task)
-        .await
-        .expect("pump joins after shutdown notification")
-        .expect("poll task join");
+    task.await.expect("poll task join");
 
     assert!(
         !runtime
@@ -2396,7 +2517,7 @@ async fn ac08_dispatch_selector_is_used_by_tick_once() {
     assert_eq!(
         prompt_text,
         format!(
-            "<atm from=\"sender@aq27-team\" message-id=\"{message_id}\">\n  <action>atm read --message-id {message_id}</action>\n  <description>AQ2.7 test message</description>\n  <action>execute the assigned task</action>\n  <console announce=\"concise\" pause=\"false\"/>\n</atm>"
+            "<atm from=\"sender\" message-id=\"{message_id}\">\n  <action>atm read --message-id {message_id}</action>\n  <description>AQ2.7 test message</description>\n  <action>execute the assigned task</action>\n  <console announce=\"concise\" pause=\"false\"/>\n</atm>"
         )
     );
     assert!(
@@ -2479,9 +2600,9 @@ async fn ac11_claim_drop_guard_release_is_joined_before_pump_shutdown() {
     let prompt_started = pump.install_prompt_started_test_gate();
     let (shutdown_tx, shutdown_rx) = watch::channel(());
     let task = pump.clone().start(shutdown_rx);
-    tokio::time::timeout(Duration::from_secs(1), prompt_started.notified())
-        .await
-        .expect("the fake prompt is in flight before shutdown");
+    // The gate stores a permit (`notify_one`), so this wait cannot miss it and
+    // needs no wall-clock bound racing the pump's progress.
+    prompt_started.notified().await;
 
     shutdown_tx.send(()).expect("shutdown notification");
     task.await.expect("poll task joins after shutdown");
@@ -2508,14 +2629,17 @@ async fn ac11_claim_drop_guard_release_is_joined_before_pump_shutdown() {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_drop_release_does_not_outlive_the_shutdown_deadline() {
+    use crate::herdr_queue_wake_test_gates::{BlockingGate, BlockingGateReleaseGuard};
+
     let (_root, runtime, _fake, pump, health, key) = build_test_pump();
-    let release_started = Arc::new(AtomicBool::new(false));
-    let release_blocked = Arc::new(AtomicBool::new(true));
-    let store = Arc::new(
-        atm_storage::testing::DummyPendingNudgeStore::default()
-            .with_release_blocker(Arc::clone(&release_started), Arc::clone(&release_blocked)),
-    );
-    let store: Arc<dyn atm_core::boundary::PendingNudgeStore + Send + Sync> = store;
+    let test_clock = ControlledInstantClock::new();
+    let release_deadline =
+        atm_core::api::RequestDeadline::after_at(test_clock.now(), HERDR_REQUEST_BUDGET);
+    let mut release_bridge = pump.blocking_bridge.clone();
+    release_bridge.set_test_clock(test_clock.callback());
+    let release_gate = Arc::new(BlockingGate::default());
+    let release_guard = BlockingGateReleaseGuard(Arc::clone(&release_gate));
+    let store = runtime.pending_nudge_store().expect("pending store");
     let release = ReleasePendingOnDrop::new(
         store,
         key,
@@ -2526,26 +2650,28 @@ async fn stalled_drop_release_does_not_outlive_the_shutdown_deadline() {
         Arc::new(Mutex::new(HashMap::new())),
         runtime,
         Arc::clone(&pump.release_handles),
-        pump.blocking_bridge.clone(),
-    );
+        release_bridge,
+    )
+    .with_release_test_gate(Arc::clone(&release_gate))
+    .with_release_test_deadline(release_deadline);
     drop(release);
-    while !release_started.load(Ordering::Acquire) {
-        tokio::task::yield_now().await;
-    }
+    let started_gate = Arc::clone(&release_gate);
+    assert!(
+        tokio::task::spawn_blocking(move || started_gate.wait_until_entered())
+            .await
+            .expect("release-start signal waiter joins"),
+        "release work enters before the controlled deadline"
+    );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(());
     let task = pump.start(shutdown_rx);
     shutdown_tx.send(()).expect("shutdown notification");
+    test_clock.advance(HERDR_REQUEST_BUDGET);
     tokio::time::advance(HERDR_REQUEST_BUDGET).await;
-    tokio::task::yield_now().await;
-
-    assert!(
-        task.is_finished(),
-        "a stalled release store must not hold pump shutdown past its request deadline"
-    );
+    task.await
+        .expect("pump shutdown completes at its request deadline");
     assert_eq!(health.snapshot().blocking_core_bridge_stalls_total, 1);
-    release_blocked.store(false, Ordering::Release);
-    task.await.expect("bounded pump shutdown joins");
+    drop(release_guard);
 }
 
 #[test]
@@ -2585,9 +2711,9 @@ async fn ac11_successful_prompt_cancellation_cannot_rerelease_claim() {
     let (clear_started, _allow_clear) = pump.install_handoff_cleanup_test_gate();
     let (shutdown_tx, shutdown_rx) = watch::channel(());
     let task = pump.clone().start(shutdown_rx);
-    tokio::time::timeout(Duration::from_secs(1), clear_started.notified())
-        .await
-        .expect("marker cleanup completes before cancellation");
+    // Marker cleanup has completed once the gate is entered; the gate stores a
+    // permit, so waiting on it cannot race the pump's progress.
+    clear_started.notified().await;
 
     shutdown_tx.send(()).expect("shutdown notification");
     task.await.expect("poll task join");
@@ -2737,10 +2863,43 @@ fn herdr_statuses_project_to_runtime_states() {
     );
 }
 
+#[test]
+fn dormant_blocked_episode_is_not_consumed_before_a_task_arrives() {
+    let state = crate::herdr_escalation::EscalationState::default();
+    let member = atm_storage::MemberKey::new(
+        "team".parse::<TeamName>().expect("team"),
+        "agent".parse().expect("agent"),
+    );
+
+    assert!(!observe_escalation_episode_if_eligible(
+        &state,
+        &member,
+        RuntimeMemberState::Blocked,
+        None,
+        false,
+    ));
+    assert!(observe_escalation_episode_if_eligible(
+        &state,
+        &member,
+        RuntimeMemberState::Blocked,
+        None,
+        true,
+    ));
+}
+
 struct UnusedMailStore;
 impl atm_storage::contract::sealed::Sealed for UnusedMailStore {}
 impl atm_storage::MessageStore for UnusedMailStore {
     fn save_message(&self, _message: &atm_storage::Message) -> Result<(), AtmError> {
+        unreachable!("herdr candidate test never touches the mail store boundary")
+    }
+
+    fn admit_message_with_provenance(
+        &self,
+        _message: &atm_storage::Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 
@@ -2776,6 +2935,16 @@ impl atm_storage::contract::sealed::Sealed for CountingMessageStore {}
 impl atm_storage::MessageStore for CountingMessageStore {
     fn save_message(&self, message: &atm_storage::Message) -> Result<(), AtmError> {
         self.inner.save_message(message)
+    }
+
+    fn admit_message_with_provenance(
+        &self,
+        message: &atm_storage::Message,
+        provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        self.inner
+            .admit_message_with_provenance(message, provenance)
     }
 
     fn save_messages_atomically(&self, messages: &[atm_storage::Message]) -> Result<(), AtmError> {

@@ -3,7 +3,7 @@ agents:
     version: 0.1.0
     path: .claude/agents/scrum-master.md
   quality-mgr:
-    version: 0.1.0
+    version: 0.2.0
     path: .claude/agents/quality-mgr.md
   req-qa:
     version: 0.1.0
@@ -12,8 +12,20 @@ agents:
     version: 0.1.0
     path: .claude/agents/arch-qa.md
   plan-scope-reviewer:
-    version: 0.1.0
+    version: 0.4.1
     path: .claude/agents/plan-scope-reviewer.md
+  ceremony-qa:
+    version: 0.1.0
+    path: .claude/agents/ceremony-qa.md
+  ceremony-finding-screen:
+    version: 0.1.0
+    path: .claude/agents/ceremony-finding-screen.md
+  dev-sanity-llm:
+    version: 0.1.0
+    path: .claude/agents/dev-sanity-llm.md
+  sc-sanity-llm:
+    version: 0.1.0
+    path: .claude/agents/sc-sanity-llm.md
   critical-plan-reviewer:
     version: 0.1.0
     path: .claude/agents/critical-plan-reviewer.md
@@ -74,10 +86,47 @@ agents:
   sc-adversarial-fuzz-probe:
     version: 1.0.0
     path: .claude/agents/sc-adversarial-fuzz-probe.md
+  anchor-plan-review:
+    version: 0.6.1
+    path: .claude/agents/anchor-plan-review.md
+  anchor-sprint-review:
+    version: 0.6.1
+    path: .claude/agents/anchor-sprint-review.md
+  anchor-tuning:
+    version: 0.6.1
+    path: .claude/agents/anchor-tuning.md
+# Values the atm-bd-orchestration package renders at install time (install.py).
+bead_prefix: atm
+worktree_base: ../atm-core-worktrees
+test_command: just test
+lint_command: just lint
+integration_branch_pattern: integrate/phase-{phase}
+plans_dir: docs/plans
+requirements_globs: [docs/requirements.md]
+adr_globs: [docs/architecture.md, docs/adr/ADR-*.md]
+policy_path: .claude/project/quality-policy.md
+reviewers_round1: [req-qa, arch-qa, ruthless-boundary-qa, rust-qa-agent, rust-best-practices-agent, rust-service-hardening-agent]
+
+roles:
+  dev-sanity: atm-sanity
+  quality-mgr: quality-mgr
+  lead: team-lead
 skills:
-  codex-orchestration:
+  atm-beads:
+    version: 0.1.0
+  atm-bd-orchestration:
     version: 0.1.0
     depends_on:
+      atm-beads: 0.x
+      quality-mgr: 0.x
+      ceremony-finding-screen: 0.x
+      dev-sanity-llm: 0.x
+      sc-sanity-llm: 0.x
+      plan-scope-reviewer: 0.x
+  codex-orchestration:
+    version: 0.1.1
+    depends_on:
+      plan-scope-reviewer: 0.x
       quality-management-gh: 1.x
       quality-mgr: 0.x
       req-qa: 0.x

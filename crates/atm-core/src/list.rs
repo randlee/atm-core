@@ -54,6 +54,10 @@ pub enum TaskLedgerQuery {
         task_id: TaskId,
         member: Option<AgentName>,
     },
+    History {
+        member: Option<AgentName>,
+        limit: usize,
+    },
 }
 
 impl ListQuery {
@@ -147,7 +151,9 @@ where
     }
     if let Some(task_ledger) = query.task_ledger.as_mut() {
         let member = match task_ledger {
-            TaskLedgerQuery::Tasks { member } | TaskLedgerQuery::Events { member, .. } => member,
+            TaskLedgerQuery::Tasks { member }
+            | TaskLedgerQuery::Events { member, .. }
+            | TaskLedgerQuery::History { member, .. } => member,
         };
         if let Some(candidate) = member
             && let Some((_, canonical)) = resolve_member(&query.caller_team, candidate, true)
@@ -368,6 +374,31 @@ pub async fn list_task_ledger_with_runtime_async(
                 .await
                 .map_err(AtmError::from)?;
             (Vec::new(), task_event_rows, handoffs)
+        }
+        (TaskLedgerQuery::History { member, limit }, _) => {
+            // Server-side enforcement: `history.rs::resolved_limit` already
+            // rejects 0 and MAX_TASK_PAGE_LIMIT client-side, but this request
+            // can also be built directly (peer/graft callers, other future
+            // clients), so the bound is re-checked at this boundary too.
+            // Reuses the same `TaskPage` ceiling `atm task list`/`events` use.
+            let crate::task_query::TaskPage::Bounded { limit } =
+                crate::task_query::TaskPage::bounded(limit)?
+            else {
+                unreachable!("TaskPage::bounded always returns Bounded on success")
+            };
+            let task_rows = reader
+                .list_task_history(query.caller_team.clone(), member, limit, deadline)
+                .await
+                .map_err(AtmError::from)?;
+            let task_ids = task_rows
+                .iter()
+                .map(|row| row.task_id.clone())
+                .collect::<Vec<_>>();
+            let task_event_rows = reader
+                .list_task_events_for_tasks(query.caller_team.clone(), task_ids, deadline)
+                .await
+                .map_err(AtmError::from)?;
+            (task_rows, task_event_rows, Vec::new())
         }
     };
     Ok(build_task_ledger_outcome(
@@ -699,6 +730,40 @@ mod tests {
         );
     }
 
+    /// D4 pinned wire-compat fixture (ADR-061): `TaskLedgerQuery::History`
+    /// as shipped in `HTTP_API_VERSION` 1.10.0 (issue #1599). The fixture is
+    /// a literal byte-for-byte string, not generated from the current type,
+    /// so an accidental field rename or type change on `History` is caught
+    /// here even though the type it decodes into still compiles.
+    ///
+    /// No-Claim: this proves the 1.10.0 wire shape still decodes; it does
+    /// not prove any particular HTTP route or CLI command still calls it
+    /// correctly (`task_ledger_cli.rs` covers that end to end).
+    #[test]
+    fn pinned_1_10_0_history_query_fixture_decodes() {
+        let no_member = r#"{"History":{"member":null,"limit":10}}"#;
+        let decoded: TaskLedgerQuery =
+            serde_json::from_str(no_member).expect("1.10.0 history fixture decodes");
+        assert_eq!(
+            decoded,
+            TaskLedgerQuery::History {
+                member: None,
+                limit: 10
+            }
+        );
+
+        let with_member = r#"{"History":{"member":"alice","limit":25}}"#;
+        let decoded_with_member: TaskLedgerQuery =
+            serde_json::from_str(with_member).expect("1.10.0 history+member fixture decodes");
+        assert_eq!(
+            decoded_with_member,
+            TaskLedgerQuery::History {
+                member: Some("alice".parse().expect("agent")),
+                limit: 25
+            }
+        );
+    }
+
     #[test]
     fn logical_current_messages_preserves_parent_context_for_add_details() {
         let root_id = AtmMessageId::new();
@@ -751,12 +816,12 @@ mod tests {
     }
 
     enum TestMetadataRows {
-        Static(Vec<boundary::MailStoreMailboxMetadataRow>),
+        Static(Vec<boundary::MailboxMetadataRow>),
         Generated(usize),
     }
 
     impl TestMetadataRows {
-        fn query(&self, limit: Option<usize>) -> Vec<boundary::MailStoreMailboxMetadataRow> {
+        fn query(&self, limit: Option<usize>) -> Vec<boundary::MailboxMetadataRow> {
             match self {
                 Self::Static(rows) => rows
                     .iter()
@@ -847,13 +912,23 @@ mod tests {
             unreachable!("list roster-truth tests do not admit acknowledgements")
         }
 
+        fn admit_message_record_with_outcome(
+            &self,
+            _home_dir: &Path,
+            _record: boundary::Message,
+            _provenance: atm_storage::MessageWriteOrigin,
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+        {
+            unreachable!("list roster-truth tests do not admit messages")
+        }
+
         fn query_mailbox_metadata_rows(
             &self,
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
             limit: Option<usize>,
-        ) -> Result<Vec<boundary::MailStoreMailboxMetadataRow>, AtmError> {
+        ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
             self.metadata_query_limits
                 .lock()
                 .expect("metadata query limits lock")
@@ -908,7 +983,7 @@ mod tests {
         text: &str,
         summary: Option<&str>,
         from: &str,
-    ) -> (boundary::MailStoreMailboxMetadataRow, boundary::Message) {
+    ) -> (boundary::MailboxMetadataRow, boundary::Message) {
         let message_id = AtmMessageId::new();
         let message_key = MessageKey::new(format!("atm:{message_id}")).expect("message key");
         let envelope = InboxMessage {
@@ -935,7 +1010,7 @@ mod tests {
             extra: Map::new(),
         };
         (
-            boundary::MailStoreMailboxMetadataRow {
+            boundary::MailboxMetadataRow {
                 message_key: message_key.clone(),
                 message_id: Some(message_id),
                 parent_message_id: None,
@@ -963,11 +1038,11 @@ mod tests {
 
     const LARGE_MAILBOX_ROW_COUNT: usize = 500_000;
 
-    fn generated_metadata_row(index: usize) -> boundary::MailStoreMailboxMetadataRow {
+    fn generated_metadata_row(index: usize) -> boundary::MailboxMetadataRow {
         let pending_ack =
             (LARGE_MAILBOX_ROW_COUNT - 4..LARGE_MAILBOX_ROW_COUNT - 2).contains(&index);
         let read = index >= LARGE_MAILBOX_ROW_COUNT - 2;
-        boundary::MailStoreMailboxMetadataRow {
+        boundary::MailboxMetadataRow {
             message_key: MessageKey::new(format!("atm:scale-{index}")).expect("message key"),
             message_id: None,
             parent_message_id: None,
@@ -988,7 +1063,7 @@ mod tests {
 
     fn runtime_with_messages(
         _tempdir: &tempfile::TempDir,
-        rows_and_messages: Vec<(boundary::MailStoreMailboxMetadataRow, boundary::Message)>,
+        rows_and_messages: Vec<(boundary::MailboxMetadataRow, boundary::Message)>,
         roster_present: bool,
     ) -> (ListRuntime, Arc<AtomicUsize>) {
         let load_message_record_count = Arc::new(AtomicUsize::new(0));

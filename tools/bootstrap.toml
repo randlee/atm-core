@@ -1,5 +1,5 @@
-# One reproducible developer/CI/bootstrap tool contract.  Do not replace an
-# exact value with a range, a major-only selector, or "latest".
+# One reproducible developer/CI/bootstrap tool contract. Most tools are exact
+# pins; sc-compose follows the latest release above its declared minimum.
 [toolchain]
 rust = "1.94.1"
 python = "3.14.7"
@@ -33,22 +33,16 @@ x86_64-pc-windows-msvc = "0950f5a9f3422f74dea181d11f8b4d4447d1e9d1a9fdadcb72ff5b
 x86_64-unknown-linux-gnu = "4a2621d4b8cb2a1c2433aab2746597b3a10138c33106a303600ebbe76a0e5930"
 
 [sc-compose]
-version = "1.6.1"
-
-[sc-compose.checksums]
-aarch64-apple-darwin = "23db29325d95c0f4bb94dead48d02883e00311e82dc66820fe51b1dd855b7168"
-x86_64-apple-darwin = "476147e831bc70f3142787241853d94d290029c0c8e66cfe83211a6d60aaa002"
-x86_64-pc-windows-msvc = "35671244d7cf42faf5fa2f88e78a6944beeb3fdcce28cb795ef63e97a8c6ce32"
-x86_64-unknown-linux-gnu = "2e09706e0814f30adaacc88310db4ad629dcd9314d1182ecf12767686f828204"
+minimum_version = "1.9.0"
 
 [wyvern]
-version = "0.6.0"
+version = "0.8.0"
 
 [wyvern.checksums]
-"wyvern_0.6.0_x86_64-unknown-linux-gnu.tar.gz" = "549d7898e717475cbb0a1412cb768f6d0cb08053acc461dccb8e4fe66854315c"
-"wyvern_0.6.0_aarch64-apple-darwin.tar.gz" = "b5f5b986868d65b37d39966d7e9fa0c2bb6fd35fd0675397cbe3b4f77dc6b9dc"
-"wyvern_0.6.0_x86_64-apple-darwin.tar.gz" = "325880ca0edf0d2e0afda4cf2ef4818f1dc2c3d7fe3d5811cf55a3893bc43cc6"
-"wyvern_0.6.0_x86_64-pc-windows-msvc.zip" = "d330f7f7903a738640613a497975b88fcdeab3fbb03ca4b27619dbc138ec0835"
+"wyvern_0.8.0_x86_64-unknown-linux-gnu.tar.gz" = "83af9e9c57c2c86dfa42343f0cf780f93e957c0851dedd74fda61db2d3eb80ea"
+"wyvern_0.8.0_aarch64-apple-darwin.tar.gz" = "32c7d6ed53314a8d6cd07334f98375cd81cae6b40caca97ee6a5d1140806a8bd"
+"wyvern_0.8.0_x86_64-apple-darwin.tar.gz" = "168ee2464b5f9f40a34d7b144c5aee04d1b17df9ab25c16768936b49a107e974"
+"wyvern_0.8.0_x86_64-pc-windows-msvc.zip" = "493002fe950e1529589211d122e5582e0cb3005987d17cc423bd55cb4ff62729"
 
 [python]
 codespell = "2.4.3"

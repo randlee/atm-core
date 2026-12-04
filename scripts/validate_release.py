@@ -313,12 +313,12 @@ def validate_send_to_test_seams(root: Path, findings: list[Finding]) -> None:
 
 def validate_lint(root: Path, findings: list[Finding]) -> None:
     if shutil.which("just") is not None:
-        lint_cmd = ["just", "lint"]
-        failure_summary = "just lint failed"
+        lint_cmd = ["just", "lint", "ci", "all"]
+        failure_summary = "just lint ci all failed"
     else:
         # CI images or minimal local environments may not have `just` installed.
-        lint_cmd = ["python3", ".just/run_lint.py", "all"]
-        failure_summary = "lint runner failed"
+        lint_cmd = ["python3", ".sc-lint/bootstrap.py", "lint", "--config", "sc-lint.toml", "ci", "all"]
+        failure_summary = "sc-lint ci profile failed"
     completed = run_capture(lint_cmd, cwd=root)
     append_completed_findings(
         findings,
@@ -327,6 +327,10 @@ def validate_lint(root: Path, findings: list[Finding]) -> None:
         "lint passed",
         failure_summary,
     )
+    python_cmd = (["just", "test", "python"] if shutil.which("just") is not None else
+                  ["python3", ".sc-lint/bootstrap.py", "test", "--config", "sc-lint.toml", "python"])
+    completed = run_capture(python_cmd, cwd=root)
+    append_completed_findings(findings, "lint-python-tests", completed, "Python tests passed", "Python tests failed")
 
 
 def validate_cli_surface(root: Path, findings: list[Finding]) -> None:
@@ -356,6 +360,28 @@ def validate_cli_surface(root: Path, findings: list[Finding]) -> None:
         completed,
         "CLI surface contract passed",
         "CLI surface contract failed",
+    )
+    generated = run_capture(
+        [
+            "cargo",
+            "run",
+            "-p",
+            "agent-team-mail",
+            "--features",
+            "cli-surface-dump",
+            "--example",
+            "gen_cli_docs",
+            "--",
+            "--check",
+        ],
+        cwd=root,
+    )
+    append_completed_findings(
+        findings,
+        "cli-surface",
+        generated,
+        "generated installed and website CLI references are current",
+        "generated installed or website CLI reference is stale",
     )
 
 
@@ -797,43 +823,59 @@ def semantic_version(value: str) -> tuple[int, int, int] | None:
     return tuple(int(part) for part in match.groups())
 
 
-def pinned_sc_compose_version(root: Path) -> str | None:
-    """Read the canonical standalone CLI pin from the bootstrap manifest."""
+def minimum_sc_compose_version(root: Path) -> str | None:
+    """Read the supported standalone CLI floor from the bootstrap manifest."""
 
     try:
         manifest = tomllib.loads((root / "tools" / "bootstrap.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return None
-    version = manifest.get("sc-compose", {}).get("version")
+    version = manifest.get("sc-compose", {}).get("minimum_version")
     if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
         return None
     return version
 
 
-def validate_pinned_sc_compose_binary(
+def validate_sc_compose_binary(
     root: Path,
     findings: list[Finding],
     compose_binary: str,
 ) -> bool:
-    """Reject a usable renderer when it is not the manifest's exact release."""
+    """Reject a usable renderer below the manifest's minimum release."""
 
-    expected = pinned_sc_compose_version(root)
-    if expected is None:
+    minimum = minimum_sc_compose_version(root)
+    if minimum is None:
         append_ecosystem_finding(
             findings,
-            "sc-compose bootstrap pin is missing or invalid",
-            "tools/bootstrap.toml must declare an exact sc-compose semantic version.",
+            "sc-compose bootstrap minimum is missing or invalid",
+            "tools/bootstrap.toml must declare a sc-compose minimum semantic version.",
         )
         return False
     command = [compose_binary, "--version"]
     completed = run_capture(command, cwd=root)
-    observed = semantic_version(f"{completed.stdout}\n{completed.stderr}")
-    if completed.returncode != 0 or observed != semantic_version(expected):
+    output = f"{completed.stdout}\n{completed.stderr}"
+    observed = semantic_version(output)
+    minimum_tuple = semantic_version(minimum)
+    minimum_is_prerelease = (
+        re.search(
+            rf"(?<!\d){re.escape(minimum)}(?:[-.]?(?:a|b|rc|alpha|beta|pre|preview|dev)\d)",
+            output,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+    if (
+        completed.returncode != 0
+        or observed is None
+        or minimum_tuple is None
+        or observed < minimum_tuple
+        or (observed == minimum_tuple and minimum_is_prerelease)
+    ):
         detail = (completed.stderr or completed.stdout).strip() or "no version output"
         append_ecosystem_finding(
             findings,
-            "sc-compose binary does not match the pinned bootstrap release",
-            f"expected exactly {expected}; observed {detail}",
+            "sc-compose binary is below the bootstrap minimum",
+            f"required >= {minimum}; observed {detail}",
             command,
         )
         return False
@@ -911,16 +953,17 @@ def configured_known_good_pin(dependency: str) -> str | None:
     return value if isinstance(value, str) and semantic_version(value) is not None else None
 
 
-def replace_cargo_exact_pin(path: Path, dependency: str, version: str) -> bool:
+def replace_cargo_pin(path: Path, dependency: str, version: str, *, exact: bool) -> bool:
     text = path.read_text(encoding="utf-8")
     pattern = re.compile(
-        rf'(?m)^(?P<prefix>[ \t]*{re.escape(dependency)}[ \t]*=[ \t]*")'
+        rf'(?m)^(?P<prefix>[ \t]*{re.escape(dependency)}[ \t]*=[ \t]*(?:\{{[^\n]*?version[ \t]*=[ \t]*)?")'
         rf"=?\d+\.\d+\.\d+(?P<suffix>\"[^\n]*)$"
     )
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
-        raise ValueError(f"expected exactly one exact Cargo pin for {dependency} in {path}; found {len(matches)}")
-    updated = pattern.sub(rf"\g<prefix>={version}\g<suffix>", text, count=1)
+        raise ValueError(f"expected exactly one Cargo pin for {dependency} in {path}; found {len(matches)}")
+    requirement = "=" if exact else ""
+    updated = pattern.sub(rf"\g<prefix>{requirement}{version}\g<suffix>", text, count=1)
     if updated == text:
         return False
     path.write_text(updated, encoding="utf-8")
@@ -976,7 +1019,12 @@ def pin_back_ecosystem_dependency(
             path = root / relative_path
             if not path.is_file():
                 raise ValueError(f"missing Cargo pin file: {relative_path}")
-            if replace_cargo_exact_pin(path, cargo_dependency, last_known_good):
+            if replace_cargo_pin(
+                path,
+                cargo_dependency,
+                last_known_good,
+                exact=dependency != "sc-composer",
+            ):
                 if relative_path not in changed:
                     changed.append(relative_path)
 
@@ -1214,9 +1262,9 @@ def validate_ecosystem_currency(
         append_ecosystem_finding(
             findings,
             "sc-compose is required for ecosystem preflight",
-            "install the pinned sc-compose release before running preflight.",
+            "install the latest sc-compose release meeting the bootstrap minimum before running preflight.",
         )
-    elif validate_pinned_sc_compose_binary(root, findings, compose_binary):
+    elif validate_sc_compose_binary(root, findings, compose_binary):
         compose_tests_passed = run_ecosystem_command(
             root,
             findings,
@@ -1510,6 +1558,7 @@ def write_findings(root: Path, version: str, findings_path: Path, findings: list
         "status": "fail" if any(f.blocks for f in findings) else "pass",
         "findings": [asdict(f) | {"blocks": f.blocks} for f in findings],
     }
+    findings_path.parent.mkdir(parents=True, exist_ok=True)
     findings_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
@@ -1537,7 +1586,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", help="Release version to validate; defaults to workspace.package.version")
-    parser.add_argument("--findings", default="release-findings.json", help="Path to findings JSON output")
+    parser.add_argument(
+        "--findings",
+        default="artifacts/findings/release-findings.json",
+        help="Path to findings JSON output",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",

@@ -92,6 +92,22 @@ class ValidateReleaseContractTests(unittest.TestCase):
             "send-to-test-seams",
         )
 
+    def test_default_findings_output_is_untracked_and_parent_is_created(self) -> None:
+        default_path = "artifacts/findings/release-findings.json"
+        args = VALIDATE_RELEASE.build_parser().parse_args(["support-files"])
+        self.assertEqual(args.findings, default_path)
+        self.assertIn("/artifacts/findings/", (REPO_ROOT / ".gitignore").read_text(encoding="utf-8"))
+
+        with (
+            mock.patch.object(VALIDATE_RELEASE, "repo_root", return_value=self.root),
+            mock.patch.object(VALIDATE_RELEASE, "current_ref", return_value="test-branch"),
+            mock.patch.object(VALIDATE_RELEASE, "validate_support_files"),
+        ):
+            self.assertEqual(VALIDATE_RELEASE.main(["support-files"]), 0)
+
+        self.assertTrue((self.root / default_path).is_file())
+        self.assertFalse((self.root / "release-findings.json").exists())
+
     @mock.patch.dict(os.environ, {}, clear=False)
     def test_send_to_test_seams_pass_when_the_release_environment_is_clean(self) -> None:
         for var in VALIDATE_RELEASE.SEND_TO_TEST_ONLY_ENV_VARS:
@@ -145,6 +161,15 @@ class ValidateReleaseContractTests(unittest.TestCase):
         self.assertTrue(findings[0].blocks)
         self.assertEqual(findings[0].detail, "ATM_SEND_TO_NOTIFIER")
 
+    @mock.patch.object(VALIDATE_RELEASE.shutil, "which", return_value="/usr/bin/just")
+    @mock.patch.object(VALIDATE_RELEASE, "run_capture")
+    def test_lint_validation_runs_manifest_python_tests(self, run_capture: mock.Mock, _which: mock.Mock) -> None:
+        run_capture.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        findings: list[VALIDATE_RELEASE.Finding] = []
+        VALIDATE_RELEASE.validate_lint(self.root, findings)
+        self.assertEqual([call.args[0] for call in run_capture.call_args_list], [["just", "lint", "ci", "all"], ["just", "test", "python"]])
+        self.assertFalse(any(f.blocks for f in findings))
+
     @mock.patch.object(VALIDATE_RELEASE, "run_capture")
     def test_validate_cli_surface_uses_the_feature_gated_contract(self, run_capture: mock.Mock) -> None:
         run_capture.return_value = subprocess.CompletedProcess(
@@ -159,8 +184,8 @@ class ValidateReleaseContractTests(unittest.TestCase):
 
         self.assertFalse(findings)
         self.assertEqual(
-            run_capture.call_args.args[0],
-            [
+            [call.args[0] for call in run_capture.call_args_list],
+            [[
                 "cargo",
                 "test",
                 "-p",
@@ -169,8 +194,21 @@ class ValidateReleaseContractTests(unittest.TestCase):
                 "cli-surface-dump",
                 "--test",
                 "cli_surface",
-            ],
+            ], [
+                "cargo", "run", "-p", "agent-team-mail", "--features", "cli-surface-dump",
+                "--example", "gen_cli_docs", "--", "--check",
+            ]],
         )
+
+    @mock.patch.object(VALIDATE_RELEASE, "run_capture")
+    def test_validate_cli_surface_reports_stale_generated_reference(self, run_capture: mock.Mock) -> None:
+        run_capture.side_effect = [
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+            subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="stale"),
+        ]
+        findings: list[VALIDATE_RELEASE.Finding] = []
+        VALIDATE_RELEASE.validate_cli_surface(self.root, findings)
+        self.assertTrue(any(f.blocks and f.check == "cli-surface" for f in findings))
 
     @mock.patch.object(VALIDATE_RELEASE, "run_capture")
     def test_manifest_validation_uses_installed_kit_contract(self, run_capture: mock.Mock) -> None:

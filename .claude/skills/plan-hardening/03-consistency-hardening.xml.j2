@@ -1,6 +1,6 @@
 ---
 name: 03-consistency-hardening-task
-version: 1.1.0
+version: 1.4.0
 description: lead assignment template for cross-document consistency and ambiguity hardening after critical plan review.
 format: xml
 required_variables:
@@ -16,12 +16,14 @@ required_variables:
   - round_id
   - round_index
   - replay_nonce
-optional_variables:
-  - lead
-  - cc
 defaults:
   lead: team-lead
   cc: team-lead
+  supersedes_task_id: ""
+  previous_reviewed_commit: ""
+  reviewed_commit: ""
+  questions_or_concerns: ""
+  reviewer_findings_json: ""
 metadata:
   type: plan-consistency-hardening
   tags:
@@ -42,14 +44,14 @@ metadata:
   <worktree>{{ worktree_path }}</worktree>
   <branch>{{ branch }}</branch>
   <pr-target>{{ pr_target }}</pr-target>
-  <round id="{{ round_id }}" index="{{ round_index }}" reviewer="quality-mgr" reviewed-commit="{{ reviewed_commit | default('') }}" supersedes="{{ supersedes_task_id | default('') }}"/>
+  <round id="{{ round_id }}" index="{{ round_index }}" reviewer="quality-mgr" reviewed-commit="{{ reviewed_commit }}" supersedes="{{ supersedes_task_id }}"/>
   <replay-nonce>{{ replay_nonce }}</replay-nonce>
 
   <source-of-truth>
 {{ source_of_truth }}
   </source-of-truth>
 
-{% if questions_or_concerns is defined and questions_or_concerns | trim %}
+{% if questions_or_concerns | trim %}
   <questions-or-concerns>
 {{ questions_or_concerns }}
   </questions-or-concerns>
@@ -59,10 +61,10 @@ metadata:
 {{ references }}
   </references>
 
-{% if reviewer_findings_json is defined and reviewer_findings_json | trim %}
+{% if reviewer_findings_json | trim %}
   <reviewer-findings-json>
 <![CDATA[
-{{ reviewer_findings_json }}
+{{ reviewer_findings_json | cdata_escape }}
 ]]>
   </reviewer-findings-json>
 {% endif %}
@@ -103,7 +105,7 @@ metadata:
     }
     ```
 <![CDATA[
-{{ previous_step_json }}
+{{ previous_step_json | cdata_escape }}
 ]]>
   </required-input>
 
@@ -117,6 +119,12 @@ metadata:
 
     Read the current plan docs from disk first, using `<source-of-truth>` and
     `<references>`, before doing anything else.
+
+    The plan is in beads: the plan file is `docs/plans/phase-{{ phase }}.jsonl`
+    (one sprint bead per line); read "plan docs" as that file and "sprint doc"
+    as "sprint bead". After editing it, run `validate-plan` as
+    `.claude/skills/atm-beads/SKILL.md` "Validation" directs and fix what it
+    reports before you commit.
 
     This is the second required hardening pass. The sprint-shape and
     production-ready deliverable split should already be hardened. Your job in
@@ -234,7 +242,7 @@ metadata:
     </repeat>
 
     Return fenced JSON to `{{ lead }}` when this pass completes. `{{ lead }}`
-    will hand the plan off to the codex-orchestration plan-QA flow via
+    will run the ceremony review, then hand the plan to the plan gate via
     `quality-mgr`.
 
     <exit-criterion>
@@ -247,7 +255,7 @@ metadata:
         "round_id": "{{ round_id }}",
         "round_index": {{ round_index }},
         "reviewed_commit": "<commit-sha>",
-        "previous_reviewed_commit": "{{ previous_reviewed_commit | default('') }}",
+        "previous_reviewed_commit": "{{ previous_reviewed_commit }}",
         "iterations": 0,
         "findings_resolved": 0,
         "final_finding_count": 0,
@@ -268,7 +276,7 @@ metadata:
     <step id="d">As soon as the hardening changes are complete and the branch is pushable, commit and push immediately. Send branch name and commit hash right away with a plain `atm send {{ lead }} --stdin` (never close the task on a push) so {{ lead }} critical review can begin in parallel. {% if cc and cc != lead %}Copy a one-line summary to `{{ cc }}` with a plain `atm send {{ cc }} --stdin`.{% endif %}</step>
     <step id="e">After the push report, run the required validation. Do not wait for PR creation before starting validation.</step>
     <step id="f">When validation completes, send a second report with PASS or FAIL, concrete failure details if any, and whether follow-up fixes are required.</step>
-    <step id="g">After the hardening loop converges, ensure all document updates are staged, committed, and pushed. Return fenced JSON only, delivered as the close: `atm task close {{ task_id }} completed --stdin <<'EOF' … EOF` with the PASS/FAIL line and the fenced JSON in the body. Only this close frees your queue: the next assignment stays queued until `{{ task_id }}` is closed, and a plain `atm send` report does not close it. The next step after this pass is codex-orchestration plan QA through `quality-mgr`, not another local plan-hardening review loop. {% if cc and cc != lead %}Copy a one-line summary to `{{ cc }}` with a plain `atm send {{ cc }} --stdin`.{% endif %}</step>
+    <step id="g">After the hardening loop converges, ensure all document updates are staged, committed, and pushed. Return fenced JSON only, delivered as the close: `atm task close {{ task_id }} completed --template .claude/skills/plan-hardening/plan-consistency-hardening-complete.md.j2 --vars <scratch>/plan-consistency-hardening-complete-{{ task_id }}-vars.json`, with `status` the PASS/FAIL line, `result_json` the fenced JSON body verbatim, and `task_id`, `phase` and `round_index` unchanged from this assignment; write the vars file outside the repository. Only this close frees your queue: the next assignment stays queued until `{{ task_id }}` is closed, and a plain `atm send` report does not close it. The reviewer findings are also open finding beads: `bd list -l phase-{{ phase }},stage:plan-finding --json`. Before your close, close each with your ruling: `bd close <id> --reason "fixed: <change>"` or `bd close <id> --reason "rejected: <why>"`. The next step after this pass is codex-orchestration plan QA through `quality-mgr`, not another local plan-hardening review loop. {% if cc and cc != lead %}Copy a one-line summary to `{{ cc }}` with a plain `atm send {{ cc }} --stdin`.{% endif %}</step>
     <step id="h">After the close, read ATM again: the next queued task starts only now.</step>
   </workflow>
 </atm-task>

@@ -9,10 +9,20 @@
 | Field | Value |
 | --- | --- |
 | Status | Current — Phase BA |
-| HTTP API SemVer | `1.8.0`; major is `/v1/atm` |
+| HTTP API SemVer | `1.18.0`; major is `/v1/atm` |
 | Authoritative ADR | ADR-033 |
 | Machine-readable publication | checked-in OpenAPI 3.1 and `atm api spec` |
 
+Version 1.12.0 keeps the established
+`TEMPLATE_REQUIRED_VARIABLE_MISSING` rejection for a missing required
+template variable and adds `TEMPLATE_VARIABLE_RESOLUTION_FAILED` for
+variable-resolution failures that had no prior stable code. A 1.11 consumer
+therefore continues to decode its existing rejection unchanged.
+Version 1.11.0 adds the optional `DoctorReport.observability.export`
+OpenTelemetry export health; payloads without it decode unchanged. Its state
+is `Inert` (no endpoint), `Healthy`, `Degraded` (runtime-counted losses) or
+`Unavailable` with a typed `last_failure`; it never carries the auth header or
+a free-form exporter error (ADR-064 D6, D11).
 Version 1.8.0 adds the optional `PostSendHookEvent.task_transition` field;
 older payloads default it to absent and older same-major consumers ignore it.
 Version 1.7.0 adds stable task-rejection error codes without changing response
@@ -159,10 +169,18 @@ OpenAPI document against route schemas and tests every documented route. The
 embedded document is published by `atm api spec --format json|yaml`; no daemon
 network endpoint is needed merely to retrieve documentation.
 
-The v1 resource paths are durable. The current baseline is `1.8.0`.
+The v1 resource paths are durable. The current baseline is `1.18.0`.
 
 | Version | Phase / date | Additive HTTP surface |
 | --- | --- | --- |
+| `1.18.0` | Phase BV.1 | Adds local-only `POST /v1/atm/cron/trigger` for near-term phase schedule execution. |
+| `1.17.0` | Phase BK.14, 2026-10-23 | Adds local-only signed `POST`/`DELETE` `/v1/atm/tool-senders` installer operations and optional runtime-proof and peer-attestation message fields. Peer ingress refuses installer operations. |
+| `1.16.0` | HTTP compatibility peer-doctor enforcement, 2026-10-22 | Adds optional `DoctorQuery.peer_http_api_version` and `DoctorQuery.peer_wire_security` for authenticated peer doctor ingress. Omitted fields default to the authenticated connector mode; peer doctor rejects a major or mode mismatch before dispatch. |
+| `1.14.0` | Phase BK.8, 2026-10-20 | Adds the stable `ATM_TASK_MAX_ACTIVE_REACHED` code for a task start refused at a member's configured active-task limit, with recovery instructions. The over-limit start formerly returned `ATM_TASK_MOVE_INVALID`; this change stays in the same rejection family and exit code 3 and is covered by the additive-minor classification. See ADR-061. |
+| `1.15.0` | HTTP compatibility peer-security enforcement, 2026-10-22 | Adds optional cross-host `WriteRequest.peer_wire_security`. Omitted values default to the receiver's established connector mode so existing mTLS and explicit plaintext-test peers continue to communicate; peer ingress rejects a mismatched mode before dispatch. |
+| `1.13.0` | Phase BK.7, 2026-10-19 | Six additive hook and cron routes under `/v1/atm`: `/hooks/register`, `/hooks/disable`, `/hooks/list`, `/cron/start`, `/cron/end` and `/cron/list`; a `HookActions` 200 response with `X-ATM-Hook-Actions` on hooked task commands; and optional `DoctorReport.hooks`, absent when the daemon predates it. See ADR-061. |
+| `1.12.0` | Phase E4E, 2026-10-13 | Adds `TEMPLATE_VARIABLE_RESOLUTION_FAILED` for new variable-resolution failures while retaining `TEMPLATE_REQUIRED_VARIABLE_MISSING` for missing required variables, so existing consumers continue to decode their established rejection. |
+| `1.11.0` | Phase BD.1, 2026-10-07 | Optional `AtmObservabilityHealth.export` (`AtmTelemetryExportHealth`) in the doctor report; closed enums, absent when the daemon predates it. See ADR-061 and ADR-064. |
 | `1.8.0` | Phase BB.1, 2026-09-12 | Optional `PostSendHookEvent.task_transition`; omitted values default to `None` and same-major consumers tolerate the additive field. |
 | `1.7.0` | Phase BA closure review, 2026-09-12 | Stable task-rejection error codes for not-found, already-closed, third-party, stale-counterparty, and invalid-move families; envelope shapes and detail text are unchanged. |
 | `1.6.0` | Phase BA.4, 2026-09-12 | Local-only `TaskMove` request/response and `/v1/atm/tasks/move` route; peer ingress rejects the operation. |
@@ -172,9 +190,11 @@ The v1 resource paths are durable. The current baseline is `1.8.0`.
 | `1.2.0` | AY.15, 2026-09-07 | Optional `herdr_agent` and `peer_http_api_version`. |
 
 The `1.3.0` baseline added optional Herdr doctor diagnostics, and the `1.2.0`
-baseline added the optional
-`peer_http_api_version` to cross-host write envelopes; receivers
-reject only a peer major-version mismatch and tolerate minor skew. Same-major
+baseline added the optional `peer_http_api_version` to cross-host write
+envelopes. Authenticated peer writes and doctor requests reject only a peer
+major-version mismatch and tolerate minor skew; both carry optional
+`peer_wire_security` and reject an explicit mode mismatch before dispatch.
+Same-major
 additive fields, error details,
 and endpoints require a minor version: servers default omitted additive request
 fields and ignore unknown additive fields; clients tolerate additive response
@@ -206,3 +226,13 @@ references, and certificate material.
 Browser session authentication/authorization UI, CORS policy, static assets,
 and a web frontend are a later phase. They consume this API; they do not add a
 second application handler or a browser-specific persistence path.
+
+### Tool sender endpoint contract
+
+BK-9 freezes the local-only `POST`/`DELETE` `/v1/atm/tool-senders` endpoint
+and its signed installer, runtime-proof, and peer-attestation schemas in both
+OpenAPI documents. Installer operations are signed register/rotate requests
+for `POST` and signed unregister requests for `DELETE`; peer ingress is
+refused. The endpoint and optional message-proof fields are additive HTTP API
+1.17.0 MINOR. They were introduced in 1.17.0 and remain supported; the pinned
+1.16 previous-consumer fixture proves the additive compatibility path.

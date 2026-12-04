@@ -110,16 +110,19 @@ default scratch root, it does not error.
 
 `resolve_atm_temp` reads `ATM_TEMP` as `env.var("ATM_TEMP")` — a **method
 call** on the `EnvSource` trait object, not the free-function path form
-(`env::var(...)` / `std::env::var(...)`) that `.just/check_env_var_boundary.py`'s
-`ENV_CALL_RE` matches (anchored on a literal `::`). No allowlist entry or
-`boundary_reader_functions` registration is required or appropriate: the
-`boundary_reader_functions` list's actual effect is the opposite of an
-exemption — every call to a *listed* function from another file in a
-restricted crate root is flagged. `ATM_TEMP` is still added to
-`forbidden_env_vars` in `.just/lint-config.toml` as defensive coverage: it
-costs nothing today (there is no offending call site to allowlist) and
-catches a future direct `env::var("ATM_TEMP")` call added outside the
-`EnvSource` seam.
+(`env::var(...)` / `std::env::var(...)`) that sc-lint's `SCB-ENV-001` matches
+(its detection is syntactic and does not follow method calls). No exemption
+or `boundary_reader_functions` registration is required or appropriate.
+`ATM_TEMP` is still listed in `forbidden_env_vars` (the boundary analyzer's
+`env_var_boundary` policy in `sc-lint.toml`) as defensive coverage: it costs
+nothing today (there is no offending call site) and catches a future direct
+`env::var("ATM_TEMP")` call added outside the `EnvSource` seam.
+
+Enforcement is split until sc-lint#981 ships: `SCB-ENV-001` reports direct,
+forwarding-helper and same-file-wrapper reads of a forbidden variable outside
+the configured reader functions; `.just/check_env_var_boundary.py` keeps only
+the rule sc-lint lacks, that a call to a reader function (or a same-file
+wrapper of one) from another file in a restricted crate root is a violation.
 
 ### (b) Sweep policy: TTL-only, 30 days, no ack coupling
 
@@ -134,8 +137,8 @@ The sweeper is the first periodic task composed against the replacement
 Tokio/Axum runtime (`atm-daemon-bootstrap`), not the legacy synchronous
 daemon's maintenance worker, which CLAUDE.md rules off-limits for new work.
 It follows the existing cancel-then-join-within-a-bounded-deadline shape
-already used for `WorkflowTelemetryRuntime::shutdown`
-(`crates/atm-runtime/src/workflow_telemetry.rs:171`): a shutdown signal is
+already used for `TaskTelemetryRuntime::shutdown`
+(`crates/atm-runtime/src/task_telemetry.rs`): a shutdown signal is
 sent, the worker is given its own bounded grace period to finish an
 in-flight per-entry removal, and only after that grace period expires is the
 task aborted — and even then, the abort is always joined. A raw
@@ -188,11 +191,13 @@ not enough: it does not by itself protect a file that lands via an atomic
 rename, whose destination inode gets a fresh `ctime` from the rename itself
 even when the file's *content* `mtime` is already old (for example,
 preserved from a remote source the transfer script copied from). The
-sweeper therefore requires **both** the entry's `mtime` and its `ctime` to
+sweeper therefore requires **both** the entry's `mtime` and its change time to
 independently be at least `ttl` old before reclaiming it
 (`atm_core::atm_temp_sweeper::EntryAge`/`is_expired`); either signal alone
-being fresh keeps the entry. On a platform with no ctime-equivalent, the
-mtime-only signal decides on its own. The sweeper additionally never
+being fresh keeps the entry. Unix obtains change time from `ctime`; Windows
+reads `FILE_BASIC_INFO.ChangeTime` from an open handle to the entry without
+following a reparse point. On a platform where neither signal is available,
+the mtime-only signal decides on its own. The sweeper additionally never
 reclaims an entry with an `<entry-name>.inprogress` sibling marker file,
 regardless of age — the seam a future writer (`atm send --attach`'s landing
 path, a later sprint) uses to protect an in-flight write beyond what the

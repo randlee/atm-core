@@ -1,8 +1,3 @@
-#![allow(
-    deprecated,
-    reason = "daemon bootstrap still forwards the legacy atm-core roster boundary while retained callers migrate to canonical storage seams"
-)]
-
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 #[cfg(unix)]
@@ -14,7 +9,8 @@ use std::time::Duration;
 
 use atm_core::LocalFileNonClaudeOutbound;
 use atm_core::atm_temp::{ProcessEnvSource, is_atm_temp_unset};
-use atm_core::boundary::{NonClaudeOutbound, RosterStore, TemplateComposer};
+use atm_core::boundary::SERVER_REQUEST_BUDGET;
+use atm_core::boundary::{NonClaudeOutbound, TemplateComposer};
 use atm_core::error::{AtmError, AtmErrorCode};
 #[cfg(unix)]
 use atm_core::home::HOST_RUNTIME_SOCKET_FILE;
@@ -35,7 +31,7 @@ use atm_http_runtime::{
     PeerStreamFuture, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, StorageAndNudgeRouter,
 };
 use atm_runtime::{RuntimeAssembly, RuntimeAssemblyInputs, assemble_runtime};
-use atm_storage::request_budget::SERVER_REQUEST_BUDGET;
+use atm_storage::RosterStore;
 use atm_storage_rusqlite::SqliteStorageFactory;
 use peer_tls::{LEGACY_LITERAL_IP_SKIP_ENV_VAR, LegacyLiteralIpPolicy, MtlsPeerStreamAdapter};
 use tokio::net::TcpStream;
@@ -43,29 +39,44 @@ use tokio::net::TcpStream;
 mod atm_temp_config;
 mod atm_temp_sweeper_runtime;
 mod bare_cli_runtime;
+mod cron_composition;
 mod daemon_observability;
 mod diagnostic_timeline;
 mod herdr_config;
+#[cfg(test)]
+mod hook_cron_composition_tests;
+pub mod hook_runner;
 mod owner_gate;
 mod peer_launch_config;
+mod process_deadline;
+mod protected_trust_root;
 mod queue_drain;
 mod received_hook_selector;
 mod replacement_handler;
+mod shutdown_probe;
 mod singleton_guard;
 mod sqlite_observability;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 use atm_temp_config::daemon_atm_config;
 use atm_temp_sweeper_runtime::AtmTempSweeperRuntime;
 use bare_cli_runtime::BareCliRuntime;
-use herdr_config::daemon_herdr_config;
+use herdr_config::{DaemonHerdrConfig, daemon_herdr_config};
 use replacement_handler::{
     ReplacementHandlerConfig, SelectedPeerAdapterSelection, build_replacement_handler,
 };
 use singleton_guard::SingletonGuards;
 
+use daemon_observability::DaemonObservability;
 pub use owner_gate::DaemonOwnerGuard;
 pub use peer_launch_config::{
-    parse_direct_peer_port, parse_peer_pool_config, parse_peer_wire_mode,
+    configured_direct_peer_port, parse_peer_pool_config, parse_peer_wire_mode,
+};
+pub use protected_trust_root::{
+    ProtectedToolSenderConfigs, load_optional_protected_tool_sender_configs,
+    load_protected_tool_sender_configs, load_protected_tool_sender_trust_root,
+    system_trust_root_path,
 };
 pub use received_hook_selector::active_received_hook_selector;
 pub use received_hook_selector::active_received_hook_selector_with_health;
@@ -82,23 +93,6 @@ pub const REPLACEMENT_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// remaining a bounded admission limit. The wire request's `max_message_bytes`
 /// can only lower the body policy; it cannot raise this server ceiling.
 const CANONICAL_WRITE_ENVELOPE_OVERHEAD_BYTES: usize = 64 * 1024;
-
-/// Build the retained-log adapter at the active Tokio/Axum composition
-/// boundary. Filesystem readiness is synchronous, so it is explicitly kept
-/// off a runtime worker and joined before the replacement daemon starts.
-pub async fn bootstrap_replacement_observability()
--> Result<Arc<dyn ObservabilityPort + Send + Sync>, AtmError> {
-    let observability =
-        tokio::task::spawn_blocking(daemon_observability::DaemonObservability::bootstrap)
-            .await
-            .map_err(|source| {
-                AtmError::observability_bootstrap(format!(
-                    "daemon observability bootstrap worker did not complete: {source}"
-                ))
-            })??;
-    observability.install_tracing_bridge()?;
-    Ok(Arc::new(observability))
-}
 
 /// Identity values captured once at the daemon bootstrap boundary.
 ///
@@ -191,6 +185,7 @@ pub fn assemble_host_runtime_with_template_composer(
         non_claude_outbound,
         template_composer,
         SqliteStorageFactory::host_scoped(),
+        None,
     )
 }
 
@@ -199,6 +194,7 @@ fn assemble_host_runtime_with_storage_factory(
     non_claude_outbound: Arc<dyn NonClaudeOutbound + Send + Sync>,
     template_composer: Option<Arc<dyn TemplateComposer>>,
     storage_factory: SqliteStorageFactory,
+    task_telemetry: Option<atm_runtime::TaskTelemetrySetup>,
 ) -> Result<RuntimeAssembly, AtmError> {
     assemble_runtime(RuntimeAssemblyInputs {
         host_runtime_scope: current_host_runtime_scope()?,
@@ -206,7 +202,7 @@ fn assemble_host_runtime_with_storage_factory(
         config_current_dir,
         non_claude_outbound,
         template_composer,
-        workflow_telemetry: None,
+        task_telemetry,
     })
 }
 
@@ -227,17 +223,43 @@ pub fn assemble_default_runtime() -> Result<RuntimeAssembly, AtmError> {
 /// (for example while the workspace volume is being reconciled).  The daemon
 /// must not depend on that directory: [`RuntimeAssembly::for_daemon`] removes
 /// the workspace-backed config doctor before requests can be served.
-pub fn assemble_daemon_runtime() -> Result<RuntimeAssembly, AtmError> {
-    let storage_factory = SqliteStorageFactory::host_scoped()
+///
+/// The supplied observability `owner` forwards its task telemetry setup here
+/// once; without an owner (or without an endpoint) the runtime is inert.
+pub(crate) fn assemble_daemon_runtime(
+    owner: Option<&DaemonObservability>,
+) -> Result<RuntimeAssembly, AtmError> {
+    let tool_sender_configs = load_optional_protected_tool_sender_configs()?;
+    let mut storage_factory = SqliteStorageFactory::host_scoped()
         .with_observability(Arc::new(sqlite_observability::DaemonSqliteObservability))
         .with_timeline_observer(Arc::new(diagnostic_timeline::attach_timeline));
-    assemble_host_runtime_with_storage_factory(
+    if let Some(configs) = tool_sender_configs {
+        storage_factory = storage_factory
+            .with_tool_sender_registry_config(configs.registry())
+            .with_tool_sender_peer_admission_config(configs.peer_admission());
+    }
+    compose_daemon_assembly(storage_factory, owner)
+}
+
+/// Assembles the daemon runtime from `owner`'s telemetry setup and attaches
+/// the assembled runtime's known-loss counters back to its export health.
+fn compose_daemon_assembly(
+    storage_factory: SqliteStorageFactory,
+    owner: Option<&DaemonObservability>,
+) -> Result<RuntimeAssembly, AtmError> {
+    let telemetry = owner.and_then(DaemonObservability::take_telemetry_setup);
+    let assembly = assemble_host_runtime_with_storage_factory(
         PathBuf::new(),
         Arc::new(LocalFileNonClaudeOutbound::new()),
         Some(template_composer()),
         storage_factory,
+        telemetry,
     )
-    .map(RuntimeAssembly::for_daemon)
+    .map(RuntimeAssembly::for_daemon)?;
+    if let Some(owner) = owner {
+        owner.attach_runtime_telemetry(assembly.task_telemetry.diagnostics());
+    }
+    Ok(assembly)
 }
 
 /// Starts the replacement Tokio/Axum daemon as the only active serving path.
@@ -247,21 +269,21 @@ pub fn assemble_daemon_runtime() -> Result<RuntimeAssembly, AtmError> {
 /// harness selection. No legacy daemon server, dispatcher, worker, or framing
 /// module is referenced from this path.
 pub async fn run_replacement_daemon() -> Result<(), AtmError> {
-    run_replacement_daemon_with_observability(Arc::new(NullObservability)).await
+    let observability = DaemonObservability::bootstrap().await?;
+    observability.install_tracing_bridge()?;
+    observability.report_export_config();
+    run_replacement_daemon_with_owner(Some(observability)).await
 }
 
-/// Starts the shipped replacement daemon with the process-owned observability
-/// adapter supplied by its binary entrypoint.
-pub async fn run_replacement_daemon_with_observability(
-    observability: Arc<dyn ObservabilityPort + Send + Sync>,
+async fn run_replacement_daemon_with_owner(
+    observability: Option<DaemonObservability>,
 ) -> Result<(), AtmError> {
     let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
-    let direct_peer_port = parse_direct_peer_port(std::env::args_os())?;
     let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     run_replacement_daemon_with_selector(
         observability,
         |service_runtime, herdr_process, runtime_health, bare_cli| {
-            received_hook_selector::active_received_hook_selector_with_health_and_fifo(
+            received_hook_selector::active_received_hook_transports_with_health_and_fifo(
                 service_runtime,
                 herdr_process,
                 runtime_health,
@@ -271,7 +293,6 @@ pub async fn run_replacement_daemon_with_observability(
         },
         resolve_daemon_launch_identity(),
         peer_wire_mode,
-        DirectPeerTcpConfig::configured(direct_peer_port),
         peer_pool_config,
         None,
     )
@@ -286,10 +307,9 @@ pub async fn run_replacement_daemon_with_observability(
 #[cfg(feature = "benchmark-harness")]
 pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), AtmError> {
     let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
-    let direct_peer_port = parse_direct_peer_port(std::env::args_os())?;
     let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     run_replacement_daemon_with_selector(
-        Arc::new(NullObservability),
+        None,
         move |service_runtime, herdr_process, runtime_health, bare_cli| {
             received_hook_selector::benchmark_received_hook_selector_with_health_and_fifo(
                 service_runtime,
@@ -302,7 +322,6 @@ pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), At
         },
         resolve_daemon_launch_identity(),
         peer_wire_mode,
-        DirectPeerTcpConfig::configured(direct_peer_port),
         peer_pool_config,
         Some(Arc::new(
             received_hook_selector::BenchmarkNoopHerdrProcessAdapter,
@@ -419,48 +438,50 @@ fn record_peer_wire_mode_selection(
 }
 
 async fn run_replacement_daemon_with_selector(
-    observability: Arc<dyn ObservabilityPort + Send + Sync>,
+    obs_owner: Option<DaemonObservability>,
     selector_factory: impl FnOnce(
         atm_core::LocalServiceRuntime,
         Arc<dyn HerdrProcessAdapter>,
         RuntimeHealth,
         BareCliRuntime,
-    ) -> Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
+    ) -> received_hook_selector::ReceivedHookTransports,
     daemon_launch_identity: DaemonLaunchIdentity,
     peer_wire_mode: PeerWireMode,
-    direct_peer_tcp: DirectPeerTcpConfig,
     peer_pool_config: PeerPoolConfig,
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
 ) -> Result<(), AtmError> {
+    let observability = observability_port(obs_owner.as_ref());
     let (scope, owner, singleton_guards) = acquire_verified_singleton_scope()?;
     let runtime_health = RuntimeHealth::with_owner(std::process::id());
     let bare_cli = BareCliRuntime::default();
     let atm_temp_sweeper =
         start_atm_temp_sweeper(Arc::clone(&observability), daemon_launch_identity.clone())?;
     let herdr_config = daemon_herdr_config(&ProcessEnvSource)?;
-    let assembly = assemble_daemon_runtime()?;
-    let workflow_telemetry = assembly.workflow_telemetry.clone();
+    let assembly = assemble_daemon_runtime(obs_owner.as_ref())?;
+    let direct_peer_tcp = DirectPeerTcpConfig::configured(configured_direct_peer_port(
+        assembly.peer_config_store().as_ref(),
+        std::env::args_os(),
+    )?);
+    let telemetry = assembly.task_telemetry.clone();
     let diagnostic_timeline = Arc::clone(&assembly.diagnostic_timeline);
     let diagnostic_counters = diagnostic_timeline::active_counters();
     let peer_stream_adapter = bootstrap_peer_stream_adapter(&assembly, peer_wire_mode)?;
-    let (handler, recovery_sweep) = build_replacement_handler(
-        assembly,
-        ReplacementHandlerConfig {
-            observability: Arc::clone(&observability),
-            selector_factory,
-            daemon_launch_identity: daemon_launch_identity.clone(),
-            peer_wire_mode,
-            peer_adapter_selection: SelectedPeerAdapterSelection {
-                adapter: peer_stream_adapter.clone(),
-                pool_config: peer_pool_config,
-            },
-            runtime_health: runtime_health.clone(),
-            diagnostic_counters: diagnostic_counters.clone(),
-            bare_cli,
-            herdr_config,
-            herdr_process,
-        },
+    let runtime = assembly.service_runtime.clone();
+    let handler_config = replacement_handler_config(
+        &observability,
+        selector_factory,
+        daemon_launch_identity.clone(),
+        peer_wire_mode,
+        peer_stream_adapter.clone(),
+        peer_pool_config,
+        runtime_health.clone(),
+        diagnostic_counters.clone(),
+        bare_cli,
+        herdr_config,
+        herdr_process,
     )?;
+    let (handler, recovery_sweep, cron) =
+        compose_replacement_handler_and_cron(assembly, &runtime, handler_config)?;
     let config = replacement_runtime_config(
         &scope,
         &owner,
@@ -482,16 +503,130 @@ async fn run_replacement_daemon_with_selector(
         diagnostic_counters,
     )
     .await?;
-    run_until_shutdown(
-        running,
+    let mut workers =
+        DaemonWorkers::for_process(telemetry, recovery_sweep, atm_temp_sweeper, obs_owner);
+    if let Err(error) = cron_composition::start_cron_worker(&cron, &mut workers).await {
+        let _ = shutdown_replacement_daemon(running, handler.as_ref(), workers).await;
+        return Err(error);
+    }
+    run_until_shutdown(running, handler, workers, owner, singleton_guards).await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replacement_handler_config<F>(
+    observability: &Arc<dyn ObservabilityPort + Send + Sync>,
+    selector_factory: F,
+    daemon_launch_identity: DaemonLaunchIdentity,
+    peer_wire_mode: PeerWireMode,
+    peer_stream_adapter: Option<Arc<dyn PeerStreamAdapter>>,
+    peer_pool_config: PeerPoolConfig,
+    runtime_health: RuntimeHealth,
+    diagnostic_counters: Option<
+        Arc<dyn atm_core::observability_counters::DiagnosticCountersSource>,
+    >,
+    bare_cli: BareCliRuntime,
+    herdr_config: DaemonHerdrConfig,
+    herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
+) -> Result<ReplacementHandlerConfig<F>, AtmError> {
+    Ok(ReplacementHandlerConfig {
+        observability: Arc::clone(observability),
+        selector_factory,
+        daemon_launch_identity,
+        peer_wire_mode,
+        peer_adapter_selection: SelectedPeerAdapterSelection {
+            adapter: peer_stream_adapter,
+            pool_config: peer_pool_config,
+        },
+        runtime_health,
+        diagnostic_counters,
+        bare_cli,
+        herdr_config,
+        herdr_process,
+        daemon_home: atm_core::home::atm_home()?,
+        #[cfg(feature = "test-support")]
+        controlled_hook_deadline: None,
+    })
+}
+
+fn compose_replacement_handler_and_cron(
+    assembly: RuntimeAssembly,
+    runtime: &atm_core::LocalServiceRuntime,
+    config: ReplacementHandlerConfig<
+        impl FnOnce(
+            atm_core::LocalServiceRuntime,
+            Arc<dyn HerdrProcessAdapter>,
+            RuntimeHealth,
+            BareCliRuntime,
+        ) -> received_hook_selector::ReceivedHookTransports,
+    >,
+) -> Result<
+    (
+        Arc<StorageAndNudgeRouter>,
+        queue_drain::RecoverySweepHandle,
+        Arc<atm_cron::AtmCron>,
+    ),
+    AtmError,
+> {
+    let crate::replacement_handler::ReplacementHandler {
         handler,
-        workflow_telemetry,
         recovery_sweep,
-        atm_temp_sweeper,
-        owner,
-        singleton_guards,
-    )
-    .await
+        runner,
+        cron_runner,
+        dispatcher,
+        local_host,
+        lifecycle_nudge_emitter,
+        ..
+    } = build_replacement_handler(assembly, config)?;
+    let cron = cron_composition::compose_system(cron_composition::RuntimeCronComposition {
+        handler: &handler,
+        runtime,
+        runner,
+        dispatcher,
+        host: local_host,
+        cron_runner,
+        lifecycle_nudge_emitter,
+    })?;
+    Ok((handler, recovery_sweep, cron))
+}
+
+/// The daemon's event port: the supplied owner, else the null adapter.
+fn observability_port(
+    owner: Option<&DaemonObservability>,
+) -> Arc<dyn ObservabilityPort + Send + Sync> {
+    match owner {
+        Some(owner) => Arc::new(owner.clone()),
+        None => Arc::new(NullObservability),
+    }
+}
+
+/// The supervised subsystems every terminal daemon path drains exactly once.
+struct DaemonWorkers {
+    cron: Option<atm_cron::CronWorkerHandle>,
+    task_telemetry: atm_runtime::TaskTelemetryRuntime,
+    recovery_sweep: queue_drain::RecoverySweepHandle,
+    atm_temp_sweeper: AtmTempSweeperRuntime,
+    /// The process owner of the standard SDK providers; absent for the
+    /// benchmark and null-observability daemons.
+    observability: Option<daemon_observability::DaemonObservability>,
+}
+
+impl DaemonWorkers {
+    /// The workers of the process daemon, with the supplied observability
+    /// owner of the standard SDK providers.
+    fn for_process(
+        task_telemetry: atm_runtime::TaskTelemetryRuntime,
+        recovery_sweep: queue_drain::RecoverySweepHandle,
+        atm_temp_sweeper: AtmTempSweeperRuntime,
+        observability: Option<DaemonObservability>,
+    ) -> Self {
+        Self {
+            cron: None,
+            task_telemetry,
+            recovery_sweep,
+            atm_temp_sweeper,
+            observability,
+        }
+    }
 }
 
 fn acquire_verified_singleton_scope() -> Result<
@@ -555,31 +690,20 @@ async fn start_replacement_runtime_or_abort(
 async fn run_until_shutdown(
     running: atm_http_runtime::HttpRuntime<atm_http_runtime::Running>,
     handler: Arc<StorageAndNudgeRouter>,
-    workflow_telemetry: atm_runtime::WorkflowTelemetryRuntime,
-    recovery_sweep: queue_drain::RecoverySweepHandle,
-    atm_temp_sweeper: AtmTempSweeperRuntime,
+    workers: DaemonWorkers,
     owner: DaemonOwnerGuard,
     singleton_guards: SingletonGuards,
 ) -> Result<(), AtmError> {
     if let Err(error) = emit_ready_signal_if_requested() {
         // The process has not advertised readiness, so it must not retain an
         // otherwise-live listener when its supervisor handshake fails.
-        let _ = shutdown_replacement_daemon(
-            running,
-            handler.as_ref(),
-            workflow_telemetry,
-            recovery_sweep,
-            atm_temp_sweeper,
-        )
-        .await;
+        let _ = shutdown_replacement_daemon(running, handler.as_ref(), workers).await;
         return Err(error);
     }
     await_runtime_or_shutdown(
         running,
         handler.as_ref(),
-        workflow_telemetry,
-        recovery_sweep,
-        atm_temp_sweeper,
+        workers,
         &owner,
         &singleton_guards,
     )
@@ -645,9 +769,7 @@ async fn start_replacement_runtime(
 async fn await_runtime_or_shutdown(
     mut running: atm_http_runtime::HttpRuntime<atm_http_runtime::Running>,
     handler: &StorageAndNudgeRouter,
-    workflow_telemetry: atm_runtime::WorkflowTelemetryRuntime,
-    recovery_sweep: queue_drain::RecoverySweepHandle,
-    atm_temp_sweeper: AtmTempSweeperRuntime,
+    workers: DaemonWorkers,
     owner: &DaemonOwnerGuard,
     singleton_guards: &SingletonGuards,
 ) -> Result<(), AtmError> {
@@ -667,14 +789,7 @@ async fn await_runtime_or_shutdown(
             }
             _ = running.wait_for_server_stop() => {
                 tracing::error!(target: "atm_daemon_bootstrap::lifecycle", code = "ATM_RUNTIME_UNEXPECTED_STOP", "replacement ATM HTTP runtime server stopped unexpectedly; beginning cleanup");
-                let result = shutdown_replacement_daemon(
-                    running,
-                    handler,
-                    workflow_telemetry,
-                    recovery_sweep,
-                    atm_temp_sweeper,
-                )
-                .await;
+                let result = shutdown_replacement_daemon(running, handler, workers).await;
                 return match result {
                     Ok(()) => Err(AtmError::daemon_unavailable(
                         "replacement HTTP runtime server stopped unexpectedly",
@@ -684,14 +799,7 @@ async fn await_runtime_or_shutdown(
             }
         }
     }
-    shutdown_replacement_daemon(
-        running,
-        handler,
-        workflow_telemetry,
-        recovery_sweep,
-        atm_temp_sweeper,
-    )
-    .await
+    shutdown_replacement_daemon(running, handler, workers).await
 }
 
 /// Resolves `$ATM_TEMP` (defaulting and emitting the one-time fallback
@@ -758,26 +866,89 @@ fn legacy_literal_ip_policy_from_value(value: Option<String>) -> LegacyLiteralIp
     }
 }
 
-/// Drain the Axum runtime before releasing outbound peer drivers and the
-/// best-effort workflow telemetry worker. Every terminal daemon path uses the
-/// same sequence so a failed ready handshake cannot leave either subsystem
-/// alive after the listener is gone.
+/// Drains every supervised subsystem under one cumulative deadline fixed at
+/// shutdown entry (ADR-055, REQ-DAEMON-RUNTIME-003): cron worker, hook chains,
+/// listener, recovery sweep,
+/// peer connections, the task telemetry drain, the `$ATM_TEMP` sweeper,
+/// the retained-logger flushes around exporter shutdown and the diagnostic
+/// timeline flush worker each get only the remaining time, never a fresh
+/// budget.
+/// Every terminal daemon path uses this sequence, so a failed ready handshake
+/// cannot leave a subsystem alive after the listener is gone. The returned
+/// result is the listener's; telemetry outcomes are retained as health.
 async fn shutdown_replacement_daemon(
     running: atm_http_runtime::HttpRuntime<atm_http_runtime::Running>,
     handler: &StorageAndNudgeRouter,
-    workflow_telemetry: atm_runtime::WorkflowTelemetryRuntime,
-    recovery_sweep: queue_drain::RecoverySweepHandle,
-    atm_temp_sweeper: AtmTempSweeperRuntime,
+    workers: DaemonWorkers,
 ) -> Result<(), AtmError> {
-    let stopped = running.begin_shutdown().finish().await;
-    recovery_sweep.shutdown(REPLACEMENT_DRAIN_DEADLINE).await;
-    handler
-        .shutdown_peer_connections(REPLACEMENT_DRAIN_DEADLINE)
-        .await;
-    workflow_telemetry.shutdown().await;
-    atm_temp_sweeper.shutdown().await;
-    diagnostic_timeline::stop_flush_worker();
-    let _stopped = stopped?;
+    let entered = tokio::time::Instant::now();
+    let deadline = entered + REPLACEMENT_DRAIN_DEADLINE;
+    shutdown_probe::record("entry", entered, deadline);
+    cron_composition::run_shutdown_steps(
+        async move { running.begin_shutdown().finish(deadline).await.map(|_| ()) },
+        handler,
+        workers,
+        deadline,
+    )
+    .await
+}
+
+async fn shutdown_remaining_steps(
+    listener: impl std::future::Future<Output = Result<(), AtmError>>,
+    handler: &StorageAndNudgeRouter,
+    workers: DaemonWorkers,
+    deadline: tokio::time::Instant,
+) -> Result<(), AtmError> {
+    // The runtime bounds its own drain, cancellation and cleanup by
+    // `deadline`, so it is awaited to completion rather than dropped.
+    let stopped = shutdown_probe::step("listener", deadline, listener).await;
+    shutdown_probe::step(
+        "recovery_sweep",
+        deadline,
+        workers.recovery_sweep.shutdown(deadline),
+    )
+    .await;
+    shutdown_probe::step(
+        "peer_connections",
+        deadline,
+        handler.shutdown_peer_connections(deadline),
+    )
+    .await;
+    // The drain feeds the SDK, so it finishes (or aborts) before the exporter.
+    shutdown_probe::step(
+        "task_telemetry",
+        deadline,
+        workers.task_telemetry.shutdown(deadline),
+    )
+    .await;
+    // The sweeper emits through the retained logger, so it stops first.
+    shutdown_probe::step(
+        "atm_temp_sweeper",
+        deadline,
+        workers.atm_temp_sweeper.shutdown(deadline),
+    )
+    .await;
+    if let Some(observability) = &workers.observability {
+        tracing::info!(target: "atm_daemon_bootstrap::lifecycle", code = "ATM_DAEMON_SHUTDOWN_DRAINED", "replacement ATM daemon drained its subsystems; closing retained logs");
+        // Routed records reach the SDK logger before its provider stops; the
+        // second flush puts provider-shutdown diagnostics and the shutdown
+        // loss record on disk.
+        observability.flush_logger(deadline).await;
+        shutdown_probe::step("export", deadline, observability.shutdown_export(deadline)).await;
+        observability.report_shutdown_loss();
+        observability.flush_logger(deadline).await;
+    }
+    shutdown_probe::step(
+        "timeline_flush_worker",
+        deadline,
+        diagnostic_timeline::stop_flush_worker(deadline),
+    )
+    .await;
+    if let Some(observability) = &workers.observability {
+        // Last: the timeline worker and the flushes above still log through it.
+        observability.shutdown_logger(deadline).await;
+    }
+    stopped?;
     Ok(())
 }
 
@@ -819,6 +990,7 @@ fn unix_socket_config(
     Ok(unix_socket_config_for_uid(scope.runtime_root.as_ref(), uid))
 }
 
+#[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix configures a uid-owned socket; Windows bind_loopback_listener uses TCP (crates/atm-http-runtime/src/runtime_listener.rs).")]
 #[cfg(unix)]
 fn unix_socket_config_for_uid(
     runtime_root: &std::path::Path,
@@ -897,7 +1069,10 @@ fn default_local_runtime() -> Result<atm_core::LocalServiceRuntime, AtmError> {
 pub fn with_default_roster_store<T>(
     f: impl FnOnce(&(dyn RosterStore + Send + Sync)) -> Result<T, AtmError>,
 ) -> Result<T, AtmError> {
-    atm_runtime::with_installed_roster_store(f)
+    atm_core::with_default_local_service_runtime(|runtime| {
+        let roster_store = runtime.shared_roster_store_arc();
+        f(roster_store.as_ref())
+    })
 }
 
 /// Open the default SQLite boundary and expose only the approved built-in
@@ -953,6 +1128,8 @@ pub fn with_default_peer_address_stores<T>(
 
 #[cfg(test)]
 mod herdr_lifecycle_tests;
+#[cfg(test)]
+mod telemetry_lifecycle_tests;
 
 #[cfg(test)]
 mod replacement_runtime_tests {
@@ -964,10 +1141,7 @@ mod replacement_runtime_tests {
     use std::time::Duration;
 
     use atm_core::api::ApiRequest;
-    use atm_core::boundary::{
-        BuiltInPostSendDispatch, MemberKey, MessageReceivedHookSelector, RosterEntry,
-        TemplateSource,
-    };
+    use atm_core::boundary::{MemberKey, RosterEntry, TemplateSource};
     use atm_core::observability::NullObservability;
     use atm_core::peer_wire::PeerWireMode;
     use atm_core::protocol::{RequestEnvelope, ResponseEnvelope, SendResponseEnvelope};
@@ -985,29 +1159,15 @@ mod replacement_runtime_tests {
     use super::peer_launch_config::parse_peer_pool_config_with_environment;
     use super::{
         DaemonLaunchIdentity, REPLACEMENT_DRAIN_DEADLINE, ReplacementHandlerConfig,
-        SelectedPeerAdapterSelection, ShutdownSignal, active_received_hook_selector_with_health,
-        assemble_host_runtime_with_template_composer, build_replacement_handler,
-        legacy_literal_ip_policy_from_value, parse_peer_wire_mode, peer_stream_adapter_for_mode,
-        replacement_runtime_config_with_direct_peer, start_replacement_runtime_for_test,
-        write_ready_signal_if_requested,
+        SelectedPeerAdapterSelection, ShutdownSignal, assemble_host_runtime_with_template_composer,
+        build_replacement_handler, legacy_literal_ip_policy_from_value, parse_peer_wire_mode,
+        peer_stream_adapter_for_mode, replacement_runtime_config_with_direct_peer,
+        start_replacement_runtime_for_test, write_ready_signal_if_requested,
     };
     use peer_tls::LegacyLiteralIpPolicy;
 
     /// Test-owned receiver selection prevents an external tmux/graft action
     /// from obscuring the bootstrap's direct-peer persistence proof.
-    struct NoReceivedHookSelector;
-
-    impl atm_core::boundary::sealed::Sealed for NoReceivedHookSelector {}
-
-    impl MessageReceivedHookSelector for NoReceivedHookSelector {
-        fn select_emitter(
-            &self,
-            _dispatch: &BuiltInPostSendDispatch,
-        ) -> Option<&dyn atm_core::boundary::AsyncMessageReceivedHookEmitter> {
-            None
-        }
-    }
-
     #[test]
     fn ready_signal_is_absent_unless_requested() {
         let mut output = Vec::new();
@@ -1211,28 +1371,31 @@ mod replacement_runtime_tests {
             })
             .expect("plaintext bootstrap selects no TLS stream adapter");
         let runtime_health = RuntimeHealth::with_owner(std::process::id());
-        let (handler, _recovery_sweep) = build_replacement_handler(
-            assembly,
-            ReplacementHandlerConfig {
-                observability: Arc::new(NullObservability),
-                selector_factory: |_, _, _, _| {
-                    Arc::new(NoReceivedHookSelector)
-                        as Arc<dyn atm_core::boundary::MessageReceivedHookSelector>
+        let crate::replacement_handler::ReplacementHandler { handler, .. } =
+            build_replacement_handler(
+                assembly,
+                ReplacementHandlerConfig {
+                    observability: Arc::new(NullObservability),
+                    selector_factory: |_, _, _, _| {
+                        crate::received_hook_selector::ReceivedHookTransports::disabled_for_test()
+                    },
+                    daemon_launch_identity: DaemonLaunchIdentity::default(),
+                    peer_wire_mode: PeerWireMode::plaintext_test(),
+                    peer_adapter_selection: SelectedPeerAdapterSelection {
+                        adapter: peer_stream_adapter.clone(),
+                        pool_config: PeerPoolConfig::default(),
+                    },
+                    runtime_health: runtime_health.clone(),
+                    diagnostic_counters: None,
+                    bare_cli: Default::default(),
+                    herdr_config: crate::herdr_config::DaemonHerdrConfig::default(),
+                    herdr_process: None,
+                    daemon_home: temporary_root.path().join("home"),
+                    #[cfg(feature = "test-support")]
+                    controlled_hook_deadline: None,
                 },
-                daemon_launch_identity: DaemonLaunchIdentity::default(),
-                peer_wire_mode: PeerWireMode::plaintext_test(),
-                peer_adapter_selection: SelectedPeerAdapterSelection {
-                    adapter: peer_stream_adapter.clone(),
-                    pool_config: PeerPoolConfig::default(),
-                },
-                runtime_health: runtime_health.clone(),
-                diagnostic_counters: None,
-                bare_cli: Default::default(),
-                herdr_config: crate::herdr_config::DaemonHerdrConfig::default(),
-                herdr_process: None,
-            },
-        )
-        .expect("compose the replacement daemon handler");
+            )
+            .expect("compose the replacement daemon handler");
         let config = replacement_runtime_config_with_direct_peer(
             LoopbackTcpConfig::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -1291,7 +1454,7 @@ mod replacement_runtime_tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + super::REPLACEMENT_DRAIN_DEADLINE)
             .await
             .expect("plaintext bootstrap runtime drains");
     }
@@ -1412,27 +1575,37 @@ mod replacement_runtime_tests {
             .expect("plaintext bootstrap selects no TLS stream adapter");
         let runtime_health = RuntimeHealth::with_owner(std::process::id());
         let mut herdr_queue_tick = runtime_health.subscribe_herdr_queue_tick();
-        let (handler, _recovery_sweep) = build_replacement_handler(
-            assembly,
-            ReplacementHandlerConfig {
-                observability: Arc::new(NullObservability),
-                selector_factory: |runtime, herdr_process, health, _| {
-                    active_received_hook_selector_with_health(runtime, herdr_process, health)
+        let crate::replacement_handler::ReplacementHandler { handler, .. } =
+            build_replacement_handler(
+                assembly,
+                ReplacementHandlerConfig {
+                    observability: Arc::new(NullObservability),
+                    selector_factory: |runtime, herdr_process, health, _| {
+                        crate::received_hook_selector::active_received_hook_transports_with_health_and_fifo(
+                            runtime,
+                            herdr_process,
+                            health,
+                            Default::default(),
+                            Default::default(),
+                        )
+                    },
+                    daemon_launch_identity: DaemonLaunchIdentity::default(),
+                    peer_wire_mode: PeerWireMode::plaintext_test(),
+                    peer_adapter_selection: SelectedPeerAdapterSelection {
+                        adapter: peer_stream_adapter.clone(),
+                        pool_config: PeerPoolConfig::default(),
+                    },
+                    runtime_health: runtime_health.clone(),
+                    diagnostic_counters: None,
+                    bare_cli: Default::default(),
+                    herdr_config: crate::herdr_config::DaemonHerdrConfig::default(),
+                    herdr_process: Some(fake.clone()),
+                    daemon_home: temporary_root.path().join("home"),
+                    #[cfg(feature = "test-support")]
+                    controlled_hook_deadline: None,
                 },
-                daemon_launch_identity: DaemonLaunchIdentity::default(),
-                peer_wire_mode: PeerWireMode::plaintext_test(),
-                peer_adapter_selection: SelectedPeerAdapterSelection {
-                    adapter: peer_stream_adapter.clone(),
-                    pool_config: PeerPoolConfig::default(),
-                },
-                runtime_health: runtime_health.clone(),
-                diagnostic_counters: None,
-                bare_cli: Default::default(),
-                herdr_config: crate::herdr_config::DaemonHerdrConfig::default(),
-                herdr_process: Some(fake.clone()),
-            },
-        )
-        .expect("compose the replacement daemon handler");
+            )
+            .expect("compose the replacement daemon handler");
         let config = replacement_runtime_config_with_direct_peer(
             LoopbackTcpConfig::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -1477,7 +1650,7 @@ mod replacement_runtime_tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + super::REPLACEMENT_DRAIN_DEADLINE)
             .await
             .expect("replacement runtime drains");
 

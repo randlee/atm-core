@@ -20,8 +20,15 @@ use atm_storage::{
 };
 use atm_storage_rusqlite::SqliteStorageFactory;
 
+pub mod task_telemetry;
+
+pub use atm_core::boundary::{
+    DummyHookRunner, RecordingCronScheduler, RecordingHookActionDispatcher, RecordingTaskCommands,
+};
 pub use atm_storage::testing::InMemoryTaskLedgerReader;
+pub use atm_storage::testing::{InMemoryCronScheduleStore, InMemoryHookRegistrationStore};
 pub use atm_storage_rusqlite::{TemplateAdmissionMessage, TemplateAdmissionSnapshot};
+pub use task_telemetry::{RecordingTaskTelemetrySink, StallRelease, StalledTaskTelemetrySink};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordedWriterOutcome {
@@ -42,6 +49,7 @@ struct RecordingWriterInner {
     attempts: std::sync::atomic::AtomicUsize,
     applied_transitions: Mutex<Vec<Vec<MessageKey>>>,
     submissions: Mutex<Vec<RecordedWriterSubmission>>,
+    submission_signal: tokio::sync::Notify,
 }
 
 /// Shared writer-lane recorder for runtime and HTTP behavior tests.
@@ -103,6 +111,19 @@ impl RecordingWriterIngress {
             .clone()
     }
 
+    pub async fn wait_for_submissions(&self, count: usize) {
+        loop {
+            let notified = self.inner.submission_signal.notified();
+            tokio::pin!(notified);
+            // Register before checking: `notify_one` can otherwise land in the gap.
+            notified.as_mut().enable();
+            if self.submissions().len() >= count {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub fn set_rejecting(&self, rejecting: bool) {
         self.inner
             .reject
@@ -128,6 +149,15 @@ impl MessageStore for RecordingWriter {
         unreachable!("recording writer receives only read-display transitions")
     }
 
+    fn admit_message_with_provenance(
+        &self,
+        _message: &Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        unreachable!("recording writer receives only read-display transitions")
+    }
+
     fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), AtmError> {
         unreachable!("recording writer receives only read-display transitions")
     }
@@ -147,6 +177,15 @@ impl MessageStore for RecordingWriter {
 
 #[async_trait::async_trait]
 impl AsyncMessageStore for RecordingWriter {
+    async fn admit_message_with_provenance_async(
+        &self,
+        _message: Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        unreachable!("recording writer receives only read-display transitions")
+    }
+
     async fn apply_read_display_state_async(
         &self,
         _scope: MailboxScope,
@@ -178,6 +217,7 @@ impl AsyncMessageStore for RecordingWriter {
                     RecordedWriterOutcome::Applied
                 },
             });
+        self.inner.submission_signal.notify_one();
         if rejected {
             return Err(AtmError::daemon_unavailable(
                 "test recording writer ingress rejected read-state handoff",
@@ -189,6 +229,50 @@ impl AsyncMessageStore for RecordingWriter {
             .expect("recording writer mutex")
             .push(message_ids);
         Ok(())
+    }
+}
+
+/// Blocks the first doctor inspection until a test releases it.
+pub struct GatedConfigDoctor {
+    inner: Arc<dyn atm_core::boundary::ConfigDoctor + Send + Sync>,
+    gate: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
+}
+
+impl GatedConfigDoctor {
+    pub fn new(
+        inner: Arc<dyn atm_core::boundary::ConfigDoctor + Send + Sync>,
+    ) -> (
+        Self,
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                inner,
+                gate: Mutex::new(Some((entered_tx, release_rx))),
+            },
+            entered_rx,
+            release_tx,
+        )
+    }
+}
+
+impl atm_core::boundary::sealed::Sealed for GatedConfigDoctor {}
+impl atm_core::boundary::ConfigDoctor for GatedConfigDoctor {
+    fn inspect_config(&self) -> Result<atm_core::boundary::ConfigDoctorReport, AtmError> {
+        let gate = self.gate.lock().expect("doctor gate").take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+        self.inner.inspect_config()
     }
 }
 
@@ -249,6 +333,16 @@ impl Drop for SqliteRuntimeGuard {
 }
 
 pub fn open_sqlite_boundary(path: impl AsRef<Path>) -> Result<RuntimeAssembly, AtmError> {
+    open_sqlite_boundary_with_task_telemetry(path, None)
+}
+
+/// [`open_sqlite_boundary`] with an optional task telemetry setup, such as
+/// [`RecordingTaskTelemetrySink::setup`], so handler tests observe the records
+/// the assembled runtime exports.
+pub fn open_sqlite_boundary_with_task_telemetry(
+    path: impl AsRef<Path>,
+    task_telemetry: Option<atm_runtime::TaskTelemetrySetup>,
+) -> Result<RuntimeAssembly, AtmError> {
     let config_current_dir = std::env::current_dir().map_err(|_source| {
         AtmError::config("failed to resolve current directory for sqlite test runtime assembly")
     })?;
@@ -264,7 +358,7 @@ pub fn open_sqlite_boundary(path: impl AsRef<Path>) -> Result<RuntimeAssembly, A
         config_current_dir,
         non_claude_outbound: std::sync::Arc::new(LocalFileNonClaudeOutbound::new()),
         template_composer: None,
-        workflow_telemetry: None,
+        task_telemetry,
     })
 }
 
@@ -333,6 +427,22 @@ pub fn diagnostic_queue_batches_for_test() -> usize {
 /// SQLite busy-timeout scheduling across operating systems.
 pub fn install_sqlite_message_write_failure(path: impl AsRef<Path>) -> Result<(), AtmError> {
     atm_storage_rusqlite::install_message_write_failure_for_test(path)
+}
+
+/// Configure the isolated SQLite fixture to reject every prompt-handoff insert.
+pub fn install_sqlite_prompt_handoff_write_failure(path: impl AsRef<Path>) -> Result<(), AtmError> {
+    atm_storage_rusqlite::install_prompt_handoff_write_failure_for_test(path)
+}
+
+/// Configure the isolated SQLite fixture to reject terminal queue-marker
+/// reservation before a one-shot notification is handed off.
+pub fn install_sqlite_terminal_reservation_failure(path: impl AsRef<Path>) -> Result<(), AtmError> {
+    atm_storage_rusqlite::install_terminal_reservation_failure_for_test(path)
+}
+
+/// Configure the isolated SQLite fixture to reject task-row updates.
+pub fn install_sqlite_task_update_failure(path: impl AsRef<Path>) -> Result<(), AtmError> {
+    atm_storage_rusqlite::install_task_update_failure_for_test(path)
 }
 
 /// Inspects a SQLite fixture through test support, never from the replacement
@@ -465,5 +575,190 @@ mod tests {
         );
         drop(env_guard);
         std::fs::remove_dir_all(root).expect("evicted runtime releases the test root");
+    }
+}
+
+/// Scripted deterministic double for the sealed cron-only runner contract.
+#[derive(Default)]
+pub struct ScriptedCronHookRunner {
+    pub tick_replies: std::sync::Mutex<
+        std::collections::VecDeque<
+            Result<atm_core::hook::CronHookOutcome, atm_core::error::AtmError>,
+        >,
+    >,
+    pub stop_replies: std::sync::Mutex<
+        std::collections::VecDeque<
+            Result<atm_core::hook::CronStopReply, atm_core::error::AtmError>,
+        >,
+    >,
+    pub calls: std::sync::Mutex<
+        Vec<(
+            atm_core::boundary::HookTarget,
+            atm_core::hook::HookRequest,
+            atm_core::api::RequestDeadline,
+            bool,
+        )>,
+    >,
+}
+
+impl atm_core::boundary::sealed::Sealed for ScriptedCronHookRunner {}
+
+#[async_trait::async_trait]
+impl atm_core::boundary::CronHookRunner for ScriptedCronHookRunner {
+    async fn run_cron(
+        &self,
+        target: &atm_core::boundary::HookTarget,
+        request: &atm_core::hook::HookRequest,
+        deadline: atm_core::api::RequestDeadline,
+    ) -> Result<atm_core::hook::CronHookOutcome, atm_core::error::AtmError> {
+        self.calls.lock().expect("cron runner calls mutex").push((
+            target.clone(),
+            request.clone(),
+            deadline,
+            false,
+        ));
+        self.tick_replies
+            .lock()
+            .expect("cron tick replies mutex")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(atm_core::error::AtmError::validation(
+                    "ScriptedCronHookRunner tick reply queue is empty",
+                ))
+            })
+    }
+
+    async fn stop_cron(
+        &self,
+        target: &atm_core::boundary::HookTarget,
+        request: &atm_core::hook::HookRequest,
+        deadline: atm_core::api::RequestDeadline,
+    ) -> Result<atm_core::hook::CronStopReply, atm_core::error::AtmError> {
+        self.calls.lock().expect("cron runner calls mutex").push((
+            target.clone(),
+            request.clone(),
+            deadline,
+            true,
+        ));
+        self.stop_replies
+            .lock()
+            .expect("cron stop replies mutex")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(atm_core::error::AtmError::validation(
+                    "ScriptedCronHookRunner stop reply queue is empty",
+                ))
+            })
+    }
+}
+
+/// Deterministic lifecycle delivery double for cron worker tests.
+#[derive(Default)]
+pub struct RecordingCronLifecycleNudger {
+    pub replies: std::sync::Mutex<
+        std::collections::VecDeque<Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError>>,
+    >,
+    pub delivered: std::sync::Mutex<Vec<atm_storage::CronNoticeIntent>>,
+}
+
+impl atm_core::boundary::sealed::Sealed for RecordingCronLifecycleNudger {}
+
+#[async_trait::async_trait]
+impl atm_core::boundary::CronLifecycleNudger for RecordingCronLifecycleNudger {
+    async fn deliver(
+        &self,
+        intent: &atm_storage::CronNoticeIntent,
+    ) -> Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError> {
+        self.delivered
+            .lock()
+            .expect("cron lifecycle deliveries mutex")
+            .push(intent.clone());
+        self.replies
+            .lock()
+            .expect("cron lifecycle replies mutex")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(atm_core::error::AtmError::validation(
+                    "RecordingCronLifecycleNudger reply queue is empty",
+                ))
+            })
+    }
+}
+
+#[derive(Default)]
+pub struct RecordingCronModuleMailDelivery {
+    pub replies: std::sync::Mutex<
+        std::collections::VecDeque<Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError>>,
+    >,
+    pub delivered: std::sync::Mutex<
+        Vec<(
+            atm_storage::CronModuleMailIntent,
+            atm_storage::CronScheduleId,
+            atm_storage::CronGeneration,
+        )>,
+    >,
+}
+
+/// Deterministic direct-prompt double for cron lifecycle adapter tests.
+#[derive(Default)]
+pub struct RecordingCronLifecycleNudgeEmitter {
+    pub replies: std::sync::Mutex<
+        std::collections::VecDeque<Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError>>,
+    >,
+    pub emitted: std::sync::Mutex<
+        Vec<(
+            atm_core::boundary::CronLifecycleNudge,
+            atm_core::boundary::CronLifecycleNudgeTarget,
+        )>,
+    >,
+}
+
+impl atm_core::boundary::sealed::Sealed for RecordingCronLifecycleNudgeEmitter {}
+
+#[async_trait::async_trait]
+impl atm_core::boundary::CronLifecycleNudgeEmitter for RecordingCronLifecycleNudgeEmitter {
+    async fn emit(
+        &self,
+        nudge: &atm_core::boundary::CronLifecycleNudge,
+        target: &atm_core::boundary::CronLifecycleNudgeTarget,
+    ) -> Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError> {
+        self.emitted
+            .lock()
+            .expect("cron lifecycle nudge emitter records")
+            .push((nudge.clone(), target.clone()));
+        self.replies
+            .lock()
+            .expect("cron lifecycle nudge emitter replies")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(atm_core::error::AtmError::validation(
+                    "RecordingCronLifecycleNudgeEmitter reply queue is empty",
+                ))
+            })
+    }
+}
+
+impl atm_core::boundary::sealed::Sealed for RecordingCronModuleMailDelivery {}
+
+#[async_trait::async_trait]
+impl atm_core::boundary::CronModuleMailDelivery for RecordingCronModuleMailDelivery {
+    async fn deliver(
+        &self,
+        intent: &atm_storage::CronModuleMailIntent,
+        permit: &atm_core::boundary::CronRunPermit,
+    ) -> Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError> {
+        self.delivered
+            .lock()
+            .expect("cron module mail deliveries mutex")
+            .push((intent.clone(), permit.schedule_id(), permit.generation()));
+        self.replies
+            .lock()
+            .expect("cron module mail replies mutex")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(atm_core::error::AtmError::validation(
+                    "RecordingCronModuleMailDelivery reply queue is empty",
+                ))
+            })
     }
 }

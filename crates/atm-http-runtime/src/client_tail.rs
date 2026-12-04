@@ -1,5 +1,25 @@
 use super::*;
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_DEADLINE_EXPIRED: bool;
+}
+
+#[cfg(test)]
+pub(super) async fn with_test_deadline_expired<T>(
+    expired: bool,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    TEST_DEADLINE_EXPIRED.scope(expired, future).await
+}
+
+#[cfg(test)]
+fn request_deadline_expired(deadline: RequestDeadline) -> bool {
+    TEST_DEADLINE_EXPIRED
+        .try_with(|expired| *expired)
+        .unwrap_or_else(|_| deadline.expired())
+}
+
 #[async_trait]
 pub(crate) trait HttpRuntimeConnector: Send + Sync {
     /// Context preserved if an OS DNS/connect operation outlives the ATM
@@ -34,6 +54,7 @@ pub(crate) trait HttpRuntimeConnector: Send + Sync {
 /// The physical socket is the only Unix-specific concern. Request encoding,
 /// response decoding, deadline enforcement, and the public error contract are
 /// all owned by [`HttpRuntimeClient`].
+#[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix creates a socket client; Windows loopback_tcp_client uses the endpoint-record capability (crates/atm-http-runtime/src/client.rs).")]
 #[cfg(unix)]
 pub fn unix_socket_client(
     socket_path: impl AsRef<Path>,
@@ -103,6 +124,7 @@ impl UnixSocketConnector {
     }
 }
 
+#[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix builds a socket client; Windows build_loopback_reqwest_client builds the TCP client (crates/atm-http-runtime/src/client.rs).")]
 #[cfg(unix)]
 fn build_unix_socket_reqwest_client(
     socket_path: &Path,
@@ -115,6 +137,7 @@ fn build_unix_socket_reqwest_client(
         })
 }
 
+#[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix identifies socket generations from metadata; Windows load_active_loopback_daemon_instance_id reads the endpoint record (crates/atm-http-runtime/src/client.rs).")]
 #[cfg(unix)]
 fn unix_socket_generation(
     socket_path: &Path,
@@ -191,7 +214,12 @@ pub(crate) async fn execute_reqwest_request(
     deadline: RequestDeadline,
     additional_header: Option<(&'static str, String)>,
 ) -> Result<axum::http::Response<Vec<u8>>, HttpRuntimeClientFailure> {
-    if deadline.expired() {
+    #[cfg(test)]
+    let deadline_expired = request_deadline_expired(deadline);
+    #[cfg(not(test))]
+    let deadline_expired = deadline.expired();
+
+    if deadline_expired {
         return Err(HttpRuntimeClientFailure::Cancelled);
     }
     let outbound = build_outbound_reqwest_request(url, request, additional_header)?;

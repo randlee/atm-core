@@ -1,16 +1,42 @@
 #![forbid(unsafe_code)]
-#![allow(
-    deprecated,
-    reason = "Phase AC keeps the shared storage traits as a transitional contract while the backend boundary settles"
-)]
 
 //! SQLite-backed storage backend implementing the shared `atm-storage`
 //! message and roster contracts.
 
+fn unsigned_column<T>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T>
+where
+    T: TryFrom<i64>,
+    T::Error: std::error::Error + Send + Sync + 'static,
+{
+    let value: i64 = row.get(index)?;
+    T::try_from(value).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Integer,
+            Box::new(error),
+        )
+    })
+}
+
+fn sqlite_integer<T>(value: T, column: &str) -> Result<i64, atm_storage::AtmError>
+where
+    i64: TryFrom<T>,
+    <i64 as TryFrom<T>>::Error: std::error::Error + Send + Sync + 'static,
+{
+    i64::try_from(value).map_err(|error| {
+        atm_storage::AtmError::validation(format!("{column} exceeds SQLite integer range"))
+            .with_cause(error)
+    })
+}
+
 mod analyst_query;
+mod cron_schedule_store;
+mod cron_transition_store;
 mod diagnostic_timeline;
 mod graft_receiver_endpoint_schema;
 mod graft_receiver_endpoint_store;
+mod hook_registration_store;
+mod hook_schema;
 mod mail_messages_schema;
 #[cfg(test)]
 mod mailbox_metadata;
@@ -25,6 +51,7 @@ mod reader_pool;
 pub mod roster_runtime;
 mod roster_store;
 mod schema_support;
+mod schema_version;
 mod search_reader;
 mod search_schema;
 mod search_store;
@@ -33,6 +60,7 @@ mod shared_db_diagnostics;
 mod shared_db_reader_lanes;
 mod shared_db_support;
 mod sql_filters;
+mod store_support;
 mod task_ledger_reader;
 mod task_migration;
 mod task_sql;
@@ -43,9 +71,14 @@ mod template_catalog_store;
 mod template_override_migration;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
+mod tool_sender_peer_admission;
+mod tool_sender_registry;
 mod writer;
 
 pub use reader_pool::{ReaderLaneMetricsSnapshot, ReaderLanesMetricsSnapshot};
+pub use schema_version::STORAGE_SCHEMA_VERSION;
+pub use tool_sender_peer_admission::{ToolSenderPeerAdmissionConfig, TrustedToolOriginKey};
+pub use tool_sender_registry::{ToolSenderRegistryConfig, TrustedToolInstallerKey};
 
 pub use crate::analyst_query::open_analyst_query_store;
 #[cfg(feature = "test-support")]
@@ -61,25 +94,30 @@ pub use crate::observability::{
     SqliteObservability, SqliteObservabilityEvent, SqliteObservabilityOutcome,
 };
 use atm_storage::contract::{
-    AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource,
     AsyncGraftReceiverEndpointStore, AsyncMailboxReader, AsyncMessageStore, AsyncTaskLedgerReader,
-    MailboxBucketCounts, MailboxScope, Message, MessageKey, MessageQuery, MessageStore,
-    PeerConfigStore, RosterStore,
+    Message, MessageKey, MessageStore, PeerConfigStore, RosterStore,
 };
 use atm_storage::schema::MessageEnvelope;
 use atm_storage::types::{AgentName, TeamName};
-use atm_storage::{AsyncMessageSearchStore, MessageSearchStore, TaskStore, TemplateCatalogStore};
 use atm_storage::{
-    AtmError, EffectiveReaderPool, EffectiveReaderPoolMetrics, IsoTimestamp, StorageFactory,
-    StorageHandleParts, StorageHandles,
+    AsyncMessageSearchStore, CronScheduleStore, CronTransitionStore, HookRegistrationStore,
+    MessageSearchStore, TaskStore, TemplateCatalogStore, ToolSenderPeerAdmissionStore,
+    ToolSenderRegistry,
 };
+use atm_storage::{
+    AtmError, EffectiveReaderPool, EffectiveReaderPoolMetrics, StorageFactory, StorageHandleParts,
+    StorageHandles,
+};
+use cron_schedule_store::cron_schedule_store;
+use cron_transition_store::cron_transition_store;
 pub use diagnostic_timeline::{
     DIAGNOSTIC_DETAIL_MAX_BYTES, DIAGNOSTIC_MAX_AGE_DAYS, DIAGNOSTIC_MAX_ROWS,
     DIAGNOSTIC_PRUNE_BATCH, DIAGNOSTIC_PRUNE_CHECK_EVERY, SqliteDiagnosticTimeline,
 };
 use graft_receiver_endpoint_store::SqliteGraftReceiverEndpointStore;
-use rusqlite::{Connection, OptionalExtension, params};
-use search_schema::delete_message_projection;
+use hook_registration_store::hook_registration_store;
+#[cfg(any(test, feature = "test-support"))]
+use rusqlite::Connection;
 use search_store::{async_search_store, search_store};
 use shared_db::{SharedDb, deserialize_json};
 use std::path::{Path, PathBuf};
@@ -91,6 +129,8 @@ pub use test_support::{
     inspect_mail_message_state_columns_for_test, inspect_message_ack_state_for_test,
     inspect_pending_marker_state_for_test, inspect_template_admission_for_test,
 };
+use tool_sender_peer_admission::tool_sender_peer_admission_store;
+use tool_sender_registry::tool_sender_registry;
 pub use writer::DiagnosticTimelinePersistenceStats;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -161,446 +201,96 @@ pub fn install_message_write_failure_for_test(path: impl AsRef<Path>) -> Result<
         })
 }
 
+/// Installs a test-only SQLite trigger that rejects prompt-handoff inserts.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_prompt_handoff_write_failure_for_test(
+    path: impl AsRef<Path>,
+) -> Result<(), AtmError> {
+    let connection = Connection::open(path.as_ref()).map_err(|error| {
+        AtmError::daemon_unavailable("failed to open sqlite handoff-failure test connection")
+            .with_cause(error)
+    })?;
+    connection
+        .execute_batch(
+            r#"
+            CREATE TRIGGER fail_test_prompt_handoff_insert
+            BEFORE INSERT ON prompt_handoffs
+            BEGIN
+                SELECT RAISE(FAIL, 'test prompt handoff insert failure');
+            END;
+            "#,
+        )
+        .map_err(|error| {
+            AtmError::daemon_unavailable("failed to install sqlite handoff-failure trigger")
+                .with_cause(error)
+        })
+}
+
+/// Installs a deterministic SQLite failure for terminal queue-marker
+/// reservation. Terminal notifications must remain unsent when this write
+/// fails, rather than being accepted and left replayable.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_terminal_reservation_failure_for_test(
+    path: impl AsRef<Path>,
+) -> Result<(), AtmError> {
+    let connection = Connection::open(path.as_ref()).map_err(|error| {
+        AtmError::daemon_unavailable("failed to open sqlite terminal-reservation test connection")
+            .with_cause(error)
+    })?;
+    connection
+        .execute_batch(
+            r#"
+            CREATE TRIGGER fail_test_terminal_reservation
+            BEFORE UPDATE OF nudge_pending_at ON mail_message_states
+            WHEN NEW.nudge_pending_at IS NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'intentional terminal nudge reservation failure');
+            END;
+            "#,
+        )
+        .map_err(|error| {
+            AtmError::daemon_unavailable(
+                "failed to install sqlite terminal-reservation test trigger",
+            )
+            .with_cause(error)
+        })
+}
+
+/// Installs a test-only SQLite trigger that rejects task-row updates.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_task_update_failure_for_test(path: impl AsRef<Path>) -> Result<(), AtmError> {
+    let connection = Connection::open(path.as_ref()).map_err(|error| {
+        AtmError::daemon_unavailable("failed to open sqlite task-update failure test connection")
+            .with_cause(error)
+    })?;
+    connection
+        .execute_batch(
+            r#"
+            CREATE TRIGGER fail_test_task_update
+            BEFORE UPDATE ON tasks
+            BEGIN
+                SELECT RAISE(FAIL, 'test task update failure');
+            END;
+            "#,
+        )
+        .map_err(|error| {
+            AtmError::daemon_unavailable("failed to install sqlite task-update failure trigger")
+                .with_cause(error)
+        })
+}
+
 #[cfg(test)]
 pub(crate) use mailbox_metadata_types::SqliteMailboxMetadataRow;
 
-#[derive(Debug)]
-struct SqliteMessageStore {
-    db: Arc<SharedDb>,
-}
-
-#[derive(Debug)]
-struct SqliteRosterStore {
-    db: Arc<SharedDb>,
-}
-
-#[derive(Debug)]
-struct SqliteNudgeTemplateOverrideStore {
-    db: Arc<SharedDb>,
-}
-
-#[derive(Debug)]
-struct SqlitePendingNudgeStore {
-    db: Arc<SharedDb>,
-}
-
-#[derive(Debug)]
-struct SqliteTaskStore {
-    db: Arc<SharedDb>,
-}
-
-#[derive(Debug)]
-struct SqlitePeerConfigStore {
-    db: Arc<SharedDb>,
-}
-
-#[derive(Debug, Clone)]
-struct StoredMailMessageState {
-    read: bool,
-    pending_ack_at: Option<IsoTimestamp>,
-    acknowledged_at: Option<IsoTimestamp>,
-    expires_at: Option<IsoTimestamp>,
-}
-
-impl SqliteMessageStore {
-    fn new(db: Arc<SharedDb>) -> Self {
-        Self { db }
-    }
-
-    fn parse_optional_timestamp(
-        raw: Option<String>,
-        field_name: &str,
-    ) -> Result<Option<IsoTimestamp>, AtmError> {
-        raw.map(|value| value.parse::<IsoTimestamp>())
-            .transpose()
-            .map_err(|error| {
-                AtmError::validation(format!(
-                    "failed to parse mail-store {field_name} timestamp: {error}"
-                ))
-            })
-    }
-
-    fn load_message_state_row(
-        db: &SharedDb,
-        connection: &Connection,
-        team: &TeamName,
-        agent: &AgentName,
-        message_key: &MessageKey,
-    ) -> Result<Option<StoredMailMessageState>, AtmError> {
-        connection
-            .query_row(
-                "SELECT read, pending_ack_at, acknowledged_at, expires_at
-                 FROM mail_message_states
-                 WHERE team = ?1 AND agent = ?2 AND message_key = ?3;",
-                params![team.as_str(), agent.as_str(), message_key.as_ref()],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|error| db.error("failed to load sqlite message-state row", error))?
-            .map(|(read, pending_ack_at, acknowledged_at, expires_at)| {
-                Ok(StoredMailMessageState {
-                    read: read != 0,
-                    pending_ack_at: Self::parse_optional_timestamp(
-                        pending_ack_at,
-                        "pending_ack_at",
-                    )?,
-                    acknowledged_at: Self::parse_optional_timestamp(
-                        acknowledged_at,
-                        "acknowledged_at",
-                    )?,
-                    expires_at: Self::parse_optional_timestamp(expires_at, "expires_at")?,
-                })
-            })
-            .transpose()
-    }
-
-    fn apply_loaded_state(
-        mut envelope: MessageEnvelope,
-        state: Option<&StoredMailMessageState>,
-    ) -> MessageEnvelope {
-        if let Some(state) = state {
-            envelope.read = state.read;
-            envelope.pending_ack_at = state.pending_ack_at;
-            envelope.acknowledged_at = state.acknowledged_at;
-            envelope.expires_at = state.expires_at;
-        }
-        envelope
-    }
-}
-
-impl SqliteRosterStore {
-    fn new(db: Arc<SharedDb>) -> Self {
-        Self { db }
-    }
-}
-
-impl atm_storage::contract::sealed::Sealed for SqliteMessageStore {}
-impl atm_storage::contract::sealed::Sealed for SqliteRosterStore {}
-
-impl MessageStore for SqliteMessageStore {
-    fn save_message(&self, message: &Message) -> Result<(), AtmError> {
-        self.db.submit_upsert_message(message.clone()).map(|_| ())
-    }
-
-    fn save_message_if_absent(&self, message: &Message) -> Result<Option<Message>, AtmError> {
-        if self.db.submit_upsert_message(message.clone())? {
-            return Ok(None);
-        }
-        self.load_message(&message.message_key)?.ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "sqlite writer reported an existing message key but the retained record could not be loaded",
-            )
-        }).map(Some)
-    }
-
-    fn admit_message_with_provenance(
-        &self,
-        message: &Message,
-        provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::MessageAdmissionOutcome, AtmError> {
-        self.db
-            .submit_message_admission(message.clone(), provenance)
-    }
-
-    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), AtmError> {
-        self.db.submit_upsert_messages_atomically(messages.to_vec())
-    }
-
-    fn acknowledge_message_atomically(
-        &self,
-        source: &AcknowledgementSource,
-        builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
-        self.db.submit_acknowledgement(source.clone(), builder)
-    }
-
-    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, AtmError> {
-        let key = key.clone();
-        let query_key = key.clone();
-        let db = Arc::clone(&self.db);
-        let record = self.db.read(move |connection| {
-            let loaded = connection
-                .query_row(
-                    "SELECT team, agent, envelope_json
-                     FROM mail_messages
-                     WHERE message_key = ?1;",
-                    params![query_key.as_ref()],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|error| db.error("failed to load sqlite message", error))?;
-
-            if let Some((team, agent, envelope_json)) = loaded {
-                let team: TeamName = team.parse().map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse sqlite team for message {query_key}: {error}"
-                    ))
-                })?;
-                let agent: AgentName = agent.parse().map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse sqlite agent for message {query_key}: {error}"
-                    ))
-                })?;
-                let state =
-                    Self::load_message_state_row(&db, connection, &team, &agent, &query_key)?;
-                Ok(Some((team, agent, envelope_json, state)))
-            } else {
-                Ok(None)
-            }
-        })?;
-
-        if let Some((team, agent, envelope_json, state)) = record {
-            let envelope = deserialize_json(&envelope_json, "sqlite message envelope")?;
-            let envelope = Self::apply_loaded_state(envelope, state.as_ref());
-            Ok(Some(Message {
-                team,
-                agent,
-                message_key: key.clone(),
-                envelope,
-            }))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn list_messages(&self, query: &MessageQuery) -> Result<Vec<Message>, AtmError> {
-        let query = query.clone();
-        let db = Arc::clone(&self.db);
-        self.db.read(move |connection| {
-            let limit = query
-                .limit
-                // The shared contract accepts usize, but SQLite LIMIT is i64.
-                // Saturating oversize fuzz/test inputs at i64::MAX keeps the
-                // query bounded without inventing a second caller-visible cap.
-                .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
-                .unwrap_or(-1);
-            let mut statement = connection
-                .prepare(
-                    "SELECT mail_messages.message_key, mail_messages.envelope_json
-                     FROM mail_messages
-                     LEFT JOIN mail_message_states
-                       ON mail_message_states.team = mail_messages.team
-                      AND mail_message_states.agent = mail_messages.agent
-                      AND mail_message_states.message_key = mail_messages.message_key
-                     WHERE mail_messages.team = ?1
-                       AND mail_messages.agent = ?2
-                       AND (?3 IS NULL OR mail_messages.from_agent = ?3)
-                       AND (?4 IS NULL OR json_extract(mail_messages.envelope_json, '$.taskId') = ?4)
-                       AND mail_message_states.deleted_at IS NULL
-                       AND (
-                            mail_message_states.expires_at IS NULL
-                            OR mail_message_states.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                       )
-                     ORDER BY mail_messages.message_at DESC, mail_messages.message_key DESC
-                     LIMIT ?5;",
-                )
-                .map_err(|error| db.error("failed to prepare sqlite message list query", error))?;
-            let rows = statement
-                .query_map(
-                    params![
-                        query.team.as_str(),
-                        query.agent.as_str(),
-                        query.sender.as_ref().map(|value| value.as_str()),
-                        query.task_id.as_ref().map(|value| value.as_str()),
-                        limit,
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
-                .map_err(|error| db.error("failed to execute sqlite message list query", error))?;
-
-            let mut messages = Vec::new();
-            for row in rows {
-                let (message_key, envelope_json) =
-                    row.map_err(|error| db.error("failed to decode sqlite message row", error))?;
-                let message_key = MessageKey::new(message_key).map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse sqlite message key during list: {error}"
-                    ))
-
-                })?;
-                let state =
-                    Self::load_message_state_row(
-                        &db,
-                        connection,
-                        &query.team,
-                        &query.agent,
-                        &message_key,
-                    )?;
-                let envelope: MessageEnvelope =
-                    deserialize_json(&envelope_json, "sqlite message envelope")?;
-                let envelope = Self::apply_loaded_state(envelope, state.as_ref());
-                messages.push(Message {
-                    team: query.team.clone(),
-                    agent: query.agent.clone(),
-                    message_key,
-                    envelope,
-                });
-            }
-            Ok(messages)
-        })
-    }
-
-    fn mailbox_bucket_counts(
-        &self,
-        team: &TeamName,
-        agent: &AgentName,
-    ) -> Result<Option<MailboxBucketCounts>, AtmError> {
-        let team = team.clone();
-        let agent = agent.clone();
-        let db = Arc::clone(&self.db);
-        self.db.read(move |connection| {
-            let sql = "WITH visible AS (
-                    SELECT
-                        mail_messages.message_id,
-                        mail_messages.parent_message_id,
-                        COALESCE(
-                            mail_message_states.read,
-                            json_extract(mail_messages.envelope_json, '$.read'),
-                            0
-                        ) AS is_read,
-                        mail_message_states.pending_ack_at,
-                        mail_message_states.acknowledged_at,
-                        mail_message_states.expires_at
-                    FROM mail_messages
-                    LEFT JOIN mail_message_states
-                      ON mail_message_states.team = mail_messages.team
-                     AND mail_message_states.agent = mail_messages.agent
-                     AND mail_message_states.message_key = mail_messages.message_key
-                    WHERE mail_messages.team = ?1
-                      AND mail_messages.agent = ?2
-                      AND mail_message_states.deleted_at IS NULL
-                      AND (
-                           mail_message_states.expires_at IS NULL
-                           OR mail_message_states.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                      )
-                 ), terminal AS (
-                    SELECT visible.*
-                    FROM visible
-                    WHERE visible.message_id IS NULL
-                       OR NOT EXISTS (
-                            SELECT 1
-                            FROM visible AS successor
-                            WHERE successor.parent_message_id = visible.message_id
-                       )
-                 ), displayable AS (
-                    SELECT *
-                    FROM terminal
-                    WHERE expires_at IS NULL OR is_read = 0
-                 )
-                 SELECT
-                    COALESCE(SUM(CASE
-                        WHEN pending_ack_at IS NOT NULL AND acknowledged_at IS NULL THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN NOT (pending_ack_at IS NOT NULL AND acknowledged_at IS NULL)
-                         AND is_read = 0 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN NOT (pending_ack_at IS NOT NULL AND acknowledged_at IS NULL)
-                         AND is_read != 0 THEN 1 ELSE 0 END), 0)
-                 FROM displayable";
-            let (pending_ack, unread, history): (i64, i64, i64) = connection
-                .query_row(sql, params![team.as_str(), agent.as_str()], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .map_err(|error| {
-                    db.error("failed to aggregate sqlite mailbox bucket counts", error)
-                })?;
-            Ok(Some(MailboxBucketCounts {
-                unread: usize::try_from(unread).map_err(|_| {
-                    AtmError::validation("sqlite unread mailbox count exceeds usize range")
-                })?,
-                pending_ack: usize::try_from(pending_ack).map_err(|_| {
-                    AtmError::validation("sqlite pending-ack mailbox count exceeds usize range")
-                })?,
-                history: usize::try_from(history).map_err(|_| {
-                    AtmError::validation("sqlite history mailbox count exceeds usize range")
-                })?,
-            }))
-        })
-    }
-
-    fn delete_message(&self, key: &MessageKey) -> Result<(), AtmError> {
-        self.db.with_transaction(|transaction| {
-            delete_message_projection(transaction, self.db.target(), key.as_str())?;
-            transaction
-                .execute(
-                    "DELETE FROM mail_message_states WHERE message_key = ?1;",
-                    params![key.as_ref()],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to delete sqlite message state", error)
-                })?;
-            transaction
-                .execute(
-                    "DELETE FROM mail_messages WHERE message_key = ?1;",
-                    params![key.as_ref()],
-                )
-                .map_err(|error| self.db.error("failed to delete sqlite message", error))?;
-            Ok(())
-        })
-    }
-}
-
-#[async_trait::async_trait]
-impl AsyncMessageStore for SqliteMessageStore {
-    async fn apply_read_display_state_async(
-        &self,
-        scope: MailboxScope,
-        message_ids: Vec<MessageKey>,
-        seen_watermark: Option<IsoTimestamp>,
-    ) -> Result<(), AtmError> {
-        self.db
-            .submit_read_display_state_async(scope, message_ids, seen_watermark)
-            .await
-    }
-
-    async fn save_message_if_absent_async(
-        &self,
-        message: Message,
-    ) -> Result<Option<Message>, AtmError> {
-        self.db.submit_upsert_message_async(message).await
-    }
-
-    async fn admit_message_with_provenance_async(
-        &self,
-        message: Message,
-        provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::MessageAdmissionOutcome, AtmError> {
-        self.db
-            .submit_message_admission_async(message, provenance)
-            .await
-    }
-
-    async fn admit_template_message_async(
-        &self,
-        admission: atm_storage::TemplateMessageAdmission,
-    ) -> Result<atm_storage::MessageAdmissionOutcome, AtmError> {
-        self.db
-            .submit_template_message_admission_async(admission)
-            .await
-    }
-
-    async fn acknowledge_message_atomically_async(
-        &self,
-        source: AcknowledgementSource,
-        builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
-        self.db.submit_acknowledgement_async(source, builder).await
-    }
-}
+mod message_store;
+use message_store::{SqliteMessageStore, SqlitePeerConfigStore};
+use nudge_template_override_store::SqliteNudgeTemplateOverrideStore;
+use pending_nudge_store::SqlitePendingNudgeStore;
+use roster_store::SqliteRosterStore;
+use task_store::SqliteTaskStore;
 
 #[derive(Clone)]
 pub struct SqliteStorageBackend {
@@ -609,6 +299,11 @@ pub struct SqliteStorageBackend {
     nudge_template_override_store: Arc<SqliteNudgeTemplateOverrideStore>,
     pending_nudge_store: Arc<SqlitePendingNudgeStore>,
     task_store: Arc<SqliteTaskStore>,
+    hook_registration_store: Arc<dyn HookRegistrationStore + Send + Sync>,
+    cron_schedule_store: Arc<dyn CronScheduleStore + Send + Sync>,
+    cron_transition_store: Arc<dyn CronTransitionStore + Send + Sync>,
+    tool_sender_registry: Arc<dyn ToolSenderRegistry + Send + Sync>,
+    tool_sender_peer_admission_store: Arc<dyn ToolSenderPeerAdmissionStore + Send + Sync>,
     graft_receiver_endpoint_store: Arc<SqliteGraftReceiverEndpointStore>,
     peer_config_store: Arc<SqlitePeerConfigStore>,
     template_catalog_store: Arc<dyn TemplateCatalogStore>,
@@ -629,9 +324,12 @@ impl std::fmt::Debug for SqliteStorageBackend {
 
 /// Concrete SQLite selection owned by the SQLite backend and consumed only at
 /// an executable composition root through [`StorageFactory`].
+#[derive(Clone)]
 pub struct SqliteStorageFactory {
     database_path: Option<PathBuf>,
     read_pool_config: reader_pool::SharedReadPoolConfig,
+    tool_sender_registry_config: Option<ToolSenderRegistryConfig>,
+    tool_sender_peer_admission_config: Option<ToolSenderPeerAdmissionConfig>,
     observability: Arc<dyn SqliteObservability>,
     timeline_observer: Option<Arc<dyn Fn(Arc<SqliteDiagnosticTimeline>) + Send + Sync>>,
 }
@@ -641,19 +339,10 @@ impl Default for SqliteStorageFactory {
         Self {
             database_path: None,
             read_pool_config: reader_pool::SharedReadPoolConfig::default(),
+            tool_sender_registry_config: None,
+            tool_sender_peer_admission_config: None,
             observability: Arc::new(observability::PassiveSqliteObservability),
             timeline_observer: None,
-        }
-    }
-}
-
-impl Clone for SqliteStorageFactory {
-    fn clone(&self) -> Self {
-        Self {
-            database_path: self.database_path.clone(),
-            read_pool_config: self.read_pool_config,
-            observability: Arc::clone(&self.observability),
-            timeline_observer: self.timeline_observer.as_ref().map(Arc::clone),
         }
     }
 }
@@ -689,6 +378,23 @@ impl SqliteStorageFactory {
         self
     }
 
+    /// Supplies the local, adapter-owned trust root for signed virtual senders.
+    /// Without it, signed registration and runtime admission fail closed.
+    pub fn with_tool_sender_registry_config(mut self, config: ToolSenderRegistryConfig) -> Self {
+        self.tool_sender_registry_config = Some(config);
+        self
+    }
+
+    /// Supplies the immutable enrolled origin-host keys and sender policy for
+    /// peer attestation verification. Protected loading stays in daemon composition.
+    pub fn with_tool_sender_peer_admission_config(
+        mut self,
+        config: ToolSenderPeerAdmissionConfig,
+    ) -> Self {
+        self.tool_sender_peer_admission_config = Some(config);
+        self
+    }
+
     /// Called after the backend opens so the bridge sink uses its existing
     /// writer worker rather than creating a competing SQLite connection.
     pub fn with_timeline_observer(
@@ -699,10 +405,7 @@ impl SqliteStorageFactory {
         self
     }
 
-    #[allow(
-        dead_code,
-        reason = "The composition root uses the default shared read-pool configuration until it is exposed through config-file parsing; this builder seam is intentionally testable now."
-    )]
+    #[cfg(test)]
     pub(crate) fn with_read_pool_config(
         mut self,
         read_pool_config: reader_pool::SharedReadPoolConfig,
@@ -730,6 +433,8 @@ impl StorageFactory for SqliteStorageFactory {
                 self.database_path(durable_state_root),
                 Arc::clone(&self.observability),
                 self.read_pool_config,
+                self.tool_sender_registry_config.clone(),
+                self.tool_sender_peer_admission_config.clone(),
             )?,
         );
         if let Some(observer) = &self.timeline_observer {
@@ -772,6 +477,9 @@ impl StorageFactory for SqliteStorageFactory {
             nudge_template_override_store: backend.nudge_template_override_store(),
             pending_nudge_store: backend.pending_nudge_store(),
             task_store: backend.task_store(),
+            hook_registration_store: backend.hook_registration_store(),
+            cron_schedule_store: backend.cron_schedule_store(),
+            cron_transition_store: backend.cron_transition_store(),
             graft_receiver_endpoint_store: backend.graft_receiver_endpoint_store(),
             peer_config_store: backend.peer_config_store(),
             template_catalog_store: backend.template_catalog_store(),
@@ -789,6 +497,23 @@ impl SqliteStorageBackend {
         Self::new_with_observability(path, Arc::new(observability::PassiveSqliteObservability))
     }
 
+    /// Opens a backend with protected virtual-sender trust roots. Daemon
+    /// composition supplies these values after loading host-local secrets and
+    /// peer enrollment policy; request data cannot populate either policy.
+    pub fn new_with_tool_sender_configs(
+        path: impl AsRef<Path>,
+        registry_config: Option<ToolSenderRegistryConfig>,
+        peer_admission_config: Option<ToolSenderPeerAdmissionConfig>,
+    ) -> Result<Self, AtmError> {
+        Self::new_with_observability_and_read_pool_config(
+            path,
+            Arc::new(observability::PassiveSqliteObservability),
+            reader_pool::SharedReadPoolConfig::default(),
+            registry_config,
+            peer_admission_config,
+        )
+    }
+
     pub fn new_with_observability(
         path: impl AsRef<Path>,
         observability: Arc<dyn SqliteObservability>,
@@ -797,6 +522,8 @@ impl SqliteStorageBackend {
             path,
             observability,
             reader_pool::SharedReadPoolConfig::default(),
+            None,
+            None,
         )
     }
 
@@ -804,12 +531,10 @@ impl SqliteStorageBackend {
         path: impl AsRef<Path>,
         observability: Arc<dyn SqliteObservability>,
         read_pool_config: reader_pool::SharedReadPoolConfig,
+        tool_sender_registry_config: Option<ToolSenderRegistryConfig>,
+        tool_sender_peer_admission_config: Option<ToolSenderPeerAdmissionConfig>,
     ) -> Result<Self, AtmError> {
-        let db = Arc::new(SharedDb::open_with_reader_lanes(
-            path,
-            observability,
-            read_pool_config,
-        )?);
+        let db = Arc::new(SharedDb::new(path, observability, read_pool_config)?);
         Ok(Self {
             diagnostic_timeline: Arc::new(SqliteDiagnosticTimeline::from_shared_db(Arc::clone(
                 &db,
@@ -821,6 +546,17 @@ impl SqliteStorageBackend {
             )),
             pending_nudge_store: Arc::new(SqlitePendingNudgeStore::new(Arc::clone(&db))),
             task_store: Arc::new(SqliteTaskStore::new(Arc::clone(&db))),
+            hook_registration_store: hook_registration_store(Arc::clone(&db)),
+            cron_schedule_store: cron_schedule_store(Arc::clone(&db)),
+            cron_transition_store: cron_transition_store(Arc::clone(&db)),
+            tool_sender_registry: tool_sender_registry(
+                Arc::clone(&db),
+                tool_sender_registry_config,
+            ),
+            tool_sender_peer_admission_store: tool_sender_peer_admission_store(
+                Arc::clone(&db),
+                tool_sender_peer_admission_config,
+            ),
             graft_receiver_endpoint_store: Arc::new(SqliteGraftReceiverEndpointStore::new(
                 Arc::clone(&db),
             )),
@@ -847,6 +583,14 @@ impl SqliteStorageBackend {
             )),
             pending_nudge_store: Arc::new(SqlitePendingNudgeStore::new(Arc::clone(&db))),
             task_store: Arc::new(SqliteTaskStore::new(Arc::clone(&db))),
+            hook_registration_store: hook_registration_store(Arc::clone(&db)),
+            cron_schedule_store: cron_schedule_store(Arc::clone(&db)),
+            cron_transition_store: cron_transition_store(Arc::clone(&db)),
+            tool_sender_registry: tool_sender_registry(Arc::clone(&db), None),
+            tool_sender_peer_admission_store: tool_sender_peer_admission_store(
+                Arc::clone(&db),
+                None,
+            ),
             graft_receiver_endpoint_store: Arc::new(SqliteGraftReceiverEndpointStore::new(
                 Arc::clone(&db),
             )),
@@ -911,6 +655,30 @@ impl SqliteStorageBackend {
 
     pub fn task_store(&self) -> Arc<dyn TaskStore + Send + Sync> {
         self.task_store.clone()
+    }
+
+    pub fn hook_registration_store(&self) -> Arc<dyn HookRegistrationStore + Send + Sync> {
+        self.hook_registration_store.clone()
+    }
+
+    pub fn cron_schedule_store(&self) -> Arc<dyn CronScheduleStore + Send + Sync> {
+        self.cron_schedule_store.clone()
+    }
+
+    /// Returns the durable transition and delivery-intent adapter.
+    pub fn cron_transition_store(&self) -> Arc<dyn CronTransitionStore + Send + Sync> {
+        self.cron_transition_store.clone()
+    }
+
+    /// Returns the persisted, inspection-only tool-sender registry adapter.
+    pub fn tool_sender_registry(&self) -> Arc<dyn ToolSenderRegistry + Send + Sync> {
+        self.tool_sender_registry.clone()
+    }
+
+    pub fn tool_sender_peer_admission_store(
+        &self,
+    ) -> Arc<dyn ToolSenderPeerAdmissionStore + Send + Sync> {
+        self.tool_sender_peer_admission_store.clone()
     }
 
     pub fn graft_receiver_endpoint_store(
@@ -1084,6 +852,8 @@ mod tests {
         let admission = backend
             .message_store()
             .admit_message_with_provenance(&start, MessageWriteOrigin::Local)
+            .expect("start commit")
+            .operation
             .expect("start task");
         assert_eq!(admission.task_assignee, Some(agent()));
     }
@@ -1102,8 +872,9 @@ mod tests {
                 actor: "lead".parse().expect("actor"),
                 target,
                 at: IsoTimestamp::now(),
+                provenance: MessageWriteOrigin::Local,
             })? {
-            crate::writer::WriteOpResult::TaskMoved((_, _, position)) => Ok(position),
+            crate::writer::WriteOpResult::TaskMoved(record) => Ok(record.to),
             _ => panic!("wrong writer result"),
         }
     }
@@ -1244,6 +1015,8 @@ mod tests {
         let first_admission = backend
             .message_store()
             .admit_message_with_provenance(&first_close, MessageWriteOrigin::Local)
+            .expect("close commit")
+            .operation
             .expect("first close");
         assert_eq!(first_admission.task_assignee, Some(agent()));
 
@@ -1287,6 +1060,8 @@ mod tests {
         let admission = backend
             .message_store()
             .admit_message_with_provenance(&report, MessageWriteOrigin::Local)
+            .expect("report commit")
+            .operation
             .expect("already-closed report is ordinary mail");
 
         assert!(admission.existing.is_none());
@@ -2908,6 +2683,8 @@ mod tests {
                 .admit_template_message_async(admission.clone())
                 .await
                 .expect("first admission")
+                .operation
+                .unwrap()
                 .existing
                 .is_none()
         );
@@ -2917,6 +2694,8 @@ mod tests {
                 .admit_template_message_async(admission)
                 .await
                 .expect("idempotent admission")
+                .operation
+                .unwrap()
                 .existing
                 .is_some()
         );
@@ -2979,7 +2758,9 @@ mod tests {
                 },
             })
             .await
-            .expect("rejected report admission commits");
+            .expect("rejected report admission commits")
+            .operation
+            .expect("report retained");
         assert!(outcome.task_rejection.is_some());
         assert_eq!(outcome.task_assignee, None);
 
@@ -3929,6 +3710,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_read_batch_rolls_back_earlier_message_updates_and_watermark() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let original = message("atm:rollback-read", "read state");
+        backend
+            .message_store()
+            .save_message(&original)
+            .expect("seed mailbox");
+        let missing = "atm:missing-read".parse().expect("missing key");
+        let error = backend
+            .async_message_store()
+            .apply_read_display_state_async(
+                MailboxScope::new(team(), agent()),
+                vec![original.message_key.clone(), missing],
+                Some(IsoTimestamp::now()),
+            )
+            .await
+            .expect_err("missing member invalidates the entire transition");
+        assert_eq!(
+            error.code(),
+            atm_storage::AtmErrorCode::MessageValidationFailed
+        );
+        let stored = backend
+            .message_store()
+            .load_message(&original.message_key)
+            .expect("load message")
+            .expect("message remains");
+        assert!(!stored.envelope.read, "earlier read update rolled back");
+        let count: i64 = backend
+            .shared_db_for_test()
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM mail_seen_watermarks WHERE team = ?1 AND agent = ?2",
+                        params![team().as_str(), agent().as_str()],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| AtmError::mailbox_read(error.to_string()))
+            })
+            .expect("watermark count");
+        assert_eq!(count, 0, "failed transition did not update watermark");
+    }
+
+    #[tokio::test]
+    async fn deleted_message_read_transition_reports_permanent_validation_failure() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let original = message("atm:deleted-read", "read state");
+        backend
+            .message_store()
+            .save_message(&original)
+            .expect("seed mailbox");
+        backend
+            .message_store()
+            .delete_message(&original.message_key)
+            .expect("delete message");
+        let error = backend
+            .async_message_store()
+            .apply_read_display_state_async(
+                MailboxScope::new(team(), agent()),
+                vec![original.message_key],
+                None,
+            )
+            .await
+            .expect_err("deleted message is a permanent transition failure");
+        assert_eq!(
+            error.code(),
+            atm_storage::AtmErrorCode::MessageValidationFailed
+        );
+    }
+
+    #[tokio::test]
+    async fn timed_out_read_retry_rearms_once_and_later_read_still_applies() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let store = backend.async_message_store();
+        let original = message("atm:read-retry", "read state");
+        backend
+            .message_store()
+            .save_message(&original)
+            .expect("seed mailbox");
+        backend.shared_db_for_test().with_connection(|connection| {
+            connection.execute_batch("CREATE TABLE test_read_rearms (nudge TEXT); CREATE TRIGGER test_read_rearm AFTER UPDATE OF read ON mail_message_states BEGIN INSERT INTO test_read_rearms(nudge) VALUES (NEW.nudge_pending_at); END;").map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            connection.execute("UPDATE mail_message_states SET pending_ack_at = '2000-01-01T00:00:00+00:00', nudge_pending_at = '2000-01-01T00:00:00+00:00' WHERE message_key = ?1", params![original.message_key.as_str()]).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            Ok(())
+        }).expect("seed pending acknowledgement and observe rearms");
+        let scope = MailboxScope::new(team(), agent());
+        let newer: IsoTimestamp = "2026-01-02T00:00:00Z".parse().expect("timestamp");
+        let older: IsoTimestamp = "2026-01-01T00:00:00Z".parse().expect("timestamp");
+        for watermark in [newer, newer, older] {
+            store
+                .apply_read_display_state_async(
+                    scope.clone(),
+                    vec![original.message_key.clone()],
+                    Some(watermark),
+                )
+                .await
+                .expect("read state applied");
+        }
+        let (events, cleared, read, pending, watermark): (i64, i64, i64, Option<String>, String) = backend.shared_db_for_test().with_connection(|connection| {
+            let (events, cleared) = connection.query_row("SELECT COUNT(*), COUNT(*) - COUNT(nudge) FROM test_read_rearms", [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            let (read, pending) = connection.query_row("SELECT read, pending_ack_at FROM mail_message_states WHERE message_key = ?1", params![original.message_key.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            let watermark = connection.query_row("SELECT watermark FROM mail_seen_watermarks WHERE team = ?1 AND agent = ?2", params![team().as_str(), agent().as_str()], |row| row.get(0)).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            Ok((events, cleared, read, pending, watermark))
+        }).expect("read effects");
+        assert_eq!(
+            events, 3,
+            "initial read, one retry, and one later distinct read each rearm once"
+        );
+        assert_eq!(cleared, 0, "pending acknowledgement remains armed");
+        assert_eq!(read, 1);
+        assert!(pending.is_some());
+        assert_eq!(
+            watermark,
+            newer.into_inner().to_rfc3339(),
+            "older later reads do not regress the watermark"
+        );
+    }
+
+    #[tokio::test]
     async fn dedicated_mailbox_reader_enforces_scope_and_reads_without_writer_submission() {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
         let first = message("atm:reader-first", "first");
@@ -4180,6 +4078,69 @@ mod tests {
         );
     }
 
+    /// Positive: an acknowledgement refused with a task rejection returns its
+    /// committed `Rejected` audit row beside the error, so it can be exported.
+    /// Negative: the refused acknowledgement leaves its source pending.
+    #[tokio::test]
+    async fn refused_task_acknowledgement_returns_its_committed_rejected_row() {
+        struct RefusingBuilder;
+
+        impl AcknowledgementReplyBuilder for RefusingBuilder {
+            fn build_reply(&self, _source: &Message) -> Result<Message, atm_storage::AtmError> {
+                Err(atm_storage::AtmError::new(
+                    atm_storage::AtmErrorCode::TaskAlreadyClosed,
+                    "task already closed",
+                ))
+            }
+        }
+
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let source_id = AtmMessageId::new();
+        let mut source = message(&format!("atm:{source_id}"), "needs acknowledgement");
+        source.envelope.message_id = Some(source_id);
+        source.envelope.task_id = Some("BD-ACK-REJECT".parse().expect("task id"));
+        source.envelope.requires_ack = true;
+        source.envelope.pending_ack_at = Some(IsoTimestamp::now());
+        backend
+            .message_store()
+            .save_message(&source)
+            .expect("save pending source");
+
+        let committed = backend
+            .async_message_store()
+            .acknowledge_message_atomically_async(
+                AcknowledgementSource {
+                    team: source.team.clone(),
+                    agent: source.agent.clone(),
+                    message_id: source_id,
+                },
+                Arc::new(RefusingBuilder),
+            )
+            .await
+            .expect("the rejection commits");
+
+        assert_eq!(
+            committed.operation.expect_err("refused").code(),
+            atm_storage::AtmErrorCode::TaskAlreadyClosed
+        );
+        assert_eq!(committed.task_events.len(), 1);
+        assert_eq!(
+            committed.task_events[0].event,
+            atm_storage::TaskEventKind::Rejected
+        );
+        assert!(
+            backend
+                .message_store()
+                .load_message(&source.message_key)
+                .expect("load source")
+                .expect("source exists")
+                .envelope
+                .acknowledged_at
+                .is_none(),
+            "a refused acknowledgement leaves the source pending"
+        );
+    }
+
     #[test]
     fn task_messages_transition_locally_and_peer_receipts_do_not_create_rows() {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
@@ -4255,7 +4216,7 @@ mod tests {
         let peer_task: atm_storage::TaskId = "AX.3-peer".parse().expect("peer task");
         let mut peer = message("atm:peer-task", "peer receipt");
         peer.envelope.task_id = Some(peer_task.clone());
-        store
+        let _ = store
             .admit_message_with_provenance(&peer, MessageWriteOrigin::Peer)
             .expect("persist peer receipt");
         assert!(
@@ -4285,7 +4246,8 @@ mod tests {
                 | TaskEventKind::Reminded
                 | TaskEventKind::LeadNotified
                 | TaskEventKind::Moved
-                | TaskEventKind::Migrated => None,
+                | TaskEventKind::Migrated
+                | TaskEventKind::RemindersReset => None,
             })
             .try_fold(None, |state, event| {
                 let assignee = agent();
@@ -4645,7 +4607,7 @@ mod tests {
         source.envelope.task_id = Some(task_id.clone());
         source.envelope.requires_ack = true;
         source.envelope.pending_ack_at = Some(IsoTimestamp::now());
-        store
+        let _ = store
             .admit_message_with_provenance(&source, MessageWriteOrigin::Peer)
             .expect("save peer assignment");
 
@@ -4707,7 +4669,7 @@ mod tests {
         let mut peer = message("atm:async-peer-task", "peer receipt");
         peer.envelope.task_id = Some(task_id.clone());
 
-        backend
+        let _ = backend
             .async_message_store()
             .admit_message_with_provenance_async(peer, MessageWriteOrigin::Peer)
             .await

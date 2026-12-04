@@ -10,10 +10,10 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-http-runtime.workspace = true
 atm-storage.workspace = true
-fs4 = "0.13"
 interprocess = "2.4"
 serde_json.workspace = true
 tracing.workspace = true

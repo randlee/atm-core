@@ -157,8 +157,8 @@ Phase-AA simplification note:
   instead of daemon-local backend-aware helpers
 - top-level doctor code may aggregate subsystem reports and daemon-owned
   runtime state, but must not reimplement backend-specific diagnosis logic
-- `MailStore` and `RosterStore` remain the primary storage-neutral capability
-  traits in the simplification line described here
+- Phase `AC` supersedes the transitional store traits: `MessageStore` and
+  `RosterStore` in `atm-storage` are the canonical shared storage contracts
 - backend-specific implementations such as SQLite-backed and Claude-JSON-backed
   adapters are allowed to satisfy the approved behavior-named trait family
 - `AA.5` relocks the daemon-to-SQLite edge in both the runtime-composition and
@@ -179,31 +179,43 @@ Phase-AA simplification note:
 
 ## 2. Crate Boundaries
 
-The post-Q product runtime is implemented by five crates:
+The current product runtime is implemented by these crates:
 
 - `atm-core`
 - `atm`
 - `atm-daemon`
+- `atm-daemon-bootstrap`
+- `atm-http-runtime`
 - `atm-runtime`
-- `atm-rusqlite`
+- `atm-storage`
+- `atm-storage-rusqlite`
+- `atm-observability`
+- `atm-daemon-client`
 
 Product-level boundary rules:
 
 - `atm-core` owns ATM business logic and the strict I/O boundaries that the current SQLite/daemon architecture
   routes through a daemon runtime.
 - `atm` owns CLI parsing, dispatch, rendering, and bootstrap.
-- `atm-daemon` owns transport adapters, singleton enforcement, live-status
-  runtime state, request routing, and daemon-owned runtime projection.
+- `atm-daemon` is only the shipped binary entrypoint plus its retained
+  observability adapter.
+- `atm-daemon-bootstrap` owns lifecycle and composition.
+- `atm-http-runtime` owns the maintained Axum server.
 - `atm-runtime` owns concrete runtime/store composition and storage-neutral
   doctor/runtime assembly for daemon and direct CLI doctor callers.
-- `atm-rusqlite` owns the first concrete SQLite implementation of the durable
+- `atm-storage` owns backend-neutral durable DTOs and storage traits.
+- `atm-storage-rusqlite` owns the concrete SQLite implementation of durable
   store boundaries.
+- `atm-observability` owns concrete shared-observability adapters and telemetry
+  exporters.
+- `atm-daemon-client` is retained only for narrow non-write compatibility
+  calls.
 - `atm-core` must not own clap or terminal-formatting concerns.
 - `atm` must not own mailbox, workflow, log-query, or doctor business logic.
 - `atm-daemon` must not become a second business-logic crate.
 - `atm-runtime` must remain a thin composition crate rather than a second
   daemon or workflow host.
-- `atm-rusqlite` must not absorb workflow or command logic; it implements store
+- `atm-storage-rusqlite` must not absorb workflow or command logic; it implements store
   contracts only.
 - crate-local boundary records in `docs/<crate>/boundaries.md` are the
   machine-readable contract used to drive architectural linting and review
@@ -232,9 +244,13 @@ Product-level boundary rules:
 Lint and tooling boundary rules:
 - `atm-core` owns repository-local lint orchestration through `just`,
   `.just/`, and `scripts/`
-- reusable static-analysis engines are incubated on `atm-core` through the
-  embedded `crates/sc-lint-*` workspace members, then migrated to the
-  standalone `sc-lint` repository only after the rule semantics stabilize
+- reusable static-analysis engines are supplied by the published `sc-lint`
+  tool (`sc-lint lint sc-boundary`, `sc-portability`, `sc-runtime`) and
+  configured by the repository's declarative sc-lint installation
+- `just lint` is the sc-lint kit runner over the `sc-lint.toml` step list
+  (parallel, keep-going); `just lint ci` runs the host's CI checks and
+  `just lint ci all` adds the Linux-tagged Windows-target Clippy step, which
+  CI and release validation run
 - ATM-specific repository policy checks stay local to `atm-core` when they
   depend on ATM role names, ATM-only document schemas, or ATM team-process
   records
@@ -286,17 +302,13 @@ Historical Phase R boundary direction (retired by Phase AI):
   - `atm-runtime` becomes the concrete runtime/store composition root
   - `atm-daemon` consumes storage-neutral runtime inputs and stops
     constructing SQLite-backed adapters directly in production composition
-  - relocked boundary records forbid a direct `atm-daemon -> atm-rusqlite`
-    edge; any reintroduction must fail the Rust
-    `crates/atm-architecture/` dependency guard (`cargo test --package
-    atm-architecture`), which is the sole code-driven boundary enforcement
-    layer
+  - relocked boundary records forbid a direct
+    `atm-daemon -> atm-storage-rusqlite` edge; the dependency guard in
+    `crates/atm-architecture/tests/boundary_enforcement.rs` fails on that edge
 
 Current Phase R lint partition direction:
-- extend the existing `sc-portability` analyzer for reusable platform-gating
-  rules
-- extend the existing `sc-boundary` analyzer for reusable production-liveness
-  rules that need Rust-aware analysis
+- consume published `sc-portability`, `sc-boundary`, and `sc-runtime`
+  analyzers for reusable platform-gating, boundary, and liveness rules
 - treat fixed-sleep test hygiene as a reusable lint family whose current
   repository-local rule is the proving implementation before `sc-lint`
   extraction
@@ -441,9 +453,12 @@ Initial retained-command integration scope:
 - `sc-observability-types`
 - `sc-observability`
 
-Deferred from the initial retained-command integration scope:
+Outside the initial retained-command integration scope:
 - `sc-observe`
-- `sc-observability-otlp`
+- Phase BD integrates task telemetry with OpenTelemetry 0.33 through the
+  ATM-owned `TaskTelemetrySink`; `atm-core` remains independent of exporter
+  crates, and `atm-daemon-bootstrap` composes the exporter once and owns only
+  the provider lifecycle (ADR-064 D11).
 
 Phase W typed observability migration note:
 - `DaemonSubsystem` and the typed `emit_subsystem_event(...)` boundary are
@@ -697,6 +712,10 @@ Architectural rules:
 - the current sealed-trait pattern remains acceptable for initial release
 - `DoctorCommand` injectability is explicitly deferred unless implementation
   surfaces a concrete need
+- Phase BD adds the separate sealed `TaskTelemetrySink` contract in `atm-core`.
+  `atm-runtime` alone composes and calls the sink, while `atm-observability`
+  owns the exporting implementation. Export is best effort and cannot affect
+  durable task behavior.
 
 ### 4.6 Identity And Alias Projection
 
@@ -728,39 +747,7 @@ Architectural rules:
   only when their destination has no host, before message-body persistence and
   before `dry-run` can report success; a host-qualified destination proceeds
   to ordinary host routing without a locality lookup
-- ATM-owned post-send hooks are best-effort recipient-scoped helpers, not part
-  of the atomic send boundary
-- the hook runs only after a successful non-`dry-run` send or ack; it fires
-  after both `atm send` and `atm ack`
-- Current runtime addition: the retained hook contract now includes `atm ack` reply
-  writes as hook-producing outbound messages, not only `atm send`
-- each `[[atm.post_send_hooks]]` rule binds one recipient selector and one
-  command argv
-- `recipient = "*"` acts as a wildcard match for all recipients
-- multiple matching rules all execute, in config order
-- relative post-send-hook paths resolve from the discovered `.atm.toml`
-  directory and execute with that same directory as the working directory
-- bare executable names use normal `PATH` lookup
-- the hook receives inherited environment plus one ATM-owned JSON payload in
-  `ATM_POST_SEND`
-- the payload includes `from`, `to`, `sender`, `recipient`, `team`,
-  `message_id`, `requires_ack`, `is_ack` (bool), and optional `task_id`
-- Current runtime addition: `is_ack` is the explicit send-vs-ack discriminator for
-  daemon-owned hook evaluation and downstream nudge logic
-- the hook may optionally emit one structured result object on stdout with a
-  declared log level, message, and optional structured fields; ATM parses it
-  on a best-effort basis for post-send diagnostics
-- absent or invalid hook-result stdout is ignored rather than treated as hook
-  failure
-- recipient non-match is silent
-- retired flat hook keys and `[atm].post_send_hook_members` are configuration
-  errors, not compatibility aliases
-- hook execution is the direct post-persist emission seam; the accepted
-  runtime must not route post-send behavior through `NotificationSink`,
-  `DeliveryPlan`, or Claude mailbox compatibility machinery
-- hook-decision logging must preserve sender, recipient, matched rule selector,
-  and final execution outcome for troubleshooting
-- hook failure or timeout never rolls back a successful send
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 
 ## 5. Persisted Schema
 
@@ -783,10 +770,7 @@ ATM config and team-launch config are distinct concerns:
 - `[atm].team_members` is the ATM-owned baseline roster for doctor/orchestration
   checks
 - `[atm].aliases` is the ATM-owned shorthand map for canonical agent names
-- `[[atm.post_send_hooks]]` is the ATM-owned best-effort post-send automation
-  surface
-- retired flat hook keys and `[atm].post_send_hook_members` must fail fast
-  with migration guidance
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 - `[atm].identity` and the legacy top-level `identity` key are obsolete in the
   retained multi-agent model and must not participate in runtime identity
   resolution
@@ -1577,53 +1561,10 @@ Repair guidance for operators is documented separately in [`persisted-data-repai
 
 ### 13.1 Hook Matching
 
-When `ATM_POST_SEND` is set for a configured post-send hook, the payload must
-contain:
-- `sender`
-- `recipient`
-- `team`
-- `from`
-- `message_id`
-- `description`
-- `task_id` as a string; it may be empty when no task is associated
-- `requires_ack`
-- `is_ack`
-- optional `to`
-- optional `recipient_pane_id` when ATM already knows the authoritative pane
-  mapping for the recipient
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
 
-The post-send hook is the steer-nudge path: it runs only after a successful
-outbound mailbox write from `atm send` or `atm ack` — persist, then emit the
-steer nudge; queue-kind nudges defer emission until harness readiness
-(ADR-054), and neither kind ever precedes persistence. It executes once when
-recipient matching succeeds, uses `is_ack = false` for `atm send` and
-`is_ack = true` for `atm ack`, may optionally emit one structured stdout
-result for observability, and never rolls back a successful message write on
-failure or timeout.
-
-Hook configuration lookup note:
-- send/ack must resolve post-send hook configuration from the sender's
-  authoritative ATM roster `home_dir` metadata
-
-Current runtime hook-note:
-- once roster and pane mapping truth move to SQLite, the send path should place
-  the authoritative recipient pane id into `ATM_POST_SEND.recipient_pane_id`
-- post-send hook implementations should prefer that payload field over local
-  file rediscovery when it is present
-- external hook commands consume `ATM_POST_SEND`
-- any retained built-in `atm internal-nudge` helper consumes one separate
-  `ATM_INTERNAL_NUDGE` envelope carrying the canonical event, sink target,
-  resolved template kind, and resolved template body or explicit disabled
-  state; the live production built-in path remains in-process
-- retained compatibility helpers must treat committed `.atm.toml` pane ids as
-  non-authoritative and use roster/payload pane truth or explicit `--pane`
-  only
-
-Supported structured hook-result levels remain:
-- `debug`
-- `info`
-- `warn`
-- `error`
+The retained `atm internal-nudge` helper consumes an `ATM_INTERNAL_NUDGE`
+envelope carrying the canonical event, sink target, and resolved template.
 
 ### 13.2 Caller Context Resolution
 
@@ -1817,7 +1758,7 @@ Command architecture:
   - runs the clean-room happy-path lane
 - `just smoke thorough`
   - runs the full CLI/checklist lane
-- `just test coverage`
+- `just coverage`
   - runs coverage reporting only and must remain separate from plain
     `just test`
 
@@ -2282,7 +2223,7 @@ Phase U removed weak round-trip provenance from the durable mailbox contract.
 Current executed rule:
 - `imported_from` is removed from `MailStoreMessageRecord` durable truth and is
   no longer part of the mailbox-row schema
-- `recorded_at` remains SQLite-owned ingest timing in `atm-rusqlite`, not
+- `recorded_at` remains SQLite-owned ingest timing in `atm-storage-rusqlite`, not
   caller-supplied message data
 
 Governing ADR:
@@ -2775,8 +2716,6 @@ Architectural rules:
 - resolved built-in template lifecycle is explicit: no row => product
   default, override row => stored text, disabled row => no emission,
   clear/reset => row deletion
-- external `[[atm.post_send_hooks]]` commands remain the explicit full-override
-  path
 - post-send emission failure is logged and returned as a sender-visible warning
 - post-send emission is not durable message delivery and does not redefine send
   success
@@ -2912,15 +2851,15 @@ not a cross-host record. The AC.6 deletion stands: ADR-062 is a fresh design,
 not a revival of deleted scaffolding.
 
 Phase-BA amendment (2026-09-11): the task ledger keys one row per
-`(team, task_id)`, enforces at most one `active` task per agent with a
-database unique index, and orders each agent's queue by
+`(team, task_id)`, enforces at most max_tasks active tasks per agent (roster
+metadata_json, default 1), and orders each agent's queue by
 `(position, assigned_at, task_id)` with `assigned_at` reset only by reassign/reopen and never by move; see
 requirements Sections 15.4 and 22.1.
 
 | state | `Assigned` | `Started` | `Completed(outcome)` |
 | --- | --- | --- | --- |
 | none | → `assigned` | reject: no open task | reject: no open task |
-| `assigned` | same agent: resend with no event; other agent: reassign in place → `assigned` | → `active`; reject when the assignee already has an active task | → `complete(outcome)` |
+| `assigned` | same agent: resend with no event; other agent: reassign in place → `assigned` | → `active`; reject when the assignee already has max_tasks active tasks (roster metadata_json, default 1) | → `complete(outcome)` |
 | `active` | same agent: resend with no event; other agent: reassign in place → `assigned` and free the old active slot | reject `ATM_TASK_ALREADY_ACTIVE`: the write fails, nothing is delivered, one state-neutral `rejected` event is appended (Phase BB amendment, ADR-062) | → `complete(outcome)` |
 | `complete` | reopen the same id → `assigned` | ordinary mail write reports `already_closed` | ordinary mail write reports `already_closed` |
 

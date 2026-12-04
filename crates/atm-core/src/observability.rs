@@ -3,7 +3,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use sc_lint_attributes::sc_lint;
 use serde::de::Error as DeError;
 use serde::ser::{Error as SerError, SerializeMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -32,6 +31,9 @@ pub const RETAINED_FIELD_ALLOWLIST: &[&str] = &[
     "correlation_id",
     "outcome",
     "elapsed_ms",
+    "queue_wait_ms",
+    "run_time_ms",
+    "queue_depth",
     "attempt",
     "strategy",
     "endpoint_kind",
@@ -39,6 +41,12 @@ pub const RETAINED_FIELD_ALLOWLIST: &[&str] = &[
     "refresh_error_code",
     "error_layer",
     "origin",
+    "shutdown_timed_out",
+    "emitted",
+    "dropped_full",
+    "dropped_timeout",
+    "dropped_failure",
+    "dropped_shutdown",
 ];
 
 /// Removes fields that are not permitted to reach retained diagnostics.
@@ -395,7 +403,6 @@ impl<'de> Deserialize<'de> for AtmJsonNumber {
 }
 
 /// ATM-owned recursive JSON-value wrapper used by the observability boundary.
-#[sc_lint(boundary.allow("cycle.recursive_value_container"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogFieldValue {
     Null,
@@ -495,7 +502,6 @@ impl<'de> Deserialize<'de> for LogFieldValue {
 }
 
 /// ATM-owned map wrapper used by public observability record projections.
-#[sc_lint(boundary.allow("cycle.recursive_value_container"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogFieldMap {
     entries: Vec<(LogFieldKey, LogFieldValue)>,
@@ -617,6 +623,40 @@ pub enum AtmObservabilityHealthState {
     Unavailable,
 }
 
+/// Current state of the optional OpenTelemetry export worker.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AtmTelemetryExportState {
+    Inert,
+    Healthy,
+    Degraded,
+    Unavailable,
+}
+
+/// Last classified OpenTelemetry export failure.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AtmTelemetryExportFailure {
+    ConfigInvalid,
+    Unavailable,
+    TimedOut,
+    ShutdownTimedOut,
+}
+
+/// Doctor-visible, payload-free OpenTelemetry export diagnostics.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AtmTelemetryExportHealth {
+    pub state: AtmTelemetryExportState,
+    pub endpoint: Option<String>,
+    pub protocol: Option<crate::task_telemetry::TelemetryExportProtocol>,
+    pub emitted: u64,
+    pub dropped_full: u64,
+    pub dropped_timeout: u64,
+    pub dropped_failure: u64,
+    pub dropped_shutdown: u64,
+    pub last_failure: Option<AtmTelemetryExportFailure>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AtmObservabilityDiagnostic {
     pub code: Option<ErrorCode>,
@@ -677,6 +717,8 @@ pub struct AtmObservabilityHealth {
     pub timeline: AtmTimelineObservabilityCounters,
     #[serde(default)]
     pub degraded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<AtmTelemetryExportHealth>,
     pub detail: Option<String>,
 }
 
@@ -796,6 +838,7 @@ impl ObservabilityPort for NullObservability {
             jsonl: Default::default(),
             timeline: Default::default(),
             degraded: Vec::new(),
+            export: None,
             detail: Some("observability adapter is not configured".to_string()),
         })
     }
@@ -808,28 +851,43 @@ impl ObservabilityPort for NullObservability {
 /// This function does not panic on malformed exponents. If exponent parsing
 /// fails unexpectedly, it logs a warning and preserves the original string.
 fn normalize_json_number(raw: &str) -> String {
-    const MAX_ABS_NORMALIZED_JSON_EXPONENT: i64 = 128;
-    const MAX_NORMALIZED_JSON_NUMBER_LEN: usize = 64;
-
     let (negative, unsigned) = match raw.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, raw),
     };
-    let (base, exponent) = match unsigned.find(['e', 'E']) {
-        Some(index) => match unsigned[index + 1..].parse::<i64>() {
-            Ok(exponent) => (&unsigned[..index], exponent),
-            Err(error) => {
-                warn!(
-                    code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
-                    raw,
-                    %error,
-                    "failed to normalize JSON number exponent; preserving original value"
-                );
-                return raw.to_string();
-            }
-        },
-        None => (unsigned, 0),
+    let Some((base, exponent)) = split_json_number_exponent(raw, unsigned) else {
+        return raw.to_string();
     };
+    let Some((digits, scale)) = normalize_json_number_digits(raw, base, exponent) else {
+        return raw.to_string();
+    };
+    if digits == "0" {
+        return "0".to_string();
+    }
+
+    render_normalized_json_number(raw, negative, &digits, scale)
+}
+
+fn split_json_number_exponent<'a>(raw: &str, unsigned: &'a str) -> Option<(&'a str, i64)> {
+    let Some(index) = unsigned.find(['e', 'E']) else {
+        return Some((unsigned, 0));
+    };
+    match unsigned[index + 1..].parse::<i64>() {
+        Ok(exponent) => Some((&unsigned[..index], exponent)),
+        Err(error) => {
+            warn!(
+                code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+                raw,
+                %error,
+                "failed to normalize JSON number exponent; preserving original value"
+            );
+            None
+        }
+    }
+}
+
+fn normalize_json_number_digits(raw: &str, base: &str, exponent: i64) -> Option<(String, i64)> {
+    const MAX_ABS_NORMALIZED_JSON_EXPONENT: i64 = 128;
     if !(-MAX_ABS_NORMALIZED_JSON_EXPONENT..=MAX_ABS_NORMALIZED_JSON_EXPONENT).contains(&exponent) {
         warn!(
             code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
@@ -838,53 +896,50 @@ fn normalize_json_number(raw: &str) -> String {
             max_abs_exponent = MAX_ABS_NORMALIZED_JSON_EXPONENT,
             "JSON number exponent exceeds supported normalization range; preserving original value"
         );
-        return raw.to_string();
+        return None;
     }
-    let (integer, fraction) = match base.split_once('.') {
-        Some((integer, fraction)) => (integer, fraction),
-        None => (base, ""),
-    };
 
-    let mut digits = format!("{integer}{fraction}");
-    let mut scale = match exponent.checked_sub(fraction.len() as i64) {
-        Some(scale) => scale,
-        None => {
-            warn!(
-                code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
-                raw,
-                exponent,
-                fraction_len = fraction.len(),
-                "JSON number exponent scaling overflowed; preserving original value"
-            );
-            return raw.to_string();
-        }
+    let (integer, fraction) = base.split_once('.').unwrap_or((base, ""));
+    let digits = format!("{integer}{fraction}");
+    let Some(mut scale) = exponent.checked_sub(fraction.len() as i64) else {
+        warn!(
+            code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+            raw,
+            exponent,
+            fraction_len = fraction.len(),
+            "JSON number exponent scaling overflowed; preserving original value"
+        );
+        return None;
     };
 
     let trimmed = digits.trim_start_matches('0');
-    digits = if trimmed.is_empty() {
+    let mut digits = if trimmed.is_empty() {
         "0".to_string()
     } else {
         trimmed.to_string()
     };
     if digits == "0" {
-        return "0".to_string();
+        return Some((digits, scale));
     }
 
     while digits.ends_with('0') {
         digits.pop();
-        scale = match scale.checked_add(1) {
-            Some(scale) => scale,
-            None => {
-                warn!(
-                    code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
-                    raw,
-                    "JSON number exponent normalization overflowed; preserving original value"
-                );
-                return raw.to_string();
-            }
+        let Some(next_scale) = scale.checked_add(1) else {
+            warn!(
+                code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+                raw,
+                "JSON number exponent normalization overflowed; preserving original value"
+            );
+            return None;
         };
+        scale = next_scale;
     }
 
+    Some((digits, scale))
+}
+
+fn render_normalized_json_number(raw: &str, negative: bool, digits: &str, scale: i64) -> String {
+    const MAX_NORMALIZED_JSON_NUMBER_LEN: usize = 64;
     if normalized_number_len_exceeds_limit(
         negative,
         digits.len(),
@@ -944,9 +999,10 @@ fn normalized_number_len_exceeds_limit(
 #[cfg(test)]
 mod tests {
     use super::{
-        AtmJsonNumber, AtmLogQuery, AtmObservabilityHealthState, LogFieldKey, LogFieldMap,
-        LogFieldValue, LogLevelFilter, LogMode, LogOrder, NullObservability, ObservabilityPort,
-        normalize_json_number,
+        AtmJsonNumber, AtmLogQuery, AtmObservabilityHealth, AtmObservabilityHealthState,
+        AtmTelemetryExportFailure, AtmTelemetryExportHealth, AtmTelemetryExportState, LogFieldKey,
+        LogFieldMap, LogFieldValue, LogLevelFilter, LogMode, LogOrder, NullObservability,
+        ObservabilityPort, normalize_json_number,
     };
     use serde_json::json;
 
@@ -989,6 +1045,82 @@ mod tests {
             health.query_state,
             Some(AtmObservabilityHealthState::Unavailable)
         );
+    }
+
+    #[test]
+    fn pre_1_11_observability_health_without_export_decodes() {
+        let pinned = json!({
+            "active_log_path": null,
+            "logging_state": "healthy",
+            "query_state": "healthy",
+            "maintenance": null,
+            "diagnostic": null,
+            "jsonl": {
+                "forwarded_total": 0,
+                "dropped_queue_full_total": 0,
+                "dropped_reentrant_total": 0
+            },
+            "timeline": {
+                "written_total": 0,
+                "dropped_queue_full_total": 0,
+                "dropped_persist_error_total": 0
+            },
+            "degraded": [],
+            "detail": null
+        });
+        let decoded: AtmObservabilityHealth = serde_json::from_value(pinned).unwrap();
+        assert_eq!(decoded.export, None);
+    }
+
+    #[test]
+    fn telemetry_export_health_round_trips() {
+        let health = AtmTelemetryExportHealth {
+            state: AtmTelemetryExportState::Unavailable,
+            endpoint: Some("http://collector:4317".to_string()),
+            protocol: Some(crate::task_telemetry::TelemetryExportProtocol::Grpc),
+            emitted: 8,
+            dropped_full: 1,
+            dropped_timeout: 2,
+            dropped_failure: 3,
+            dropped_shutdown: 4,
+            last_failure: Some(AtmTelemetryExportFailure::TimedOut),
+        };
+        let encoded = serde_json::to_string(&health).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AtmTelemetryExportHealth>(&encoded).unwrap(),
+            health
+        );
+    }
+
+    #[test]
+    fn telemetry_export_health_rejects_unknown_enum_values() {
+        let valid = json!({
+            "state": "degraded",
+            "endpoint": "http://collector:4317",
+            "protocol": "grpc",
+            "emitted": 1,
+            "dropped_full": 0,
+            "dropped_timeout": 0,
+            "dropped_failure": 0,
+            "dropped_shutdown": 0,
+            "last_failure": "timed_out"
+        });
+        let decoded: AtmTelemetryExportHealth = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(decoded.state, AtmTelemetryExportState::Degraded);
+
+        for (field, value) in [
+            ("state", "exploded"),
+            ("protocol", "http/json"),
+            ("last_failure", "mystery"),
+        ] {
+            let mut payload = valid.clone();
+            payload[field] = json!(value);
+            let error = serde_json::from_value::<AtmTelemetryExportHealth>(payload).unwrap_err();
+            assert!(
+                error.to_string().contains("unknown variant"),
+                "{field}: {error}"
+            );
+        }
     }
 
     #[test]

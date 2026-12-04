@@ -22,7 +22,7 @@ io_forbidden = ["database_io", "direct_socket_io", "recipient_routing"]
 
 [dependencies]
 allowed_dependents = []
-allowed_dependencies = ["atm-core", "atm-graft", "pydantic", "serde_json"]
+allowed_dependencies = ["atm-core", "atm-graft", "serde_json"]
 forbidden_edges = [
   "atm-graft-python -> atm-daemon",
   "atm-graft-python -> atm-storage-rusqlite",
@@ -44,10 +44,6 @@ notes = ["The binding delegates all mailbox state and transport to atm-graft; it
 [testing]
 allowed_test_double_paths = ["atm_core::transport::testing::FakeClientTransport"]
 forbidden_test_bypasses = ["rusqlite::Connection", "reqwest::Client", "hyper::Client", "axum::Router"]
-
-[enforcement]
-lint_rules = ["LINT-BOUNDARY-HERMES-GRAFT-BINDING-EDGES", "LINT-BOUNDARY-HERMES-GRAFT-BINDING-REFERENCES"]
-review_gates = ["no_binding_owned_sqlite", "no_binding_owned_http", "no_binding_owned_routing"]
 
 [status]
 state = "active"

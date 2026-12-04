@@ -719,7 +719,7 @@ class AdmissionCapacityTests(unittest.TestCase):
             mock.patch.object(RUNNER.HostStateBackup, "begin") as backup,
             mock.patch.object(RUNNER, "daemon_switch_result") as daemon_switch,
             mock.patch.object(
-                RUNNER,
+                SUPPORT,
                 "require_benchmark_account",
                 side_effect=RUNNER.BenchmarkAccountError("manifest is missing"),
             ),
@@ -1030,6 +1030,7 @@ class AdmissionCapacityTests(unittest.TestCase):
                 mock.patch.object(RUNNER, "count_atm_daemon_processes", return_value=[]),
                 mock.patch.object(RUNNER, "release_binary", side_effect=[atm, daemon]),
                 mock.patch.object(RUNNER, "runtime_environment", return_value={}),
+                mock.patch.object(RUNNER, "command_result", return_value={"exit_code": 0, "stdout": "", "stderr": ""}),
                 mock.patch.object(RUNNER, "regenerate_mtls_identity", return_value="a" * 64),
                 mock.patch.object(RUNNER, "prepare_capacity_roster"),
                 mock.patch.object(RUNNER, "local_endpoint", side_effect=RUNNER.SmokeError("benchmark failed")),
@@ -1092,6 +1093,8 @@ class AdmissionCapacityTests(unittest.TestCase):
                 mock.patch.object(RUNNER, "runtime_environment", return_value={}),
                 mock.patch.object(RUNNER, "regenerate_mtls_identity", return_value="a" * 64),
                 mock.patch.object(RUNNER, "prepare_capacity_roster"),
+                mock.patch.object(RUNNER, "disposable_peer_host", return_value="capacity-test.example.test"),
+                mock.patch.object(RUNNER, "command_result", return_value={"exit_code": 0, "stdout": "", "stderr": ""}),
                 mock.patch.object(RUNNER, "start_capacity_daemon", side_effect=RUNNER.SmokeError("stop after evidence setup")),
                 mock.patch.object(RUNNER, "write_raw_evidence", return_value=Path(directory) / "raw.json"),
                 mock.patch.object(
@@ -1130,9 +1133,11 @@ class AdmissionCapacityTests(unittest.TestCase):
                 mock.patch.object(RUNNER, "runtime_environment", return_value={}),
                 mock.patch.object(RUNNER, "regenerate_mtls_identity", return_value="a" * 64),
                 mock.patch.object(RUNNER, "prepare_capacity_roster"),
+                mock.patch.object(RUNNER, "disposable_peer_host", return_value="capacity-test.example.test"),
                 mock.patch.object(
                     RUNNER, "start_capacity_daemon", side_effect=RUNNER.SmokeError("setup failed"),
                 ),
+                mock.patch.object(RUNNER, "command_result", return_value={"exit_code": 0, "stdout": "", "stderr": ""}),
                 mock.patch.object(RUNNER, "write_raw_evidence", return_value=root / "raw.json"),
                 mock.patch.object(
                     RUNNER,
@@ -1151,6 +1156,62 @@ class AdmissionCapacityTests(unittest.TestCase):
         self.assertIn("recovery:", captured["failure"])
         self.assertIsInstance(captured["run_duration_s"], float)
         self.assertGreaterEqual(captured["run_duration_s"], 0.0)
+
+    def test_a_slow_clean_stop_of_the_owned_daemon_fails_the_run(self):
+        captured: dict[str, object] = {}
+        process = mock.Mock(pid=42, returncode=0)
+        output = mock.Mock()
+        output.evidence.return_value = {}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "atm-capacity-proof"
+            daemon = root / "atm-daemon"
+            atm = root / "atm"
+            daemon.touch()
+            atm.touch()
+            with (
+                mock.patch.object(
+                    RUNNER,
+                    "require_capacity_benchmark_account",
+                    return_value=mock.Mock(durable_state_root=root / ".atm" / "db"),
+                ),
+                mock.patch.object(RUNNER, "require_clean_host_daemon_state"),
+                mock.patch.object(RUNNER, "clear_benchmark_database_state"),
+                mock.patch.object(RUNNER, "count_atm_daemon_processes", return_value=[]),
+                mock.patch.object(RUNNER, "release_binary", side_effect=[atm, daemon]),
+                mock.patch.object(RUNNER, "runtime_environment", return_value={}),
+                mock.patch.object(RUNNER, "disposable_peer_host", return_value="capacity-test.example.test"),
+                mock.patch.object(RUNNER, "command_result", return_value={"exit_code": 0, "stdout": "", "stderr": ""}),
+                mock.patch.object(RUNNER, "start_capacity_daemon", return_value=(process, output)),
+                mock.patch.object(
+                    RUNNER,
+                    "provision_disposable_mtls_identity",
+                    side_effect=RUNNER.SmokeError("held after the first start"),
+                ),
+                mock.patch.object(
+                    RUNNER,
+                    "prepare_capacity_roster",
+                    side_effect=RUNNER.SmokeError("held after the first start"),
+                ),
+                mock.patch.object(RUNNER, "reap_owned_daemon", return_value=6.0),
+                mock.patch("builtins.print"),
+                mock.patch.object(RUNNER, "write_raw_evidence", return_value=root / "raw.json"),
+                mock.patch.object(
+                    RUNNER,
+                    "write_evidence",
+                    side_effect=lambda _path, value: (captured.update(value), root / "evidence.json")[-1],
+                ),
+            ):
+                code, _evidence = RUNNER.run_capacity(
+                    home, root, "tcp", 1, sample_count=1, raw_evidence_directory=root,
+                )
+
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            captured["clean_stops"],
+            [{"stop_seconds": 6.0, "limit_seconds": 5.0, "exit_code": 0}],
+        )
+        self.assertIn("took 6.000s, over the 5s bound", captured["failure"])
 
     def test_sparse_profiles_and_schema_fields_are_declared(self):
         self.assertEqual(RUNNER.SPARSE_FRAMES_PER_CONNECTION, (1, 2, 4, 8, 16, 64))
@@ -1833,6 +1894,44 @@ class AdmissionCapacityTests(unittest.TestCase):
         terminate.assert_called_once_with(42)
         process.wait.assert_called_once_with(timeout=10.0)
 
+    @unittest.skipIf(os.name == "nt", "Windows termination is forced, not a clean stop")
+    def test_reap_measures_the_stop_request_to_reaped_exit(self):
+        process = mock.Mock()
+        process.pid = 42
+        process.wait.return_value = 0
+        with (
+            mock.patch.object(SUPPORT, "terminate_process"),
+            mock.patch.object(SUPPORT.time, "monotonic", side_effect=[10.0, 12.5]),
+        ):
+            self.assertEqual(RUNNER.reap_owned_daemon(process), 2.5)
+
+    def test_clean_stop_within_the_bound_is_recorded(self):
+        evidence = {}
+        with mock.patch("builtins.print") as printed:
+            RUNNER.record_clean_stop(evidence, 1.23456, 0)
+        self.assertEqual(
+            evidence["clean_stops"],
+            [{"stop_seconds": 1.235, "limit_seconds": 5.0, "exit_code": 0}],
+        )
+        printed.assert_called_once_with("atm-daemon clean stop: 1.235s (limit 5s, exit 0)")
+
+    def test_clean_stop_over_the_bound_fails_with_its_measurement(self):
+        evidence = {}
+        with mock.patch("builtins.print"):
+            with self.assertRaisesRegex(RUNNER.SmokeError, r"took 5\.001s, over the 5s bound"):
+                RUNNER.record_clean_stop(evidence, 5.001, 0)
+        self.assertEqual(evidence["clean_stops"][0]["stop_seconds"], 5.001)
+
+    def test_clean_stop_with_a_nonzero_exit_fails(self):
+        with mock.patch("builtins.print"):
+            with self.assertRaisesRegex(RUNNER.SmokeError, "exited 1, not 0"):
+                RUNNER.record_clean_stop({}, 0.5, 1)
+
+    def test_unmeasured_stop_records_nothing(self):
+        evidence = {}
+        RUNNER.record_clean_stop(evidence, None, 1)
+        self.assertNotIn("clean_stops", evidence)
+
     def test_failed_daemon_readiness_reaps_the_new_child(self):
         process = mock.Mock()
         output = mock.Mock()
@@ -1872,7 +1971,7 @@ class AdmissionCapacityTests(unittest.TestCase):
             "fatal config failure",
         )
 
-    def test_capacity_daemon_launches_the_shipped_binary_with_explicit_peer_wire_and_port(self):
+    def test_capacity_daemon_launches_with_explicit_peer_wire_and_persisted_port(self):
         process = mock.Mock()
         process.stdout = mock.Mock()
         process.stderr = mock.Mock()
@@ -1892,7 +1991,7 @@ class AdmissionCapacityTests(unittest.TestCase):
         self.assertEqual(Path(launched[0]), Path("/release/atm-daemon"))
         self.assertEqual(
             launched[1:],
-            ["--peer-wire-security", "plaintext-test", "--direct-peer-port", "43102"],
+            ["--peer-wire-security", "plaintext-test"],
         )
 
     def test_managed_mode_rejects_a_doctor_that_reports_the_wrong_wire_mode(self):
@@ -1963,3 +2062,45 @@ class AdmissionCapacityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PrereleaseBinaryDirectoryTests(unittest.TestCase):
+    def test_bin_dir_uses_shipped_pair_records_versions_and_skips_sqlite_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binaries = Path(directory)
+            suffix = ".exe" if os.name == "nt" else ""
+            for name in ("atm", "atm-daemon"):
+                path = binaries / f"{name}{suffix}"
+                path.write_text(name, encoding="utf-8")
+            captured: list[dict[str, object]] = []
+            def run_capacity(*_args, **kwargs):
+                captured.append(kwargs)
+                metrics = mock.Mock(admissions_per_second=mock.Mock(p50=45_000.0))
+                result = mock.Mock(status="PASS", metrics=metrics, messages_admitted=1, messages_requested=1)
+                return RUNNER.CapacityRunResult(0, Path("evidence.json"), Path("raw.json"), result)
+            with (
+                mock.patch.object(sys, "argv", ["run_admission_capacity.py", "--bin-dir", str(binaries)]),
+                mock.patch.object(RUNNER, "load_baselines", return_value=mock.Mock(entry_for=mock.Mock(return_value=mock.Mock(p50_floor=1)))),
+                mock.patch.object(RUNNER, "release_version", side_effect=["atm 1.6.5", "atm-daemon 1.6.5"]),
+                mock.patch.object(RUNNER, "run_capacity", side_effect=run_capacity),
+                mock.patch.object(RUNNER, "sqlite_writer_probe") as probe,
+                mock.patch.object(RUNNER, "BenchmarkCampaign", return_value=mock.Mock(status="INCOMPLETE", model_dump=mock.Mock(return_value={}))),
+                mock.patch.object(RUNNER, "atomic_json") as atomic,
+                contextlib.redirect_stdout(stdout := io.StringIO()),
+            ):
+                self.assertEqual(RUNNER.main(), 1)
+            probe.assert_not_called()
+            required = RUNNER.required_targets(RUNNER.benchmark_os())
+            expected_targets = [target for target in ("uds", "tcp", "tcp-tls") if target in required]
+            self.assertEqual([call["benchmark_target"] for call in captured], expected_targets)
+            self.assertEqual(RUNNER.release_binary("atm", binaries), binaries / f"atm{suffix}")
+            self.assertIn("NOT MEASURED required f8 target sqlite", stdout.getvalue())
+            self.assertEqual(atomic.call_count, 2)  # sqlite row plus campaign
+
+    def test_release_binary_defaults_to_target_release_without_bin_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(SUPPORT, "ROOT", Path(directory)):
+                suffix = ".exe" if os.name == "nt" else ""
+                expected = Path(directory) / "target" / "release" / f"atm{suffix}"
+                expected.parent.mkdir(parents=True)
+                expected.write_text("atm", encoding="utf-8")
+                self.assertEqual(SUPPORT.release_binary("atm"), expected)

@@ -221,7 +221,6 @@ Status:
   - `crates/atm-graft`
   - `crates/atm-runtime`
   - `crates/atm-rusqlite`
-  - `crates/sc-lint-*` support crates
 
 ## 2. Deliverables
 
@@ -1755,7 +1754,9 @@ atomic terminal handoffs and queue cleanup, and one fair idle attention
 selector over independent ephemeral-message and persistent-task lanes.
 `Blocked -> Assigned` is explicit and never auto-starts. Existing tasks migrate
 at normal priority; one current assignee per task and one active task per
-`(team, agent)` are transactionally enforced.
+`(team, agent)` are transactionally enforced. This is historical Phase AZ
+design text, retired unmerged and superseded by Phase BA and BK.8's configured
+`max_tasks` limit.
 
 Issue #1378 is a pre-AZ.4 prerequisite. It makes the RAM master roster the sole
 ephemeral agent-state owner, routes both Herdr polls and authenticated
@@ -1899,6 +1900,14 @@ implementation evidence with critical-remediation review active. The [bc.4
 qualification receipt](./plans/phase-bc/bc.4-sc-publish-consumer-qualification.md)
 contains the current u4 qualification at `f178b6919`; the bc.5 artifacts are
 pending records, not closure evidence.
+
+## 62. Phase BD — OpenTelemetry Export And Observability [PLANNED IN BEADS — IN PROGRESS]
+
+Phase BD is planned in the beads graph (`bd` root `atm-phase-bd`, sprints bd-1 through bd-7) and in [`docs/plans/phase-bd.jsonl`](./plans/phase-bd.jsonl); there is no markdown sprint set.
+
+## 63. Phase BG — Published sc-lint Adoption [LANDED ON integrate/phase-bg; DEVELOP MERGE BLOCKED ON #2445]
+
+atm-core lints with the published sc-lint 0.8.9 adoption kit and consumer runner; the vendored sc-lint support crates are gone and the test manifest is repository-owned. All sprints and the phase-end fixes are on `integrate/phase-bg`. The merge to `develop` waits on Rand's ruling on the requirement, architecture and ADR wording changes ([#2445](https://github.com/randlee/atm-core/issues/2445)). The phase plan is in [docs/plans/phase-bg](./plans/phase-bg/phase-bg-plan.md).
 
 ## Daemon-Switch Scope Reduction
 

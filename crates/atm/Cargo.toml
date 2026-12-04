@@ -13,7 +13,6 @@ documentation = "https://docs.rs/agent-team-mail"
 readme = "../../README.md"
 keywords = ["agent", "mail", "cli", "teams", "workflow"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["src/bin/atm_post_send_hook_fixture.rs"]
 
 [[bin]]
 name = "atm"
@@ -37,6 +36,10 @@ name = "escalation_cli"
 path = "tests/escalation_cli.rs"
 
 [[test]]
+name = "http_api_doc_version"
+path = "tests/http_api_doc_version.rs"
+
+[[test]]
 name = "openapi_surface"
 path = "tests/openapi_surface.rs"
 
@@ -53,8 +56,32 @@ name = "command_error_log"
 path = "tests/command_error_log.rs"
 
 [[test]]
+name = "cli_log_destination"
+path = "tests/cli_log_destination.rs"
+
+[[test]]
+name = "cron_examples"
+path = "tests/cron_examples.rs"
+
+[[test]]
+name = "cron_integration"
+path = "tests/cron_integration.rs"
+
+[[test]]
+name = "cron_composed_actions"
+path = "tests/cron_composed_actions.rs"
+
+[[test]]
+name = "tool_sender_integration"
+path = "tests/tool_sender_integration.rs"
+
+[[test]]
 name = "task_ledger_cli"
 path = "tests/task_ledger_cli.rs"
+
+[[test]]
+name = "doctor_telemetry"
+path = "tests/doctor_telemetry.rs"
 
 [[example]]
 name = "gen_cli_docs"
@@ -62,6 +89,7 @@ path = "examples/gen_cli_docs.rs"
 required-features = ["cli-surface-dump"]
 
 [dependencies]
+sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-observability.workspace = true
 atm-daemon-bootstrap.workspace = true
@@ -75,7 +103,7 @@ sc-observability.workspace = true
 sc-observability-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = "0.9"
+noyalib.workspace = true
 time = "0.3"
 toml = "0.8"
 tracing.workspace = true
@@ -86,9 +114,14 @@ tokio.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]
+atm-daemon-bootstrap = { workspace = true, features = ["test-support"] }
 atm-graft = { workspace = true, features = ["test-support"] }
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-runtime-test-support.workspace = true
+# In-process OTLP gRPC log collector for the CLI log-destination proof.
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic", "logs"] }
 sc-observability = { workspace = true, features = ["fault-injection"] }
 serial_test = "3"
 tempfile = "3"
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { workspace = true, features = ["router"] }

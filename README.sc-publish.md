@@ -17,7 +17,7 @@ customization mechanism.
 Installation is three commands, run from the consumer repository root:
 
 ```bash
-# 1. Provision the exact pinned sc-compose 1.5.0 renderer wheel into a virtualenv.
+# 1. Provision the latest sc-compose renderer wheel (minimum 1.9.0) into a virtualenv.
 python plugins/sc-publish/.github/scripts/bootstrap_sc_compose.py --venv <venv>
 
 # 2. Install: copy every kit file byte-for-byte and render the two release
@@ -62,7 +62,8 @@ together:
   the org only after, on at least one real consumer repository: a clean
   install from the candidate revision, a clean repeat `--dry-run` (exit 0,
   no drift), a passing kit test suite
-  (`pytest .github/scripts/tests/` with the pinned renderer), a live
+  (`pytest .github/scripts/tests/` with the latest renderer meeting the
+  documented minimum), a live
   release-candidate tag cut, and one post-release channel leg retry.
   Record the evidence in a receipt, then advance every consumer's pin to the
   blessed SHA together.

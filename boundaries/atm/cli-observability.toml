@@ -34,7 +34,8 @@ io_forbidden = [
 
 [dependencies]
 allowed_dependents = []
-allowed_dependencies = ["atm-core"]
+allowed_dependencies = ["atm-core", "atm-daemon-bootstrap", "atm-daemon-client", "atm-http-runtime", "atm-observability", "atm-storage"]
+allowed_dev_dependencies = ["atm-graft", "atm-runtime-test-support"]
 forbidden_edges = [
   "atm-core -> sc-observability",
 ]
@@ -53,16 +54,6 @@ error_types = ["AtmError"]
 [testing]
 allowed_test_double_paths = []
 forbidden_test_bypasses = []
-
-[enforcement]
-lint_rules = [
-  "LINT-BOUNDARY-OBSERVABILITY-CLI-EDGES",
-  "LINT-BOUNDARY-OBSERVABILITY-CLI-REFERENCES",
-]
-review_gates = [
-  "sealed_impl_allowlisted",
-  "no_cli_observability_to_sqlite_edge",
-]
 
 [status]
 state = "active"

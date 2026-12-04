@@ -2,6 +2,13 @@ name: CI
 
 on:
   workflow_call:
+    inputs:
+      build_release_artifacts:
+        # Release callers (hermes-atm-pypi-publish.yml) need the five wheel
+        # legs, the abi3 matrix and the sdist. Ordinary PR and push runs do
+        # not: they build the one host wheel they test inside the test job.
+        type: boolean
+        default: true
   pull_request:
     # `branches` filters on the PR *base*. Any branch a stacked layer can sit
     # on must be listed, or that layer's PR gets no CI at all. `*` does not
@@ -48,14 +55,8 @@ jobs:
       - id: scope
         shell: bash
         run: |
-          # A change set containing only documentation, site content, report
-          # templates, release manifests, triage/sprint records, or agent
-          # configuration (.claude/, .codex/, .agents/, .cursor/) does not change
-          # executable code, so it does not run the long-lived daemon smoke
-          # matrix.  Pull requests and pushes use the same criteria: a PR is
-          # classified against its base, a push against the previous head of
-          # the branch.  Anything else (workflow_call, a branch creation with
-          # no previous head) exercises the runtime.
+          # Pull requests compare with their base; pushes compare with the
+          # previous head. Unknown ranges and workflow_call exercise runtime.
           case "${{ github.event_name }}" in
             pull_request) range_start="${{ github.event.pull_request.base.sha }}" ;;
             push)         range_start="${{ github.event.before }}" ;;
@@ -66,25 +67,22 @@ jobs:
             exit 0
           fi
 
-          changed_files="$(git diff --name-only "$range_start" "$GITHUB_SHA")"
-          if [[ -z "$changed_files" ]] || grep -qvE '^(docs/|site/|templates/|release/|\.triage/|\.sprints/|\.claude/|\.codex/|\.agents/|\.cursor/|.*\.md$)' <<< "$changed_files"; then
-            echo "runtime=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "runtime=false" >> "$GITHUB_OUTPUT"
-          fi
+          python .github/scripts/ci_scope.py "$range_start" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   just-lint:
     name: Just lint (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        # PR runs lint on ubuntu only; the macOS/Windows lint legs are kept
-        # for pushes to develop/main. macOS runner slots are the CI queue's
-        # bottleneck and lint output is platform-independent for this repo.
-        # Each leg carries its exact interpreter pin: Unix uses the 3.14.7
-        # contract, Windows uses the separate stable pin because CPython
-        # 3.14.7 corrupts the lint scanner there (see tools/bootstrap.toml).
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-latest","python":"3.14.7"}]' || '[{"os":"ubuntu-latest","python":"3.14.7"},{"os":"macos-latest","python":"3.14.7"},{"os":"windows-latest","python":"3.12.10"}]') }}
+        # Lint runs on ubuntu only; the macOS/Windows lint legs run on a PR
+        # to main (the release PR) and nowhere else. Lint output is
+        # platform-independent for this repo, macOS runner slots are the CI
+        # queue's bottleneck, and the Windows leg alone took 12-14 min on
+        # every push to develop (Rand, 2026-09-26). Each leg carries its
+        # exact interpreter pin: Unix uses the 3.14.7 contract, Windows uses
+        # the separate stable pin because CPython 3.14.7 corrupts the lint
+        # scanner there (see tools/bootstrap.toml).
+        include: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref == 'main' && '[{"os":"ubuntu-latest","python":"3.14.7"},{"os":"macos-latest","python":"3.14.7"},{"os":"windows-latest","python":"3.12.10"}]' || '[{"os":"ubuntu-latest","python":"3.14.7"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -102,8 +100,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      - name: Configure platform cache directories
+        run: >-
+          python -c "import os; from pathlib import Path; cache_root = Path(os.environ['RUNNER_TEMP']); sc_lint = cache_root / 'sc-lint' / 'bin'; xwin = cache_root / 'xwin'; Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8').write('SC_LINT_INSTALL_DIR=' + str(sc_lint) + '\n' + 'XWIN_CACHE_DIR=' + str(xwin) + '\n')"
+
       - name: Expose Cargo binaries on PATH
-        run: python -c "import os; cargo_bin = os.path.expanduser('~/.cargo/bin'); open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8').write(cargo_bin + os.linesep)"
+        run: python -c "import os; cargo_bin = os.path.expanduser('~/.cargo/bin'); open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8').write(cargo_bin + '\n')"
 
       - name: Cache bootstrap outputs
         uses: actions/cache@v4
@@ -114,7 +116,8 @@ jobs:
             ~/.cargo/.crates2.json
             ~/.cargo/binstall
             .bootstrap-venv
-          key: ${{ runner.os }}-bootstrap-${{ hashFiles('tools/bootstrap.toml', 'tools/bootstrap-requirements.txt') }}
+            ${{ env.SC_LINT_INSTALL_DIR }}
+          key: ${{ runner.os }}-bootstrap-${{ hashFiles('tools/bootstrap.toml', 'tools/bootstrap-requirements.txt', 'sc-lint.toml') }}
           restore-keys: |
             ${{ runner.os }}-bootstrap-
 
@@ -128,6 +131,15 @@ jobs:
           key: ${{ runner.os }}-just-lint-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-just-lint-cargo-registry-
+
+      - name: Cache xwin SDK
+        if: runner.os != 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.XWIN_CACHE_DIR }}
+          key: ${{ runner.os }}-xwin-${{ hashFiles('tools/bootstrap.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-xwin-
 
       - name: Install just
         uses: taiki-e/install-action@v2
@@ -144,6 +156,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set up sc-lint
+        run: just setup
+
       - name: Verify pinned ecosystem tools
         shell: bash
         run: |
@@ -151,24 +166,31 @@ jobs:
           sc-compose --version
           wyvern --version
 
-      - name: Run just lint
-        run: just lint
-
-      - name: Show clippy diagnostics on lint failure
-        if: failure()
+      - name: Install Windows cross-lint tools
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          clippy_log="$(ls -t .just/logs/*-clippy.log 2>/dev/null | head -n 1)"
-          test -n "$clippy_log"
-          cat "$clippy_log"
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes llvm nasm
+          llvm_lib="$(command -v llvm-lib || find /usr/bin -maxdepth 1 -name 'llvm-lib-*' -executable -print -quit)"
+          test -n "${llvm_lib}"
+          sudo ln -sf "${llvm_lib}" /usr/local/bin/llvm-lib
 
-      - name: Upload lint logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: just-lint-logs-${{ matrix.os }}
-          path: .just/logs/**
-          retention-days: 7
+      - name: Install Windows cross-lint tools (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install llvm nasm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Run just lint
+        # The kit runs the `ci` lint profile from sc-lint.toml in parallel and
+        # keep-going, printing every failed step's output; `all` adds the
+        # Linux-tagged Windows-target Clippy step (a Windows host's native
+        # Clippy already targets x86_64-pc-windows-msvc).
+        run: just lint ci all
 
       - name: Run cargo audit
         run: cargo audit
@@ -206,26 +228,15 @@ jobs:
           toolchain: "1.94.1"
           components: clippy, rustfmt
 
-      - name: Cache cargo registry
+      # Only develop/main save; PRs restore the default branch (develop) cache.
+      # Per-PR saves filled the 10 GB repo limit with identical 3 GB targets.
+      - name: Cache cargo
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: ~/.cargo/registry
-          key: ubuntu-clippy-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo index
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/git
-          key: ubuntu-clippy-cargo-index-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo build
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: target
-          key: ubuntu-clippy-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: clippy
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' }}
 
       - name: Run clippy
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
@@ -234,7 +245,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     needs: [clippy, ci-scope, hermes-atm-release-wheels]
-    if: ${{ always() && !cancelled() && needs.clippy.result == 'success' && (needs.ci-scope.outputs.runtime != 'true' || needs.hermes-atm-release-wheels.result == 'success') }}
+    if: ${{ always() && !cancelled() && needs.clippy.result == 'success' && (needs.ci-scope.outputs.runtime != 'true' || needs.hermes-atm-release-wheels.result == 'success' || needs.hermes-atm-release-wheels.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -258,6 +269,25 @@ jobs:
 
       - uses: actions/checkout@v4
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+        with:
+          fetch-depth: 0
+
+      - name: Provision protected tool-sender trust root on Unix
+        if: ${{ needs.ci-scope.outputs.runtime == 'true' && matrix.os != 'windows-latest' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d -o root -g 0 -m 0755 /etc/atm
+          sudo install -o root -g 0 -m 0644 \
+            .github/fixtures/tool-sender-trust-root-ci.json \
+            /etc/atm/tool-sender-trust-root.json
+
+      - name: Provision protected tool-sender trust root on Windows
+        if: ${{ needs.ci-scope.outputs.runtime == 'true' && matrix.os == 'windows-latest' }}
+        shell: pwsh
+        run: |
+          & .github/scripts/provision_windows_trust_root.ps1
+          & .github/scripts/provision_windows_trust_root.ps1
 
       - name: Install Rust toolchain
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
@@ -284,28 +314,17 @@ jobs:
 
       - name: Expose Cargo binaries on PATH
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        run: python -c "import os; cargo_bin = os.path.expanduser('~/.cargo/bin'); open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8').write(cargo_bin + os.linesep)"
+        run: python -c "import os; cargo_bin = os.path.expanduser('~/.cargo/bin'); open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8').write(cargo_bin + '\n')"
 
-      - name: Cache cargo registry
+      # Only develop/main save; PRs restore the default branch (develop) cache.
+      # Per-PR saves filled the 10 GB repo limit with identical 3 GB targets.
+      - name: Cache cargo
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo index
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo build
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: target
-          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: test
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' }}
 
       - name: Cache bootstrap outputs
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
@@ -333,6 +352,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Bootstrap and installer defaults differ on Windows: randlee/sc-lint#833.
+      - name: Configure sc-lint installation directory
+        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+        run: >-
+          python -c "import os; from pathlib import Path; path = Path(os.environ['RUNNER_TEMP']) / 'sc-lint' / 'bin'; Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8').write('SC_LINT_INSTALL_DIR=' + str(path) + '\n')"
+
+      - name: Set up sc-lint
+        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+        run: just setup
+
       - name: Verify pinned ecosystem tools
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         shell: bash
@@ -341,9 +370,6 @@ jobs:
           sc-compose --version
           wyvern --version
 
-      - name: Build workspace
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        run: cargo build --verbose
 
       # Historical reference only while Phase AL constructs the replacement
       # executable. This must not be cited as AL acceptance evidence.
@@ -365,15 +391,15 @@ jobs:
           Copy-Item "target/release/atm-daemon$suffix" (Join-Path $binDir "atm-daemon$suffix") -Force
           "ATM_SMOKE_INSTALL_ROOT=$installRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Run replacement-workspace tests excluding legacy atm-daemon
+      - name: Run manifest test suite
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         env:
           ATM_TEST_RECV_TIMEOUT_SECS: "60"
-        run: cargo test --workspace --exclude atm-daemon --verbose
+        run: just test
 
-      - name: Run Herdr transport fixtures
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        run: cargo test -p atm-herdr --all-features --verbose
+      - name: Produce Windows Herdr process-audit doctor fixture
+        if: ${{ always() && !cancelled() && needs.ci-scope.outputs.runtime == 'true' && matrix.os == 'windows-latest' }}
+        run: cargo test -p atm-herdr --all-features --test windows_transport_cli --verbose
         env:
           # AY.7's Windows-only integration test writes a deterministic
           # doctor-contract fixture here. It is CI evidence, not live Herdr
@@ -381,7 +407,7 @@ jobs:
           ATM_WINDOWS_PROCESS_AUDIT_DIR: ${{ runner.temp }}/atm-herdr-process-audit
 
       - name: Upload Windows Herdr process-audit doctor fixture
-        if: ${{ always() && needs.ci-scope.outputs.runtime == 'true' && matrix.os == 'windows-latest' }}
+        if: ${{ always() && !cancelled() && needs.ci-scope.outputs.runtime == 'true' && matrix.os == 'windows-latest' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-herdr-process-audit-${{ github.run_id }}
@@ -389,16 +415,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Run ATM CLI surface compatibility contract
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        run: cargo test -p agent-team-mail --features cli-surface-dump --test cli_surface --verbose
-
       - name: Download host release-wheel candidate
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+        if: ${{ needs.ci-scope.outputs.runtime == 'true' && needs.hermes-atm-release-wheels.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: hermes-atm-wheels-${{ matrix.release_artifact }}
           path: release-wheels
+
+      # PR and push runs do not build release wheels (see the
+      # hermes-atm-release-wheels job); the host wheel pair the parity
+      # fixture installs below is built here instead, from the same cached
+      # dev-profile target directory the workspace build just populated.
+      - name: Build host wheel candidate
+        if: ${{ needs.ci-scope.outputs.runtime == 'true' && needs.hermes-atm-release-wheels.result != 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check maturin==1.14.1
+          maturin build --locked -i python --manifest-path crates/atm-graft-python/Cargo.toml --out release-wheels
+          python -m pip wheel --no-deps --wheel-dir release-wheels crates/hermes-atm
 
       - name: Select host release atm-graft wheel
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
@@ -485,10 +520,16 @@ jobs:
         if: ${{ always() && needs.ci-scope.outputs.runtime == 'true' }}
         run: python scripts/smoke/run_thorough_shared_host.py
 
+  # The three release-artifact jobs below (five wheel legs, the abi3 matrix,
+  # the sdist) run for release callers (workflow_call with
+  # build_release_artifacts, the default) and on a PR to main. Every other
+  # run builds and tests its host wheel inside the test job instead; the
+  # graft bridge runner already runs the hermes-atm unit tests there
+  # (Rand, 2026-09-26: "move wheels to release").
   hermes-atm-release-wheels:
     name: Hermes ATM release wheel (${{ matrix.name }})
     needs: [ci-scope]
-    if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+    if: ${{ needs.ci-scope.outputs.runtime == 'true' && (inputs.build_release_artifacts || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -524,7 +565,7 @@ jobs:
             container: quay.io/pypa/manylinux2014_aarch64:latest
             smoke: native
           - name: macOS aarch64
-            os: macos-14
+            os: macos-latest
             artifact: macos-aarch64
             target: aarch64-apple-darwin
             manylinux: "off"
@@ -574,6 +615,24 @@ jobs:
       - name: Build universal hermes-atm wheel
         run: python -m pip wheel --no-deps --wheel-dir dist crates/hermes-atm
 
+      - name: Build PyPI-compatible atm-query wheel
+        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        with:
+          command: build
+          maturin-version: v1.14.1
+          rust-toolchain: "1.94.1"
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          container: ${{ matrix.container }}
+          working-directory: crates/atm-query-python
+          args: --release --locked --compatibility pypi -i ${{ matrix.interpreter }} --out ../../atm-query-native-dist
+
+      - name: Collect native atm-query wheel
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp atm-query-native-dist/atm_query*.whl dist/
+
       - name: Verify abi3 artifact metadata
         shell: bash
         run: |
@@ -586,8 +645,8 @@ jobs:
         shell: bash
         run: |
           python -m pip install --disable-pip-version-check --no-deps --requirement tools/bootstrap-requirements.txt
-          python -m pip install --no-deps dist/atm_graft*.whl dist/hermes_atm*.whl
-          python -c "import atm_graft, hermes_atm"
+          python -m pip install --no-deps dist/atm_graft*.whl dist/atm_query*.whl dist/hermes_atm*.whl
+          python -c "import atm_graft, atm_query, hermes_atm"
 
       - name: Smoke-test musllinux wheel in a clean musl environment
         if: ${{ matrix.smoke == 'musl' }}
@@ -599,9 +658,11 @@ jobs:
             python:3.11-alpine \
             sh -euxc '
               python -m venv /tmp/atm-wheel-smoke
-              /tmp/atm-wheel-smoke/bin/pip install --disable-pip-version-check --no-deps --requirement /workspace/tools/bootstrap-requirements.txt
-              /tmp/atm-wheel-smoke/bin/pip install --no-deps dist/atm_graft*.whl dist/hermes_atm*.whl
-              /tmp/atm-wheel-smoke/bin/python -c "import atm_graft, hermes_atm"
+              # sc-lint ships no musllinux wheel and the import smoke does not use it.
+              grep -v "^sc-lint==" /workspace/tools/bootstrap-requirements.txt > /tmp/smoke-requirements.txt
+              /tmp/atm-wheel-smoke/bin/pip install --disable-pip-version-check --no-deps --requirement /tmp/smoke-requirements.txt
+              /tmp/atm-wheel-smoke/bin/pip install --no-deps dist/atm_graft*.whl dist/atm_query*.whl dist/hermes_atm*.whl
+              /tmp/atm-wheel-smoke/bin/python -c "import atm_graft, atm_query, hermes_atm"
             '
 
       - name: Upload release-wheel candidates
@@ -614,7 +675,7 @@ jobs:
   hermes-atm-abi3-compat:
     name: Hermes ATM abi3 compatibility (Python ${{ matrix.python-version }})
     needs: [ci-scope, hermes-atm-release-wheels]
-    if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+    if: ${{ needs.ci-scope.outputs.runtime == 'true' && (inputs.build_release_artifacts || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -644,7 +705,7 @@ jobs:
   hermes-atm-sdist:
     name: Hermes ATM source-distribution fallback
     needs: [ci-scope]
-    if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
+    if: ${{ needs.ci-scope.outputs.runtime == 'true' && (inputs.build_release_artifacts || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

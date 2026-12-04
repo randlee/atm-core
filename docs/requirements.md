@@ -41,8 +41,8 @@ Phase-AA simplification direction:
 - each subsystem owns its own diagnostic trait and backend-specific diagnosis
 - top-level doctor code aggregates subsystem findings and daemon-owned runtime
   state, but must not reimplement backend-specific diagnosis logic
-- `MailStore` and `RosterStore` remain the primary storage-neutral capability
-  traits during this simplification line
+- Phase `AC` supersedes the transitional store traits: `MessageStore` and
+  `RosterStore` in `atm-storage` are the canonical shared storage contracts
 - `MailStoreDoctor`, `RosterStoreDoctor`, and `ConfigDoctor` are the explicit
   subsystem doctor traits used by that aggregate-only health model
 - later SQLite-backed and Claude-JSON-backed implementations may satisfy that
@@ -51,9 +51,8 @@ Phase-AA simplification direction:
 
 Phase-AC supersession note:
 - the Phase `AA` simplification-line store traits above are transitional only
-- Phase `AC` replaces `MailStore` with canonical `MessageStore`, converges the
-  roster seam into `RosterStore`, and leaves task storage out of scope for the
-  initial shared `atm-storage` contract
+- Phase `AC` moved the canonical `MessageStore` and `RosterStore` contracts
+  into `atm-storage`; task storage remains out of scope for the shared contract
 - speculative task-store code was deleted in `AC.6` rather than preserved as a
   compatibility line
 - if task storage is approved later, the first canonical implementation starts
@@ -86,6 +85,15 @@ reassigned or reopened — a change in the assignee's
 runtime state alone does not resume it; a `Blocked` or `Offline` assignee
 escalates once per episode and receives zero nudges. See Section 15.4.
 
+Amendment (2026-09-26, randlee/atm-core#1598): a task reminder is emitted
+every `TASK_REMINDER_INTERVAL_MS` while the assignee is Idle with an open
+task, with no cap; the lead and configured escalation recipients are
+notified at every `TASK_STALLED_REMINDER_THRESHOLD` reminders (10, 20, 30,
+...). An assignee observed Active continuously for at least one reminder
+interval resets the reminder and lead-notification counters; a shorter burst
+of activity does not. Escalation mail is deferred daemon-originated mail,
+delivered as a herdr nudge by the queue-wake pump.
+
 The retained product surface is:
 - `atm send`
 - `atm list`
@@ -105,6 +113,10 @@ Approved additive CLI feature for the Phase `AX` line:
 
 Approved additive CLI feature for the Phase `BA` line:
 - `atm task assign|close|move|list|events`
+
+Approved additive CLI feature for the Phase `BK` line (section 23, 24):
+- `atm hook register|disable|list`
+- `atm cron start|end|list`
 
 The system must preserve the retained command behavior unless these
 requirements explicitly retire or change it.
@@ -626,15 +638,33 @@ Product requirement ID:
 
 - `REQ-P-HTTP-COMPAT-001` The daemon HTTP API has a strict, independently
   declared SemVer version. Product release versions identify builds only; they
-  are never the CLI-to-daemon compatibility gate.
+  are never a compatibility gate on any link that speaks the HTTP API.
+
+The HTTP API links this requirement governs (ADR-061 D1, HTTP/peer API row):
+
+- CLI → daemon: the `atm` CLI and the local daemon on the same host
+- daemon ↔ daemon: peer daemons on different hosts (cross-host delivery,
+  acknowledgement and peer doctor)
+- graft → daemon: an in-process `atm-graft` session (including Hermes
+  profiles through `hermes-atm`) and the local daemon
 
 Required behavior:
 
 - `/v{major}/atm` and the HTTP API's declared SemVer have the same major;
   different major versions fail before a write with a typed compatibility
   error
-- the compatibility preflight compares the explicit CLI/daemon schema version
-  and HTTP API major, not `atm` or `atm-daemon` product release strings
+- on every governed link, compatibility is decided by the HTTP API major
+  (`HTTP_API_VERSION`); the local links (CLI → daemon, graft → daemon) also
+  compare the explicit `CLI_SCHEMA_VERSION`; peer links also require the same
+  `peer_wire_security` mode
+- `atm`, `atm-daemon` and `atm-graft` product release strings are never
+  compared to decide compatibility on any governed link, including two hosts
+  running different releases; they are reported only as diagnostic evidence
+  (doctor output, smoke and benchmark reports)
+- each host still reports a coherent, ready local CLI/daemon pair; that local
+  readiness check is separate from cross-host compatibility
+- smoke, integration and release harnesses apply the same rule: a cross-host
+  or graft lane never fails on a release-string difference alone
 - an additive endpoint, optional JSON field, response field, or error detail
   increments the HTTP API minor version and must preserve successful
   communication for clients and servers sharing the same major; patch versions
@@ -898,7 +928,6 @@ Required config fields:
 
 Supported optional config fields:
 - `[atm].team_members`
-- `[[atm.post_send_hooks]]`
 - `[atm].aliases` is retired (below, and `REQ-ROSTER-NAME-007/008`): atm
   ignores it except for the doctor pane-alias diagnostic
 
@@ -943,12 +972,12 @@ Runtime caller-context rules:
   no alias table from `.atm.toml`; the only `.atm.toml` alias use in
   `atm` is the doctor pane-alias consistency warning
   (`REQ-ROSTER-NAME-008`).
-- `.atm.toml` may define one or more `[[atm.post_send_hooks]]` rules for
-  best-effort recipient-scoped post-send automation
+- external post-send hook configuration was retired by #2591. A config
+  containing `[[atm.post_send_hooks]]` must fail with a typed removal error;
+  ATM does not execute external post-send hook commands
 - retired `[atm].post_send_hook`, `[atm].post_send_hook_senders`,
   `[atm].post_send_hook_recipients`, and `[atm].post_send_hook_members` keys
-  must be rejected with migration guidance directing operators to
-  `[[atm.post_send_hooks]]`
+  must also be rejected with guidance to remove them
 - config sections outside ATM-owned config, such as `[rmux]` or future
   `[scmux]`, are not ATM runtime config and must be ignored by `atm-core`,
   with one diagnostic-only exception: `atm doctor` may read
@@ -1189,7 +1218,7 @@ Required integration rules:
 - `atm-core` must keep the shared crates behind an ATM-owned injected boundary
 - `atm` owns the concrete shared-crate bootstrap and dependency wiring
 - the active release baseline uses the published
-  `sc-observability = "=1.4.1"` crates.io dependency
+  `sc-observability = "=1.5.0"` crates.io dependency
 - the same pinned Rust toolchain must be used locally and in CI across ATM and
   `sc-*` repos
 - the concrete integration work is planned in Phase K of
@@ -1234,7 +1263,7 @@ Global caller-context rules:
 
 | Command | Caller identity required | Caller identity may come from | Caller team required | Caller team may come from | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `atm send` | Yes | `--as`, else `--chat-id`, else `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | `--as`/`--chat-id` select caller context; target recipient/team are not caller context |
+| `atm send` | Yes | `--as`, else `--chat-id`, else `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | `--as`/`--chat-id` select caller context; target recipient/team are not caller context; the shipped CLI has no `--from` caller override |
 | `atm peek` | Yes | `--as`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | inspection-only; `--from` remains a sender filter |
 | `atm read` | Yes | `--as`, else `--chat-id`, else `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | owner-only mutating read path |
 | `atm ack` | Yes | `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | reply target preserves the received full source address |
@@ -1271,7 +1300,14 @@ Global caller-context rules:
   and fails before daemon dispatch
 - a chat-qualified recipient is expressed only in canonical `<to>` syntax:
   `<agent>:<chat-id>@<team>[.<host>]`
-- `--from` on `send` is not an accepted caller-identity override
+- the shipped `atm send` CLI declares no `--from` option: both unqualified
+  `--from <name>` and full-address `--from <agent>@<team>` are rejected before
+  dispatch and cannot select a sender or caller context. A later compatible
+  addition may admit only the full-address form, never the unqualified alias;
+  it must be mutually exclusive with `--as` and `--chat-id`, match the
+  invoking shell's authenticated agent and resolved caller team, and require
+  any supplied `--team` to match. It therefore remains a spelling of the
+  authenticated caller, not an impersonation mechanism.
 - `--from` on `read` / `list` is a sender filter only
 - `--as` is accepted on `send` and `read` for the caller agent/chat override,
   and on inspection-only surfaces such as `peek` and `list`
@@ -1337,51 +1373,17 @@ Alias rules:
 Post-send-hook rules:
 - ATM always has one shipped default post-send path in the installed binary:
   the built-in in-process delivery path
-- `[[atm.post_send_hooks]]` is the supported external override shape for
-  post-send behavior
-- each rule binds exactly one `recipient` selector and one `command` argv
-- `recipient` must be either one concrete team member name or `*`
-- multiple matching rules may run for a single send, in config order
-- retired `[atm].post_send_hook`, `[atm].post_send_hook_senders`,
-  `[atm].post_send_hook_recipients`, and `[atm].post_send_hook_members` keys
-  must fail with migration-oriented guidance to `[[atm.post_send_hooks]]`
-- a relative hook path must resolve from the directory containing the
-  discovered `.atm.toml`
-- bare executable names such as `bash`, `python3`, or `tmux` must use normal
-  `PATH` resolution
-- the hook must execute with the config-root directory as its working directory
-- recipient non-match is expected behavior and must be silent
-- the hook inherits the process environment and also receives one ATM-owned
-  JSON payload in `ATM_POST_SEND`
-- the `ATM_POST_SEND` payload must contain:
-  - `from`
-  - `sender`
-  - `recipient`
-  - `team`
-  - `message_id`
-  - `description`
-  - `task_id` as a string; it may be empty when no task is associated
-  - `requires_ack`
-  - `is_ack`
-  - optional `to` for compatibility
-  - optional `recipient_pane_id` when ATM has an authoritative pane mapping for
-    the recipient
-- Current runtime addition: `is_ack` is part of the retained hook payload contract for
-  the daemon-owned send/ack runtime path so hook implementations can
-  distinguish `atm send` from `atm ack` without inspecting message text
+- external `[[atm.post_send_hooks]]` commands were retired by #2591;
+  configurations containing the table fail with a typed removal error and no
+  external post-send command is run
+- retired flat post-send hook keys also fail with guidance to remove them
 - any retained built-in `atm internal-nudge` helper must not reuse
   `ATM_POST_SEND` as its control contract; it consumes a separate resolved
   `ATM_INTERNAL_NUDGE` envelope carrying the canonical event, sink target,
   resolved template kind, and resolved template body or explicit disabled
   state
-- the post-send hook must run after successful non-`dry-run` `atm send`
-- the post-send hook must also run after successful `atm ack`, using the
-  reply message as the hook subject
-- `is_ack` must be `false` for `atm send` and `true` for `atm ack`
-- hook configuration lookup must use the sender's authoritative ATM roster
-  `home_dir` metadata rather than the caller's live process working directory
-- if no matching external `[[atm.post_send_hooks]]` rule is configured, ATM
-  must still attempt the shipped built-in in-process post-send path
+- after successful non-`dry-run` sends and successful acknowledgements, the
+  built-in path handles eligible post-persist notifications
 - the built-in shipped nudge path must support exactly eleven named template
   cases:
   - `delivery`
@@ -1403,7 +1405,6 @@ Post-send-hook rules:
   host-scoped, team-keyed ATM-managed override rows resolved through the
   storage-neutral `NudgeTemplateOverrideStore` contract
 - built-in precedence is:
-  - matching external `[[atm.post_send_hooks]]` command
   - resolved team override row for the selected template kind
   - built-in product default template body for that kind when no row exists
 - template lifecycle is explicit:
@@ -1413,40 +1414,6 @@ Post-send-hook rules:
   - clear/reset => row deletion back to product default
 - empty-string template bodies are invalid and must not be used as a hidden
   disable signal
-- example payload:
-  ```json
-  {
-    "from": "arch-ctm@atm-dev",
-    "sender": "arch-ctm",
-    "recipient": "recipient",
-    "team": "atm-dev",
-    "message_id": "...",
-    "description": "review failing smoke lane",
-    "task_id": "",
-    "requires_ack": false,
-    "is_ack": false,
-    "recipient_pane_id": "%1"
-  }
-  ```
-- the hook may optionally emit one structured result object on stdout for ATM
-  to parse as post-send diagnostics
-- the structured hook-result object must support:
-  - `level`
-  - `message`
-  - optional `fields`
-- supported hook-result levels are:
-  - `debug`
-  - `info`
-  - `warn`
-  - `error`
-- missing stdout, empty stdout, oversized stdout, or invalid hook-result schema
-  must not fail the send or convert a successful hook execution into a command
-  error
-- when a valid hook-result object is returned, ATM must log it with the
-  declared level and preserve any structured fields
-- when a hook is configured, ATM must emit enough diagnostics to explain
-  whether the hook ran or failed, including the sender, recipient, and matched
-  hook recipient selector
 
 ## 6. `atm send`
 
@@ -1477,7 +1444,6 @@ Write one message into one target inbox.
 - `--summary <text>`
 - `--json`
 - `--dry-run`
-- `--from <name>`
 - `--requires-ack`
 - `--task-id <id>`
 - `--task-complete` (requires `--task-id`)
@@ -1488,9 +1454,10 @@ Retired from the current implementation:
 
 ### 6.3 Required Behavior
 
-- resolve sender identity using the defined precedence
-- if sender identity cannot be resolved from `--from` or invoking-shell
-  `ATM_IDENTITY`, fail before daemon dispatch
+- resolve sender identity using the caller-context matrix and its chat-id
+  precedence; the shipped CLI has no send-time `--from` source
+- if sender identity cannot be resolved from `--as`, `--chat-id`, or the
+  invoking-shell caller-context sources, fail before daemon dispatch
 - resolve recipient address using the defined precedence
 - resolve aliases before mailbox lookup
 - when a cross-team alias-oriented sender is projected into `from`, also
@@ -1518,22 +1485,13 @@ Retired from the current implementation:
   guidance before send execution proceeds
 - reject retired flat post-send-hook config keys with actionable migration
   guidance before send execution proceeds
-- run matching `[[atm.post_send_hooks]]` rules only after successful
-  non-`dry-run` sends
-- match rules only by resolved recipient identity
-- support `recipient = "*"` wildcard matching for all recipients
-- execute all matching post-send-hook rules in config order
-- if no matching external rule exists, execute the built-in in-process
-  post-send path instead of silently skipping post-send emission
-- support an optional structured hook result on stdout so hook scripts can
-  report post-send outcomes such as nudges, no-op conditions, and operator
-  errors without relying on stderr scraping
-- emit structured diagnostics for hook-rule evaluation and actionable warnings
-  only when a configured hook execution fails
+- reject retired `[[atm.post_send_hooks]]` with a typed removal error;
+  do not execute external post-send hook rules
+- use the built-in in-process post-send path for eligible notifications
 - if a configured recipient exposes post-send behavior and no emission occurs,
   ATM must either emit the post-send effect or surface a sender-visible warning
-- treat `post_send_hook` failure or timeout as best-effort diagnostics only; it
-  must not roll back or fail an already-successful send
+- treat post-send emission failure as best-effort diagnostics; it must not
+  roll back or fail an already-successful send
 - write a non-null `message_id` on every ATM-authored message
 - `message_id` is the retained ULID form of the one logical ATM message
   identity
@@ -2069,23 +2027,22 @@ adapter.
   mailbox-read requirement may demand read-your-writes, snapshot pinning, or
   reader/writer fencing.
 - `R-STATE-HANDOFF-1` Read-flow read/seen state transitions MUST be submitted
-  to a supervised, bounded, non-blocking in-process handoff. That handoff
-  owns writer admission and retry; the read path MUST NOT await the writer
-  lane. A transition MAY be lost only when the handoff buffer overflows or
-  the process exits. Buffer overflow MUST be counted and surfaced by
-  `atm doctor`. In either loss case the behavior MUST be fail-safe: the
-  affected message remains unread/unseen and is re-presented on a subsequent
-  read; it MUST NOT be hidden or discarded.
-  Its lifecycle MUST include readiness-gated startup, a monitored supervisor
-  task, and an atomic `Unavailable` state that rejects new handoffs while
-  preserving the buffered work if the task faults. The supervisor MUST
-  restart within a bounded budget. Restart exhaustion or permanent writer
-  failure MUST fail the runtime closed. `R-STATE-RACE-1` governs observation
-  only and MUST NOT authorize discarding a transition.
+  to a supervised, bounded, non-blocking in-process handoff. The read path
+  MUST NOT await writer admission or retry. Buffer overflow MUST be counted
+  and surfaced by `atm doctor`; rejected transitions remain unread/unseen.
+  The monitored supervisor MUST restart failed workers without a restart
+  limit, using bounded backoff and retaining queued transient failures.
+  Doctor MUST expose the existing restart count and handoff state. A
+  permanently invalid transition, such as one whose message was deleted,
+  MUST be discarded with a typed retained diagnostic so later transitions
+  can proceed. A transient failure MUST NOT cause that discard. Process
+  exit may lose queued transitions; retries after uncertain commits are
+  at-least-once and can rearm a pending acknowledgement reminder again.
+  `R-STATE-RACE-1` governs concurrent read observation.
 
 The handoff behavior is a product decision recorded in ADR-059. The ADR
-records permanent drop and synchronous write-through as rejected alternatives
-and their operator consequences.
+records the limited permanent-failure discard and the rejection of synchronous
+write-through, together with their operator consequences.
 
 ### 7.14 Write-Source Preflight Concurrency
 
@@ -2148,7 +2105,8 @@ Acknowledge a pending-ack message in the caller's own inbox and send a visible r
 - hardcode `requires_ack = false` on the emitted reply
 - do not allow an acknowledgement reply to request acknowledgement itself
 - reject duplicate acknowledgement of an already acknowledged message
-- run matching `[[atm.post_send_hooks]]` rules after a successful ack, using the reply message as the hook subject
+- use the built-in post-send path for an eligible acknowledgement reply;
+  external post-send hook rules are retired
 - when the pending-ack message is an unqualified same-agent/same-team
   historical self-addressed message, mark it acknowledged, suppress reply
   emission, and report the suppression explicitly in the ack output contract.
@@ -2505,6 +2463,43 @@ Phase AX.6 doctor findings must use these warning codes and actionable guidance:
 - `ATM_MEMBER_BLOCKED` — `<member> is waiting for interactive input; attach to its Herdr agent and answer the prompt`
 
 Critical findings must cause a non-zero exit status.
+
+### 11.5 Hooks Section (Phase BK)
+
+Product requirement ID:
+- `REQ-P-HOOK-004` `atm doctor`, run from a team with one or more active hook
+  registrations (section 23), must call each registered module's `doctor()`
+  through the daemon hook runner and report the reply.
+
+Required behavior:
+- the daemon runs `python3 <module_path> doctor` with stdin
+  `{"schema_version", "hook": "doctor", "team", "phase", "custom"}` (the
+  row's stored `custom`); the module replies `{"success": <bool>,
+  "message": "<text>", "findings": [...]}`, where `findings` is optional
+  and each finding has the fields of atm's doctor finding (`severity`
+  `info|warning|error`, `code`, `message`, optional `remediation`); any
+  other shape is `ATM_HOOK_MALFORMED` (Rand, 2026-10-18: "doctor would need
+  to know team, phase and it would return a dict/array (whatever is
+  consistent w/ what doctor expects)")
+- the report carries a `hooks` section with one entry per distinct
+  `(module_path, cwd, team, phase)` among the caller team's active
+  `hook_registration` and `cron_schedule` rows, naming its `hooks`,
+  `schedules`, `team`, `phase` and `timeout_ms`, with the reply's
+  `success`, `message` and `findings`, or the typed error (`ATM_HOOK_EXIT`,
+  `ATM_HOOK_TIMEOUT`, `ATM_HOOK_MALFORMED`) when the call fails; the calls
+  run concurrently under the doctor request's budget
+- the section is empty, not absent, when the team has no active
+  registration; it must never make `atm doctor` fail or raise the overall
+  status by itself
+- the `--json` output always carries the section, as `"hooks": []` when
+  empty; a consumer built before Phase BK must decode a report that lacks
+  it (serde default)
+- atm must store and compare no module sha (Rand, #1873 round 3): integrity
+  of the installed module is what the module's own `doctor()` reports
+
+Satisfied by:
+- `REQ-CORE-HOOK-001` for the runner boundary the section calls through
+- `REQ-ATM-OUT-001` for rendering
 
 ## 12. `atm teams`
 
@@ -3006,21 +3001,28 @@ Required rules:
 Task lifecycle (Phase BA):
 1. A task MUST exist as exactly one row per `(team, task_id)`.
 2. Task state MUST be `assigned` (queued), `active` (working), or closed.
-3. An agent MUST hold at most one `active` task; the database MUST enforce
-   this with a unique index on `(team, assignee)` restricted to
-   `state = 'active'`. The index fires when a task **starts** (the implicit
-   `assigned → active` move; rejected as `ActiveElsewhere`), never at
-   `atm task assign` admission — any number of `assigned` rows may queue
-   behind the active one.
+3. An agent MUST hold at most `max_tasks` `active` tasks. `max_tasks` is the
+   roster `metadata_json` key `max_tasks` for that member, defaulting to 1 when
+   unset; a stored value that is not an integer of at least 1 refuses the start.
+   Set it with `atm teams update-member <team> <member> --max-tasks <N>` (minimum
+   1). The limit is checked when a task **starts** (the implicit
+   `assigned → active` move; rejected as `TaskMaxActiveReached`
+   (`ATM_TASK_MAX_ACTIVE_REACHED`)). Recovery is to complete or cancel an
+   active task, or raise the limit with `atm teams update-member <team>
+   <member> --max-tasks <N>`. The limit is never checked at `atm task assign`
+   admission — any number of `assigned` rows may queue behind the active ones.
 4. Starting a task MUST be `atm task start <id>` by the assignee; it MUST move
-   the task from `assigned` to `active`, MUST move it to the head of the queue,
-   and MUST send the assigner a start message. The daemon MUST NOT start a task.
+   the task from `assigned` to `active`, MUST place it at the end of the started
+   group at the head of the queue (behind the agent's other active tasks), and
+   MUST send the assigner a start message. The daemon MUST NOT start a task.
 5. An agent's queue MUST be ordered by `(position, assigned_at, task_id)`;
    `assigned_at` MUST be the time of the current assignment; it is reset only by reassignment or reopen and never by a queue move; a new task's default position MUST be the
    end of the queue.
 6. `atm task move <id> --before <other> | --head | --end` MUST reposition an
-   `assigned` task only; `--head` MUST place it next up behind the active
-   task, and the active task MUST never be repositioned or preempted.
+   `assigned` task only; `--head` MUST place it next up behind the agent's
+   active tasks, and an active task MUST never be repositioned or preempted.
+   Started (`active`) tasks always sort ahead of `assigned` tasks; each group
+   keeps its order.
 7. Closing a task MUST record one typed outcome from
    `completed | refused | cancelled` with optional reason text,
    MUST remove the task from the queue, and MUST append a timestamped event.
@@ -3051,19 +3053,34 @@ Nudge invariant (Phase BA):
     from the ephemeral roster record; it MUST NOT consume
     `PickerMemberStatus`, a `RuntimeHealth` projection, raw Herdr output, or
     heartbeat DTOs.
-15. `Idle` with an open task MUST be nudged, no more than once per 60 seconds
-    per task. The first prompt is `task_ready`; later prompts are
-    `task_reminder` with a rising attempt. Every assignment produces one
-    `task_queued` line at write time.
+15. `Idle` with one or more open tasks MUST be nudged, no more than once per
+    60 seconds per member. Each nudge MUST list every open task of that
+    member. Reminder and stall/escalation state MUST be tracked once per
+    member on the head task row only. The first prompt is `task_ready`; later
+    prompts are `task_reminder` with a rising attempt. Every assignment
+    produces one `task_queued` line at write time.
 16. `Active` MUST never be nudged or diverted to another task.
 17. `Blocked` or `Offline` MUST escalate once per episode and MUST receive
     zero nudges.
 18. Escalation MUST be one ordinary message to the roster lead (when exactly
     one) and to every configured escalation recipient, resolved
-    independently; when a task's reminder count reaches 10 it MUST escalate
-    once and nudging MUST stop until the task changes state (start or close) or
-    is reassigned or reopened; a change in the assignee's
-    runtime state alone does not resume nudging.
+    independently; the head task row's reminder count (the member's single
+    reminder count) MUST escalate again every time it reaches a
+    `TASK_STALLED_REMINDER_THRESHOLD` (10) budget boundary (10, 20, 30, ...),
+    and nudging to the assignee MUST continue in between escalations, with no
+    cap and no terminal hold. Only sustained assignee activity — `Active`
+    observed continuously for at least one `TASK_REMINDER_INTERVAL_MS` —
+    resets the member's reminder and lead-notification counters on the head
+    task row; a shorter burst of activity does not.
+
+Task-history amendment (2026-09-26, issue #1599): rule 9's closed subcommand
+set additionally admits `history`, a read-only view over the past N tasks for
+the team (open and completed, newest first by `assigned_at`), with optional
+`--member` and `--limit`. It reuses the existing task-ledger list transport
+(`TaskLedgerQuery::History`) rather than adding a new request/response shape,
+and it never writes a task row, a `task_events` row, or a queue position; it
+does not alias into or replace `assign`, `start`, `close`, `move`, `list`, or
+`events`. See ADR-062's "History view" section for the read contract.
 
 ## 16. Observability Requirements
 
@@ -3077,12 +3094,33 @@ Product requirement ID:
   subsystems.
 - `REQ-P-OBS-004` ATM retained-log maintenance must keep daemon success-path
   observability off the synchronous file-I/O hot path.
+- `REQ-P-OBS-005` Every durable task event and prompt handoff must be
+  exportable through OpenTelemetry when an endpoint is configured. Export is
+  a non-authoritative projection of durable rows and must never alter task
+  state, routing, admission, retry, policy, or security.
+- `REQ-CORE-TASK-TELEMETRY-001` `atm-core` must expose one typed task telemetry
+  record and sealed best-effort sink. The record may contain typed ledger and
+  handoff facts only; message bodies, template variables, and free-form event
+  detail are forbidden. Telemetry is non-authoritative: a dropped, rejected or
+  timed-out export never fails or rolls back the task operation. Export is
+  configured only through `ATM_OTEL_ENDPOINT` (absent = inert),
+  `ATM_OTEL_PROTOCOL` (`grpc` only, the default), `ATM_OTEL_AUTH_HEADER` and
+  `ATM_OTEL_SERVICE_NAME` (default `atm-daemon`), and log routing through
+  `ATM_LOG_DESTINATION` (`file` default, `otel`, `both`; `otel`/`both` require
+  an endpoint). Invalid values return `ATM_TELEMETRY_EXPORT_CONFIG_INVALID` and
+  ATM continues with export disabled. The auth header is redacted from debug
+  output and never appears in doctor health.
 
 Satisfied by:
 - `REQ-ATM-OBS-001` for CLI bootstrap/injection aspects
 - `REQ-CORE-LOG-001` for ATM log query/follow service aspects
 - `REQ-CORE-DOCTOR-001` for observability health reporting aspects
 - `REQ-CORE-OBS-001` for ATM event and query-model boundary aspects
+- `REQ-P-OBS-005` and `REQ-CORE-TASK-TELEMETRY-001` are satisfied by ADR-064,
+  `TaskTelemetryRecord`, `TaskTelemetrySink`, the task-telemetry boundary
+  manifest, and the daemon composition in `atm-daemon-bootstrap` (ADR-064
+  D11), proven by `telemetry_lifecycle_tests` against a live OTLP gRPC
+  receiver
 - `REQ-DAEMON-OBS-001` and `REQ-DAEMON-OBS-002` for daemon/runtime retained
   event-baseline aspects
 
@@ -3091,10 +3129,12 @@ ATM must emit structured records through `sc-observability`.
 Initial shared integration scope:
 - `sc-observability-types`
 - `sc-observability`
+- `sc-observability-log` (all 1.5.0)
 
-Deferred from the initial retained observability integration:
+Outside the initial retained observability integration:
 - `sc-observe`
-- `sc-observability-otlp`
+- Phase BD integrates task telemetry with OpenTelemetry through the ATM-owned
+  task telemetry boundary; `atm-core` does not import an exporter crate.
 
 Required ATM event classes:
 - command started
@@ -3425,7 +3465,7 @@ Required testing architecture:
   test execution.
 
   Required behavior:
-  - the repository must expose `just test coverage`
+  - the repository must expose `just coverage`
   - plain `just test` must not implicitly collect coverage
   - coverage reporting must write tracked latest reports:
     - `reports/coverage/mac.md`
@@ -4995,13 +5035,8 @@ Task ledger shape (Phase BA):
     the storage-neutral `NudgeTemplateOverrideStore` contract
   - emission failure must be logged and surfaced as a sender-visible warning
   - post-send emission must not redefine send success after persistence
-  - the authoritative Phase AD release smoke lane for post-send behavior must
-    prove exactly these closure cases:
-    - external hook success
-    - external hook partial failure
-    - built-in fallback
-    - override reset-to-default after a prior stored override row
-    - explicit disable behavior when that retained state is supported
+  - the Phase AD external-hook smoke cases are historical and are no longer
+    required after the configuration was retired in #2591
 
 - `REQ-CORE-COMPAT-004` Post-send capability resolution must not depend on
   caller working directory or retired mailbox/config side channels.
@@ -5009,8 +5044,8 @@ Task ledger shape (Phase BA):
   Required behavior:
   - running `atm send` from another repository or working directory must not
     silently change whether post-send emission is attempted
-  - hook configuration lookup must follow the sender's canonical roster
-    `home_dir` metadata
+  - external post-send hook configuration is retired and must not be used
+    for capability resolution
 - authoritative `recipient_pane_id`, when known, must come from canonical ATM
   roster state rather than from rediscovering live pane routing through local
   mailbox files
@@ -5136,19 +5171,19 @@ Task ledger shape (Phase BA):
   rediscoveries.
 
   Required behavior:
-  - `atm-core` is the proving ground for new postmortem lint rules; a rule
-    lands here first, is tuned against the live codebase, and is migrated to
-    standalone `sc-lint` only after the rule shape is stable and demonstrably
-    reusable
-  - reusable Rust/static-analysis rules must be implemented against the
-    embedded `crates/sc-lint-*` surface on the `atm-core` branch before any
-    upstream migration
+  - `atm-core` contributes evidence and regression fixtures for new postmortem
+    lint rules; reusable rules are implemented and released by the published
+    `sc-lint` tool, then enabled here through its declarative configuration
+  - analyzer exceptions must be per-rule, name the affected path and upstream
+    issue, and remain platform-scoped where the behavior is platform-specific
   - ATM-specific repository policy rules may stay as `.just/` or `scripts/`
     lints when the semantics are tied to ATM-only names, documents, or review
     process state
   - the default `just lint` path remains the required development gate for
     any new postmortem rule that is cheap and deterministic enough for normal
-    local use
+    local use; CI and release validation run `just lint ci all`, which runs
+    the published `sc-lint lint sc-boundary`, `sc-portability` and
+    `sc-runtime` analyzers
 
   Family-specific obligations:
   - ungated `std::os::unix` imports in production paths must fail the
@@ -5191,3 +5226,342 @@ Task ledger shape (Phase BA):
     state fields in the same record
   - any scoped exclusions for the semantic-literal gate must stay narrow and
     explicit; they must not exempt ordinary production code wholesale
+
+## 23. Task Hooks And `atm hook` (Phase BK)
+
+Product requirement IDs:
+- `REQ-P-HOOK-001` Every `atm task` subcommand must be replaceable by one
+  optional, registered hook that receives one JSON request and answers with
+  one of four JSON reply shapes.
+- `REQ-P-HOOK-002` Hooks must run in the daemon, in a fixed environment,
+  under the module's own deadline, with typed failures that fail the
+  subcommand closed.
+- `REQ-P-HOOK-003` `atm hook register|disable|list` must manage hook
+  registrations per team and phase.
+- `REQ-P-HOOK-004` is the doctor section (section 11.5).
+
+Governing decisions: ADR-068 (contract and runner), ADR-061 (two additive
+tables, six additive protocol variants), ADR-066 (team from caller context),
+ADR-067 (one structured log). Design: `docs/plans/phase-bk/design.md`.
+Rulings: atm-core #1873 (Rand, 2026-10-18).
+
+### 23.1 Hook Set And Registration (`REQ-P-HOOK-001`, `REQ-P-HOOK-003`)
+
+- the hook names are the closed set `task.assign`, `task.start`,
+  `task.close`, `task.move`, `task.list`, `task.events`, plus `cron.tick`
+  and `cron.stop` (section 24); `atm task history` is not hooked; every
+  hook is optional and a subcommand with no active registration for the
+  caller's team runs unchanged, with no process spawned
+- a registration is one `hook_registration` row keyed `(team, phase, hook)`
+  with `module_path`, `cwd`, `timeout_ms`, `custom` (a JSON object),
+  `active`, `registered_by`, `registered_at`, `disabled_at`
+- `atm hook register <hook> --module <path> --phase <x> [--cwd <dir>]
+  [--custom <json>]` must store `--custom` (a JSON object, `{}` when
+  absent; a non-object or more than 65 536 serialized bytes is
+  `ATM_HOOK_MODULE_INVALID`), must
+  read the module's `TIMEOUT_MS` constant (a module without it, with zero,
+  or with a value above 2500 ms is refused with `ATM_HOOK_MODULE_INVALID`),
+  and must accept a registration of a hook another phase of the team
+  already has active: phases are independent and tasks carry no phase
+  (Rand, 2026-10-18)
+- `atm hook disable --phase <x> [<hook>]` must set the phase's rows (or the
+  one hook) inactive with `disabled_at` and keep them for `atm hook list`
+- `atm hook list [--phase <x>] [--json]` must print the team's rows, active
+  first
+- the team is the caller's team (ADR-066); registrations persist across a
+  daemon restart
+- any roster member of the team may register, disable and list hooks; the
+  daemon's routes check team membership and nothing else (ADR-068 D5)
+- the daemon's register route is the only validator of the hook name
+  (the six task names; `cron.tick` and `cron.stop` are refused with
+  `ATM_HOOK_MODULE_INVALID`); the CLI validates only `TIMEOUT_MS`
+
+### 23.2 Request And Reply Contract (`REQ-P-HOOK-001`)
+
+- the daemon must invoke the module as `python3 <module_path> <hook name>`
+  with one JSON object on stdin: `schema_version` (`"1.1.0"`), `hook`,
+  `team`, `phase`, `caller { identity, team, host }`, `request` (the bare
+  HTTP body of the command the CLI sent) and `custom` (the registration's
+  stored `--custom` object, passed unchanged and never read by atm); the
+  key set is identical for every hook
+- the module must print exactly one JSON object (Rand, 2026-10-18: "we should add a 3-rd return type. instead of success=true/false which signals pass-through, we could return enum with { handled => run my actions, not-applicable, pass-through }"): `{"result": "refused",
+  "message": "<text>"}` refuses the subcommand with `ATM_HOOK_REFUSED`
+  carrying `<text>`;
+  `{"result": "pass-through"}` runs the normal subcommand with the original
+  request; `{"result": "not-applicable"}` hands the call to the next hook,
+  and all not-applicable runs the normal subcommand;
+  `{"result": "handled", "atm-action": [{"command": "<hook name>", "as":
+  "<identity>", "request": {...}}, ...]}` runs those commands in order
+  instead, with `as` (optional) replacing `caller_identity`
+- a hooked command must run the active registrations of its hook for the
+  caller's team, one per phase, sequentially and oldest `registered_at`
+  first, within the one request deadline (each gets `min(TIMEOUT_MS,
+  remaining - 500 ms)`; a hook left without budget is `ATM_HOOK_TIMEOUT`
+  naming its phase); the chain stops at the first reply that is not
+  not-applicable, which decides, later hooks are not run, and all
+  not-applicable runs the normal command
+- task hooks are an input filter (`HookedTaskCommands`) over the sealed
+  `atm_core::boundary::TaskCommands` trait that the normal task path
+  (`NormalTaskCommands`) also implements; actions enter the normal path
+  below the filter, so a hook-returned command never consults a hook and
+  no nesting variable or header exists (ADR-068 D4)
+- any reply that is not exactly one of the four shapes must return
+  `ATM_HOOK_MALFORMED` to the caller and never run the normal command
+- the hook must be consulted before any storage write of the request; a
+  refusal writes nothing
+- the module must expose `TIMEOUT_MS`, a `__main__` block that answers
+  `{"result": "not-applicable"}` for a `task.*` name it does not implement,
+  `cron(args)`, `stop(args)` and `doctor(request)` (section 11.5); atm stores no module sha
+- an action's `command` may be any routed atm command except
+  `hook.register|disable|list` and `cron.start|end|list`, with `request`
+  that route's body; an empty list, an action for another team, or an `as`
+  not on the roster is `ATM_HOOK_MALFORMED` and no action runs; a failing
+  action stops the list without rollback and names how many committed
+- `cron.trigger` may be returned only by a `task.close` hook, after an
+  earlier matching close action in the same handled list. Missing or later
+  close is malformed before dispatch; a failed close stops the list. This
+  ordering holds even for zero delay.
+- `HOOK_SCHEMA_VERSION` versions the request and reply shapes independently
+  of `HTTP_API_VERSION`; the module must tolerate additive fields inside
+  `request` (ADR-068 D8)
+
+### 23.3 Runner (`REQ-P-HOOK-002`)
+
+- one runner in `atm-daemon-bootstrap` implements the sealed
+  `atm_core::boundary::HookRunner` trait that the HTTP router consults;
+  the CLI never runs a hook
+- the child's environment must be exactly `ATM_TEAM`, `ATM_PHASE`,
+  `PATH`, `HOME` (plus `SystemRoot` and `USERPROFILE` on Windows) after
+  clearing the daemon's environment, with the registered cwd; the daemon
+  reads no configuration from its own environment (ADR-066)
+- the child must be killed when `timeout_ms` elapses (`ATM_HOOK_TIMEOUT`);
+  a non-zero exit is `ATM_HOOK_EXIT` with the exit code and a stderr tail;
+  stdout that is not exactly one object of the four shapes is
+  `ATM_HOOK_MALFORMED`; a Python exception is `ATM_HOOK_EXIT` with the
+  traceback tail; a panic in the daemon-side hook task is caught and
+  returned as `ATM_HOOK_EXIT` while the daemon keeps serving; each fails
+  the subcommand closed
+- every run and every dispatched action must write one structured log entry
+  (`subsystem = "atm_hook"`, hook, team, phase, caller, outcome,
+  elapsed milliseconds) and no second file (ADR-067)
+
+### 23.4 Crate Requirements
+
+- `REQ-CORE-HOOK-001` `atm-core` must own the typed hook contract: the
+  request, reply and action types, the sealed `HookRunner` boundary trait
+  with its single test double, the sealed `TaskCommands`,
+  `CronScheduler` and `HookActionDispatcher` traits, the six request and
+  seven response envelope
+  variants, and `atm-storage` must own the `HookRegistrationStore` and
+  `CronScheduleStore` traits with in-memory doubles behind `test-utils`
+- `REQ-CORE-HOOK-002` `atm-storage-rusqlite` must create `hook_registration`
+  and `cron_schedule` idempotently from `ensure_schema` as additive MINOR
+  objects (ADR-061 D6 record 2026-10-18) and prove the pre-bk statements
+  still read and write afterwards
+- hook execution must be tested with a fixture module on the real clock
+  (the timeout case a child that never finishes) and scheduling with a
+  manual test clock, never a live daemon (section 19)
+
+## 24. `atm cron` (Phase BK)
+
+Product requirement IDs:
+- `REQ-P-CRON-006` `atm cron trigger` requests one near-term tick for each
+  active schedule of the caller's team and phase through the normal worker.
+- `REQ-P-CRON-001` `atm cron start|end|list` must manage persistent cron
+  schedules per team and phase that run a hook module on a cron expression.
+- `REQ-P-CRON-002` The daemon must tick every active schedule from one
+  worker, in UTC, without replaying missed ticks and with at most one run
+  per schedule in flight.
+
+Governing decisions: ADR-069, ADR-068 (the tick is a hook run), ADR-061,
+ADR-065, ADR-067.
+
+### 24.1 Commands And Storage (`REQ-P-CRON-001`)
+
+- `atm cron start <name> --cron "<expr>" --module <path> --phase <x>
+  (--until <rfc3339> | --until-hook) [--arg <v>]... [--cwd <dir>]
+  [--custom <json>]` must
+  require exactly one stop condition, parse `<expr>` before writing (6 or 7
+  fields seconds first, or `@yearly|@monthly|@weekly|@daily|@hourly`; five
+  fields, no future occurrence, or an `--until` not in the future is
+  `ATM_CRON_EXPR_INVALID`), read the module's
+  `CRON_TIMEOUT_MS`, else `TIMEOUT_MS` (above 30 000 ms is
+  `ATM_HOOK_MODULE_INVALID`), store `--custom` as for hooks, assign a
+  fixed `jitter_s` (section 24.2), and insert one `cron_schedule` row (`UNIQUE (team, phase,
+  name)`; an active duplicate is refused) with `until_at` or `stop_hook`
+  set (exactly one, enforced by a CHECK); restarting an ended name updates
+  its row in place and keeps the id
+- any roster member of the team may start, end and list schedules; the
+  daemon's routes check team membership and nothing else (ADR-069 D1)
+- `atm cron end --phase <x> [<name>]` must set the phase's rows (or the one
+  name) inactive with `ended_at` and keep them
+- `atm cron list [--phase <x>] [--json]` must print the team's rows with
+  `jitter_s`, `last_run_at` and `last_outcome`
+- rows persist across a daemon restart; every active row of every team runs
+
+- `atm cron trigger --phase <phase> [--delay <secs>] [--json]` uses a
+  default delay of 10 seconds and accepts 0 through 60 seconds. HTTP, hook,
+  and CLI inputs outside this range return `ATM_CRON_TRIGGER_DELAY_INVALID`.
+  The local route checks team membership. Results identify each matching
+  schedule as triggered, already_due, or in_flight; no matches yields an
+  empty results array and exit 0. `already_due` denotes a regular tick due
+  within the requested window; an earlier pending manual trigger returns
+  `triggered` with that trigger's existing `run_at`.
+
+### 24.2 Scheduler (`REQ-P-CRON-002`)
+
+- the `atm-cron` crate is the only implementation of the sealed
+  `atm_core::boundary::CronScheduler` trait (`start`, `end`, `list`); it
+  depends on `atm-core`, `tokio`, `chrono`, `cron`, `async-trait`,
+  `serde_json`, `getrandom` and `tracing`, never on `atm-storage`, `atm-http-runtime`,
+  `atm-daemon-bootstrap` or `atm`; it dispatches actions through the sealed
+  `atm_core::boundary::HookActionDispatcher` trait the router implements
+  (ADR-069 D2)
+- the daemon bootstrap composes the crate's scheduler once, hands it to the
+  router for the three cron routes, and keeps its worker in the daemon's
+  worker set: the worker loads the active rows at start, reloads them when
+  a start or end commits, and drains under the replacement-daemon deadline
+- a manual trigger moves the next run earlier only, coalesces repeated
+  requests, and queues one additional run when a tick is in flight. The
+  following regular time is recomputed from the cron expression and jitter;
+  pending triggers do not survive daemon restart.
+- each schedule's next time is computed from the injected clock after startup and
+  after each run, plus its `jitter_s`; a missed occurrence is never
+  replayed
+- `jitter_s` is drawn once at start from an injected random source,
+  uniform over the offsets in `[0, min(period_s / 2, 1800))` (at least 1)
+  not held by another active schedule with the same expression, or over
+  all of them when every offset is held; it is stored, so a daemon
+  restart keeps it; the stop-hook check runs at each jittered run time,
+  and an `--until` schedule ends at `until_at` exactly (ADR-069 D2, D4)
+- a tick that arrives while the schedule's previous run is still executing
+  is skipped and logged
+- every tick checks the stop condition first (ADR-069 D4): a schedule
+  whose `until_at` has been reached ends with `last_outcome = "stopped:
+  until reached"`; a `stop_hook` schedule runs `python3 <module_path>
+  cron.stop` with the section 23.2 request shape and ends with
+  `last_outcome = "stopped: <reason>"` on `{"stop": true, "reason":
+  "<reason>"}`, runs on `{"stop": false}`, and on a malformed reply, exit or
+  timeout skips the tick, logs the error and stays active
+- a tick invokes the module as `python3 <module_path> cron.tick` with the
+  section 23.2 request (`hook = "cron.tick"`, `request = {"args": [...],
+  "created_by": "<agent>"}`, `custom` the schedule's; the args travel only
+  in the stdin request), under the schedule's `timeout_ms` (at most
+  30 000 ms, never the 2 500 ms task-hook cap); the reply follows section 23.2 with actions run un-hooked
+  as `created_by` unless `as` is given, with local ingress; each run
+  writes `last_run_at`, `last_outcome` and one structured log entry
+  (`subsystem = "atm_cron"`)
+
+## 25. Virtual tool senders and cron lifecycle contracts (BK-9)
+
+Product requirement IDs:
+
+- `REQ-P-TOOL-IDENTITY-001` reserves `tool` as a virtual core namespace.
+  Ordinary team/member administration, agent launch, CLI caller context, hook
+  JSON, and peer request bodies cannot create or impersonate `<agent>@tool`.
+  `cron@tool` is daemon-owned. A plug-in sender is available only after an
+  authenticated, fixed registration; historical rows remain readable after
+  retirement.
+- `REQ-P-CRON-003` defines cron-only output and lifecycle replies.
+- `REQ-P-CRON-004` persists one logical delivery intent per cron transition.
+- `REQ-P-CRON-005` defines the cron lifecycle nudge template family.
+
+### 25.1 Tool sender admission (`REQ-P-TOOL-IDENTITY-001`)
+
+- A virtual plug-in sender is registered only by a local-only signed
+  `ToolInstallerRequest`. Its canonical signing input is the UTF-8,
+  length-prefixed field order in ADR-066, domain separated as
+  `ATM-TOOL-INSTALL-v1`; `signature` is excluded. The trust root is an
+  administrator-owned, daemon-read-only allowlist. A roster member, process
+  environment, repository configuration, `--as`, `--from`, or peer-authenticated
+  hostname is never proof of a virtual sender.
+- A message from a registered plug-in carries a signed `ToolRuntimeProof`
+  (`ATM-TOOL-MESSAGE-v1`) binding sender, active registration generation,
+  origin host, message id, message digest, runtime key and nonce. The registry
+  atomically checks key, host, generation, expiry and nonce before the daemon
+  creates its non-serializable emission capability. Exact replay returns the
+  prior result; nonce reuse with different bytes is refused.
+- Cross-host forwarding additionally requires an origin-host signed
+  `ToolSenderAttestation` bound to the same sender, generation, message digest
+  and nonce. mTLS identifies the peer host but does not by itself authorize a
+  virtual sender. Receiving hosts verify the attestation and their sender-host
+  allowlist and refuse bare `@tool` strings.
+- The shipped `atm send` CLI has no `--from` option. Consequently neither
+  `--from <name>` nor `--from <agent>@<team>` is a current caller-context
+  source; both are rejected before dispatch. If a compatible send-time form
+  is introduced, it must be only the full-address
+  `--from <agent>@<team>` spelling and must follow §4.2's authenticated-caller
+  equality, mutual-exclusion, and `--team`-matching rules. Read/list `--from`
+  remains a filter. Cron reply `from` is an authenticated action field and is
+  not CLI authority.
+- A cron `send` action uses, in order: its explicit full-address ordinary
+  `from`; its legacy same-team `as`; then daemon-owned `cron@tool`. `from`
+  plus `as`, a foreign team, a different roster member, or explicit `@tool`
+  is refused before dispatch. An explicit ordinary sender must equal the
+  persisted schedule creator and be eligible on the schedule's real team.
+  The child environment for cron alone is a cleared approved environment plus
+  `ATM_IDENTITY=cron`, `ATM_TEAM=tool`, and `ATM_PHASE=<schedule.phase>`;
+  these variables are not credentials. Task-hook behavior is unchanged.
+
+### 25.2 Hook machine-readable mutation results (`REQ-P-HOOK-003`)
+
+`atm hook register ... --json` writes one JSON object and newline exactly:
+`{"action":"hook.register","registration":<HookRegistration>}`.
+`atm hook disable ... --json` writes exactly
+`{"action":"hook.disable","disabled":<HookRegistration[]>,"count":<integer>}`
+and a newline. Each persisted registration object has exactly these eleven
+fields: `team`, `phase`, `hook`, `module_path`, `cwd`, `timeout_ms`, `custom`,
+`active`, `registered_by`, `registered_at`, and `disabled_at`; there is no
+synthetic id. `count` equals `disabled.len()`. Disabling no rows succeeds with
+an empty array and `count:0`. Register/disable without `--json` retain their
+human output, typed failures remain failures, and `atm hook list --json`
+remains a bare array.
+
+### 25.3 Cron reply, transition, and delivery (`REQ-P-CRON-003`, `REQ-P-CRON-004`)
+
+- Cron replies use `CRON_REPLY_SCHEMA_VERSION=1.1.0`; task-hook `HookReply`
+  remains unchanged. Tick accepts only `pass-through` or `handled` with an
+  optional `cron-output` array, `not-applicable` with no output, and `refused`
+  with a bounded diagnostic. Stop accepts only `stop`, a reason required iff
+  true, and optional `cron-output`. Unknown/duplicate keys, extra stdout,
+  empty bodies, or oversized arrays/bodies are malformed.
+- `cron-output` items are `{"kind":"message"|"error","body":"..."}`.
+  They become ordinary, creator-addressed mail with a stable stored message id;
+  an `error` output does not change successful run status. The body is
+  persisted verbatim after UTF-8/non-empty/size validation. Diagnostics use a
+  separate bounded redacted type and never silently rewrite module mail.
+- The `(schedule_id,generation,active)` transition transaction persists run
+  state, a monotonic sequence, suppression fingerprint and all intents. First
+  or changed failure creates one error intent; identical failures do not;
+  success resets suppression; stopped creates one stopped intent; stale and
+  skipped transitions create none. Name reuse increments generation. A manual
+  end is the same atomic stopped transition; repeat end adds none.
+- Lifecycle intents use a stable `CronNoticeKey`; module mail intents use a
+  stable stored `AtmMessageId`. Delivery is `accepted`, `suppressed`,
+  `recipient_unavailable`, or `unknown` with a bounded typed retry cause.
+  Unknown handoffs persist as reconciliation-required pending records, never
+  resendable work: a caller must resolve the prior handoff rather than blindly
+  send the same intent again. The contract guarantees one durable logical
+  intent, never an unproven exactly-once external nudge. Missing creators are
+  terminal, operator-visible outcomes and never redirect notification.
+- A generation-scoped, non-serializable `CronRunPermit` is checked at each
+  canonical action admission. Ending or restarting fences the next action but
+  cannot roll back an already committed action. The scheduler alone mints it;
+  it is never serialized, forwarded to a module, or represented in a child
+  environment.
+- `CronLifecycleNudger` accepts only a committed `CronNoticeIntent` and
+  returns a `DeliveryReceipt`. This preserves the creator-selected recipient,
+  lets suppression and unavailable recipients remain explicit, and prevents a
+  nudge adapter from synthesizing lifecycle notices.
+
+### 25.4 Cron lifecycle templates (`REQ-P-CRON-005`)
+
+`cron` is a twelfth stored template override kind, separate from the eleven
+post-send kinds and keyed in the existing `(team_name, template_kind)` store.
+It selects a lifecycle nudge, never a mail, task, ack, or post-send hook. Its
+trusted default is `<atm cron name="{{name}}" event="{{event}}"
+{{detail_attribute}}>` and only `name`, `event`, and `detail_attribute` are
+available to an override. `event` is `stopped` or `error`; trusted code creates
+`detail_attribute` as exactly `message="..."` or `error="..."`, escaping XML
+attributes and normalizing controls. Disabled suppresses both lifecycle
+variants but not module mail.

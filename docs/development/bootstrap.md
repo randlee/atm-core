@@ -2,22 +2,24 @@
 
 `just bootstrap` is the sole repository-owned installation contract for the
 tools used by the normal CI lint/test lanes and by an isolated benchmark OS
-account. Its complete, exact version set is in
+account. Its exact toolchain and cargo-tool versions, and its sc-compose
+compatibility floor, are in
 [`tools/bootstrap.toml`](../../tools/bootstrap.toml); Python's exact dependency
 closure is in [`tools/bootstrap-requirements.txt`](../../tools/bootstrap-requirements.txt).
 
-The recipe deliberately does not select a latest release, a version range, or
-an M5-specific installation path. It installs the manifest's pinned
+The recipe uses exact versions for the seed and Cargo tools, and resolves the
+latest sc-compose release subject to its manifest minimum. It does not use an
+M5-specific installation path. It installs the manifest's pinned
 `cargo-binstall` from a checksummed upstream release archive, then uses that
 exact binary to install the manifest's Cargo tools from prebuilt artifacts;
 compiling from Cargo source is never allowed. It also installs the released
-`sc-compose` CLI from its platform-matching GitHub release archive (never Cargo
-source or a Git revision). Release archive SHA256 values are pinned in
-`tools/bootstrap.toml`; a mismatch or missing asset is a hard failure. It creates a
+`sc-compose` CLI from its platform-matching latest GitHub release archive
+(never Cargo source or a Git revision), verifies its checksum from that same
+release, and requires version >= the manifest minimum. It creates a
 repository-local `.bootstrap-venv`, installs the exact Python packages there
-with `--no-deps`, then verifies every reported version against Cargo or
-Binstall's installation receipt; the sc-compose release binary is verified by
-its pinned SHA256 and its `--version` output.
+with `--no-deps`, then verifies Cargo and Binstall tools against their exact
+installation receipts; the sc-compose release binary and wheel must meet the
+manifest minimum version.
 
 CI may pre-seed the same pinned `cargo-binstall`, while `just bootstrap` always
 installs or verifies it itself. CI restores the bootstrap outputs (`~/.cargo/bin`, Binstall receipts, and
@@ -51,6 +53,11 @@ any dependent tool. The bootstrap never writes packages into the system Python;
 every other Python-backed `just` recipe runs through `.bootstrap-venv` after setup. Its
 `bin`/`Scripts` directory is also first on child-process `PATH`, so PyO3 and
 other helpers cannot accidentally select an unrelated account-level Python.
+
+The sc-lint adoption kit pins `cargo-xwin` and installs the
+`x86_64-pc-windows-msvc` Rust target through `.sc-lint/install.json`'s `tools`
+contract. The macOS and Linux Windows-target Clippy rows run
+`cargo xwin clippy`; Windows runs native `cargo clippy` instead.
 
 On macOS, the recipe includes `/opt/homebrew/bin` while locating `python3.14`.
 That makes the same command work from a non-interactive account whose shell

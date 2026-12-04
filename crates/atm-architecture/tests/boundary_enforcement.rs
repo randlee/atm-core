@@ -21,32 +21,39 @@ const EXPECTED_FORBIDDEN_EDGES: &[(&str, &str)] = &[
     ("atm", "atm-peer-tls-interop"),
     ("atm", "atm-storage-rusqlite"),
     ("atm", "peer-tls"),
-    ("atm", "telemetry-implementation"),
+    ("atm", "opentelemetry-otlp"),
     ("atm-core", "atm-daemon"),
+    ("atm-cron", "atm-storage-rusqlite"),
     ("atm-core", "atm-storage-rusqlite"),
     ("atm-core", "sc-observability"),
+    ("atm-core", "opentelemetry"),
     ("atm-daemon", "atm-runtime"),
     ("atm-daemon", "atm-peer-tls-interop"),
     ("atm-daemon", "atm-storage-rusqlite"),
     ("atm-daemon", "atm-observability"),
     ("atm-daemon", "peer-tls"),
     ("atm-daemon-bootstrap", "atm-peer-tls-interop"),
+    ("atm-daemon-bootstrap", "opentelemetry-otlp"),
     ("atm-daemon-client", "atm-daemon"),
     ("atm-daemon-client", "atm-storage-rusqlite"),
     ("atm-error", "atm-core"),
     ("atm-error", "atm-storage-rusqlite"),
     ("atm-http-runtime", "atm-storage"),
+    ("atm-http-runtime", "opentelemetry"),
     ("atm-observability", "atm-daemon-bootstrap"),
     ("atm-observability", "atm-http-runtime"),
     ("atm-observability", "atm-storage-rusqlite"),
     ("atm-runtime", "atm-storage-rusqlite"),
+    ("atm-runtime", "opentelemetry"),
     ("atm-storage", "atm-core"),
     ("atm-storage", "atm-daemon"),
     ("atm-storage", "atm-storage-rusqlite"),
-    ("atm-storage", "telemetry-implementation"),
+    ("atm-storage", "opentelemetry-otlp"),
+    ("atm-storage", "opentelemetry"),
     ("atm-storage-rusqlite", "atm-core"),
     ("atm-storage-rusqlite", "atm-runtime"),
-    ("atm-storage-rusqlite", "telemetry-implementation"),
+    ("atm-storage-rusqlite", "opentelemetry-otlp"),
+    ("atm-storage-rusqlite", "opentelemetry"),
     ("atm-graft", "atm-daemon"),
     ("atm-graft", "atm-daemon-bootstrap"),
     ("atm-graft", "atm-peer-tls-interop"),
@@ -64,7 +71,7 @@ const EXPECTED_FORBIDDEN_EDGES: &[(&str, &str)] = &[
     ("atm-http-runtime", "atm-graft"),
     ("atm-http-runtime", "atm-storage-rusqlite"),
     ("atm-http-runtime", "peer-tls"),
-    ("atm-http-runtime", "telemetry-implementation"),
+    ("atm-http-runtime", "opentelemetry-otlp"),
     ("atm-query-python", "atm-core"),
     ("atm-query-python", "atm-graft"),
     ("atm-query-python", "atm-http-runtime"),
@@ -85,8 +92,6 @@ const EXPECTED_FORBIDDEN_EDGES: &[(&str, &str)] = &[
     ("atm-herdr", "atm-daemon-bootstrap"),
     ("atm-herdr", "atm-http-runtime"),
     ("atm-herdr", "atm-storage-rusqlite"),
-    ("hermes-atm", "atm-daemon"),
-    ("hermes-atm", "atm-storage-rusqlite"),
 ];
 
 const RETIRED_DAEMON_CONSTRUCT_FRAGMENTS: &[(&str, &str)] = &[
@@ -155,21 +160,41 @@ fn adapter_availability_guard_scans_code_branches_not_comment_wording() {
 }
 
 #[test]
+fn daemon_observability_owner_is_passed_not_process_global() {
+    let root = workspace_root();
+    let composition = read_source(&root.join("crates/atm-daemon-bootstrap/src/lib.rs"));
+    let owner = read_source(&root.join("crates/atm-daemon-bootstrap/src/daemon_observability.rs"));
+    for source in [&composition, &owner] {
+        assert!(
+            !source.contains("OnceLock<DaemonObservability>") && !source.contains("process_owner"),
+            "the daemon observability owner must be threaded through composition, not read from a process global"
+        );
+    }
+    assert!(
+        composition.contains("assemble_daemon_runtime(obs_owner.as_ref())?")
+            && composition.contains(
+                "DaemonWorkers::for_process(telemetry, recovery_sweep, atm_temp_sweeper, obs_owner)"
+            ),
+        "runtime assembly and the shutdown workers must receive the supplied owner"
+    );
+}
+
+#[test]
 fn daemon_must_not_read_caller_workspace_config() {
     let root = workspace_root();
     let composition = read_source(&root.join("crates/atm-daemon-bootstrap/src/lib.rs"));
     assert!(
-        composition.contains("assemble_daemon_runtime()?"),
+        composition.contains("assemble_daemon_runtime(obs_owner.as_ref())?"),
         "replacement daemon composition must select the daemon-only runtime assembly"
     );
     assert!(
-        composition.contains("pub fn assemble_daemon_runtime()")
+        composition.contains("pub(crate) fn assemble_daemon_runtime(")
             && composition.contains(".map(RuntimeAssembly::for_daemon)"),
         "daemon-only assembly must discard the workspace-backed configuration view"
     );
     assert!(
         !composition
-            .split("pub fn assemble_daemon_runtime()")
+            .split("pub(crate) fn assemble_daemon_runtime(")
             .nth(1)
             .unwrap_or_default()
             .split("/// Starts the replacement Tokio/Axum daemon")
@@ -180,9 +205,14 @@ fn daemon_must_not_read_caller_workspace_config() {
     );
     let runtime_composition = read_source(&root.join("crates/atm-runtime/src/composition.rs"));
     assert!(
-        runtime_composition.contains("config_current_dir: None,")
-            && runtime_composition
-                .contains("workflow_telemetry: Arc::clone(self.workflow_telemetry.diagnostics()),"),
+        runtime_composition
+            .split("pub fn for_daemon(mut self) -> Self {")
+            .nth(1)
+            .and_then(|body| body.split("\n    }\n").next())
+            .is_some_and(|body| {
+                body.contains("without_workspace_config()")
+                    && body.contains("RuntimeConfigDoctor {\n            config_current_dir: None,")
+            }),
         "the daemon runtime view must replace the caller-workspace config doctor"
     );
 
@@ -231,21 +261,18 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
         .and_then(|source| source.split("impl LoopbackTcpConnector").next())
         .expect("direct-peer connector implementation");
     assert!(
-        bootstrap
-            .matches("parse_direct_peer_port(std::env::args_os())?")
-            .count()
-            == 2
-            && bootstrap
-                .matches("DirectPeerTcpConfig::configured(direct_peer_port)")
-                .count()
-                == 2
+        bootstrap.matches("configured_direct_peer_port(").count() == 1
+            && bootstrap.contains("assembly.peer_config_store().as_ref()")
+            && bootstrap.contains("DirectPeerTcpConfig::configured(configured_direct_peer_port(")
             && !bootstrap.contains("DirectPeerTcpConfig::standard()"),
-        "the bootstrap alone must select direct-peer ports from immutable daemon launch arguments"
+        "the bootstrap must select the direct-peer port from persisted peer interfaces"
     );
     assert!(
-        launch_config.contains("NonZeroU16::new(atm_http_runtime::DIRECT_PEER_TCP_PORT)")
-            && launch_config.contains("--direct-peer-port may be supplied only once"),
-        "direct-peer launch configuration must default to the protocol port and reject ambiguous port selection"
+        launch_config.contains(".list_interfaces()?")
+            && launch_config.contains(".create_new(true)")
+            && launch_config.contains("store.save_interface(&interface)")
+            && launch_config.contains("--direct-peer-port is unsupported"),
+        "direct-peer launch configuration must claim and persist the account interface port"
     );
     let plaintext_adapter_arm = bootstrap
         .split("fn peer_stream_adapter_for_mode")
@@ -395,9 +422,7 @@ fn ao4_benchmark_targets_cannot_introduce_an_alternate_daemon_pipeline() {
         );
     }
     assert!(
-        justfile.contains("cargo build --release -p agent-team-mail -p atm-daemon")
-            && !justfile.contains("atm-daemon-benchmark")
-            && !justfile.contains("benchmark-harness"),
+        !justfile.contains("atm-daemon-benchmark") && !justfile.contains("benchmark-harness"),
         "the public benchmark recipe must build only the shipped Tokio/Axum daemon"
     );
 }
@@ -1664,6 +1689,11 @@ fn atm_must_not_depend_on_atm_storage_rusqlite() {
 }
 
 #[test]
+fn atm_cron_must_not_depend_on_atm_storage_rusqlite() {
+    assert_forbidden_edge_absent("atm-cron", "atm-storage-rusqlite");
+}
+
+#[test]
 fn guarded_boundaries_forbid_every_declared_crate_edge() {
     for &(source, target) in EXPECTED_FORBIDDEN_EDGES {
         assert_forbidden_edge_absent(source, target);
@@ -1733,6 +1763,26 @@ fn atm_storage_rusqlite_must_not_depend_on_atm_core() {
 #[test]
 fn atm_graft_must_not_depend_on_atm_storage_rusqlite() {
     assert_forbidden_edge_absent("atm-graft", "atm-storage-rusqlite");
+}
+
+#[test]
+fn atm_observability_must_not_depend_on_sc_observability_otlp() {
+    let metadata = MetadataCommand::new()
+        .manifest_path(workspace_root().join("Cargo.toml"))
+        .no_deps()
+        .exec()
+        .expect("cargo metadata must succeed for the workspace");
+    let package = metadata
+        .packages
+        .into_iter()
+        .find(|package| package.name == "atm-observability")
+        .expect("atm-observability package must exist");
+    assert!(
+        !package.dependencies.iter().any(|dependency| {
+            dependency.kind == DependencyKind::Normal && dependency.name == "sc-observability-otlp"
+        }),
+        "atm-observability must not use the synchronous sc-observability-otlp wrapper"
+    );
 }
 
 #[test]
@@ -2542,7 +2592,7 @@ fn al1_compatibility_oracle_retains_negative_inputs_after_ipc_retirement() {
 #[test]
 fn hermes_atm_runtime_boundary_keeps_generic_graft_host_agnostic() {
     let root = workspace_root();
-    let boundary_path = root.join("boundaries/hermes-atm/runtime-composition.toml");
+    let boundary_path = root.join("policy/hermes-atm/runtime-composition.toml");
     let boundary: BoundaryToml = toml::from_str(&read_source(&boundary_path))
         .expect("hermes-atm boundary record must parse");
     assert_eq!(boundary.name, "HermesAtmRuntime");
@@ -2677,8 +2727,23 @@ fn al9_cli_and_graft_send_use_the_selected_runtime_client() {
         assert!(
             send.contains(
                 "atm_http_runtime::selected_write_transport(&request, &self.async_transport)?"
-            ) && send.contains(".execute(ApiRequest::new(RequestEnvelope::Write"),
-            "AL.9 {consumer} send must await the runtime-selected DaemonApiClient write path"
+            ),
+            "AL.9 {consumer} send must select its write client through atm-http-runtime"
+        );
+        let uses_selected_client = if consumer == "graft" {
+            send.contains(
+                "Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))",
+            ) && graft
+                .split("async fn execute_transport_request(")
+                .nth(1)
+                .and_then(|source| source.split("async fn verify_transport_compatibility(").next())
+                .is_some_and(|helper| helper.contains(".execute(ApiRequest::new(request))"))
+        } else {
+            send.contains(".execute(ApiRequest::new(RequestEnvelope::Write")
+        };
+        assert!(
+            uses_selected_client,
+            "AL.9 {consumer} send must execute its write through the selected DaemonApiClient"
         );
         assert!(
             !send.contains("legacy_dispatch")
@@ -2896,9 +2961,7 @@ fn al8_active_daemon_root_cannot_reach_frozen_server_composition() {
 
     assert!(
         manifest.contains("autolib = false")
-            && entrypoint.contains(
-                "atm_daemon_bootstrap::run_replacement_daemon_with_observability(observability).await",
-            )
+            && entrypoint.contains("atm_daemon_bootstrap::run_replacement_daemon().await",)
             && !entrypoint.contains("atm_daemon::"),
         "AL.8 must compile atm-daemon as the replacement binary only; its frozen library cannot remain an active server fallback"
     );
@@ -3620,6 +3683,9 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         .split("\n#[cfg(test)]\nmod tests")
         .next()
         .expect("router production/test split");
+    let peer_port = read_source(
+        &workspace_root().join("crates/atm-http-runtime/src/storage_and_nudge_router/peer_port.rs"),
+    );
     assert!(
         !production_router.contains("BlockingCoreBridge"),
         "D1 deletes the legacy BlockingCoreBridge identifier from production source"
@@ -3634,9 +3700,11 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         "graft_receiver_register".to_owned(),
         "graft_receiver_refresh".to_owned(),
         "graft_receiver_unregister".to_owned(),
+        "resolved_peer_port".to_owned(),
     ]);
+    let combined_router = format!("{production_router}\n{peer_port}");
     assert_eq!(
-        av3_bridge_run_call_sites_by_enclosing_fn(production_router),
+        av3_bridge_run_call_sites_by_enclosing_fn(&combined_router),
         residual,
         "AV-FU-1 owns the only permitted residual ControlPathSyncBridge::run call sites"
     );
@@ -4156,9 +4224,30 @@ fn documented_boundary_section<'a>(docs: &'a str, name: &str) -> Option<&'a str>
     Some(&rest[..next])
 }
 
+/// Reads a source file with LF line endings, so multi-line source-text
+/// assertions hold on a CRLF (Windows) checkout too.
 fn read_source(path: &Path) -> String {
-    fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+    lf_line_endings(
+        fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display())),
+    )
+}
+
+fn lf_line_endings(source: String) -> String {
+    if source.contains("\r\n") {
+        source.replace("\r\n", "\n")
+    } else {
+        source
+    }
+}
+
+#[test]
+fn read_source_normalizes_crlf_to_lf() {
+    assert_eq!(
+        lf_line_endings("fn a() {\r\n    b();\r\n}\r\n".to_owned()),
+        "fn a() {\n    b();\n}\n"
+    );
+    assert_eq!(lf_line_endings("a\nb\rc".to_owned()), "a\nb\rc");
 }
 
 #[test]

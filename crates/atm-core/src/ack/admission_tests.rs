@@ -300,10 +300,6 @@ struct InMemoryAsyncStore {
 
 impl atm_storage::contract::sealed::Sealed for InMemoryAsyncStore {}
 
-#[allow(
-    deprecated,
-    reason = "admission entry tests intentionally exercise the transitional shared storage traits"
-)]
 impl atm_storage::MessageStore for InMemoryAsyncStore {
     fn save_message(&self, message: &Message) -> Result<(), AtmError> {
         self.records
@@ -311,6 +307,19 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
             .expect("records lock")
             .push(message.clone());
         Ok(())
+    }
+
+    fn admit_message_with_provenance(
+        &self,
+        message: &Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        self.save_message_if_absent(message)
+            .map(|existing| atm_storage::CommittedTaskWrite {
+                operation: Ok(atm_storage::MessageAdmissionOutcome::passive(existing)),
+                task_events: Vec::new(),
+            })
     }
 
     fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), AtmError> {
@@ -377,16 +386,21 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
 // The default async methods delegate to the synchronous implementations,
 // matching the transitional composition-root wiring under test.
 #[async_trait::async_trait]
-impl atm_storage::AsyncMessageStore for InMemoryAsyncStore {}
+impl atm_storage::AsyncMessageStore for InMemoryAsyncStore {
+    async fn admit_message_with_provenance_async(
+        &self,
+        message: Message,
+        provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        atm_storage::MessageStore::admit_message_with_provenance(self, &message, provenance)
+    }
+}
 
 struct SingleMemberRoster;
 
 impl atm_storage::contract::sealed::Sealed for SingleMemberRoster {}
 
-#[allow(
-    deprecated,
-    reason = "admission entry tests intentionally exercise the transitional shared storage traits"
-)]
 impl atm_storage::RosterStore for SingleMemberRoster {
     fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, AtmError> {
         Ok(atm_storage::RosterSnapshot {
@@ -561,7 +575,10 @@ fn async_admission_matches_sync_behavior_for_local_ack() {
     let write = block_on(admit_acknowledgement_write_async(
         ack_write_request(message_id),
         &runtime,
+        atm_storage::MessageWriteOrigin::Local,
     ))
+    .expect("async local acknowledgement commits")
+    .operation
     .expect("async local acknowledgement admits");
 
     assert_eq!(write.reply.agent.as_str(), TEST_SENDER);
@@ -592,6 +609,7 @@ fn async_admission_requires_installed_async_store() {
         block_on(admit_acknowledgement_write_async(
             ack_write_request(message_id),
             &runtime,
+            atm_storage::MessageWriteOrigin::Local,
         )),
         "a runtime without the async store must refuse admission",
     );

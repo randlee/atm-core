@@ -11,10 +11,6 @@ pub mod atm_temp;
 pub mod atm_temp_sweeper;
 /// Phase R boundary traits and placeholder contract types.
 pub mod boundary;
-/// Hidden daemon-private ingress/export helpers used by concrete boundary
-/// adapter crates.
-#[doc(hidden)]
-pub mod boundary_support;
 /// Shared caller-context resolution and ATM-owned environment parsing helpers.
 pub mod caller_context;
 /// Mailbox cleanup workflows for read and acknowledged messages.
@@ -44,8 +40,7 @@ pub mod graft;
 pub mod herdr_configured;
 /// Public ATM home and team-path resolution helpers.
 pub mod home;
-/// Internal identity resolution and hook lookup helpers.
-pub(crate) mod identity;
+pub mod hook;
 /// Bounded metadata queue query workflows and output models.
 pub mod list;
 /// Runtime-local endpoint metadata and capability validation for local HTTP.
@@ -106,6 +101,8 @@ pub(crate) mod service_runtime_store;
 pub mod task_close;
 /// Read-only query contracts for the closed `atm task` command set.
 pub mod task_query;
+/// First-party-only telemetry contract for task-ledger facts.
+pub mod task_telemetry;
 /// Retained local team discovery, roster repair, and backup/restore workflows.
 pub mod team_admin;
 /// Pure resolution of template-declared workflow snapshots.
@@ -130,8 +127,6 @@ pub mod transport;
 pub mod types;
 /// Generic local lifecycle projection over immutable workflow admission facts.
 pub mod workflow_analytics;
-/// First-party-only telemetry contract for workflow lifecycle projections.
-pub mod workflow_telemetry;
 /// Canonical write pipeline shared by `ack` and `send`; consumed only
 /// through their facades, so the module itself stays crate-private.
 pub(crate) mod write;
@@ -153,21 +148,20 @@ pub use atm_temp_sweeper::{
     EntryAge, EntryAgeSource, RealEntryAgeSource, SweepConfig, SweepReport, SweeperError,
     sweep_once, sweep_once_cancellable, sweep_once_with_age_source, validate_sweep_config,
 };
-#[allow(deprecated)]
 pub use boundary::{
     AckTransition, AsyncMessageReceivedHookEmitter, BuiltInNudgeSinkTarget,
     BuiltInNudgeTemplateKind, ConfigDoctor, ConfigDoctorReport, ConfigIngress, ConfigLoadRequest,
     ConfigLoadResponse, DoctorFinding, HerdrNudgeTarget, InternalNudgeEnvelope,
     LoadMailMessageStateRequest, LoadMailMessageStateResponse, LocalSteerTarget, MailMessageState,
-    MailStore, MailStoreDoctor, MailStoreDoctorReport, MailStoreHealthSnapshot,
-    MailStoreMailboxMetadataCounts, MailStoreMailboxMetadataRow, Message, MessageFingerprint,
-    MessageKey, MessageReceivedHookEmitter, NotificationEvent, NudgeTemplateOverrideStore,
-    PostSendHookEvent, RenderedBody, ResolvedBuiltInNudgeTemplate, RosterEntry, RosterHarness,
-    RosterMemberKind, RosterStore, RosterStoreDoctor, RosterStoreDoctorReport,
-    RosterStoreHealthSnapshot, RuntimeStatusSnapshot, SourceSpan, StatusSource, TaskState,
-    TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow, TemplateComposer,
-    TemplateInspection, TemplateReference, TemplateReferenceKind, TemplateRoot, TemplateSource,
-    UpsertMailMessageStateRequest, UpsertMailMessageStateResponse,
+    MailStoreDoctor, MailStoreDoctorReport, MailStoreHealthSnapshot,
+    MailStoreMailboxMetadataCounts, MailboxMetadataRow, Message, MessageFingerprint, MessageKey,
+    MessageReceivedHookEmitter, NotificationEvent, NudgeTemplateOverrideStore, PostSendHookEvent,
+    RenderedBody, ResolvedBuiltInNudgeTemplate, RosterEntry, RosterHarness, RosterMemberKind,
+    RosterStoreDoctor, RosterStoreDoctorReport, RosterStoreHealthSnapshot, RuntimeStatusSnapshot,
+    SourceSpan, StatusSource, TaskState, TeamNudgeTemplateOverrideMode,
+    TeamNudgeTemplateOverrideRow, TemplateComposer, TemplateInspection, TemplateReference,
+    TemplateReferenceKind, TemplateRoot, TemplateSource, UpsertMailMessageStateRequest,
+    UpsertMailMessageStateResponse,
 };
 pub use config::AtmConfig;
 pub use config::load_config as load_atm_config;
@@ -200,6 +194,10 @@ pub use service_runtime::graft_store_error;
 pub use service_runtime::{
     LocalFileNonClaudeOutbound, LocalServiceRuntime, with_default_local_service_runtime,
 };
+pub use task_telemetry::{
+    LogDestination, TaskHandoffFacts, TaskTelemetryError, TaskTelemetryKind, TaskTelemetryRecord,
+    TaskTelemetrySink, TelemetryExportConfig, TelemetryExportProtocol,
+};
 pub use transfer_script::{
     ConfiguredTransferScript, TransferInvocation, TransferScript, TransferScriptKind,
     resolve_transfer_script,
@@ -207,8 +205,4 @@ pub use transfer_script::{
 pub use workflow_analytics::{
     LifecycleObservation, WorkflowFact, WorkflowProjectionRequest, WorkflowSelector,
     project_lifecycles,
-};
-pub use workflow_telemetry::{
-    NoopWorkflowTelemetrySink, WorkflowTelemetryError, WorkflowTelemetryObservation,
-    WorkflowTelemetryRecord, WorkflowTelemetrySink,
 };

@@ -52,7 +52,9 @@ use tokio::task::JoinHandle;
 
 mod bare_cli_fifo;
 mod client;
+mod cron_delivery;
 mod diagnostics_route;
+mod doctor_hooks;
 mod doctor_observability;
 mod health_route;
 mod herdr_escalation;
@@ -61,6 +63,10 @@ mod herdr_queue_wake_escalation;
 #[cfg(test)]
 mod herdr_queue_wake_test_gates;
 mod herdr_task_disposition;
+mod hook_actions;
+mod hook_chains;
+mod hook_filter;
+mod hook_registry_routes;
 mod http1_server;
 mod loopback_read;
 mod loopback_tcp;
@@ -76,6 +82,8 @@ mod runtime_listener;
 mod runtime_maintenance;
 mod runtime_setup;
 mod storage_and_nudge_router;
+mod task_commands;
+mod task_telemetry;
 #[cfg(unix)]
 mod unix_socket;
 
@@ -100,16 +108,21 @@ pub use bare_cli_fifo::{
 };
 #[cfg(unix)]
 pub use client::unix_socket_client;
+#[cfg(test)]
+pub use client::{DIRECT_PEER_TCP_PORT, direct_peer_port};
 pub use client::{
-    DIRECT_PEER_TCP_PORT, SAME_HOST_REQUEST_DEADLINE, diagnostics_query, direct_peer_port,
-    direct_peer_tcp_client, loopback_tcp_client, preferred_local_client, selected_write_transport,
-    shared_direct_peer_client,
+    SAME_HOST_REQUEST_DEADLINE, diagnostics_query, direct_peer_tcp_client, loopback_tcp_client,
+    preferred_local_client, selected_write_transport, shared_direct_peer_client,
 };
+pub use cron_delivery::{CronLifecycleNudgerAdapter, CronModuleMailDeliveryAdapter};
 pub use diagnostics_route::{DEFAULT_DIAGNOSTICS_LIMIT, MAX_DIAGNOSTICS_LIMIT};
 pub use herdr_queue_wake::{
     HERDR_MAX_CONSECUTIVE_RELEASES, HERDR_MAX_PROMPTS_PER_TICK, HERDR_POLL_INTERVAL_MS,
     HerdrQueueWakePump,
 };
+pub use hook_actions::UnhookedRouter;
+pub use hook_chains::ChainTracker;
+pub use hook_filter::{ActiveHookSnapshot, HookedTaskCommands};
 pub use loopback_tcp::LoopbackTcpConfig;
 pub use message_handler::{
     AuthenticatedConnector, CanonicalWriteHandler, canonical_api_router, canonical_message_router,
@@ -121,9 +134,10 @@ pub use peer_stream::{
 };
 pub use router_support::BoundedBlockingBridge;
 pub use runtime_health::{MemberStateTransitionSink, RuntimeHealth};
+use runtime_maintenance::{ABORT_JOIN_GRACE, ENDPOINT_CLEANUP_RESERVE, join_aborted};
 pub use runtime_maintenance::{Draining, Running, RuntimeMaintenance, Stopped};
-use runtime_maintenance::{abort_and_join, finish_maintenance};
 pub use storage_and_nudge_router::StorageAndNudgeRouter;
+pub use task_commands::NormalTaskCommands;
 
 /// Validated configuration for the maintained Tokio HTTP runtime.
 ///
@@ -181,8 +195,8 @@ impl HttpRuntimeConfig {
 
     /// Enables the plain-TCP peer adapter.
     ///
-    /// The production daemon receives a validated port from its immutable
-    /// launch arguments, defaulting to [`DIRECT_PEER_TCP_PORT`]. It has no
+    /// The production daemon receives a validated port from its persisted
+    /// account peer interface. It has no
     /// operator-provided local address or peer identity: the accepted socket supplies peer
     /// provenance before the request reaches the canonical router.
     #[must_use]
@@ -211,7 +225,7 @@ impl HttpRuntimeConfig {
 
 /// Validated plain-TCP peer listener configuration for the non-TLS MVP.
 ///
-/// The production constructor fixes the protocol port.  It intentionally has
+/// The production constructor uses the persisted account port. It intentionally has
 /// no local address or peer-host field: Tokio binds every active IPv4
 /// interface, and accepted connections supply their own source address to the
 /// peer adapter.
@@ -222,16 +236,7 @@ pub struct DirectPeerTcpConfig {
 }
 
 impl DirectPeerTcpConfig {
-    #[must_use]
-    pub fn standard() -> Self {
-        Self::new(DIRECT_PEER_TCP_PORT)
-    }
-
-    /// Uses an explicit non-zero direct-peer port selected at daemon launch.
-    ///
-    /// The omitted launch argument defaults to the protocol port. An explicit
-    /// port lets an isolated physical benchmark daemon avoid contending with a
-    /// live daemon owned by another OS account on the same host.
+    /// Uses the non-zero port selected from the account's peer interface.
     #[must_use]
     pub fn configured(port: NonZeroU16) -> Self {
         Self::new(port.get())
@@ -330,6 +335,7 @@ impl UnixSocketOwnerUid {
     }
 
     #[must_use]
+    #[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix applies socket owner uid; Windows has no socket uid counterpart: bind_loopback_listener binds TCP (crates/atm-http-runtime/src/runtime_listener.rs).")]
     #[cfg(unix)]
     const fn get(self) -> u32 {
         self.0.get()
@@ -354,6 +360,7 @@ impl UnixSocketMode {
     }
 
     #[must_use]
+    #[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix applies socket mode; Windows has no socket mode counterpart: bind_loopback_listener binds TCP (crates/atm-http-runtime/src/runtime_listener.rs).")]
     #[cfg(unix)]
     const fn get(self) -> u32 {
         self.0.get()
@@ -909,23 +916,56 @@ impl HttpRuntime<Running> {
 }
 
 impl HttpRuntime<Draining> {
-    /// Completes the drain transition.
+    /// Completes the drain transition by `deadline`.
     ///
-    /// The runtime waits only for its actual Axum task. A shutdown deadline
-    /// aborts that task and gives cancellation one short, bounded join grace
-    /// before endpoint cleanup proceeds.
+    /// The server and maintenance tasks, already signalled, drain until one
+    /// shared point before `deadline`; any still running are then both
+    /// aborted before either is joined, and endpoint cleanup gets the last
+    /// [`ENDPOINT_CLEANUP_RESERVE`]. No step starts a fresh budget. The
+    /// record removal is blocking file I/O: if it outlasts `deadline` the
+    /// call returns an error while the removal finishes on the blocking pool.
     ///
     /// # Errors
     ///
-    /// Returns `AtmError` when the server fails while draining or exceeds the
-    /// configured shutdown bound.
-    pub async fn finish(self) -> Result<HttpRuntime<Stopped>, AtmError> {
+    /// Returns `AtmError` when the server fails while draining, exceeds the
+    /// shutdown deadline, or endpoint cleanup fails or is not finished by it.
+    pub async fn finish(
+        self,
+        deadline: tokio::time::Instant,
+    ) -> Result<HttpRuntime<Stopped>, AtmError> {
         let Draining {
             mut server_task,
             mut maintenance_task,
             endpoint_record,
         } = self.state;
-        let finished = tokio::time::timeout(self.config.timeouts.shutdown, &mut server_task).await;
+        let join_deadline = deadline
+            .checked_sub(ENDPOINT_CLEANUP_RESERVE)
+            .unwrap_or(deadline);
+        let drain_end = join_deadline
+            .checked_sub(ABORT_JOIN_GRACE)
+            .unwrap_or(join_deadline);
+        let finished = tokio::time::timeout_at(drain_end, &mut server_task).await;
+        let mut pending_maintenance = match maintenance_task.take() {
+            Some(mut task) => tokio::time::timeout_at(drain_end, &mut task)
+                .await
+                .is_err()
+                .then_some(task),
+            None => None,
+        };
+        // Cancel every task still running before joining either, so both
+        // share the one remaining join window.
+        if finished.is_err() {
+            server_task.abort();
+        }
+        if let Some(task) = &pending_maintenance {
+            task.abort();
+        }
+        if finished.is_err() {
+            join_aborted(&mut server_task, join_deadline).await;
+        }
+        if let Some(task) = &mut pending_maintenance {
+            join_aborted(task, join_deadline).await;
+        }
         let server_result = match finished {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(source))) => Err(AtmError::daemon_unavailable(
@@ -936,17 +976,18 @@ impl HttpRuntime<Draining> {
                 "replacement HTTP runtime task ended unexpectedly",
             )
             .with_cause(source)),
-            Err(_) => {
-                abort_and_join(&mut server_task).await;
-                Err(AtmError::daemon_unavailable(
-                    "replacement HTTP runtime exceeded its shutdown deadline",
-                ))
-            }
+            Err(_) => Err(AtmError::daemon_unavailable(
+                "replacement HTTP runtime exceeded its shutdown deadline",
+            )),
         };
-        if let Some(task) = maintenance_task.take() {
-            finish_maintenance(task, self.config.timeouts.shutdown).await;
-        }
-        let cleanup_result = cleanup_loopback_endpoint_record(endpoint_record).await;
+        let cleanup_result =
+            tokio::time::timeout_at(deadline, cleanup_loopback_endpoint_record(endpoint_record))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AtmError::daemon_unavailable(
+                        "replacement loopback endpoint cleanup missed the shutdown deadline; the blocking removal continues",
+                    ))
+                });
         let result = server_result.and(cleanup_result);
         self.health.mark_stopped();
         result?;
@@ -1051,9 +1092,16 @@ mod tests {
             }
         }
 
-        async fn wait_until_entered(&self) {
+        async fn wait_until_entered(&self, _step: &str) {
             while !self.entered.load(Ordering::SeqCst) {
-                self.entered_notify.notified().await;
+                // Register before checking: `notify_waiters` does not keep a permit.
+                let notified = self.entered_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.entered.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
             }
         }
     }
@@ -1106,10 +1154,15 @@ mod tests {
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
             Box::pin(async move {
+                // The test releases immediately after observing entry; subscribe first.
+                let released = self.release.notified();
+                tokio::pin!(released);
+                released.as_mut().enable();
+
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.entered.store(true, Ordering::SeqCst);
                 self.entered_notify.notify_waiters();
-                self.release.notified().await;
+                released.await;
                 Ok(ApiResponse::new(ResponseEnvelope::Error(
                     AtmError::validation("loopback test handler reached"),
                 )))
@@ -1197,9 +1250,16 @@ mod tests {
             }
         }
 
-        async fn wait_until_entered(&self) {
+        async fn wait_until_entered(&self, _step: &str) {
             while !self.entered.load(Ordering::SeqCst) {
-                self.entered_notify.notified().await;
+                // Register before checking: `notify_waiters` does not keep a permit.
+                let notified = self.entered_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.entered.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
             }
         }
     }
@@ -1218,9 +1278,14 @@ mod tests {
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
             Box::pin(async move {
+                // The test releases immediately after observing entry; subscribe first.
+                let released = self.release.notified();
+                tokio::pin!(released);
+                released.as_mut().enable();
+
                 self.entered.store(true, Ordering::SeqCst);
                 self.entered_notify.notify_waiters();
-                self.release.notified().await;
+                released.await;
                 Ok(ApiResponse::new(ResponseEnvelope::Error(
                     AtmError::validation("UDS drain fixture released"),
                 )))
@@ -1495,7 +1560,7 @@ mod tests {
         }
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("runtime shuts down cleanly");
     }
@@ -1551,7 +1616,7 @@ mod tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("runtime shuts down cleanly");
     }
@@ -1637,7 +1702,10 @@ mod tests {
             health.snapshot().readiness,
             RuntimeReadinessState::Unavailable
         );
-        draining.finish().await.expect("runtime drains");
+        draining
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await
+            .expect("runtime drains");
         assert_eq!(
             health.snapshot().readiness,
             RuntimeReadinessState::Unavailable
@@ -1777,7 +1845,7 @@ mod tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("UDS request drains with the runtime");
         assert!(
@@ -1866,7 +1934,7 @@ mod tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("UDS response-parity runtime drains");
     }
@@ -1889,8 +1957,15 @@ mod tests {
         let request =
             tokio::spawn(async move { client.execute(ApiRequest::new(write_request())).await });
 
-        handler.wait_until_entered().await;
-        let drain = tokio::spawn(async move { running.begin_shutdown().finish().await });
+        handler
+            .wait_until_entered("unix_socket_shutdown_drains_in_flight_request")
+            .await;
+        let drain = tokio::spawn(async move {
+            running
+                .begin_shutdown()
+                .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+                .await
+        });
         tokio::task::yield_now().await;
         assert!(
             !drain.is_finished(),
@@ -2032,16 +2107,18 @@ mod tests {
         .expect("runtime starts");
 
         running.state.server_task.abort();
-        tokio::time::timeout(Duration::from_secs(1), running.wait_for_server_stop())
-            .await
-            .expect("supervision observes the stopped server task");
+        running.wait_for_server_stop().await;
         assert_eq!(
             health.snapshot().readiness,
             RuntimeReadinessState::Unavailable,
             "a daemon without its server is never Ready"
         );
 
-        let error = match running.begin_shutdown().finish().await {
+        let error = match running
+            .begin_shutdown()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await
+        {
             Ok(_) => panic!("an aborted server task reports a typed runtime failure"),
             Err(error) => error,
         };
@@ -2096,7 +2173,10 @@ mod tests {
         .expect("valid configuration");
         let running = configured.start().await.expect("AL.1 start transition");
         let draining = running.begin_shutdown();
-        let _stopped = draining.finish().await.expect("runtime must drain");
+        let _stopped = draining
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await
+            .expect("runtime must drain");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2129,7 +2209,7 @@ mod tests {
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("replacement server joins after shutdown");
     }
@@ -2215,7 +2295,7 @@ mod tests {
         }
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("replacement server joins after HTTP fuzz probe");
     }
@@ -2251,7 +2331,7 @@ mod tests {
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("runtime drains after publishing its selected port");
     }
@@ -2285,15 +2365,15 @@ mod tests {
             .await
             .expect("write incomplete HTTP headers");
         let mut response = [0_u8; 1];
-        let bytes_read = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut response))
+        let bytes_read = stream
+            .read(&mut response)
             .await
-            .expect("HTTP header deadline must close the connection")
             .expect("read closure after HTTP header deadline");
         assert_eq!(bytes_read, 0, "slow header connection must be closed");
 
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("runtime shuts down after header deadline test");
     }
@@ -2330,7 +2410,9 @@ mod tests {
             tokio::spawn(
                 async move { first_client.execute(ApiRequest::new(write_request())).await },
             );
-        handler.wait_until_entered().await;
+        handler
+            .wait_until_entered("loopback_connection_admission")
+            .await;
 
         let second_client = super::loopback_tcp_client(&record_path, Duration::from_millis(25))
             .expect("second loopback client");
@@ -2346,152 +2428,186 @@ mod tests {
             .await
             .expect("first request task joins")
             .expect("first request receives its canonical response");
-        tokio::time::timeout(Duration::from_secs(1), running.begin_shutdown().finish())
+        running
+            .begin_shutdown()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
-            .expect("runtime must drain rather than wait on an unadmitted connection")
             .expect("runtime shuts down after connection-admission test");
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn loopback_shared_client_uses_the_active_record_and_canonical_handler() {
-        let temporary_directory = tempfile::tempdir().expect("temporary directory");
-        let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
-        write_owner_record(&record_path, instance_id);
-        let configured = HttpRuntimeBuilder::new(
-            loopback_runtime_config(
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-                record_path.clone(),
-                instance_id,
-                None,
-                1024,
-            ),
-            Arc::new(CanonicalUdsRouter),
-        )
-        .build()
-        .expect("valid loopback runtime configuration");
-        let running = configured.start().await.expect("loopback runtime starts");
+        let test = async {
+            let (release_clock, clock_held) = tokio::sync::oneshot::channel::<()>();
+            let clock_hold = tokio::task::spawn_blocking(move || {
+                let _ = clock_held.blocking_recv();
+            });
+            let temporary_directory = tempfile::tempdir().expect("temporary directory");
+            let record_path = temporary_directory.path().join("local-http.json");
+            let instance_id = Ulid::new();
+            write_owner_record(&record_path, instance_id);
+            let configured = HttpRuntimeBuilder::new(
+                loopback_runtime_config(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    record_path.clone(),
+                    instance_id,
+                    None,
+                    1024,
+                ),
+                Arc::new(CanonicalUdsRouter),
+            )
+            .build()
+            .expect("valid loopback runtime configuration");
+            let running = configured.start().await.expect("loopback runtime starts");
 
-        let client = super::loopback_tcp_client(&record_path, Duration::from_secs(1))
-            .expect("shared loopback client");
-        let response = client
-            .execute(ApiRequest::new(write_request()))
-            .await
-            .expect("canonical error remains a typed API response");
-        assert!(matches!(
-            response.into_inner(),
-            ResponseEnvelope::Error(error) if error.message().contains("canonical UDS test handler reached")
-        ));
+            let client = super::loopback_tcp_client(&record_path, Duration::from_secs(1))
+                .expect("shared loopback client");
+            let response = client
+                .execute(ApiRequest::new(write_request()))
+                .await
+                .expect("canonical error remains a typed API response");
+            assert!(matches!(
+                response.into_inner(),
+                ResponseEnvelope::Error(error) if error.message().contains("canonical UDS test handler reached")
+            ));
 
-        running
-            .begin_shutdown()
-            .finish()
-            .await
-            .expect("loopback runtime drains");
-        assert!(
-            !record_path.exists(),
-            "the runtime removes only its own endpoint record after drain"
-        );
+            running
+                .begin_shutdown()
+                .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+                .await
+                .expect("loopback runtime drains");
+            assert!(
+                !record_path.exists(),
+                "the runtime removes only its own endpoint record after drain"
+            );
+            drop(release_clock);
+            clock_hold.await.expect("clock hold releases");
+        };
+        test.await;
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn reused_loopback_client_follows_a_replaced_daemon_listener_without_duplicate_delivery()
     {
-        // Reproduces the shape of a long-lived embedded host (for example
-        // the Python graft binding's `PyGraftSession`) that builds one
-        // `DaemonApiClient` and keeps it for the lifetime of the process,
-        // across a managed daemon restart it never explicitly reconnects
-        // for. The client must transparently follow the daemon to its new
-        // listener, and the retired daemon generation must never receive a
-        // duplicate of the request the reused client sends after the
-        // replacement.
-        let temporary_directory = tempfile::tempdir().expect("temporary directory");
-        let record_path = temporary_directory.path().join("local-http.json");
+        let test = async {
+            // The clock is paused and held still for the whole test: Tokio does
+            // not auto-advance a paused clock while a `spawn_blocking` task is in
+            // flight. Every bound below (the client's request and connect
+            // budgets, each runtime's shutdown deadline) is then a fixed input
+            // that host load cannot exhaust; the outcome depends only on the
+            // real socket and endpoint-record I/O completing, never on how fast
+            // it completes.
+            let (release_clock, clock_held) = tokio::sync::oneshot::channel::<()>();
+            let clock_hold = tokio::task::spawn_blocking(move || {
+                let _ = clock_held.blocking_recv();
+            });
+            let frozen_at = tokio::time::Instant::now();
 
-        let first_instance_id = Ulid::new();
-        write_owner_record(&record_path, first_instance_id);
-        let first_handler = Arc::new(ImmediateCountingLoopbackRouter::new());
-        let first_runtime = HttpRuntimeBuilder::new(
-            loopback_runtime_config(
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-                record_path.clone(),
-                first_instance_id,
-                None,
-                1024,
-            ),
-            first_handler.clone(),
-        )
-        .build()
-        .expect("valid loopback runtime configuration")
-        .start()
-        .await
-        .expect("first loopback runtime starts");
+            // Reproduces the shape of a long-lived embedded host (for example
+            // the Python graft binding's `PyGraftSession`) that builds one
+            // `DaemonApiClient` and keeps it for the lifetime of the process,
+            // across a managed daemon restart it never explicitly reconnects
+            // for. The client must transparently follow the daemon to its new
+            // listener, and the retired daemon generation must never receive a
+            // duplicate of the request the reused client sends after the
+            // replacement.
+            let temporary_directory = tempfile::tempdir().expect("temporary directory");
+            let record_path = temporary_directory.path().join("local-http.json");
 
-        // One client, built once and reused across the replacement below.
-        let client = super::loopback_tcp_client(&record_path, Duration::from_secs(1))
-            .expect("shared loopback client");
-
-        client
-            .execute(ApiRequest::new(write_request()))
+            let first_instance_id = Ulid::new();
+            write_owner_record(&record_path, first_instance_id);
+            let first_handler = Arc::new(ImmediateCountingLoopbackRouter::new());
+            let first_runtime = HttpRuntimeBuilder::new(
+                loopback_runtime_config(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    record_path.clone(),
+                    first_instance_id,
+                    None,
+                    1024,
+                ),
+                first_handler.clone(),
+            )
+            .build()
+            .expect("valid loopback runtime configuration")
+            .start()
             .await
-            .expect("first request reaches the first daemon generation");
-        assert_eq!(first_handler.calls.load(Ordering::SeqCst), 1);
+            .expect("first loopback runtime starts");
 
-        // Replace the daemon: drain and remove the first runtime's listener
-        // and endpoint record, then start a second runtime -- a different
-        // daemon generation -- at a fresh ephemeral port under the same
-        // record path, exactly as a managed `atm daemon restart` does.
-        first_runtime
-            .begin_shutdown()
-            .finish()
+            // One client, built once and reused across the replacement below.
+            let client = super::loopback_tcp_client(&record_path, Duration::from_secs(1))
+                .expect("shared loopback client");
+
+            client
+                .execute(ApiRequest::new(write_request()))
+                .await
+                .expect("first request reaches the first daemon generation");
+            assert_eq!(first_handler.calls.load(Ordering::SeqCst), 1);
+
+            // Replace the daemon: drain and remove the first runtime's listener
+            // and endpoint record, then start a second runtime -- a different
+            // daemon generation -- at a fresh ephemeral port under the same
+            // record path, exactly as a managed `atm daemon restart` does.
+            first_runtime
+                .begin_shutdown()
+                .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+                .await
+                .expect("first loopback runtime drains");
+
+            let second_instance_id = Ulid::new();
+            write_owner_record(&record_path, second_instance_id);
+            let second_handler = Arc::new(ImmediateCountingLoopbackRouter::new());
+            let second_runtime = HttpRuntimeBuilder::new(
+                loopback_runtime_config(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    record_path.clone(),
+                    second_instance_id,
+                    None,
+                    1024,
+                ),
+                second_handler.clone(),
+            )
+            .build()
+            .expect("valid loopback runtime configuration")
+            .start()
             .await
-            .expect("first loopback runtime drains");
+            .expect("second loopback runtime starts");
 
-        let second_instance_id = Ulid::new();
-        write_owner_record(&record_path, second_instance_id);
-        let second_handler = Arc::new(ImmediateCountingLoopbackRouter::new());
-        let second_runtime = HttpRuntimeBuilder::new(
-            loopback_runtime_config(
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-                record_path.clone(),
-                second_instance_id,
-                None,
-                1024,
-            ),
-            second_handler.clone(),
-        )
-        .build()
-        .expect("valid loopback runtime configuration")
-        .start()
-        .await
-        .expect("second loopback runtime starts");
-
-        // The same, never-rebuilt client must transparently follow the
-        // replacement: its next request must reach the new daemon
-        // generation exactly once, without an explicit reconnect and
-        // without a duplicate delivery to either generation.
-        client
+            // The same, never-rebuilt client must transparently follow the
+            // replacement: its next request must reach the new daemon
+            // generation exactly once, without an explicit reconnect and
+            // without a duplicate delivery to either generation.
+            client
             .execute(ApiRequest::new(write_request()))
             .await
             .expect(
                 "second request reaches the second daemon generation without an explicit reconnect",
             );
-        assert_eq!(
-            second_handler.calls.load(Ordering::SeqCst),
-            1,
-            "the replaced daemon must receive the reused client's next request exactly once"
-        );
-        assert_eq!(
-            first_handler.calls.load(Ordering::SeqCst),
-            1,
-            "the retired daemon generation must not receive a duplicate of the second request"
-        );
+            assert_eq!(
+                second_handler.calls.load(Ordering::SeqCst),
+                1,
+                "the replaced daemon must receive the reused client's next request exactly once"
+            );
+            assert_eq!(
+                first_handler.calls.load(Ordering::SeqCst),
+                1,
+                "the retired daemon generation must not receive a duplicate of the second request"
+            );
 
-        second_runtime
-            .begin_shutdown()
-            .finish()
-            .await
-            .expect("second loopback runtime drains");
+            second_runtime
+                .begin_shutdown()
+                .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+                .await
+                .expect("second loopback runtime drains");
+            assert_eq!(
+                tokio::time::Instant::now(),
+                frozen_at,
+                "no bound in this test may elapse; the clock stays held throughout"
+            );
+            drop(release_clock);
+            clock_hold.await.expect("clock hold releases");
+        };
+
+        test.await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2596,7 +2712,9 @@ mod tests {
             .body(body)
             .send();
         let valid_request = tokio::spawn(valid_request);
-        handler.wait_until_entered().await;
+        handler
+            .wait_until_entered("duplicate_capability_valid_request")
+            .await;
         assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
         handler.release.notify_waiters();
         assert_eq!(
@@ -2609,7 +2727,7 @@ mod tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("loopback runtime drains");
     }
@@ -2732,7 +2850,7 @@ mod tests {
         );
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("parity runtime drains");
     }
@@ -2786,7 +2904,7 @@ mod tests {
         assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("body-limit runtime drains");
     }
@@ -2816,8 +2934,15 @@ mod tests {
         let request =
             tokio::spawn(async move { client.execute(ApiRequest::new(write_request())).await });
 
-        handler.wait_until_entered().await;
-        let drain = tokio::spawn(async move { running.begin_shutdown().finish().await });
+        handler
+            .wait_until_entered("loopback_shutdown_drains_in_flight_request")
+            .await;
+        let drain = tokio::spawn(async move {
+            running
+                .begin_shutdown()
+                .finish(tokio::time::Instant::now() + Duration::from_secs(1))
+                .await
+        });
         tokio::task::yield_now().await;
         assert!(
             !drain.is_finished(),
@@ -2872,11 +2997,13 @@ mod tests {
         let request =
             tokio::spawn(async move { client.execute(ApiRequest::new(write_request())).await });
 
-        handler.wait_until_entered().await;
-        let shutdown =
-            tokio::time::timeout(Duration::from_secs(1), running.begin_shutdown().finish())
-                .await
-                .expect("forced-abort shutdown completes within a bounded test window");
+        handler
+            .wait_until_entered("stuck_server_and_maintenance_probe")
+            .await;
+        let shutdown = running
+            .begin_shutdown()
+            .finish(tokio::time::Instant::now() + Duration::from_millis(250))
+            .await;
         let error = match shutdown {
             Ok(_) => panic!("an in-flight request exceeds the configured shutdown deadline"),
             Err(error) => error,
@@ -2887,11 +3014,7 @@ mod tests {
             "forced abort removes the endpoint record after owning the server task"
         );
         assert!(
-            tokio::time::timeout(Duration::from_secs(1), request)
-                .await
-                .expect("aborted request task joins")
-                .expect("request task itself joins")
-                .is_err(),
+            request.await.expect("request task joins").is_err(),
             "the aborted in-flight request cannot report a successful response"
         );
     }
@@ -2930,7 +3053,7 @@ mod tests {
         ));
         running
             .begin_shutdown()
-            .finish()
+            .finish(tokio::time::Instant::now() + Duration::from_secs(1))
             .await
             .expect("Windows drain");
     }
@@ -3076,5 +3199,163 @@ mod tests {
         // is released; drop it before issuing the next request so this test
         // measures recovery after a completed health exchange.
         drop(recovered_health);
+    }
+
+    /// Maintenance double: `cooperative` returns on the shutdown signal;
+    /// otherwise it ignores it and only cancellation ends it. `ended` is set
+    /// when the task finishes or its future is dropped by an abort.
+    struct ShutdownProbeMaintenance {
+        cooperative: bool,
+        ended: Arc<AtomicBool>,
+        aborted: Arc<AtomicBool>,
+    }
+
+    struct EndedOnDrop {
+        ended: Arc<AtomicBool>,
+        aborted: Arc<AtomicBool>,
+        returned: bool,
+    }
+
+    impl Drop for EndedOnDrop {
+        fn drop(&mut self) {
+            self.aborted.store(!self.returned, Ordering::SeqCst);
+            self.ended.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl super::RuntimeMaintenance for ShutdownProbeMaintenance {
+        fn start(
+            &self,
+            mut shutdown: tokio::sync::watch::Receiver<()>,
+        ) -> tokio::task::JoinHandle<()> {
+            let guard = EndedOnDrop {
+                ended: Arc::clone(&self.ended),
+                aborted: Arc::clone(&self.aborted),
+                returned: false,
+            };
+            let cooperative = self.cooperative;
+            tokio::spawn(async move {
+                // Move the whole guard in; capturing only its field would drop it here.
+                let mut guard = guard;
+                if cooperative {
+                    let _ = shutdown.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+                guard.returned = true;
+            })
+        }
+    }
+
+    const PROBE_SHUTDOWN: Duration = Duration::from_secs(1);
+
+    /// Starts a loopback runtime with a [`ShutdownProbeMaintenance`] and the
+    /// holding [`CountingLoopbackRouter`]; `(ended, aborted)` observe the
+    /// maintenance task.
+    async fn probe_runtime(
+        record_path: &std::path::Path,
+        handler: Arc<CountingLoopbackRouter>,
+        cooperative: bool,
+    ) -> (
+        super::HttpRuntime<super::Running>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+    ) {
+        let instance_id = Ulid::new();
+        write_owner_record(record_path, instance_id);
+        let ended = Arc::new(AtomicBool::new(false));
+        let aborted = Arc::new(AtomicBool::new(false));
+        let running = HttpRuntimeBuilder::new(
+            HttpRuntimeConfig::new(
+                loopback_tcp_with_instance(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    record_path.to_path_buf(),
+                    instance_id,
+                ),
+                None,
+                limits(1024, 8),
+                timeouts(Duration::from_secs(5), PROBE_SHUTDOWN),
+            ),
+            handler,
+        )
+        .with_maintenance(Arc::new(ShutdownProbeMaintenance {
+            cooperative,
+            ended: Arc::clone(&ended),
+            aborted: Arc::clone(&aborted),
+        }))
+        .build()
+        .expect("valid probe runtime configuration")
+        .start()
+        .await
+        .expect("probe runtime starts");
+        (running, ended, aborted)
+    }
+
+    /// Positive: with the server held by an in-flight request and maintenance
+    /// ignoring the shutdown signal, `finish` cancels and joins both and
+    /// removes the endpoint record within one shutdown bound, never a second
+    /// fresh budget for maintenance. The clock is paused once the request is
+    /// held, so the bound is exact virtual time.
+    #[tokio::test(flavor = "current_thread")]
+    async fn stuck_server_and_maintenance_share_one_shutdown_bound() {
+        let temporary_directory = tempfile::tempdir().expect("temporary directory");
+        let record_path = temporary_directory.path().join("local-http.json");
+        let handler = Arc::new(CountingLoopbackRouter::new());
+        let (running, ended, aborted) =
+            probe_runtime(&record_path, Arc::clone(&handler), false).await;
+        let client = super::loopback_tcp_client(&record_path, Duration::from_secs(5))
+            .expect("shared loopback client");
+        let request =
+            tokio::spawn(async move { client.execute(ApiRequest::new(write_request())).await });
+        handler
+            .wait_until_entered("shutdown_deadline_request")
+            .await;
+
+        // Pause only now: auto-advance during the real socket handshake above
+        // would run the client's own timeout out before the request lands.
+        tokio::time::pause();
+        let deadline = tokio::time::Instant::now() + PROBE_SHUTDOWN;
+        let result = running.begin_shutdown().finish(deadline).await;
+        let overrun = tokio::time::Instant::now().saturating_duration_since(deadline);
+        // The clock is paused, so virtual time passes only by timers firing:
+        // any overrun is a second budget, not wake-up latency.
+        assert_eq!(
+            overrun,
+            Duration::ZERO,
+            "shutdown including endpoint cleanup overran the deadline"
+        );
+        assert_eq!(
+            result.err().map(|error| error.code().as_str().to_owned()),
+            Some("ATM_DAEMON_UNAVAILABLE".to_owned()),
+            "the held server is a typed shutdown failure"
+        );
+        assert!(ended.load(Ordering::SeqCst), "maintenance was joined");
+        assert!(aborted.load(Ordering::SeqCst), "maintenance was cancelled");
+        assert!(!record_path.exists(), "the endpoint record is removed");
+        request.abort();
+    }
+
+    /// Negative: an idle server and cooperative maintenance drain on the
+    /// signal, well inside the bound, without being cancelled.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cooperative_shutdown_drains_without_cancellation() {
+        let temporary_directory = tempfile::tempdir().expect("temporary directory");
+        let record_path = temporary_directory.path().join("local-http.json");
+        let (running, ended, aborted) =
+            probe_runtime(&record_path, Arc::new(CountingLoopbackRouter::new()), true).await;
+
+        let started = tokio::time::Instant::now();
+        running
+            .begin_shutdown()
+            .finish(started + PROBE_SHUTDOWN)
+            .await
+            .expect("cooperative shutdown succeeds");
+        assert!(started.elapsed() < PROBE_SHUTDOWN / 2);
+        assert!(ended.load(Ordering::SeqCst), "maintenance returned");
+        assert!(
+            !aborted.load(Ordering::SeqCst),
+            "maintenance was not cancelled"
+        );
+        assert!(!record_path.exists(), "the endpoint record is removed");
     }
 }

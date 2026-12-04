@@ -24,6 +24,15 @@ use crate::types::{AgentName, IsoTimestamp, MemberKey, OwnerGeneration, TaskId, 
 
 pub use crate::contract::DummyPendingNudgeStore;
 
+pub mod cron_schedule_store;
+pub mod cron_transition_store;
+pub mod hook_registration_store;
+pub mod tool_sender_registry;
+pub use cron_schedule_store::InMemoryCronScheduleStore;
+pub use cron_transition_store::{InMemoryCommittedCronNoticeRecord, InMemoryCronTransitionStore};
+pub use hook_registration_store::{ActiveAllPause, InMemoryHookRegistrationStore};
+pub use tool_sender_registry::InMemoryToolSenderRegistry;
+
 /// A `GraftReceiverEndpointStore` that accepts every write and reports no
 /// lease. Used by callers that need a wired store to compile against but
 /// exercise no graft-receiver behavior in the fixture under test.
@@ -479,8 +488,13 @@ pub struct InMemoryTaskLedgerReader {
     events: std::sync::Mutex<Vec<TaskEventRow>>,
     prompt_handoffs: std::sync::Mutex<Vec<PromptHandoff>>,
     delegate: Option<Arc<dyn AsyncTaskLedgerReader + Send + Sync>>,
+    load_task_hook: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     open_tasks_hook: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     refusal_error: std::sync::Mutex<Option<ReadLaneError>>,
+    /// Counts calls to `list_task_events_for_tasks`, so a test can prove a
+    /// batched read stays at one call regardless of how many task rows or
+    /// ids it covers (as opposed to one call per row).
+    event_batch_calls: Arc<AtomicUsize>,
 }
 
 impl Default for InMemoryTaskLedgerReader {
@@ -490,8 +504,10 @@ impl Default for InMemoryTaskLedgerReader {
             events: std::sync::Mutex::new(Vec::new()),
             prompt_handoffs: std::sync::Mutex::new(Vec::new()),
             delegate: None,
+            load_task_hook: std::sync::Mutex::new(None),
             open_tasks_hook: std::sync::Mutex::new(None),
             refusal_error: std::sync::Mutex::new(None),
+            event_batch_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -504,8 +520,10 @@ impl InMemoryTaskLedgerReader {
             events: std::sync::Mutex::new(events),
             prompt_handoffs: std::sync::Mutex::new(Vec::new()),
             delegate: None,
+            load_task_hook: std::sync::Mutex::new(None),
             open_tasks_hook: std::sync::Mutex::new(None),
             refusal_error: std::sync::Mutex::new(None),
+            event_batch_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -519,6 +537,27 @@ impl InMemoryTaskLedgerReader {
             open_tasks_hook: std::sync::Mutex::new(Some(Box::new(hook))),
             ..Self::default()
         }
+    }
+
+    /// Runs a one-shot, controlled transition immediately before delegating
+    /// an async exact-task read. Useful for proving a stale task-pass snapshot
+    /// is revalidated without timing or scheduler assumptions.
+    #[must_use]
+    pub fn delegating_with_load_task_hook(
+        inner: Arc<dyn AsyncTaskLedgerReader + Send + Sync>,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            delegate: Some(inner),
+            load_task_hook: std::sync::Mutex::new(Some(Box::new(hook))),
+            ..Self::default()
+        }
+    }
+
+    /// Number of `list_task_events_for_tasks` calls observed so far.
+    #[must_use]
+    pub fn event_batch_call_count(&self) -> usize {
+        self.event_batch_calls.load(Ordering::SeqCst)
     }
 
     pub fn replace_rows(&self, tasks: Vec<TaskRow>, events: Vec<TaskEventRow>) {
@@ -563,6 +602,14 @@ impl AsyncTaskLedgerReader for InMemoryTaskLedgerReader {
         task_id: TaskId,
         deadline: ReadDeadline,
     ) -> Result<Option<TaskRow>, ReadLaneError> {
+        if let Some(hook) = self
+            .load_task_hook
+            .lock()
+            .expect("in-memory load hook lock")
+            .take()
+        {
+            hook();
+        }
         if let Some(delegate) = &self.delegate {
             return delegate.load_task(team, task_id, deadline).await;
         }
@@ -698,6 +745,40 @@ impl AsyncTaskLedgerReader for InMemoryTaskLedgerReader {
             })
     }
 
+    async fn list_task_history(
+        &self,
+        team: TeamName,
+        member: Option<AgentName>,
+        limit: usize,
+        deadline: ReadDeadline,
+    ) -> Result<Vec<TaskRow>, ReadLaneError> {
+        if let Some(delegate) = &self.delegate {
+            return delegate
+                .list_task_history(team, member, limit, deadline)
+                .await;
+        }
+        let mut rows = self
+            .tasks
+            .lock()
+            .map_err(|_| ReadLaneError::Unavailable {
+                message: "in-memory task-ledger reader task lock poisoned".to_owned(),
+            })?
+            .iter()
+            .filter(|task| {
+                task.team == team && member.as_ref().is_none_or(|agent| &task.assignee == agent)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        rows.sort_by(|left, right| {
+            right
+                .assigned_at
+                .cmp(&left.assigned_at)
+                .then_with(|| right.task_id.cmp(&left.task_id))
+        });
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
     async fn list_task_events(
         &self,
         team: TeamName,
@@ -723,6 +804,32 @@ impl AsyncTaskLedgerReader for InMemoryTaskLedgerReader {
                             && event.task_id == task_id
                             && member.as_ref().is_none_or(|agent| &event.assignee == agent)
                     })
+                    .cloned()
+                    .collect()
+            })
+    }
+
+    async fn list_task_events_for_tasks(
+        &self,
+        team: TeamName,
+        task_ids: Vec<TaskId>,
+        deadline: ReadDeadline,
+    ) -> Result<Vec<TaskEventRow>, ReadLaneError> {
+        self.event_batch_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(delegate) = &self.delegate {
+            return delegate
+                .list_task_events_for_tasks(team, task_ids, deadline)
+                .await;
+        }
+        self.events
+            .lock()
+            .map_err(|_| ReadLaneError::Unavailable {
+                message: "in-memory task-ledger reader event lock poisoned".to_owned(),
+            })
+            .map(|events| {
+                events
+                    .iter()
+                    .filter(|event| event.team == team && task_ids.contains(&event.task_id))
                     .cloned()
                     .collect()
             })
@@ -757,8 +864,6 @@ pub(crate) struct PendingStoreState {
     mark_failure: Option<AtmError>,
     mark_failures_remaining: std::sync::atomic::AtomicUsize,
     rearm_failure: Option<AtmError>,
-    release_started: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    release_blocker: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     operation_calls: std::sync::atomic::AtomicUsize,
     rearm_calls: std::sync::atomic::AtomicUsize,
     mark_pending_calls: std::sync::Mutex<Vec<(MemberKey, AtmMessageId)>>,
@@ -771,8 +876,6 @@ impl Default for DummyPendingNudgeStore {
             mark_failure: None,
             mark_failures_remaining: std::sync::atomic::AtomicUsize::new(0),
             rearm_failure: None,
-            release_started: None,
-            release_blocker: None,
             operation_calls: std::sync::atomic::AtomicUsize::new(0),
             rearm_calls: std::sync::atomic::AtomicUsize::new(0),
             mark_pending_calls: std::sync::Mutex::new(Vec::new()),
@@ -799,19 +902,6 @@ impl DummyPendingNudgeStore {
     #[must_use]
     pub fn with_rearm_failure(mut self, failure: AtmError) -> Self {
         self.0.rearm_failure = Some(failure);
-        self
-    }
-
-    /// Blocks release operations until `blocker` becomes false, exposing the
-    /// synchronous-store stall needed by bounded-shutdown tests.
-    #[must_use]
-    pub fn with_release_blocker(
-        mut self,
-        started: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        blocker: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> Self {
-        self.0.release_started = Some(started);
-        self.0.release_blocker = Some(blocker);
         self
     }
 
@@ -896,14 +986,6 @@ impl DummyPendingNudgeStore {
 
     pub(crate) fn release(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
         self.record_operation();
-        if let Some(started) = &self.0.release_started {
-            started.store(true, std::sync::atomic::Ordering::Release);
-        }
-        if let Some(blocker) = &self.0.release_blocker {
-            while blocker.load(std::sync::atomic::Ordering::Acquire) {
-                std::thread::yield_now();
-            }
-        }
         self.0
             .inner
             .as_ref()

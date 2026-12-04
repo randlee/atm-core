@@ -14,13 +14,13 @@ pub use atm_storage::contract::{
 };
 pub use atm_storage::{
     AsyncTaskLedgerReader, BuiltInNudgeTemplateKind, DAEMON_ACTOR_NAME, EscalationScope,
-    MAX_ESCALATION_RECIPIENTS, NudgeTemplateOverrideStore, PromptHandoff, PromptTrigger,
-    ReadDeadline, ReminderOutcome, StaleNudgeTemplateOverrideKind,
+    MAX_ESCALATION_RECIPIENTS, NudgeTemplateOverrideStore, PromptHandoff, PromptHandoffWrite,
+    PromptTrigger, ReadDeadline, ReminderOutcome, StaleNudgeTemplateOverrideKind,
     TASK_CONSECUTIVE_REFUSAL_THRESHOLD, TASK_REMINDER_INTERVAL_MS, TASK_STALLED_REMINDER_THRESHOLD,
     TaskCloseOutcome, TaskClosedOutcome, TaskEventKind, TaskEventRow, TaskRow, TaskStore,
     TaskTransition, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow, next_reminder_due,
 };
-pub use atm_storage::{TaskOp, TaskState};
+pub use atm_storage::{TaskActor, TaskOp, TaskState};
 
 /// Durable at-most-once delivery state for deferred (`atm queue`) nudges.
 ///
@@ -60,8 +60,7 @@ impl NudgeKind {
 
 /// The retained tmux receiver nudge confirms its literal payload with two
 /// `send-keys Enter` events separated by this bounded delay. The active Tokio
-/// runtime and CLI command share this contract; frozen legacy daemon source
-/// remains reference-only until Phase AM removes it.
+/// runtime and CLI command share this contract.
 pub const TMUX_DOUBLE_ENTER_DELAY: std::time::Duration = std::time::Duration::from_millis(275);
 
 /// Literal tmux key used for each confirmation in the shared nudge sequence.
@@ -78,12 +77,57 @@ pub mod sealed {
     pub trait Sealed {}
 }
 
+mod cron_hook_runner;
+mod cron_lifecycle_nudge_emitter;
+mod cron_lifecycle_nudger;
+mod cron_module_mail_delivery;
+mod cron_run_permit;
+mod cron_scheduler;
 mod herdr_breaker;
 mod herdr_endpoint;
+mod hook_action_dispatcher;
+mod hook_runner;
 mod mail;
 mod message_received_hook_emitter;
 mod store;
+mod task_commands;
 mod template_composer;
+mod tool_sender;
+
+pub use crate::hook::HookTarget;
+pub use atm_storage::request_budget::{
+    CRON_TIMEOUT_MAX_MS, HOOK_ACTION_RESERVE_MS, HOOK_TIMEOUT_MAX_MS, SERVER_REQUEST_BUDGET,
+};
+pub use atm_storage::{
+    CronCommitResult, CronDeliveryIntent, CronDeliveryKey, CronDiagnosticDetail, CronFailure,
+    CronFailureKey, CronFailureKind, CronGeneration, CronLifecycleEvent, CronModuleMailIntent,
+    CronModuleOutput, CronName, CronNoticeIntent, CronNoticeKey, CronOutputBody, CronRunTransition,
+    CronSchedule, CronScheduleId, CronScheduleStore, CronSuccess, CronTransitionStore,
+    CronTransitionWrite, DeliveryReceipt, DeliveryRetryCause, HookExitCause, HookName,
+    HookRegistration, HookRegistrationStore, NewCronSchedule, PendingCronDelivery, PhaseId,
+    StopCondition, TaskHook, stopped_outcome,
+};
+pub use cron_hook_runner::CronHookRunner;
+pub use cron_lifecycle_nudge_emitter::{
+    CronLifecycleNudge, CronLifecycleNudgeEmitter, CronLifecycleNudgeTarget,
+};
+pub use cron_lifecycle_nudger::CronLifecycleNudger;
+pub use cron_module_mail_delivery::CronModuleMailDelivery;
+pub use cron_run_permit::{CronRunPermit, CronRunPermitIssuer};
+pub use cron_scheduler::{CronScheduler, CronStartSpec, CronTriggerResult, TriggerDelay};
+pub use hook_action_dispatcher::{DispatchSpec, DispatchedAction, HookActionDispatcher};
+pub use hook_runner::{HookOutcome, HookRunner};
+#[cfg(any(test, feature = "test-utils"))]
+pub use task_commands::RecordingTaskCommands;
+pub use task_commands::{
+    TaskAssign, TaskCallCtx, TaskClose, TaskCommand, TaskCommands, TaskEvents, TaskList, TaskStart,
+};
+#[cfg(any(test, feature = "test-utils"))]
+pub use {
+    cron_scheduler::RecordingCronScheduler,
+    hook_action_dispatcher::{DispatchCall, RecordingHookActionDispatcher},
+    hook_runner::{BeforeReply, DummyHookRunner, HookCall},
+};
 
 // Intentional re-export façade: the boundary module is the stable public import
 // surface for Phase R/AA contracts, so callers should not need to know whether
@@ -101,6 +145,9 @@ pub use store::*;
 pub use template_composer::{
     RenderedBody, SourceSpan, TemplateComposer, TemplateInspection, TemplateReference,
     TemplateReferenceKind, TemplateRoot, TemplateSource,
+};
+pub use tool_sender::{
+    SenderClaim, ToolSenderCapability, claim_verified_tool_runtime, resolve_sender_claim,
 };
 
 /// BOUNDARY-StatusSource — see docs/atm-core/boundaries.md.
@@ -253,64 +300,10 @@ pub struct BuiltInPostSendDispatch {
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PostSendEmissionPath {
-    ExternalHook,
     LocalTmux,
     LocalHerdr,
     GraftPort,
     QueuePull,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct HookExecutionSummary {
-    matched_rules: usize,
-    succeeded_rules: usize,
-    failed_rules: usize,
-}
-
-impl HookExecutionSummary {
-    pub fn new(
-        matched_rules: usize,
-        succeeded_rules: usize,
-        failed_rules: usize,
-    ) -> Result<Self, AtmError> {
-        if succeeded_rules + failed_rules > matched_rules {
-            return Err(AtmError::validation(format!(
-                "invalid post-send hook execution summary: succeeded ({succeeded_rules}) + failed ({failed_rules}) exceeds matched ({matched_rules})"
-            )));
-        }
-        Ok(Self {
-            matched_rules,
-            succeeded_rules,
-            failed_rules,
-        })
-    }
-
-    pub const fn matched_rules(&self) -> usize {
-        self.matched_rules
-    }
-
-    pub const fn succeeded_rules(&self) -> usize {
-        self.succeeded_rules
-    }
-
-    pub const fn failed_rules(&self) -> usize {
-        self.failed_rules
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub enum PostSendEmissionOutcome {
-    NoCapability {
-        hook_summary: HookExecutionSummary,
-    },
-    Delivered {
-        path: PostSendEmissionPath,
-        hook_summary: HookExecutionSummary,
-    },
-    Failed {
-        hook_summary: HookExecutionSummary,
-        warning: crate::send::WarningEntry,
-    },
 }
 
 #[cfg(test)]

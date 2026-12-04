@@ -92,6 +92,7 @@ docs/
     mailbox-workflows.md
     doctor-and-log.md
     hooks.md
+    task-hooks.md
     nudge-templates.md
     troubleshooting.md
   requirements.md
@@ -101,7 +102,6 @@ docs/
   atm-message-schema.md
   legacy-atm-message-schema.md
   sc-observability-schema.md
-  canonical-naming-conventions.md
   canonical-naming-migration-inventory.md
   project-plan.md
   read-behavior.md

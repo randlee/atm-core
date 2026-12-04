@@ -8,6 +8,7 @@ use crate::shared_db::{SharedDbTarget, record_opened_connection};
 use atm_storage::{AnalystQueryRow, AnalystQueryStore, AnalystQueryValue, AtmError};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags, params_from_iter, types::Value};
+use sc_lint_attributes::sc_lint;
 
 #[cfg(feature = "test-support")]
 use atm_storage::roles::{ROLE_QUALITY_MANAGER, ROLE_TEAM_LEAD, TEAM_ATM_DEV};
@@ -29,9 +30,7 @@ fn fixture_sql(sql: &str) -> String {
 pub fn open_analyst_query_store(
     path: impl AsRef<Path>,
 ) -> Result<Box<dyn AnalystQueryStore>, AtmError> {
-    Ok(Box::new(SqliteAnalystQueryStore {
-        path: path.as_ref().to_owned(),
-    }))
+    Ok(Box::new(SqliteAnalystQueryStore::new(path.as_ref())))
 }
 
 /// Creates a durable analyst-view fixture for raw-query consumers.
@@ -185,8 +184,17 @@ pub fn create_an12_workflow_query_fixture_for_test(path: impl AsRef<Path>) -> Re
         .map_err(sql_error)
 }
 
+#[sc_lint(boundary.internal_only)]
 struct SqliteAnalystQueryStore {
     path: PathBuf,
+}
+
+impl SqliteAnalystQueryStore {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+        }
+    }
 }
 
 impl AnalystQueryStore for SqliteAnalystQueryStore {
@@ -199,14 +207,14 @@ impl AnalystQueryStore for SqliteAnalystQueryStore {
         max_bytes: usize,
     ) -> Result<Vec<AnalystQueryRow>, AtmError> {
         reject_executable_tail(sql)?;
-        let connection = open_defensive_connection(&self.path)?;
-        install_query_budget(&connection, deadline);
+        let mut connection = open_defensive_connection(&self.path)?;
+        install_query_budget(&mut connection, deadline)?;
         execute_readonly_query(&connection, sql, parameters, max_rows, max_bytes)
     }
 }
 
 fn open_defensive_connection(path: &Path) -> Result<Connection, AtmError> {
-    let connection = Connection::open_with_flags(
+    let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -219,15 +227,22 @@ fn open_defensive_connection(path: &Path) -> Result<Connection, AtmError> {
             AtmError::mailbox_read("analyst query could not configure read-only connection")
                 .with_cause(error)
         })?;
-    connection.authorizer(Some(authorizer));
+    connection.authorizer(Some(authorizer)).map_err(|error| {
+        AtmError::mailbox_read("analyst query could not install authorizer").with_cause(error)
+    })?;
     #[cfg(test)]
     record_opened_connection(&SharedDbTarget::Path(path.to_path_buf()));
     Ok(connection)
 }
 
-fn install_query_budget(connection: &Connection, deadline: Duration) {
+fn install_query_budget(connection: &mut Connection, deadline: Duration) -> Result<(), AtmError> {
     let started = Instant::now();
-    connection.progress_handler(1_000, Some(move || started.elapsed() > deadline));
+    connection
+        .progress_handler(1_000, Some(move || started.elapsed() > deadline))
+        .map_err(|error| {
+            AtmError::mailbox_read("analyst query could not install progress handler")
+                .with_cause(error)
+        })
 }
 
 fn execute_readonly_query(
@@ -246,7 +261,6 @@ fn execute_readonly_query(
     }
     let names = statement
         .column_names()
-        .into_iter()
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let values = parameters.iter().map(to_sql_value).collect::<Vec<_>>();
@@ -479,7 +493,7 @@ mod tests {
         let target = SharedDbTarget::Path(path.clone());
         reset_opened_connection_count(&target);
 
-        let _database = SharedDb::open_with_reader_lanes(
+        let _database = SharedDb::new(
             &path,
             Arc::new(NullSqliteObservability),
             SharedReadPoolConfig::default(),

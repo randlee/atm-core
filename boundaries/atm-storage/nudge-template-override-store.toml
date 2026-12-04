@@ -20,7 +20,7 @@ io_forbidden = ["direct_sqlite_io", "socket_io", "process_spawn", "template_rend
 
 [dependencies]
 allowed_dependents = ["atm", "atm-core", "atm-daemon-bootstrap", "atm-daemon-client", "atm-runtime", "atm-storage-rusqlite", "atm-storage-sqlserver-proof"]
-allowed_dependencies = []
+allowed_dependencies = ["atm-error"]
 forbidden_edges = ["atm-storage -> atm-daemon", "atm-storage -> atm-storage-rusqlite"]
 
 [references]
@@ -36,10 +36,6 @@ notes = ["atm-core retains built_in_nudge_template_kind_from_post_send_event bec
 [testing]
 allowed_test_double_paths = []
 forbidden_test_bypasses = ["rusqlite::Connection"]
-
-[enforcement]
-lint_rules = ["LINT-BOUNDARY-NUDGE-TEMPLATE-OVERRIDE-STORE-REFERENCES"]
-review_gates = ["no_cli_sqlite_lookup", "no_emitter_side_lookup", "no_backend_to_core_edge_for_override_store"]
 
 [status]
 state = "concrete_landed"

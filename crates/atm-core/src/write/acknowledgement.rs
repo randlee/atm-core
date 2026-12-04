@@ -200,11 +200,13 @@ pub(crate) fn admit_acknowledgement_write<
 /// Async counterpart of [`admit_acknowledgement_write`] for the replacement
 /// Tokio daemon. The roster check remains synchronous core validation; the
 /// source lookup, reply creation, and atomic source transition are one await
-/// on the storage-owned durable-admission lane.
+/// on the storage-owned durable-admission lane. The result keeps the committed
+/// rejection-audit rows of a refused acknowledgement.
 pub(crate) async fn admit_acknowledgement_write_async(
     mut request: SendRequest,
     runtime: &LocalServiceRuntime,
-) -> Result<AtomicAcknowledgementWrite, AtmError> {
+    origin: atm_storage::MessageWriteOrigin,
+) -> Result<atm_storage::CommittedTaskWrite<AtomicAcknowledgementWrite>, AtmError> {
     canonicalize_local_acknowledgement_caller(runtime, &mut request);
     let provenance = validate_write_provenance(
         if request.to.is_some() {
@@ -261,10 +263,12 @@ pub(crate) async fn admit_acknowledgement_write_async(
             )),
         )
     };
-    let _commit = runtime
-        .acknowledge_message_atomically_async(source, builder.clone())
+    let committed = runtime
+        .acknowledge_message_atomically_with_origin_async(source, builder.clone(), origin)
         .await?;
-    builder.take()
+    // A refused acknowledgement carries its committed rejection-audit rows
+    // out with the error, so the caller can still export them.
+    Ok(committed.and_then(|_commit| builder.take()))
 }
 
 /// A local acknowledgement does not travel through ordinary send-context
@@ -444,6 +448,9 @@ pub(crate) fn canonical_ack_write_request(
         activity_observation: request.activity_observation.clone(),
         authenticated_source_host: None,
         peer_http_api_version: None,
+        peer_wire_security: None,
+        tool_runtime_proof: None,
+        tool_sender_attestation: None,
         origin_message_id: None,
         origin_timestamp: None,
         to: Some(crate::address::AgentAddress::new(
@@ -465,6 +472,8 @@ pub(crate) fn canonical_ack_write_request(
         acknowledges_message_id: Some(request.message_id),
         dry_run: false,
         nudge_mode: crate::send::NudgeMode::default(),
+        daemon_escalation_provenance: false,
+        peer_daemon_escalation_provenance: false,
     })
 }
 

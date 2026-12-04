@@ -3,12 +3,11 @@ use std::sync::Arc;
 use atm_storage::types::{AgentName, IsoTimestamp, TaskId, TeamName};
 use atm_storage::{
     AtmError, AtmMessageId, EscalationScope, MAX_ESCALATION_RECIPIENTS, MemberKey, MoveTarget,
-    PromptHandoff, PromptTrigger, QueuePosition, ReminderOutcome, TaskActor, TaskCloseOutcome,
-    TaskEventKind, TaskEventMarker, TaskEventRow, TaskRow, TaskState, TaskStateTag, TaskStore,
+    PromptHandoff, PromptTrigger, ReminderOutcome, TaskActor, TaskCloseOutcome, TaskEventKind,
+    TaskEventMarker, TaskEventRow, TaskRow, TaskState, TaskStateTag, TaskStore,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::SqliteTaskStore;
 use crate::shared_db::SharedDb;
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
 use crate::task_sql;
@@ -67,8 +66,7 @@ CREATE INDEX IF NOT EXISTS prompt_handoffs_task ON prompt_handoffs(team, task_id
 "#;
 
 pub(crate) const TASK_INDEX_DDL: &str = r#"
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_agent
-    ON tasks(team, assignee) WHERE state = 'active';
+DROP INDEX IF EXISTS one_active_task_per_agent;
 
 CREATE UNIQUE INDEX IF NOT EXISTS tasks_position_per_member
     ON tasks(team, assignee, position) WHERE state <> 'complete';
@@ -125,6 +123,11 @@ fn drop_legacy_prompt_handoffs(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct SqliteTaskStore {
+    pub(crate) db: Arc<SharedDb>,
+}
+
 impl SqliteTaskStore {
     pub(crate) fn new(db: Arc<SharedDb>) -> Self {
         Self { db }
@@ -175,7 +178,7 @@ impl SqliteTaskStore {
             team: parse(&row.get::<_, String>(0)?, "event team")?,
             task_id: parse(&row.get::<_, String>(1)?, "event task id")?,
             assignee: parse(&row.get::<_, String>(2)?, "event assignee")?,
-            seq: row.get(3)?,
+            seq: crate::unsigned_column(row, 3)?,
             at: parse(&row.get::<_, String>(4)?, "event timestamp")?,
             event: parse_event(&row.get::<_, String>(5)?)?,
             from_state: row
@@ -256,13 +259,13 @@ impl SqliteTaskStore {
         actor: &str,
         message_id: Option<&AtmMessageId>,
         outcome: Option<ReminderOutcome>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<TaskEventRow, AtmError> {
         let seq: u64 = connection
             .query_row(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events
                  WHERE team = ?1 AND task_id = ?2",
                 params![member.team().as_str(), task_id.as_str()],
-                |row| row.get(0),
+                |row| crate::unsigned_column(row, 0),
             )
             .map_err(|error| {
                 self.db
@@ -278,7 +281,7 @@ impl SqliteTaskStore {
                     member.team().as_str(),
                     task_id.as_str(),
                     member.agent().as_str(),
-                    seq,
+                    crate::sqlite_integer(seq, "task_events.seq")?,
                     at.to_string(),
                     event_name(event),
                     state_name(state),
@@ -288,7 +291,27 @@ impl SqliteTaskStore {
                 ],
             )
             .map_err(|error| self.db.error("failed to append task event", error))?;
-        Ok(())
+        Ok(TaskEventRow {
+            team: member.team().clone(),
+            task_id: task_id.clone(),
+            assignee: member.agent().clone(),
+            seq,
+            at,
+            event,
+            from_state: Some(state),
+            to_state: Some(state),
+            actor: if actor == atm_storage::DAEMON_ACTOR_NAME {
+                TaskActor::Daemon
+            } else {
+                TaskActor::Member(actor.parse().map_err(|error| {
+                    AtmError::validation(format!("invalid task event actor: {error}"))
+                })?)
+            },
+            message_id: message_id.copied(),
+            outcome,
+            marker: None,
+            detail: None,
+        })
     }
 }
 
@@ -320,6 +343,18 @@ impl TaskStore for SqliteTaskStore {
         })
     }
 
+    fn list_task_history(
+        &self,
+        team: &TeamName,
+        member: Option<&AgentName>,
+        limit: usize,
+    ) -> Result<Vec<TaskRow>, AtmError> {
+        self.db.with_connection(|connection| {
+            task_sql::select_task_history(connection, team, member, limit)
+                .map_err(|error| self.db.error("failed to list task history", error))
+        })
+    }
+
     fn list_task_events(
         &self,
         team: &TeamName,
@@ -332,14 +367,17 @@ impl TaskStore for SqliteTaskStore {
         })
     }
 
-    fn record_prompt_handoff(&self, handoff: &PromptHandoff) -> Result<(), AtmError> {
-        self.db.with_connection(|connection| {
+    fn record_prompt_handoff(
+        &self,
+        handoff: &PromptHandoff,
+    ) -> Result<atm_storage::PromptHandoffWrite, AtmError> {
+        self.db.with_transaction(|connection| {
             let sql = format!(
                 "INSERT OR IGNORE INTO prompt_handoffs({})
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 task_sql::PROMPT_HANDOFF_COLUMNS
             );
-            connection
+            let inserted = connection
                 .execute(
                     &sql,
                     params![
@@ -353,8 +391,32 @@ impl TaskStore for SqliteTaskStore {
                         handoff.at.to_string(),
                     ],
                 )
-                .map(|_| ())
-                .map_err(|error| self.db.error("failed to record prompt handoff", error))
+                .map_err(|error| self.db.error("failed to record prompt handoff", error))?;
+            if inserted != 0 {
+                return Ok(atm_storage::PromptHandoffWrite::Inserted(handoff.clone()));
+            }
+            let sql = format!(
+                "SELECT {} FROM prompt_handoffs WHERE team=?1 AND agent=?2
+                 AND message_key=?3 AND kind=?4 AND attempt=?5",
+                task_sql::PROMPT_HANDOFF_COLUMNS
+            );
+            connection
+                .query_row(
+                    &sql,
+                    params![
+                        handoff.team.as_str(),
+                        handoff.agent.as_str(),
+                        handoff.message_key.as_str(),
+                        handoff.kind.as_str(),
+                        handoff.attempt
+                    ],
+                    Self::decode_prompt_handoff,
+                )
+                .map(atm_storage::PromptHandoffWrite::Existing)
+                .map_err(|error| {
+                    self.db
+                        .error("failed to load existing prompt handoff", error)
+                })
         })
     }
 
@@ -365,19 +427,51 @@ impl TaskStore for SqliteTaskStore {
         actor: &AgentName,
         target: &MoveTarget,
         at: IsoTimestamp,
-    ) -> Result<(AgentName, QueuePosition, QueuePosition), AtmError> {
-        match self.db.submit_writer_op(crate::writer::WriteOp::TaskMove {
-            team: team.clone(),
-            task_id: task_id.clone(),
-            actor: actor.clone(),
-            target: target.clone(),
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::TaskMoveRecord>, AtmError> {
+        self.move_task_with_origin(
+            team,
+            task_id,
+            actor,
+            target,
             at,
-        })? {
+            atm_storage::MessageWriteOrigin::Local,
+        )
+    }
+
+    fn move_task_with_origin(
+        &self,
+        team: &TeamName,
+        task_id: &TaskId,
+        actor: &AgentName,
+        target: &MoveTarget,
+        at: IsoTimestamp,
+        origin: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::TaskMoveRecord>, AtmError> {
+        if matches!(origin, atm_storage::MessageWriteOrigin::Peer) {
+            return Err(AtmError::validation(
+                "peer provenance cannot move local tasks",
+            ));
+        }
+        let committed = self
+            .db
+            .submit_committed_writer_op(crate::writer::WriteOp::TaskMove {
+                team: team.clone(),
+                task_id: task_id.clone(),
+                actor: actor.clone(),
+                target: target.clone(),
+                at,
+                provenance: origin,
+            })?;
+        let operation = committed.operation.and_then(|result| match result {
             crate::writer::WriteOpResult::TaskMoved(outcome) => Ok(outcome),
             _ => Err(AtmError::mailbox_write(
                 "task move writer returned an unexpected result",
             )),
-        }
+        });
+        Ok(atm_storage::CommittedTaskWrite {
+            operation,
+            task_events: committed.task_events,
+        })
     }
 
     fn record_reminder(
@@ -386,7 +480,7 @@ impl TaskStore for SqliteTaskStore {
         task_id: &TaskId,
         at: IsoTimestamp,
         outcome: ReminderOutcome,
-    ) -> Result<TaskRow, AtmError> {
+    ) -> Result<atm_storage::TaskReminderRecord, AtmError> {
         self.db.with_transaction(|connection| {
             let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
                 AtmError::validation("cannot record a reminder for a missing task")
@@ -403,7 +497,7 @@ impl TaskStore for SqliteTaskStore {
                     ],
                 )
                 .map_err(|error| self.db.error("failed to record task reminder", error))?;
-            self.append_event(
+            let event = self.append_event(
                 connection,
                 member,
                 task_id,
@@ -414,8 +508,51 @@ impl TaskStore for SqliteTaskStore {
                 None,
                 Some(outcome),
             )?;
-            self.load_row(connection, member, task_id)?
-                .ok_or_else(|| AtmError::mailbox_write("task disappeared after reminder write"))
+            let row = self
+                .load_row(connection, member, task_id)?
+                .ok_or_else(|| AtmError::mailbox_write("task disappeared after reminder write"))?;
+            Ok(atm_storage::TaskReminderRecord { row, event })
+        })
+    }
+
+    fn reset_reminders(
+        &self,
+        member: &MemberKey,
+        task_id: &TaskId,
+        at: IsoTimestamp,
+    ) -> Result<atm_storage::TaskReminderRecord, AtmError> {
+        self.db.with_transaction(|connection| {
+            let row = self
+                .load_row(connection, member, task_id)?
+                .ok_or_else(|| AtmError::validation("cannot reset reminders for a missing task"))?;
+            connection
+                .execute(
+                    "UPDATE tasks SET reminder_count = 0,
+                     last_reminded_at = NULL, updated_at = ?4
+                     WHERE team = ?1 AND task_id = ?2 AND assignee = ?3",
+                    params![
+                        member.team().as_str(),
+                        task_id.as_str(),
+                        member.agent().as_str(),
+                        at.to_string()
+                    ],
+                )
+                .map_err(|error| self.db.error("failed to reset task reminders", error))?;
+            let event = self.append_event(
+                connection,
+                member,
+                task_id,
+                at,
+                TaskEventKind::RemindersReset,
+                row.state,
+                atm_storage::DAEMON_ACTOR_NAME,
+                None,
+                None,
+            )?;
+            let row = self
+                .load_row(connection, member, task_id)?
+                .ok_or_else(|| AtmError::mailbox_write("task disappeared after reminder reset"))?;
+            Ok(atm_storage::TaskReminderRecord { row, event })
         })
     }
 
@@ -426,7 +563,7 @@ impl TaskStore for SqliteTaskStore {
         at: IsoTimestamp,
         lead: &AgentName,
         message_id: &AtmMessageId,
-    ) -> Result<(), AtmError> {
+    ) -> Result<TaskEventRow, AtmError> {
         self.db.with_transaction(|connection| {
             let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
                 AtmError::validation("cannot record lead notification for a missing task")
@@ -506,7 +643,7 @@ impl TaskStore for SqliteTaskStore {
                 .query_row(
                     "SELECT COUNT(*) FROM escalation_recipients WHERE scope_key = ?1",
                     [&scope_key],
-                    |row| row.get(0),
+                    |row| crate::unsigned_column(row, 0),
                 )
                 .map_err(|error| self.db.error("failed to count escalation recipients", error))?;
             if count >= MAX_ESCALATION_RECIPIENTS {
@@ -593,6 +730,7 @@ fn parse_event(value: &str) -> rusqlite::Result<TaskEventKind> {
         "lead_notified" => Ok(TaskEventKind::LeadNotified),
         "moved" => Ok(TaskEventKind::Moved),
         "migrated" => Ok(TaskEventKind::Migrated),
+        "reminders_reset" => Ok(TaskEventKind::RemindersReset),
         _ => Err(invalid(value, "task event")),
     }
 }
@@ -648,6 +786,7 @@ const fn event_name(value: TaskEventKind) -> &'static str {
         TaskEventKind::LeadNotified => "lead_notified",
         TaskEventKind::Moved => "moved",
         TaskEventKind::Migrated => "migrated",
+        TaskEventKind::RemindersReset => "reminders_reset",
     }
 }
 const fn outcome_name(value: ReminderOutcome) -> &'static str {
@@ -845,6 +984,112 @@ mod tests {
                 .expect("recipient list")
                 .len(),
             MAX_ESCALATION_RECIPIENTS
+        );
+    }
+
+    /// Seeds one `tasks` row directly: `atm task history` needs completed
+    /// rows the mailbox-driven `save_message` fixture never produces, so
+    /// this writes the row shape the DDL admits instead of routing through
+    /// the message-admission writer.
+    fn insert_task_row(
+        store: &SqliteTaskStore,
+        team: &str,
+        task_id: &str,
+        assignee: &str,
+        assigned_at: &str,
+        complete: bool,
+    ) {
+        let state = if complete { "complete" } else { "assigned" };
+        let close_outcome = complete.then_some("completed");
+        let position = (!complete).then_some(1_i64);
+        let message_id = AtmMessageId::new().to_string();
+        store
+            .db
+            .with_connection(|connection| {
+                connection
+                    .execute(
+                        "INSERT INTO tasks(
+                            team, task_id, assignee, assigner, state, close_outcome, position,
+                            assignment_message_id, description, assigned_at, updated_at,
+                            last_reminded_at, reminder_count, lead_notified_count
+                        ) VALUES (?1, ?2, ?3, 'assigner', ?4, ?5, ?6, ?7, 'history fixture', ?8, ?8, NULL, 0, 0)",
+                        params![
+                            team,
+                            task_id,
+                            assignee,
+                            state,
+                            close_outcome,
+                            position,
+                            message_id,
+                            assigned_at,
+                        ],
+                    )
+                    .map(|_| ())
+                    .map_err(|error| store.db.error("seed task history row", error))
+            })
+            .expect("seed task history row");
+    }
+
+    #[test]
+    fn list_task_history_includes_completed_rows_honours_limit_and_member() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let store = Arc::clone(&backend.task_store);
+        let team: TeamName = "history-team".parse().expect("team");
+
+        insert_task_row(
+            &store,
+            team.as_str(),
+            "T1",
+            "alice",
+            "2026-01-01T00:00:00Z",
+            false,
+        );
+        insert_task_row(
+            &store,
+            team.as_str(),
+            "T2",
+            "alice",
+            "2026-01-02T00:00:00Z",
+            true,
+        );
+        insert_task_row(
+            &store,
+            team.as_str(),
+            "T3",
+            "bob",
+            "2026-01-03T00:00:00Z",
+            true,
+        );
+
+        let all =
+            TaskStore::list_task_history(store.as_ref(), &team, None, 10).expect("full history");
+        assert_eq!(
+            all.iter()
+                .map(|row| row.task_id.as_str())
+                .collect::<Vec<_>>(),
+            ["T3", "T2", "T1"],
+            "newest first and includes the completed rows"
+        );
+
+        let limited =
+            TaskStore::list_task_history(store.as_ref(), &team, None, 2).expect("bounded history");
+        assert_eq!(
+            limited
+                .iter()
+                .map(|row| row.task_id.as_str())
+                .collect::<Vec<_>>(),
+            ["T3", "T2"]
+        );
+
+        let alice: AgentName = "alice".parse().expect("agent");
+        let alice_only = TaskStore::list_task_history(store.as_ref(), &team, Some(&alice), 10)
+            .expect("member-scoped history");
+        assert_eq!(
+            alice_only
+                .iter()
+                .map(|row| row.task_id.as_str())
+                .collect::<Vec<_>>(),
+            ["T2", "T1"]
         );
     }
 }
