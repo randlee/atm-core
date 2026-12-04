@@ -103,7 +103,20 @@ jobs:
               echo "${crate} ${version} already published; skipping"
               return 0
             fi
-            cargo publish --manifest-path "$cargo_manifest" --locked
+            # Stopgap until #2626: these crates' dev-dependency on
+            # atm-runtime-test-support is a cycle crates.io cannot publish,
+            # so the packaged manifest omits it. Removing it changes the
+            # lockfile, so --locked is dropped for these crates only.
+            case "$crate" in
+              agent-team-mail-core|atm-runtime)
+                sed -i '/^atm-runtime-test-support[ .=]/d' "$cargo_manifest"
+                cargo publish --manifest-path "$cargo_manifest" --allow-dirty
+                git checkout -- "$cargo_manifest" Cargo.lock
+                ;;
+              *)
+                cargo publish --manifest-path "$cargo_manifest" --locked
+                ;;
+            esac
             if [[ "$wait_seconds" != "0" ]]; then
               sleep "$wait_seconds"
             fi
