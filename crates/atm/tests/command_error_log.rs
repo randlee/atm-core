@@ -1,48 +1,51 @@
 //! Regression coverage for retained CLI command-error messages.
 
-use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 fn bounded_output(command: &mut Command) -> Output {
+    let capture = tempfile::tempdir().expect("capture directory");
+    let stdout_path = capture.path().join("stdout");
+    let stderr_path = capture.path().join("stderr");
     let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(
+            std::fs::File::create(&stdout_path).expect("stdout file"),
+        ))
+        .stderr(Stdio::from(
+            std::fs::File::create(&stderr_path).expect("stderr file"),
+        ))
         .spawn()
         .expect("spawn CLI");
-    let mut stdout = child.stdout.take().expect("stdout");
-    let mut stderr = child.stderr.take().expect("stderr");
-    let out = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).expect("read stdout");
-        bytes
-    });
-    let err = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).expect("read stderr");
-        bytes
-    });
-    let deadline = Instant::now() + atm_core::test_support::HANG_GUARD;
-    let (status, expired) = loop {
+    // Reserve part of the single failure-only budget for kill and reap.
+    let start = Instant::now();
+    let deadline = start + atm_core::test_support::HANG_GUARD;
+    let kill_at = start + atm_core::test_support::HANG_GUARD / 2;
+    let mut expired = false;
+    let status = loop {
         if let Some(status) = child.try_wait().expect("wait for CLI") {
-            break (status, false);
+            break Some(status);
         }
-        if Instant::now() >= deadline {
-            child.kill().expect("kill stuck CLI");
-            break (child.wait().expect("reap stuck CLI"), true);
+        let now = Instant::now();
+        if !expired && now >= kill_at {
+            expired = true;
+            let _ = child.kill();
+        }
+        if now >= deadline {
+            break None;
         }
         std::hint::spin_loop();
     };
-    let stdout = out.join().expect("stdout reader");
-    let stderr = err.join().expect("stderr reader");
+    let stdout = std::fs::read(stdout_path).expect("read stdout");
+    let stderr = std::fs::read(stderr_path).expect("read stderr");
     assert!(
-        !expired,
-        "CLI hang guard expired; stdout: {}\nstderr: {}",
+        !expired && status.is_some(),
+        "CLI hang guard expired (reaped: {}); stdout: {}\nstderr: {}",
+        status.is_some(),
         String::from_utf8_lossy(&stdout),
         String::from_utf8_lossy(&stderr)
     );
     Output {
-        status,
+        status: status.expect("successful reap"),
         stdout,
         stderr,
     }
