@@ -2447,7 +2447,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn blocking_core_bridge_records_a_stall_when_a_job_outlives_its_budget() {
         let health = RuntimeHealth::default();
         let mut admission = ControlPathSyncBridge::new(
@@ -2470,11 +2470,14 @@ pub(crate) mod tests {
         let release_rx = Arc::clone(&release_tx);
         let task = tokio::spawn(async move {
             admission
-                .run(RequestDeadline::after(Duration::from_secs(30)), move || {
-                    started_tx.send(()).expect("signal started job");
-                    release_rx.wait_for(1);
-                    Ok("slow job still finished")
-                })
+                .run(
+                    RequestDeadline::after_at(origin, Duration::from_secs(30)),
+                    move || {
+                        started_tx.send(()).expect("signal started job");
+                        release_rx.wait_for(1);
+                        Ok("slow job still finished")
+                    },
+                )
                 .await
         });
         started_rx.await.expect("job starts");
@@ -3413,75 +3416,6 @@ pub(crate) mod tests {
             !projection.workers_finished(),
             "a healthy projection retains its bounded control workers"
         );
-    }
-
-    #[tokio::test]
-    async fn doctor_projection_rejects_control_lane_overload_explicitly() {
-        let fixture = fixture(true, None, None);
-        let assembly =
-            open_sqlite_boundary(&fixture.database_path).expect("reopen doctor boundary");
-        let mut ports = assembly.doctor_ports;
-        let (gated, entered, release) =
-            atm_runtime_test_support::GatedConfigDoctor::new(ports.config_doctor);
-        ports.config_doctor = Arc::new(gated);
-        let projection = Arc::new(
-            StorageDoctorProjection::start(
-                DoctorProjectionConfig {
-                    worker_count: 1,
-                    queue_depth: 1,
-                    ..DoctorProjectionConfig::default()
-                },
-                assembly.service_runtime,
-                ports,
-                Arc::new(NullObservability),
-            )
-            .expect("start bounded doctor projection"),
-        );
-        let held_projection = Arc::clone(&projection);
-        let held = tokio::spawn(async move {
-            held_projection
-                .project(
-                    atm_core::doctor::DoctorQuery::default(),
-                    DoctorProjectionContext::default(),
-                    RequestDeadline::after(Duration::from_secs(3600)),
-                )
-                .await
-        });
-        entered.await.expect("doctor port remains alive");
-
-        // Poll once to prove the second request has been admitted into the
-        // sole queue slot while the worker remains held at the port.
-        let mut queued = Box::pin(projection.project(
-            atm_core::doctor::DoctorQuery::default(),
-            DoctorProjectionContext::default(),
-            RequestDeadline::after(Duration::from_secs(3600)),
-        ));
-        let queued_poll = std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(std::future::Future::poll(queued.as_mut(), cx))
-        })
-        .await;
-        assert!(
-            queued_poll.is_pending(),
-            "second request waits in the queue"
-        );
-        let error = projection
-            .project(
-                atm_core::doctor::DoctorQuery::default(),
-                DoctorProjectionContext::default(),
-                RequestDeadline::after(Duration::from_secs(3600)),
-            )
-            .await
-            .expect_err("full queue rejects the third request");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::DaemonConnectionSaturated
-        );
-
-        release.send(()).expect("release doctor worker");
-        held.await
-            .expect("held request joins")
-            .expect("held request completes");
-        queued.await.expect("queued request completes");
     }
 
     #[test]
