@@ -747,7 +747,7 @@ Architectural rules:
   only when their destination has no host, before message-body persistence and
   before `dry-run` can report success; a host-qualified destination proceeds
   to ordinary host routing without a locality lookup
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 
 ## 5. Persisted Schema
 
@@ -770,7 +770,7 @@ ATM config and team-launch config are distinct concerns:
 - `[atm].team_members` is the ATM-owned baseline roster for doctor/orchestration
   checks
 - `[atm].aliases` is the ATM-owned shorthand map for canonical agent names
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 - `[atm].identity` and the legacy top-level `identity` key are obsolete in the
   retained multi-agent model and must not participate in runtime identity
   resolution
@@ -1561,7 +1561,7 @@ Repair guidance for operators is documented separately in [`persisted-data-repai
 
 ### 13.1 Hook Matching
 
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 
 The retained `atm internal-nudge` helper consumes an `ATM_INTERNAL_NUDGE`
 envelope carrying the canonical event, sink target, and resolved template.

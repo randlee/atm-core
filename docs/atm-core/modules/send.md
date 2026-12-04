@@ -26,7 +26,7 @@ Accepted limitations in this module:
 - contains actionable human-readable warning text for the caller to surface
 
 Post-send-hook contract owned by this module:
-- reject retired `post_send_hook_members` config with migration guidance
+- warn about and ignore retired `post_send_hook_members` config with removal guidance
 - evaluate sender and recipient hook triggers with `*` wildcard support
 - run the hook at most once per successful send even when both axes match
 - populate `ATM_POST_SEND` with trigger booleans so one script can branch on

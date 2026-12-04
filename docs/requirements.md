@@ -973,11 +973,11 @@ Runtime caller-context rules:
   `atm` is the doctor pane-alias consistency warning
   (`REQ-ROSTER-NAME-008`).
 - external post-send hook configuration was retired by #2591. A config
-  containing `[[atm.post_send_hooks]]` must fail with a typed removal error;
+  containing `[[atm.post_send_hooks]]` must load with a typed warning and ignore the key;
   ATM does not execute external post-send hook commands
 - retired `[atm].post_send_hook`, `[atm].post_send_hook_senders`,
   `[atm].post_send_hook_recipients`, and `[atm].post_send_hook_members` keys
-  must also be rejected with guidance to remove them
+  must also be ignored with a warning naming them and guidance to remove them
 - config sections outside ATM-owned config, such as `[rmux]` or future
   `[scmux]`, are not ATM runtime config and must be ignored by `atm-core`,
   with one diagnostic-only exception: `atm doctor` may read
@@ -1481,11 +1481,8 @@ Retired from the current implementation:
 - support dry-run without mutation
 - support sender-controlled ack-required messages
 - support optional task metadata on sent messages
-- reject retired `post_send_hook_members` config with actionable migration
-  guidance before send execution proceeds
-- reject retired flat post-send-hook config keys with actionable migration
-  guidance before send execution proceeds
-- reject retired `[[atm.post_send_hooks]]` with a typed removal error;
+- warn about and ignore retired `post_send_hook_members`, flat post-send-hook
+  keys, and `[[atm.post_send_hooks]]`, with guidance to remove them;
   do not execute external post-send hook rules
 - use the built-in in-process post-send path for eligible notifications
 - if a configured recipient exposes post-send behavior and no emission occurs,

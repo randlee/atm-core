@@ -37,3 +37,34 @@ fn invalid_message_id_persists_code_and_stderr_message() {
     );
     assert_eq!(event["fields"]["code"], "ATM_MESSAGE_VALIDATION_FAILED");
 }
+
+#[test]
+fn command_succeeds_and_warns_once_for_retired_hooks() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join(".atm.toml");
+    std::fs::write(&config, "[[atm.post_send_hooks]]\ncommand = [\"hook\"]\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_atm"))
+        .arg("help")
+        .current_dir(root.path())
+        .env("ATM_HOME", root.path())
+        .env("ATM_CONFIG_HOME", root.path().join("config"))
+        .env("ATM_LOG_DIR", root.path().join("logs"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&config.display().to_string()), "{stderr}");
+    assert_eq!(
+        stderr.matches("[[atm.post_send_hooks]]").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ignored") && stderr.contains("remove"),
+        "{stderr}"
+    );
+}

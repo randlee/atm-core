@@ -236,6 +236,7 @@ pub fn run_doctor_with_runtime(
     let (observability_health, finding) = doctor_observability_status(observability);
     let mut findings = Vec::new();
     push_obsolete_identity_warning(config.as_ref(), &mut findings);
+    push_retired_hook_warning(config.as_ref(), &mut findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut findings);
     let (member_roster, team_rosters) = load_scoped_rosters(
         runtime,
@@ -287,6 +288,7 @@ pub fn run_doctor_with_runtime_ports(
     let mut drift_findings = Vec::new();
     let mut reports = inspect_runtime_doctor_sections(runtime_doctors, &mut general_findings);
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
+    push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut general_findings);
     let (member_roster, team_rosters) = load_scoped_rosters(
         runtime,
@@ -734,6 +736,22 @@ fn doctor_client_context(environment: &DoctorEnvironmentVisibility) -> DoctorExe
         cli_schema_version: Some(crate::protocol::CLI_SCHEMA_VERSION),
         http_api_version: Some(crate::protocol::HttpApiVersion::current()),
         peer_wire_security: None,
+    }
+}
+
+fn push_retired_hook_warning(
+    config: Option<&config::AtmConfig>,
+    findings: &mut Vec<DoctorFinding>,
+) {
+    if let Some((code, message)) = config.and_then(config::retired_hook_warning) {
+        findings.push(DoctorFinding {
+            severity: DoctorSeverity::Warning,
+            code,
+            message,
+            remediation: Some(
+                "Remove the ignored retired post-send hook keys from .atm.toml.".to_string(),
+            ),
+        });
     }
 }
 
@@ -2322,6 +2340,25 @@ mod tests {
                 .any(|finding| finding.code == AtmErrorCode::AddressParseFailed),
             "{report:#?}"
         );
+    }
+
+    #[test]
+    fn retired_hook_keys_are_reported_as_doctor_warning() {
+        let paths = TestPaths::new();
+        std::fs::write(
+            paths.current_dir.join(".atm.toml"),
+            "[[atm.post_send_hooks]]\ncommand = [\"ignored\"]\n",
+        )
+        .expect("config");
+        let config = crate::config::load_config(&paths.current_dir)
+            .unwrap()
+            .unwrap();
+        let mut findings = Vec::new();
+        super::push_retired_hook_warning(Some(&config), &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, DoctorSeverity::Warning);
+        assert_eq!(findings[0].code, AtmErrorCode::ConfigRetiredLegacyHookKeys);
+        assert!(findings[0].message.contains("[[atm.post_send_hooks]]"));
     }
 
     #[test]
