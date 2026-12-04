@@ -21,6 +21,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-atm-runtime-test-support.workspace = true
+# Path only: no version, so `cargo publish` drops this dev-dependency cycle.
+atm-runtime-test-support = { path = "../atm-runtime-test-support" }
 atm-storage = { workspace = true, features = ["test-utils"] }
 serde_json.workspace = true
