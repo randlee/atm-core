@@ -1086,122 +1086,198 @@ async fn cron_tick_action_runs_unhooked() {
     world.shutdown().await;
 }
 
-#[tokio::test]
-async fn cron_handled_send_and_passthrough_commit_once() {
-    for handled in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let assembly = open_isolated_sqlite_boundary(root.path())
-            .unwrap()
-            .for_daemon();
-        let mut world = World::assemble(root, assembly).unwrap();
-        world.seed_roster();
-        let mut request = world.write();
-        request.task_id = None;
-        let reply = if handled {
-            json!({"result":"handled","atm-action":[{"command":"send","request":request}]})
-        } else {
-            json!({"result":"pass-through"})
-        };
-        std::fs::write(
-            world.root.path().join("fixture_reply.json"),
-            reply.to_string(),
-        )
+async fn guarded_cron_test(name: &str, run: impl std::future::Future<Output = ()>) {
+    const CHILD: &str = "ATM_CRON_REGRESSION_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        run.await;
+        return;
+    }
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("hook_cron_composition_tests::{name}"),
+            "--nocapture",
+        ])
+        .env(CHILD, name)
+        .kill_on_drop(true)
+        .spawn()
         .unwrap();
-        std::fs::write(world.root.path().join("fixture_hooks.txt"), "cron.tick\n").unwrap();
-        let clock = Arc::new(ManualClock::new(now()));
-        let cron = world.cron(clock.clone());
-        let mut spec = world.spec();
-        spec.module_path = registration(world.root.path(), TEST_TEAM, "task.assign").module_path;
-        spec.stop = StopCondition::Until {
-            at: (now() + chrono::Duration::hours(1)).into(),
-        };
-        cron.start(spec).await.unwrap();
-        start_cron_worker(&cron, &mut world.workers).await.unwrap();
-        clock.wait_parks_above(0).await;
-        clock.advance_settled(chrono::Duration::minutes(1)).await;
-        world
-            .workers
-            .cron
-            .take()
-            .unwrap()
-            .shutdown(stop_deadline())
-            .await;
-        let rows = world
-            .runtime
-            .cron_schedule_store()
-            .unwrap()
-            .list(None, None)
-            .unwrap();
-        assert!(rows[0].last_run_at.is_some());
-        assert_eq!(
-            rows[0].last_outcome.as_deref(),
-            Some(if handled { "actions: 1" } else { "ok" })
-        );
-        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(
-            world.root.path().join("runtime/mail.sqlite3"),
-        )
-        .unwrap();
-        let messages = backend
-            .message_store()
-            .list_messages(&atm_storage::MessageQuery {
-                team: TEST_TEAM.parse().unwrap(),
-                agent: TEST_RECIPIENT.parse().unwrap(),
-                sender: None,
-                task_id: None,
-                limit: None,
-            })
-            .unwrap();
-        assert_eq!(messages.len(), usize::from(handled));
-        world.shutdown().await;
+    match tokio::time::timeout(atm_core::test_support::HANG_GUARD, child.wait()).await {
+        Ok(status) => assert!(
+            status.unwrap().success(),
+            "cron regression child failed: {name}"
+        ),
+        Err(_) => {
+            child
+                .kill()
+                .await
+                .expect("kill stuck cron regression child");
+            panic!("cron regression hang guard expired: {name}");
+        }
     }
 }
 
 #[tokio::test]
+async fn cron_handled_send_and_passthrough_commit_once() {
+    guarded_cron_test("cron_handled_send_and_passthrough_commit_once", async {
+        for handled in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let database_dir = root.path().join("runtime");
+            std::fs::create_dir(&database_dir).unwrap();
+            atm_storage_rusqlite::create_legacy_cron_table_for_test(
+                &database_dir.join("mail.sqlite3"),
+            )
+            .unwrap();
+            let assembly = open_isolated_sqlite_boundary(root.path())
+                .unwrap()
+                .for_daemon();
+            let mut world = World::assemble(root, assembly).unwrap();
+            world.seed_roster();
+            let mut request = world.write();
+            request.task_id = None;
+            let reply = if handled {
+                json!({"result":"handled","atm-action":[{"command":"send","request":request}]})
+            } else {
+                json!({"result":"pass-through"})
+            };
+            std::fs::write(
+                world.root.path().join("fixture_reply.json"),
+                reply.to_string(),
+            )
+            .unwrap();
+            std::fs::write(world.root.path().join("fixture_hooks.txt"), "cron.tick\n").unwrap();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let mut spec = world.spec();
+            spec.module_path =
+                registration(world.root.path(), TEST_TEAM, "task.assign").module_path;
+            spec.stop = StopCondition::Until {
+                at: (now() + chrono::Duration::hours(1)).into(),
+            };
+            let schedule = cron.start(spec).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+            let rows = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert!(rows[0].last_run_at.is_some());
+            assert_eq!(
+                rows[0].last_outcome.as_deref(),
+                Some(if handled { "actions:1" } else { "ok" })
+            );
+            let backend = atm_storage_rusqlite::SqliteStorageBackend::new(
+                world.root.path().join("runtime/mail.sqlite3"),
+            )
+            .unwrap();
+            let messages = backend
+                .message_store()
+                .list_messages(&atm_storage::MessageQuery {
+                    team: TEST_TEAM.parse().unwrap(),
+                    agent: TEST_RECIPIENT.parse().unwrap(),
+                    sender: None,
+                    task_id: None,
+                    limit: None,
+                })
+                .unwrap();
+            assert_eq!(messages.len(), usize::from(handled));
+            world.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn migrated_cron_stop_false_runs_tick() {
-    let root = tempfile::tempdir().unwrap();
-    let database_dir = root.path().join("runtime");
-    std::fs::create_dir(&database_dir).unwrap();
-    let path = database_dir.join("mail.sqlite3");
-    atm_storage_rusqlite::create_legacy_cron_table_for_test(&path).unwrap();
-    let assembly = open_isolated_sqlite_boundary(root.path())
-        .unwrap()
-        .for_daemon();
-    let mut world = World::assemble(root, assembly).unwrap();
-    let clock = Arc::new(ManualClock::new(now()));
-    let cron = world.cron(clock.clone());
-    cron.start(world.spec()).await.unwrap();
-    start_cron_worker(&cron, &mut world.workers).await.unwrap();
-    clock.wait_parks_above(0).await;
-    clock.advance_settled(chrono::Duration::minutes(1)).await;
-    world
-        .workers
-        .cron
-        .take()
-        .unwrap()
-        .shutdown(stop_deadline())
-        .await;
-    let requests: Vec<Value> =
-        std::fs::read_to_string(world.root.path().join("cron_requests.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|entry| entry["request"]["hook"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["cron.stop", "cron.tick"]
-    );
-    let schedules = world
-        .runtime
-        .cron_schedule_store()
-        .unwrap()
-        .list(None, None)
-        .unwrap();
-    assert!(schedules[0].last_run_at.is_some());
-    assert_eq!(schedules[0].last_outcome.as_deref(), Some("ok"));
-    world.shutdown().await;
+    guarded_cron_test("migrated_cron_stop_false_runs_tick", async {
+        for distinct_instants in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let database_dir = root.path().join("runtime");
+            std::fs::create_dir(&database_dir).unwrap();
+            let path = database_dir.join("mail.sqlite3");
+            atm_storage_rusqlite::create_legacy_cron_table_for_test(&path).unwrap();
+            let assembly = open_isolated_sqlite_boundary(root.path())
+                .unwrap()
+                .for_daemon();
+            let mut world = World::assemble(root, assembly).unwrap();
+            let clock = Arc::new(ManualClock::new(now()));
+            let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+            runner
+                .stop_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(
+                    atm_core::hook::CronStopReply::new(false, None, vec![]).unwrap()
+                ));
+            runner
+                .tick_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(atm_core::hook::CronHookOutcome {
+                    reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+                    elapsed_ms: 0,
+                }));
+            if distinct_instants {
+                let tick_clock = clock.clone();
+                *runner.on_tick.lock().unwrap() = Some(Box::new(move || {
+                    tick_clock.advance(chrono::Duration::milliseconds(1))
+                }));
+            }
+            let mut composition = world.runtime_cron_composition();
+            composition.cron_runner = runner.clone();
+            let cron =
+                crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+            assert_eq!(
+                runner
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|call| call.3)
+                    .collect::<Vec<_>>(),
+                [true, false]
+            );
+            let schedules = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert!(schedules[0].last_run_at.is_some());
+            assert_eq!(schedules[0].last_outcome.as_deref(), Some("ok"));
+            world.shutdown().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
