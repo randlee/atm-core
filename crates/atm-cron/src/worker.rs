@@ -7,7 +7,8 @@ use std::{
 
 use atm_core::{
     boundary::{
-        CronSchedule, CronScheduleId, CronTriggerResult, PhaseId, StopCondition, TriggerDelay,
+        CronRunTransition, CronSchedule, CronScheduleId, CronTriggerResult, PhaseId, StopCondition,
+        TriggerDelay,
     },
     error::AtmError,
     types::TeamName,
@@ -20,11 +21,7 @@ use tokio::{
 
 #[cfg(feature = "test-utils")]
 use crate::run_completion::RunCompletionTicket;
-use crate::{
-    AtmCron, expr,
-    scheduler::store_call,
-    tick::{self, CronRunOutcome},
-};
+use crate::{AtmCron, expr, scheduler::store_call, tick};
 
 pub(crate) struct TriggerRequest {
     pub team: TeamName,
@@ -37,7 +34,7 @@ struct Slot {
     schedule: CronSchedule,
     next: Option<DateTime<Utc>>,
     trigger_at: Option<DateTime<Utc>>,
-    in_flight: Option<JoinHandle<CronRunOutcome>>,
+    in_flight: Option<JoinHandle<CronRunTransition>>,
     #[cfg(feature = "test-utils")]
     completion: Option<RunCompletionTicket>,
 }
@@ -151,9 +148,8 @@ async fn stop_exhausted(cron: &AtmCron, schedule: &CronSchedule) {
     let transition = atm_core::boundary::CronRunTransition::Stopped {
         reason: crate::engine::diagnostic_bounded("no future occurrence"),
     };
-    let outcome = crate::engine::outcome_for(&transition);
-    tick::record(cron, schedule, transition).await;
-    tick::log(schedule, "tick", &outcome, 0);
+    let _ = cron.engine.record(cron, schedule, transition.clone()).await;
+    tick::log(schedule, "tick", &transition, 0);
 }
 
 fn log_next_time_error(schedule: &CronSchedule, error: &AtmError) {
@@ -217,7 +213,7 @@ async fn merge(cron: &AtmCron, slots: &mut Vec<Slot>, rows: Vec<CronSchedule>) {
     }
 }
 
-async fn finished(slots: &mut [Slot]) -> (usize, Result<CronRunOutcome, JoinError>) {
+async fn finished(slots: &mut [Slot]) -> (usize, Result<CronRunTransition, JoinError>) {
     poll_fn(|context| {
         for (index, slot) in slots.iter_mut().enumerate() {
             if let Some(handle) = &mut slot.in_flight
@@ -231,9 +227,13 @@ async fn finished(slots: &mut [Slot]) -> (usize, Result<CronRunOutcome, JoinErro
     .await
 }
 
-async fn complete(cron: &AtmCron, slot: &Slot, result: Result<CronRunOutcome, JoinError>) -> bool {
+async fn complete(
+    cron: &AtmCron,
+    slot: &Slot,
+    result: Result<CronRunTransition, JoinError>,
+) -> bool {
     match result {
-        Ok(CronRunOutcome::Stopped(_)) => true,
+        Ok(CronRunTransition::Stopped { .. }) => true,
         Ok(_) => false,
         Err(error) if error.is_panic() => {
             let payload = error.into_panic();
@@ -250,9 +250,8 @@ async fn complete(cron: &AtmCron, slot: &Slot, result: Result<CronRunOutcome, Jo
                         "hook runner panicked: {message}"
                     )),
                 });
-            let outcome = crate::engine::outcome_for(&transition);
-            tick::log(&slot.schedule, "tick", &outcome, 0);
-            tick::record(cron, &slot.schedule, transition).await;
+            tick::log(&slot.schedule, "tick", &transition, 0);
+            let _ = cron.engine.record(cron, &slot.schedule, transition).await;
             false
         }
         Err(error) => {
@@ -267,7 +266,7 @@ async fn finish_run(
     cron: &AtmCron,
     slots: &mut Vec<Slot>,
     index: usize,
-    result: Result<CronRunOutcome, JoinError>,
+    result: Result<CronRunTransition, JoinError>,
 ) {
     slots[index].in_flight.take();
     #[cfg(feature = "test-utils")]
@@ -408,15 +407,22 @@ async fn apply_step(cron: &Arc<AtmCron>, slots: &mut Vec<Slot>, running: &watch:
             let transition = atm_core::boundary::CronRunTransition::Stopped {
                 reason: crate::engine::diagnostic_bounded("until reached"),
             };
-            let outcome = crate::engine::outcome_for(&transition);
-            tick::record(cron, &slot.schedule, transition).await;
-            tick::log(&slot.schedule, "tick", &outcome, 0);
+            let _ = cron
+                .engine
+                .record(cron, &slot.schedule, transition.clone())
+                .await;
+            tick::log(&slot.schedule, "tick", &transition, 0);
         }
     }
     let mut exhausted = Vec::new();
     for (index, slot) in slots.iter_mut().enumerate() {
         if step.skip_in_flight.contains(&slot.schedule.id) {
-            tick::log(&slot.schedule, "tick", &CronRunOutcome::SkippedInFlight, 0);
+            tick::log(
+                &slot.schedule,
+                "tick",
+                &CronRunTransition::SkippedInFlight,
+                0,
+            );
             match next_time(&slot.schedule, now) {
                 Ok(Some(next)) => slot.next = Some(next),
                 Ok(None) => exhausted.push(index),
@@ -429,7 +435,7 @@ async fn apply_step(cron: &Arc<AtmCron>, slots: &mut Vec<Slot>, running: &watch:
             #[cfg(feature = "test-utils")]
             let completion = Some(Arc::clone(&cron.run_completions).begin(&schedule));
             slot.in_flight = Some(tokio::spawn(TrackedRun {
-                future: Box::pin(async move { tick::run_one(&owner, &schedule).await }),
+                future: Box::pin(async move { owner.engine.run_one(&owner, &schedule).await }),
                 _guard: guard,
             }));
             #[cfg(feature = "test-utils")]
@@ -548,6 +554,20 @@ mod tests {
     #[cfg(feature = "test-utils")]
     use atm_runtime_test_support::{InMemoryCronScheduleStore, RecordingHookActionDispatcher};
 
+    #[cfg(feature = "test-utils")]
+    fn unused_engine_deps() -> crate::CronEngineDeps {
+        crate::CronEngineDeps {
+            runner: Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default()),
+            transitions: Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default()),
+            lifecycle_delivery: Arc::new(
+                atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+            ),
+            module_mail_delivery: Arc::new(
+                atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+            ),
+        }
+    }
+
     #[test]
     fn reload_retry_doubles_per_failure_then_caps_at_one_minute() {
         let now = DateTime::<Utc>::UNIX_EPOCH;
@@ -592,15 +612,15 @@ mod tests {
         let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
         *runner.on_tick.lock().expect("callback") =
             Some(Arc::new(|| panic!("controlled cron panic detail")));
-        let cron = Arc::new(
-            AtmCron::new(AtmCronDeps {
+        let cron = Arc::new(AtmCron::new(
+            AtmCronDeps {
                 store: Arc::new(InMemoryCronScheduleStore::new()),
                 dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
                 clock: Arc::new(SystemClock),
                 host: None,
                 jitter: Arc::new(SeqJitter::default()),
-            })
-            .with_typed_execution(crate::CronEngineDeps {
+            },
+            crate::CronEngineDeps {
                 runner,
                 transitions: transitions.clone(),
                 lifecycle_delivery: Arc::new(
@@ -609,8 +629,8 @@ mod tests {
                 module_mail_delivery: Arc::new(
                     atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
                 ),
-            }),
-        );
+            },
+        ));
         let mut schedule = row();
         schedule.stop = StopCondition::Until {
             at: "2099-01-01T00:00:00Z".parse().expect("future"),
@@ -624,9 +644,10 @@ mod tests {
         };
         let task_cron = Arc::clone(&cron);
         let task_schedule = slot.schedule.clone();
-        let panic = tokio::spawn(async move { tick::run_one(&task_cron, &task_schedule).await })
-            .await
-            .expect_err("hook panics");
+        let panic =
+            tokio::spawn(async move { task_cron.engine.run_one(&task_cron, &task_schedule).await })
+                .await
+                .expect_err("hook panics");
         assert!(!complete(&cron, &slot, Err(panic)).await);
         let writes = transitions.writes.lock().expect("recorded transitions");
         assert!(matches!(&writes[0].transition,
@@ -639,13 +660,16 @@ mod tests {
     #[tokio::test]
     async fn shutdown_precedes_queue_and_cancelled_trigger_is_skipped() {
         let schedule = row();
-        let cron = Arc::new(AtmCron::new(AtmCronDeps {
-            store: Arc::new(InMemoryCronScheduleStore::new()),
-            dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
-            clock: Arc::new(crate::ManualClock::new(schedule.created_at.into_inner())),
-            host: None,
-            jitter: Arc::new(SeqJitter::default()),
-        }));
+        let cron = Arc::new(AtmCron::new(
+            AtmCronDeps {
+                store: Arc::new(InMemoryCronScheduleStore::new()),
+                dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
+                clock: Arc::new(crate::ManualClock::new(schedule.created_at.into_inner())),
+                host: None,
+                jitter: Arc::new(SeqJitter::default()),
+            },
+            unused_engine_deps(),
+        ));
         let (sender, triggers) = mpsc::channel(1);
         let (reply, mut result) = oneshot::channel();
         sender
@@ -709,13 +733,16 @@ mod tests {
     #[cfg(feature = "test-utils")]
     #[tokio::test]
     async fn merge_keeps_a_due_next_for_an_unchanged_slot() {
-        let cron = AtmCron::new(AtmCronDeps {
-            store: Arc::new(InMemoryCronScheduleStore::new()),
-            dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
-            clock: Arc::new(SystemClock),
-            host: None,
-            jitter: Arc::new(SeqJitter::default()),
-        });
+        let cron = AtmCron::new(
+            AtmCronDeps {
+                store: Arc::new(InMemoryCronScheduleStore::new()),
+                dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
+                clock: Arc::new(SystemClock),
+                host: None,
+                jitter: Arc::new(SeqJitter::default()),
+            },
+            unused_engine_deps(),
+        );
         let schedule = row();
         let due = Utc::now() - Duration::seconds(1);
         let mut slots = vec![Slot {

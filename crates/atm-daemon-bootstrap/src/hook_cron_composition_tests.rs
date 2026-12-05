@@ -311,27 +311,30 @@ async fn start_persists_row_with_args_and_timeout() {
 
 #[tokio::test]
 async fn list_shows_last_run_and_outcome_after_transition() {
-    let world = World::new();
-    let cron = world.cron(Arc::new(ManualClock::new(now())));
-    let row = cron.start(world.spec()).await.unwrap();
-    world
-        .runtime
-        .cron_transition_store()
-        .unwrap()
-        .commit(atm_storage::CronTransitionWrite {
-            id: row.id,
-            generation: row.generation,
-            at: now().into(),
-            transition: atm_storage::CronRunTransition::Success {
-                outcome: atm_storage::CronSuccess::Ok,
-            },
-            outputs: vec![],
-        })
-        .unwrap();
-    let rows = cron.list(None, None).await.unwrap();
-    assert_eq!(rows[0].last_run_at, Some(now().into()));
-    assert_eq!(rows[0].last_outcome.as_deref(), Some("ok"));
-    world.shutdown().await;
+    guarded_cron_test("list_shows_last_run_and_outcome_after_transition", async {
+        let world = World::new();
+        let cron = world.cron(Arc::new(ManualClock::new(now())));
+        let row = cron.start(world.spec()).await.unwrap();
+        world
+            .runtime
+            .cron_transition_store()
+            .unwrap()
+            .commit(atm_storage::CronTransitionWrite {
+                id: row.id,
+                generation: row.generation,
+                at: now().into(),
+                transition: atm_storage::CronRunTransition::Success {
+                    outcome: atm_storage::CronSuccess::Ok,
+                },
+                outputs: vec![],
+            })
+            .unwrap();
+        let rows = cron.list(None, None).await.unwrap();
+        assert_eq!(rows[0].last_run_at, Some(now().into()));
+        assert_eq!(rows[0].last_outcome.as_deref(), Some("ok"));
+        world.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -862,63 +865,66 @@ async fn daemon_restart_with_schedule_due_while_down_fires_once_at_next_occurren
 
 #[tokio::test]
 async fn typed_hook_panic_detail_is_persisted_in_sqlite() {
-    let world = World::new();
-    let clock = Arc::new(ManualClock::new(now()));
-    let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
-    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    *runner.on_tick.lock().unwrap() = Some(Arc::new(move || {
-        if first.swap(false, Ordering::SeqCst) {
-            panic!("durable panic marker");
-        }
-    }));
-    runner
-        .tick_replies
-        .lock()
-        .unwrap()
-        .push_back(Ok(atm_core::hook::CronHookOutcome {
-            reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
-            elapsed_ms: 0,
-            stderr_tail: String::new(),
+    guarded_cron_test("typed_hook_panic_detail_is_persisted_in_sqlite", async {
+        let world = World::new();
+        let clock = Arc::new(ManualClock::new(now()));
+        let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        *runner.on_tick.lock().unwrap() = Some(Arc::new(move || {
+            if first.swap(false, Ordering::SeqCst) {
+                panic!("durable panic marker");
+            }
         }));
-    let mut composition = world.runtime_cron_composition();
-    composition.cron_runner = runner;
-    let cron = crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
-    let mut spec = world.spec();
-    spec.stop = StopCondition::Until {
-        at: (now() + chrono::Duration::hours(1)).into(),
-    };
-    let schedule = cron.start(spec).await.unwrap();
-    let completion = cron.register_run_completion(&schedule);
-    let worker = cron.start_worker().await.unwrap();
-    clock.wait_parks_above(0).await;
-    clock.advance(chrono::Duration::minutes(1));
-    completion.wait().await.unwrap();
-    let rows = world
-        .runtime
-        .cron_schedule_store()
-        .unwrap()
-        .list(None, None)
-        .unwrap();
-    assert_eq!(
-        rows[0].last_outcome.as_deref(),
-        Some("failure:hook runner panicked: durable panic marker")
-    );
-    let next = cron.register_run_completion(&schedule);
-    clock.advance(chrono::Duration::minutes(1));
-    next.wait().await.unwrap();
-    let rows = world
-        .runtime
-        .cron_schedule_store()
-        .unwrap()
-        .list(None, None)
-        .unwrap();
-    assert_eq!(
-        rows[0].last_outcome.as_deref(),
-        Some("ok"),
-        "worker continues after the panic"
-    );
-    worker.shutdown(stop_deadline()).await;
-    world.shutdown().await;
+        runner
+            .tick_replies
+            .lock()
+            .unwrap()
+            .push_back(Ok(atm_core::hook::CronHookOutcome {
+                reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+                elapsed_ms: 0,
+                stderr_tail: String::new(),
+            }));
+        let mut composition = world.runtime_cron_composition();
+        composition.cron_runner = runner;
+        let cron = crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
+        let mut spec = world.spec();
+        spec.stop = StopCondition::Until {
+            at: (now() + chrono::Duration::hours(1)).into(),
+        };
+        let schedule = cron.start(spec).await.unwrap();
+        let completion = cron.register_run_completion(&schedule);
+        let worker = cron.start_worker().await.unwrap();
+        clock.wait_parks_above(0).await;
+        clock.advance(chrono::Duration::minutes(1));
+        completion.wait().await.unwrap();
+        let rows = world
+            .runtime
+            .cron_schedule_store()
+            .unwrap()
+            .list(None, None)
+            .unwrap();
+        assert_eq!(
+            rows[0].last_outcome.as_deref(),
+            Some("failure:hook runner panicked: durable panic marker")
+        );
+        let next = cron.register_run_completion(&schedule);
+        clock.advance(chrono::Duration::minutes(1));
+        next.wait().await.unwrap();
+        let rows = world
+            .runtime
+            .cron_schedule_store()
+            .unwrap()
+            .list(None, None)
+            .unwrap();
+        assert_eq!(
+            rows[0].last_outcome.as_deref(),
+            Some("ok"),
+            "worker continues after the panic"
+        );
+        worker.shutdown(stop_deadline()).await;
+        world.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1554,20 +1560,19 @@ fn transition_failure_reaches_retained_jsonl_inner() {
                     "controlled transition failure",
                 )),
             ]);
-            let cron = Arc::new(
-                AtmCron::new(world.deps(clock.clone())).with_typed_execution(
-                    atm_cron::CronEngineDeps {
-                        runner,
-                        transitions,
-                        lifecycle_delivery: Arc::new(
-                            atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
-                        ),
-                        module_mail_delivery: Arc::new(
-                            atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
-                        ),
-                    },
-                ),
-            );
+            let cron = Arc::new(AtmCron::new(
+                world.deps(clock.clone()),
+                atm_cron::CronEngineDeps {
+                    runner,
+                    transitions,
+                    lifecycle_delivery: Arc::new(
+                        atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+                    ),
+                    module_mail_delivery: Arc::new(
+                        atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+                    ),
+                },
+            ));
             let schedule = cron.start(world.spec()).await.unwrap();
             let completion = cron.register_run_completion(&schedule);
             let worker = cron.start_worker().await.unwrap();

@@ -31,7 +31,7 @@ pub struct AtmCronDeps {
 
 pub struct AtmCron {
     pub(crate) deps: AtmCronDeps,
-    pub(crate) typed_engine: Option<CronEngine>,
+    pub(crate) engine: CronEngine,
     reload: watch::Sender<u64>,
     triggers: mpsc::Sender<worker::TriggerRequest>,
     trigger_rx: tokio::sync::Mutex<Option<mpsc::Receiver<worker::TriggerRequest>>>,
@@ -42,30 +42,19 @@ pub struct AtmCron {
 }
 
 impl AtmCron {
-    pub fn new(deps: AtmCronDeps) -> Self {
+    pub fn new(deps: AtmCronDeps, engine_deps: CronEngineDeps) -> Self {
         let (triggers, trigger_rx) = mpsc::channel(64);
         Self {
             triggers,
             trigger_rx: tokio::sync::Mutex::new(Some(trigger_rx)),
             deps,
-            typed_engine: None,
+            engine: CronEngine::new(engine_deps),
             reload: watch::channel(0).0,
             start_lock: tokio::sync::Mutex::new(()),
             stopped: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "test-utils")]
             run_completions: Arc::new(RunCompletionTracker::default()),
         }
-    }
-
-    /// Selects the typed cron execution path for authorized composition.
-    ///
-    /// `CronEngineDeps` consists entirely of sealed boundary ports.  It is
-    /// therefore callable by composition crates without permitting hook
-    /// modules or external consumers to forge an execution capability.
-    #[must_use]
-    pub fn with_typed_execution(mut self, deps: CronEngineDeps) -> Self {
-        self.typed_engine = Some(CronEngine::new(deps));
-        self
     }
 
     fn check_running(&self) -> Result<(), AtmError> {
@@ -81,11 +70,6 @@ impl AtmCron {
     pub async fn start_worker(self: &Arc<Self>) -> Result<CronWorkerHandle, AtmError> {
         let _lock = self.start_lock.lock().await;
         self.check_running()?;
-        if self.typed_engine.is_none() {
-            return Err(AtmError::daemon_unavailable(
-                "cron typed execution was not configured",
-            ));
-        }
         if self.reload.receiver_count() != 0 {
             // This method is daemon wiring and must run once. A duplicate
             // bootstrap is a daemon lifecycle invariant failure, not a
@@ -145,9 +129,7 @@ impl AtmCronTestAccess for AtmCron {
     }
 
     fn original_runner_failure(&self, schedule: &CronSchedule) -> Option<AtmError> {
-        self.typed_engine
-            .as_ref()
-            .and_then(|engine| engine.runner_failure(schedule))
+        self.engine.runner_failure(schedule)
     }
 }
 

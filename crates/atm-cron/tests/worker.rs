@@ -1,3 +1,6 @@
+#[path = "common/mod.rs"]
+mod common;
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -20,10 +23,10 @@ use atm_cron::{
     AtmCron, AtmCronDeps, AtmCronTestAccess, Clock, CronWorkerHandle, ManualClock, SeqJitter,
 };
 use atm_runtime_test_support::{
-    InMemoryCronScheduleStore, RecordingCronLifecycleNudger, RecordingCronModuleMailDelivery,
-    RecordingHookActionDispatcher, ScriptedCronHookRunner,
+    InMemoryCronScheduleStore, RecordingHookActionDispatcher, ScriptedCronHookRunner,
 };
 use chrono::{DateTime, Utc};
+use common::engine_deps;
 use tokio::sync::watch;
 
 thread_local! {
@@ -65,18 +68,6 @@ fn capture_logs() -> Arc<std::sync::Mutex<Vec<String>>> {
     logs
 }
 
-fn typed_deps(
-    runner: Arc<ScriptedCronHookRunner>,
-    transitions: Arc<atm_storage::testing::InMemoryCronTransitionStore>,
-) -> atm_cron::CronEngineDeps {
-    atm_cron::CronEngineDeps {
-        runner,
-        transitions,
-        lifecycle_delivery: Arc::new(RecordingCronLifecycleNudger::default()),
-        module_mail_delivery: Arc::new(RecordingCronModuleMailDelivery::default()),
-    }
-}
-
 struct Fixture {
     cron: Arc<AtmCron>,
     store: Arc<InMemoryCronScheduleStore>,
@@ -100,16 +91,16 @@ impl Fixture {
         let dispatcher = Arc::new(dispatcher);
         let clock = Arc::new(ManualClock::new("2026-10-19T00:00:00Z".parse().unwrap()));
         let jitter = Arc::new(SeqJitter::default());
-        let cron = Arc::new(
-            AtmCron::new(AtmCronDeps {
+        let cron = Arc::new(AtmCron::new(
+            AtmCronDeps {
                 store: store.clone(),
                 dispatcher: dispatcher.clone(),
                 clock: clock.clone(),
                 host: Some("test-host".parse().unwrap()),
                 jitter: jitter.clone(),
-            })
-            .with_typed_execution(typed_deps(runner.clone(), transitions.clone())),
-        );
+            },
+            engine_deps(runner.clone(), transitions.clone()),
+        ));
         Self {
             cron,
             store,
@@ -368,11 +359,7 @@ fn atm_cron_has_no_unapproved_public_inherent_methods() {
     );
     assert_eq!(
         public_methods,
-        BTreeSet::from([
-            "new".to_owned(),
-            "start_worker".to_owned(),
-            "with_typed_execution".to_owned(),
-        ])
+        BTreeSet::from(["new".to_owned(), "start_worker".to_owned(),])
     );
 }
 
@@ -884,19 +871,16 @@ async fn jitter_persists_across_restart() {
     let row = fixture.cron.start(fixture.spec("persist")).await.unwrap();
     let worker = fixture.worker().await;
     shutdown(&worker).await;
-    let restarted = Arc::new(
-        AtmCron::new(AtmCronDeps {
+    let restarted = Arc::new(AtmCron::new(
+        AtmCronDeps {
             store: fixture.store.clone(),
             dispatcher: fixture.dispatcher.clone(),
             clock: fixture.clock.clone(),
             host: None,
             jitter: fixture.jitter.clone(),
-        })
-        .with_typed_execution(typed_deps(
-            fixture.runner.clone(),
-            fixture.transitions.clone(),
-        )),
-    );
+        },
+        engine_deps(fixture.runner.clone(), fixture.transitions.clone()),
+    ));
     let count = fixture.clock.parks();
     let worker = restarted.start_worker().await.unwrap();
     fixture.clock.wait_parks_above(count).await;

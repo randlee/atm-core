@@ -103,7 +103,7 @@ pub use atm_storage::{
     CronSchedule, CronScheduleId, CronScheduleStore, CronSuccess, CronTransitionStore,
     CronTransitionWrite, DeliveryReceipt, DeliveryRetryCause, HookExitCause, HookName,
     HookRegistration, HookRegistrationStore, NewCronSchedule, PendingCronDelivery, PhaseId,
-    StopCondition, TaskHook, stopped_outcome,
+    StopCondition, TaskHook,
 };
 pub use cron_hook_runner::CronHookRunner;
 pub use cron_lifecycle_nudge_emitter::{
