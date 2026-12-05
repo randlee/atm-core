@@ -598,6 +598,7 @@ pub trait AsyncMessageSearchStore: MessageSearchStore {
 }
 
 #[cfg(any(test, feature = "test-utils"))]
+#[path = "testing/search.rs"]
 mod in_memory;
 #[cfg(any(test, feature = "test-utils"))]
 pub use in_memory::{InMemoryMessageSearchStore, InMemorySearchDocument};

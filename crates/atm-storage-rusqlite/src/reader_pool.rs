@@ -63,14 +63,6 @@ impl CheckpointStatus {
         }
     }
 
-    fn from_result(succeeded: bool) -> Self {
-        if succeeded {
-            Self::Succeeded
-        } else {
-            Self::Failed
-        }
-    }
-
     fn as_option(self) -> Option<bool> {
         match self {
             Self::Unobserved => None,
@@ -214,14 +206,6 @@ impl ReaderLaneMetrics {
                 .as_option()
                 .map(|_| self.current_wal_frames.load(Ordering::Relaxed)),
         }
-    }
-
-    fn record_wal_health(&self, checkpoint_succeeded: bool, frames: u64) {
-        self.current_wal_frames.store(frames, Ordering::Relaxed);
-        self.last_checkpoint_succeeded.store(
-            CheckpointStatus::from_result(checkpoint_succeeded) as usize,
-            Ordering::Release,
-        );
     }
 }
 
@@ -387,6 +371,23 @@ enum RequestDisposition {
     Rejected(ReadLaneError),
 }
 
+fn execute_request<T, F>(
+    connection: &Connection,
+    target: &SharedDbTarget,
+    disposition: RequestDisposition,
+    deadline: Duration,
+    operation: F,
+) -> Result<T, ReadLaneError>
+where
+    F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError>,
+{
+    match disposition {
+        RequestDisposition::Execute => operation(connection, target),
+        RequestDisposition::ExpiredInQueue => Err(deadline_expired("waiting in queue", deadline)),
+        RequestDisposition::Rejected(error) => Err(error),
+    }
+}
+
 impl std::fmt::Debug for ReaderPool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -446,15 +447,6 @@ impl ReaderPool {
 
     pub(crate) fn metrics(&self) -> ReaderLaneMetricsSnapshot {
         self.inner.metrics.snapshot()
-    }
-
-    /// The checkpoint owner records WAL health here; reader jobs never run a
-    /// checkpoint themselves because that would make an observability sample a
-    /// hidden writer-side operation.
-    pub(crate) fn record_wal_health(&self, checkpoint_succeeded: bool, frames: u64) {
-        self.inner
-            .metrics
-            .record_wal_health(checkpoint_succeeded, frames);
     }
 
     pub(crate) async fn submit<T, F>(
@@ -527,13 +519,7 @@ impl ReaderPool {
             deadline: expires_at,
             _tool_class_slot: tool_class_slot,
             run: Box::new(move |connection, target, disposition| {
-                let result = match disposition {
-                    RequestDisposition::Execute => operation(connection, target),
-                    RequestDisposition::ExpiredInQueue => {
-                        Err(deadline_expired("waiting in queue", deadline))
-                    }
-                    RequestDisposition::Rejected(error) => Err(error),
-                };
+                let result = execute_request(connection, target, disposition, deadline, operation);
                 let _ = reply.send(result);
             }),
         };
@@ -650,13 +636,7 @@ impl ReaderPool {
             deadline: expires_at,
             _tool_class_slot: tool_class_slot,
             run: Box::new(move |connection, target, disposition| {
-                let result = match disposition {
-                    RequestDisposition::Execute => operation(connection, target),
-                    RequestDisposition::ExpiredInQueue => {
-                        Err(deadline_expired("waiting in queue", deadline))
-                    }
-                    RequestDisposition::Rejected(error) => Err(error),
-                };
+                let result = execute_request(connection, target, disposition, deadline, operation);
                 let _ = reply.send(result);
             }),
         };
@@ -1146,8 +1126,8 @@ fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MAX_READER_CONNECTIONS, ReaderLaneMetrics, ReaderPool, ReaderPoolConfig,
-        WorkerLifecycleEvent, deadline_at, validate_connection_budget,
+        DEFAULT_MAX_READER_CONNECTIONS, ReaderPool, ReaderPoolConfig, WorkerLifecycleEvent,
+        deadline_at, validate_connection_budget,
     };
     use crate::shared_db::SharedDbTarget;
     use std::num::NonZeroUsize;
@@ -1291,19 +1271,6 @@ mod tests {
             2,
             "the atomic last-owner guard must join every worker after concurrent drops"
         );
-    }
-
-    #[test]
-    fn wal_metrics_distinguish_unobserved_from_zero_frame_checkpoint() {
-        let metrics = ReaderLaneMetrics::new("test", 1);
-        let unobserved = metrics.snapshot();
-        assert_eq!(unobserved.last_checkpoint_succeeded, None);
-        assert_eq!(unobserved.current_wal_frames, None);
-
-        metrics.record_wal_health(false, 0);
-        let observed = metrics.snapshot();
-        assert_eq!(observed.last_checkpoint_succeeded, Some(false));
-        assert_eq!(observed.current_wal_frames, Some(0));
     }
 
     #[test]
@@ -1640,22 +1607,12 @@ mod tests {
         assert_eq!(metrics.pool_size, 1);
     }
 
-    #[tokio::test]
-    async fn metrics_snapshot_exposes_lane_deadline_and_wal_health_seams() {
-        let pool = test_pool(test_config(1, 1, Duration::from_millis(20), 1));
-        pool.record_wal_health(true, 7);
-        pool.submit(Duration::from_millis(100), |_, _| {
-            Ok::<_, atm_storage::ReadLaneError>(())
-        })
-        .await
-        .expect("ordinary read");
-        wait_for_metrics(&pool, |metrics| metrics.in_flight == 0)
-            .await
-            .expect("worker reports completion after sending its result");
-        let metrics = pool.metrics();
+    #[test]
+    fn metrics_snapshot_exposes_unobserved_wal_health() {
+        let metrics = super::ReaderLaneMetrics::new("test", 1).snapshot();
         assert_eq!(metrics.lane, "test");
-        assert_eq!(metrics.last_checkpoint_succeeded, Some(true));
-        assert_eq!(metrics.current_wal_frames, Some(7));
+        assert_eq!(metrics.last_checkpoint_succeeded, None);
+        assert_eq!(metrics.current_wal_frames, None);
         assert_eq!(metrics.pool_size, 1);
         assert_eq!(metrics.in_flight, 0);
     }
