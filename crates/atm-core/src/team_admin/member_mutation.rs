@@ -40,7 +40,6 @@ pub struct AddMemberRequest {
     pub agent_type: AgentType,
     pub model: ModelName,
     pub member_home_dir: HomeDirPath,
-    pub tmux_pane_id: Option<PaneId>,
     pub local_backend: Option<LocalMessageReceivedBackend>,
     pub alias: Option<String>,
     pub backend_warning: Option<String>,
@@ -50,32 +49,6 @@ pub struct AddMemberRequest {
 }
 
 impl AddMemberRequest {
-    pub fn new(
-        atm_home_dir: PathBuf,
-        team: &str,
-        member: &str,
-        agent_type: String,
-        model: String,
-        member_home_dir: PathBuf,
-        tmux_pane_id: Option<String>,
-    ) -> Result<Self, AtmError> {
-        let tmux_pane_id = normalize_tmux_pane_id(tmux_pane_id.as_deref())?.map(|(pane, _)| pane);
-        Ok(Self {
-            atm_home_dir: atm_home_dir.into(),
-            team: team.parse()?,
-            member: member.parse()?,
-            agent_type: parse_agent_type(agent_type)?,
-            model: ModelName::new(model)?,
-            member_home_dir: member_home_dir.into(),
-            tmux_pane_id: tmux_pane_id.clone(),
-            local_backend: tmux_pane_id
-                .map(|pane_id| LocalMessageReceivedBackend::Tmux { pane_id }),
-            alias: None,
-            backend_warning: None,
-            host: None,
-        })
-    }
-
     /// Constructs a request from the explicit CLI backend selection.
     pub fn new_with_backend(
         atm_home_dir: PathBuf,
@@ -87,20 +60,14 @@ impl AddMemberRequest {
         options: BackendOptions<'_>,
     ) -> Result<Self, AtmError> {
         let member_name: AgentName = member.parse()?;
-        let alias = parse_alias(options.alias, options.clear_alias, false)?.flatten();
-        let local_backend = parse_backend(
+        let alias = parse_alias(options.alias, options.clear_alias)?.flatten();
+        let (local_backend, backend_warning) = parse_backend(
             &member_name,
             options.backend,
             options.target,
             options.session,
             alias.as_deref(),
         )?;
-        let backend_warning =
-            nonstandard_tmux_warning(&member_name, options.backend, options.target)?;
-        let tmux_pane_id = match &local_backend {
-            Some(LocalMessageReceivedBackend::Tmux { pane_id }) => Some(pane_id.clone()),
-            _ => None,
-        };
         Ok(Self {
             atm_home_dir: atm_home_dir.into(),
             team: team.parse()?,
@@ -108,7 +75,6 @@ impl AddMemberRequest {
             agent_type: parse_agent_type(agent_type)?,
             model: ModelName::new(model)?,
             member_home_dir: member_home_dir.into(),
-            tmux_pane_id,
             local_backend,
             alias,
             backend_warning,
@@ -150,7 +116,6 @@ pub struct UpdateMemberRequest {
     pub harness: Option<RosterHarness>,
     pub agent_type: Option<AgentType>,
     pub model: Option<ModelName>,
-    pub tmux_pane_id: Option<PaneId>,
     pub local_backend: Option<LocalMessageReceivedBackend>,
     /// `None` leaves the roster alias unchanged; `Some(None)` clears it.
     pub alias: Option<Option<String>>,
@@ -165,44 +130,6 @@ pub struct UpdateMemberRequest {
 }
 
 impl UpdateMemberRequest {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "CLI-owned repair path constructs one request from flat flags"
-    )]
-    pub fn new(
-        caller_identity: AgentName,
-        caller_team: TeamName,
-        team: &str,
-        member: &str,
-        home_dir: Option<PathBuf>,
-        workspace_root: Option<PathBuf>,
-        harness: Option<String>,
-        agent_type: Option<String>,
-        model: Option<String>,
-        tmux_pane_id: Option<String>,
-    ) -> Result<Self, AtmError> {
-        let tmux_pane_id = normalize_tmux_pane_id(tmux_pane_id.as_deref())?.map(|(pane, _)| pane);
-        Ok(Self {
-            caller_identity,
-            caller_team,
-            team: team.parse()?,
-            member: MemberName(member.parse()?),
-            home_dir: home_dir.map(Into::into),
-            workspace_root: workspace_root.map(Into::into),
-            harness: harness.map(parse_roster_harness).transpose()?,
-            agent_type: agent_type.map(parse_agent_type).transpose()?,
-            model: model.map(ModelName::new).transpose()?,
-            local_backend: tmux_pane_id
-                .clone()
-                .map(|pane_id| LocalMessageReceivedBackend::Tmux { pane_id }),
-            tmux_pane_id,
-            alias: None,
-            backend_warning: None,
-            host: None,
-            max_tasks: None,
-        })
-    }
-
     /// Constructs an update request from explicit backend flags.
     #[allow(
         clippy::too_many_arguments,
@@ -221,20 +148,14 @@ impl UpdateMemberRequest {
         options: BackendOptions<'_>,
     ) -> Result<Self, AtmError> {
         let member_name: AgentName = member.parse()?;
-        let alias = parse_alias(options.alias, options.clear_alias, true)?;
-        let local_backend = parse_backend(
+        let alias = parse_alias(options.alias, options.clear_alias)?;
+        let (local_backend, backend_warning) = parse_backend(
             &member_name,
             options.backend,
             options.target,
             options.session,
             alias.as_ref().and_then(|value| value.as_deref()),
         )?;
-        let backend_warning =
-            nonstandard_tmux_warning(&member_name, options.backend, options.target)?;
-        let tmux_pane_id = match &local_backend {
-            Some(LocalMessageReceivedBackend::Tmux { pane_id }) => Some(pane_id.clone()),
-            _ => None,
-        };
         Ok(Self {
             caller_identity,
             caller_team,
@@ -242,10 +163,14 @@ impl UpdateMemberRequest {
             member: MemberName(member_name),
             home_dir: home_dir.map(Into::into),
             workspace_root: workspace_root.map(Into::into),
-            harness: harness.map(parse_roster_harness).transpose()?,
+            harness: harness.map(|value| {
+                if value.len() > MAX_MEMBER_METADATA_FIELD_LEN {
+                    return Err(AtmError::validation(format!("harness must be at most {MAX_MEMBER_METADATA_FIELD_LEN} bytes")));
+                }
+                RosterHarness::parse(&value).ok_or_else(|| AtmError::validation("harness must be one of: claude-code, codex-cli, gemini-cli, opencode, hermes, python-graft"))
+            }).transpose()?,
             agent_type: agent_type.map(parse_agent_type).transpose()?,
             model: model.map(ModelName::new).transpose()?,
-            tmux_pane_id,
             local_backend,
             alias,
             backend_warning,
@@ -324,10 +249,6 @@ pub struct RemoveMemberOutcome {
     pub member: AgentName,
 }
 
-struct MemberAddContext {
-    existing_roster: Vec<RosterEntry>,
-}
-
 /// Add one member record and inbox file to a team.
 ///
 /// # Errors
@@ -338,9 +259,17 @@ pub fn add_member_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     request: AddMemberRequest,
 ) -> Result<AddMemberOutcome, AtmError> {
-    let MemberAddContext {
-        mut existing_roster,
-    } = load_member_add_context(roster_store, &request)?;
+    let mut existing_roster = projection::load_team_roster(roster_store, &request.team)?;
+    ensure_member_name_available(request.member.as_str())?;
+    if existing_roster
+        .iter()
+        .any(|member| member.agent_name == request.member)
+    {
+        return Err(AtmError::member_already_exists(
+            request.member.as_str(),
+            request.team.as_str(),
+        ));
+    }
 
     let inbox_path = home::inbox_path_from_home(
         request.atm_home_dir.as_ref(),
@@ -353,7 +282,7 @@ pub fn add_member_with_roster_store(
         .last()
         .expect("member add record was pushed into the proposed roster");
     preflight_roster_unique_names(roster_store, proposed_member, &existing_roster)?;
-    replace_roster_for_member_add(roster_store, &request.team, &existing_roster)?;
+    super::replace_roster(roster_store, &request.team, &existing_roster)?;
 
     Ok(AddMemberOutcome {
         action: "add-member",
@@ -376,10 +305,22 @@ pub fn update_member_with_roster_store(
 ) -> Result<UpdateMemberOutcome, AtmError> {
     let mut request = request;
     let mut existing_roster = projection::load_team_roster(roster_store, &request.team)?;
-    canonicalize_member_mutation_aliases(&mut request, &existing_roster);
-    validate_update_member_caller(roster_store, &request)?;
+    canonicalize_aliases(
+        &mut request.caller_identity,
+        &request.caller_team,
+        &mut request.member.0,
+        &request.team,
+        &existing_roster,
+    );
+    validate_member_mutation_caller(
+        &existing_roster,
+        &request.caller_identity,
+        &request.caller_team,
+        &request.team,
+        "update-member",
+    )?;
     let member_name = request.member.0.clone();
-    ensure_member_name_available(&member_name)?;
+    ensure_member_name_available(member_name.as_str())?;
     let member_index = existing_roster
         .iter()
         .position(|existing_member| existing_member.agent_name == member_name)
@@ -412,9 +353,29 @@ pub fn remove_member_with_roster_store(
 ) -> Result<RemoveMemberOutcome, AtmError> {
     let mut request = request;
     let mut existing_roster = projection::load_team_roster(roster_store, &request.team)?;
-    canonicalize_remove_member_aliases(&mut request, &existing_roster);
-    validate_remove_member_caller(roster_store, &request)?;
-    ensure_member_present(&existing_roster, &request.team, &request.member)?;
+    canonicalize_aliases(
+        &mut request.caller_identity,
+        &request.caller_team,
+        &mut request.member,
+        &request.team,
+        &existing_roster,
+    );
+    validate_member_mutation_caller(
+        &existing_roster,
+        &request.caller_identity,
+        &request.caller_team,
+        &request.team,
+        "remove-member",
+    )?;
+    if !existing_roster
+        .iter()
+        .any(|member| member.agent_name == request.member)
+    {
+        return Err(AtmError::member_not_found(
+            request.member.as_str(),
+            request.team.as_str(),
+        ));
+    }
     existing_roster.retain(|entry| entry.agent_name != request.member);
     super::replace_roster(roster_store, &request.team, &existing_roster)?;
 
@@ -427,46 +388,18 @@ pub fn remove_member_with_roster_store(
 
 /// Canonicalize every agent-name input before membership validation or roster
 /// persistence so an alias cannot become a durable target or audit identity.
-fn canonicalize_member_mutation_aliases(request: &mut UpdateMemberRequest, roster: &[RosterEntry]) {
-    request.caller_identity =
-        resolve_roster_alias(&request.caller_identity, &request.caller_team, roster);
-    request.member.0 = resolve_roster_alias(&request.member.0, &request.team, roster);
-}
-
-fn canonicalize_remove_member_aliases(request: &mut RemoveMemberRequest, roster: &[RosterEntry]) {
-    request.caller_identity =
-        resolve_roster_alias(&request.caller_identity, &request.caller_team, roster);
-    request.member = resolve_roster_alias(&request.member, &request.team, roster);
+fn canonicalize_aliases(
+    caller: &mut AgentName,
+    caller_team: &TeamName,
+    member: &mut AgentName,
+    team: &TeamName,
+    roster: &[RosterEntry],
+) {
+    *caller = resolve_roster_alias(caller, caller_team, roster);
+    *member = resolve_roster_alias(member, team, roster);
 }
 
 pub(crate) const MAX_MEMBER_METADATA_FIELD_LEN: usize = 256;
-
-fn load_member_add_context(
-    roster_store: &dyn RosterStore,
-    request: &AddMemberRequest,
-) -> Result<MemberAddContext, AtmError> {
-    let existing_roster = projection::load_team_roster(roster_store, &request.team)?;
-    ensure_member_absent(&existing_roster, &request.team, &request.member)?;
-    Ok(MemberAddContext { existing_roster })
-}
-
-fn ensure_member_absent(
-    existing_roster: &[RosterEntry],
-    team: &TeamName,
-    member: &AgentName,
-) -> Result<(), AtmError> {
-    ensure_member_name_available(member)?;
-    if existing_roster
-        .iter()
-        .any(|existing_member| existing_member.agent_name == *member)
-    {
-        return Err(AtmError::member_already_exists(
-            member.as_str(),
-            team.as_str(),
-        ));
-    }
-    Ok(())
-}
 
 /// Produces the same collision diagnostic as durable enforcement without
 /// claiming authority over the write. Only the member being written is
@@ -491,17 +424,19 @@ fn preflight_roster_unique_names(
         .filter(|name| name.team_name != proposed_member.team_name)
         .collect::<Vec<_>>();
     names.extend(proposed_names);
-    let written_collision_names = atm_storage::roster_unique_name_collisions(&names)
-        .into_iter()
+    let all_collisions = atm_storage::roster_unique_name_collisions(&names);
+    let written_collision_names = all_collisions
+        .iter()
         .filter(|collision| written_names.contains(collision))
         .collect::<Vec<_>>();
-    let collisions = atm_storage::roster_unique_name_collisions(&names)
-        .into_iter()
+    let collisions = all_collisions
+        .iter()
         .filter(|collision| {
             written_collision_names
                 .iter()
                 .any(|written| written.unique_name == collision.unique_name)
         })
+        .cloned()
         .collect::<Vec<_>>();
     if collisions.is_empty() {
         Ok(())
@@ -540,8 +475,8 @@ fn validate_effective_herdr_agent_name(
     HerdrAgentName::new(alias.unwrap_or(member.agent_name.as_str())).map(|_| ())
 }
 
-fn ensure_member_name_available(member: &AgentName) -> Result<(), AtmError> {
-    if member.as_str() == atm_storage::DAEMON_ACTOR_NAME {
+fn ensure_member_name_available(member: &str) -> Result<(), AtmError> {
+    if member == atm_storage::DAEMON_ACTOR_NAME {
         return Err(AtmError::new(
             AtmErrorCode::MessageValidationFailed,
             "atm-daemon is a reserved sender name",
@@ -550,52 +485,12 @@ fn ensure_member_name_available(member: &AgentName) -> Result<(), AtmError> {
     Ok(())
 }
 
-fn validate_update_member_caller(
-    roster_store: &dyn RosterStore,
-    request: &UpdateMemberRequest,
-) -> Result<(), AtmError> {
-    validate_member_mutation_caller(
-        roster_store,
-        &request.caller_identity,
-        &request.caller_team,
-        &request.team,
-        "update-member",
-    )
-}
-
-fn ensure_member_present(
-    existing_roster: &[RosterEntry],
-    team: &TeamName,
-    member: &AgentName,
-) -> Result<(), AtmError> {
-    if !existing_roster
-        .iter()
-        .any(|existing_member| existing_member.agent_name == *member)
-    {
-        return Err(AtmError::member_not_found(member.as_str(), team.as_str()));
-    }
-    Ok(())
-}
-
-fn validate_remove_member_caller(
-    roster_store: &dyn RosterStore,
-    request: &RemoveMemberRequest,
-) -> Result<(), AtmError> {
-    validate_member_mutation_caller(
-        roster_store,
-        &request.caller_identity,
-        &request.caller_team,
-        &request.team,
-        "remove-member",
-    )
-}
-
 /// Require a caller from the team that the mutation targets.
 ///
 /// Keeping this in one helper makes `update-member` and `remove-member`
 /// enforce the same membership gate while retaining action-specific errors.
 fn validate_member_mutation_caller(
-    roster_store: &dyn RosterStore,
+    existing_roster: &[RosterEntry],
     caller_identity: &AgentName,
     caller_team: &TeamName,
     target_team: &TeamName,
@@ -608,12 +503,10 @@ fn validate_member_mutation_caller(
         )));
     }
 
-    let caller_entry = roster_store
-        .load_roster(target_team)?
-        .members
-        .into_iter()
-        .find(|member| member.agent_name == *caller_identity);
-    if caller_entry.is_none() {
+    if !existing_roster
+        .iter()
+        .any(|member| member.agent_name == *caller_identity)
+    {
         return Err(AtmError::member_not_found(
             caller_identity.as_str(),
             target_team.as_str(),
@@ -624,7 +517,10 @@ fn validate_member_mutation_caller(
 }
 
 fn build_member_add_roster_record(request: &AddMemberRequest) -> RosterEntry {
-    let normalized_tmux_pane_id = request.tmux_pane_id.clone();
+    let normalized_tmux_pane_id = match &request.local_backend {
+        Some(LocalMessageReceivedBackend::Tmux { pane_id }) => Some(pane_id.clone()),
+        _ => None,
+    };
     let mut extra = serde_json::Map::new();
     match request.local_backend.as_ref() {
         Some(LocalMessageReceivedBackend::Tmux { .. }) => {
@@ -637,18 +533,7 @@ fn build_member_add_roster_record(request: &AddMemberRequest) -> RosterEntry {
                 extra.insert("herdrSession".to_string(), json!(session.as_str()));
             }
         }
-        None if normalized_tmux_pane_id.is_some() => {
-            extra.insert("backendType".to_string(), json!("tmux"));
-            extra.insert("isActive".to_string(), json!(true));
-        }
         None => {}
-    }
-    if matches!(
-        request.local_backend,
-        Some(LocalMessageReceivedBackend::Tmux { .. })
-    ) || (request.local_backend.is_none() && normalized_tmux_pane_id.is_some())
-    {
-        extra.insert("isActive".to_string(), json!(true));
     }
     extra.insert(
         "agentId".to_string(),
@@ -682,14 +567,6 @@ fn build_member_add_roster_record(request: &AddMemberRequest) -> RosterEntry {
         recipient_pane_id: normalized_tmux_pane_id,
         metadata_json: extra,
     }
-}
-
-fn replace_roster_for_member_add(
-    roster_store: &dyn RosterStore,
-    team: &TeamName,
-    existing_roster: &[RosterEntry],
-) -> Result<(), AtmError> {
-    super::replace_roster(roster_store, team, existing_roster)
 }
 
 fn apply_member_metadata_update(member: &mut RosterEntry, request: &UpdateMemberRequest) {
@@ -738,10 +615,6 @@ fn apply_member_metadata_update(member: &mut RosterEntry, request: &UpdateMember
             max_tasks.to_metadata_value(),
         );
     }
-    update_member_local_backend(member, request);
-}
-
-fn update_member_local_backend(member: &mut RosterEntry, request: &UpdateMemberRequest) {
     match request.local_backend.as_ref() {
         Some(LocalMessageReceivedBackend::Tmux { pane_id }) => {
             member.recipient_pane_id = Some(pane_id.clone());
@@ -770,17 +643,6 @@ fn update_member_local_backend(member: &mut RosterEntry, request: &UpdateMemberR
                 }
             }
         }
-        None if request.tmux_pane_id.is_some() => {
-            let pane_id = request.tmux_pane_id.as_ref().expect("checked above");
-            member.recipient_pane_id = Some(pane_id.clone());
-            member
-                .metadata_json
-                .insert("backendType".to_string(), json!("tmux"));
-            member
-                .metadata_json
-                .insert("isActive".to_string(), json!(true));
-            member.metadata_json.remove("herdrSession");
-        }
         None => {}
     }
 }
@@ -792,17 +654,6 @@ fn parse_agent_type(value: String) -> Result<AgentType, AtmError> {
         )));
     }
     Ok(AgentType::from(value))
-}
-
-fn parse_roster_harness(value: String) -> Result<RosterHarness, AtmError> {
-    if value.len() > MAX_MEMBER_METADATA_FIELD_LEN {
-        return Err(AtmError::validation(format!(
-            "harness must be at most {MAX_MEMBER_METADATA_FIELD_LEN} bytes"
-        )));
-    }
-    RosterHarness::parse(&value).ok_or_else(|| AtmError::validation(
-        "harness must be one of: claude-code, codex-cli, gemini-cli, opencode, hermes, python-graft".to_string(),
-    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -838,7 +689,7 @@ fn parse_backend(
     target: Option<&str>,
     session: Option<&str>,
     alias: Option<&str>,
-) -> Result<Option<LocalMessageReceivedBackend>, AtmError> {
+) -> Result<(Option<LocalMessageReceivedBackend>, Option<String>), AtmError> {
     match backend {
         None => {
             if session.is_some() || target.is_some() {
@@ -846,7 +697,7 @@ fn parse_backend(
                     "--target and --session require an explicit --backend",
                 ));
             }
-            Ok(None)
+            Ok((None, None))
         }
         Some("tmux") => {
             if session.is_some() {
@@ -854,16 +705,16 @@ fn parse_backend(
             }
             let normalized = normalize_tmux_pane_id(target)?
                 .ok_or_else(|| AtmError::validation("--backend tmux requires --target"))?;
-            if normalized.1 == TmuxTargetShape::NonStandard {
-                tracing::warn!(
-                    member = %member,
-                    backend = "tmux",
-                    target = normalized.0.as_str(),
-                    "non-standard tmux target accepted; verify backend ownership for every member"
-                );
-            }
-            let pane = normalized.0;
-            Ok(Some(LocalMessageReceivedBackend::Tmux { pane_id: pane }))
+            let warning = (normalized.1 == TmuxTargetShape::NonStandard).then(|| format!(
+                "member {member} uses backend tmux with non-standard target '{}'; verify --backend (herdr|tmux) for every member in the team; mixed-backend rosters require an explicit correct backend",
+                normalized.0.as_str()
+            ));
+            Ok((
+                Some(LocalMessageReceivedBackend::Tmux {
+                    pane_id: normalized.0,
+                }),
+                warning,
+            ))
         }
         Some("herdr") => {
             if target.is_some() {
@@ -881,10 +732,13 @@ fn parse_backend(
                     HerdrSession::new(value)
                 })
                 .transpose()?;
-            Ok(Some(LocalMessageReceivedBackend::Herdr {
-                session,
-                agent: alias.map(HerdrAgentName::new).transpose()?,
-            }))
+            Ok((
+                Some(LocalMessageReceivedBackend::Herdr {
+                    session,
+                    agent: alias.map(HerdrAgentName::new).transpose()?,
+                }),
+                None,
+            ))
         }
         Some(other) => Err(AtmError::validation(format!(
             "unsupported local backend '{other}'; expected tmux or herdr"
@@ -892,11 +746,7 @@ fn parse_backend(
     }
 }
 
-fn parse_alias(
-    alias: Option<&str>,
-    clear_alias: bool,
-    _allow_clear: bool,
-) -> Result<Option<Option<String>>, AtmError> {
+fn parse_alias(alias: Option<&str>, clear_alias: bool) -> Result<Option<Option<String>>, AtmError> {
     if clear_alias && alias.is_some_and(|value| !value.trim().is_empty()) {
         return Err(AtmError::validation(
             "--alias and --clear-alias cannot be combined",
@@ -911,34 +761,8 @@ fn parse_alias(
         return Ok(None);
     };
     crate::address::validate_path_segment(alias, "alias")?;
-    if alias == atm_storage::DAEMON_ACTOR_NAME {
-        return Err(AtmError::new(
-            AtmErrorCode::MessageValidationFailed,
-            "atm-daemon is a reserved sender name",
-        ));
-    }
+    ensure_member_name_available(alias)?;
     Ok(Some(Some(alias.to_owned())))
-}
-
-fn nonstandard_tmux_warning(
-    member: &AgentName,
-    backend: Option<&str>,
-    target: Option<&str>,
-) -> Result<Option<String>, AtmError> {
-    if backend != Some("tmux") {
-        return Ok(None);
-    }
-    let Some((pane, shape)) = normalize_tmux_pane_id(target)? else {
-        return Ok(None);
-    };
-    if shape == TmuxTargetShape::NonStandard {
-        Ok(Some(format!(
-            "member {member} uses backend tmux with non-standard target '{}'; verify --backend (herdr|tmux) for every member in the team; mixed-backend rosters require an explicit correct backend",
-            pane.as_str()
-        )))
-    } else {
-        Ok(None)
-    }
 }
 
 #[cfg(test)]
@@ -1039,14 +863,20 @@ mod tests {
         let initial = vec![lead_member(TEST_TEAM, ROLE_TEAM_LEAD)];
         store.seed(&team, initial.clone());
         let root = tempfile::tempdir().expect("tempdir");
-        let request = AddMemberRequest::new(
+        let request = AddMemberRequest::new_with_backend(
             root.path().to_path_buf(),
             TEST_TEAM,
             atm_storage::DAEMON_ACTOR_NAME,
             "worker".to_owned(),
             "gpt-5".to_owned(),
             root.path().join("member-home"),
-            None,
+            BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request");
 
@@ -1065,7 +895,7 @@ mod tests {
             roster_member(TEST_TEAM, atm_storage::DAEMON_ACTOR_NAME),
         ];
         store.seed(&team, initial.clone());
-        let request = UpdateMemberRequest::new(
+        let request = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             team.clone(),
             TEST_TEAM,
@@ -1075,7 +905,13 @@ mod tests {
             None,
             Some("lead".to_owned()),
             None,
-            None,
+            BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request");
 
@@ -1095,7 +931,7 @@ mod tests {
     #[test]
     fn host_update_writes_roster_host_metadata_exactly_once() {
         let mut member = roster_member(TEST_TEAM, "cipher");
-        let request = UpdateMemberRequest::new(
+        let request = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             TEST_TEAM.parse().expect("caller team"),
             TEST_TEAM,
@@ -1105,7 +941,13 @@ mod tests {
             None,
             None,
             None,
-            None,
+            BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_host(Some("m5.local"))
@@ -1942,7 +1784,7 @@ mod tests {
             .insert("alias".to_owned(), json!("atm-worker"));
         store.seed(&team, vec![lead, worker]);
 
-        let update = UpdateMemberRequest::new(
+        let update = UpdateMemberRequest::new_with_backend(
             "atm-lead".parse().expect("alias caller"),
             team.clone(),
             TEST_TEAM,
@@ -1952,7 +1794,13 @@ mod tests {
             None,
             Some("lead".to_owned()),
             None,
-            None,
+            BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("update request");
         let outcome =

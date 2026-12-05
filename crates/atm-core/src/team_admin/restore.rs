@@ -19,6 +19,7 @@ struct RestoreExecutionPlan {
     members_to_restore: Vec<crate::types::AgentName>,
     inboxes_to_restore: Vec<String>,
     tasks_to_restore: usize,
+    skipped_entries: usize,
 }
 
 pub(super) fn restore_team_with_roster_store(
@@ -61,14 +62,22 @@ fn build_restore_execution_plan(
         return Err(AtmError::team_not_found(&request.team));
     }
 
-    let backup_dir = locate_backup_dir(&request.home_dir, &request.team, request.from.as_deref())?;
+    let mut skipped_entries = 0;
+    let backup_dir = locate_backup_dir(
+        &request.home_dir,
+        &request.team,
+        request.from.as_deref(),
+        &mut skipped_entries,
+    )?;
     let members_to_restore = canonical_roster
         .iter()
         .filter(|member| member.agent_name != ROLE_TEAM_LEAD)
         .map(|member| member.agent_name.clone())
         .collect::<Vec<_>>();
-    let inboxes_to_restore = filter_restore_inboxes(&backup_dir, &members_to_restore)?;
-    let tasks_to_restore = count_numeric_task_files(&backup_dir.join("tasks"))?;
+    let inboxes_to_restore =
+        filter_restore_inboxes(&backup_dir, &members_to_restore, &mut skipped_entries)?;
+    let tasks_to_restore =
+        count_numeric_task_files(&backup_dir.join("tasks"), &mut skipped_entries)?;
 
     Ok(RestoreExecutionPlan {
         team_dir,
@@ -76,19 +85,18 @@ fn build_restore_execution_plan(
         members_to_restore,
         inboxes_to_restore,
         tasks_to_restore,
+        skipped_entries,
     })
 }
 
 fn filter_restore_inboxes(
     backup_dir: &Path,
     members_to_restore: &[crate::types::AgentName],
+    skipped: &mut usize,
 ) -> Result<Vec<String>, AtmError> {
     let members_to_restore_set = members_to_restore.iter().cloned().collect::<BTreeSet<_>>();
-    let mut inboxes_to_restore = list_backup_inboxes(backup_dir)?;
+    let mut inboxes_to_restore = list_backup_inboxes(backup_dir, skipped)?;
     inboxes_to_restore.retain(|name| {
-        if name == &format!("{ROLE_TEAM_LEAD}.json") {
-            return false;
-        }
         name.strip_suffix(".json").is_some_and(|member| {
             members_to_restore_set
                 .iter()
@@ -115,6 +123,7 @@ fn build_restore_dry_run(
             .collect(),
         would_restore_inboxes: plan.inboxes_to_restore.clone(),
         would_restore_tasks: plan.tasks_to_restore,
+        skipped_entries: plan.skipped_entries,
     })
 }
 
@@ -125,7 +134,13 @@ fn apply_restore_execution_plan(
     apply_restored_inboxes(&plan.team_dir, &plan.backup_dir, &plan.inboxes_to_restore)?;
 
     let tasks_dir = super::filesystem::tasks_dir_from_home(&request.home_dir, &request.team)?;
-    restore_task_state_from_backup(&plan.backup_dir.join("tasks"), &tasks_dir)?;
+    let mut skipped_entries = plan.skipped_entries;
+    restore_task_bucket(
+        &plan.backup_dir.join("tasks"),
+        &tasks_dir,
+        &mut skipped_entries,
+    )?;
+    recompute_highwatermark(&tasks_dir, &mut skipped_entries)?;
 
     Ok(RestoreOutcome {
         action: "restore",
@@ -134,6 +149,7 @@ fn apply_restore_execution_plan(
         members_restored: plan.members_to_restore.len(),
         inboxes_restored: plan.inboxes_to_restore.len(),
         tasks_restored: plan.tasks_to_restore,
+        skipped_entries,
     })
 }
 
@@ -154,8 +170,9 @@ fn restore_with_cleanup_failure(
 
 fn locate_backup_dir(
     home_dir: &Path,
-    team: &str,
+    team: &crate::types::TeamName,
     explicit: Option<&Path>,
+    skipped: &mut usize,
 ) -> Result<PathBuf, AtmError> {
     if let Some(path) = explicit {
         if !path.is_dir() {
@@ -174,92 +191,72 @@ fn locate_backup_dir(
             team
         )));
     }
-    let mut entries = fs::read_dir(&root)
-        .map_err(|error| {
-            AtmError::file_policy(format!(
-                "failed to read backup directory {}: {error}",
-                root.display()
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            AtmError::file_policy(format!(
-                "failed to read backup directory entry under {}: {error}",
-                root.display()
-            ))
-        })?
-        .into_iter()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect::<Vec<_>>();
+    let mut entries = super::filesystem::read_directory(&root, skipped, |error| {
+        AtmError::file_policy(format!(
+            "failed to read backup directory {}: {error}",
+            root.display()
+        ))
+    })?
+    .into_iter()
+    .map(|entry| entry.path())
+    .filter(|path| path.is_dir())
+    .collect::<Vec<_>>();
     entries.sort();
     entries
         .pop()
         .ok_or_else(|| AtmError::missing_document(format!("no backup found for team '{}'", team)))
 }
 
-pub(super) fn list_backup_inboxes(backup_dir: &Path) -> Result<Vec<String>, AtmError> {
+fn list_backup_inboxes(backup_dir: &Path, skipped: &mut usize) -> Result<Vec<String>, AtmError> {
     let inbox_dir = backup_dir.join("inboxes");
     if !inbox_dir.exists() {
         return Ok(Vec::new());
     }
 
-    let mut names = fs::read_dir(&inbox_dir)
-        .map_err(|error| {
-            AtmError::mailbox_read(format!(
-                "failed to read backup inbox directory {}: {error}",
-                inbox_dir.display()
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            AtmError::mailbox_read(format!(
-                "failed to read backup inbox directory entry under {}: {error}",
-                inbox_dir.display()
-            ))
-        })?
-        .into_iter()
-        .filter(|entry| entry.path().is_file())
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .collect::<Vec<_>>();
+    let mut names = super::filesystem::read_directory(&inbox_dir, skipped, |error| {
+        AtmError::mailbox_read(format!(
+            "failed to read backup inbox directory {}: {error}",
+            inbox_dir.display()
+        ))
+    })?
+    .into_iter()
+    .filter(|entry| entry.path().is_file())
+    .map(|entry| entry.file_name().to_string_lossy().to_string())
+    .collect::<Vec<_>>();
     names.sort();
     Ok(names)
 }
 
-pub(super) fn count_numeric_task_files(tasks_dir: &Path) -> Result<usize, AtmError> {
+fn numeric_task_ids(tasks_dir: &Path, skipped: &mut usize) -> Result<Vec<u64>, AtmError> {
     if !tasks_dir.exists() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
-    let count = fs::read_dir(tasks_dir)
-        .map_err(|error| {
+    Ok(
+        super::filesystem::read_directory(tasks_dir, skipped, |error| {
             AtmError::file_policy(format!(
                 "failed to read task directory {}: {error}",
-                tasks_dir.display()
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            AtmError::file_policy(format!(
-                "failed to read task directory entry under {}: {error}",
                 tasks_dir.display()
             ))
         })?
         .into_iter()
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file()
-                && path.extension().and_then(|ext| ext.to_str()) == Some("json")
-                && path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .and_then(|stem| stem.parse::<u64>().ok())
-                    .is_some()
+            path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json")
         })
-        .count();
-    Ok(count)
+        .filter_map(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.parse::<u64>().ok())
+        })
+        .collect(),
+    )
 }
 
-fn restore_task_bucket(src: &Path, dst: &Path) -> Result<(), AtmError> {
+fn count_numeric_task_files(tasks_dir: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
+    Ok(numeric_task_ids(tasks_dir, skipped)?.len())
+}
+
+fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<(), AtmError> {
     if !src.exists() {
         fs::create_dir_all(dst).map_err(|error| {
             AtmError::file_policy(format!(
@@ -285,9 +282,12 @@ fn restore_task_bucket(src: &Path, dst: &Path) -> Result<(), AtmError> {
             ))
         })?;
     }
-    super::filesystem::copy_regular_files_strict(src, &staging, |name| {
-        name == ".highwatermark" || name.ends_with(".json")
-    })?;
+    super::filesystem::copy_regular_files(
+        src,
+        &staging,
+        |name| name == ".highwatermark" || name.ends_with(".json"),
+        skipped,
+    )?;
 
     if dst.exists() {
         fs::remove_dir_all(dst).map_err(|error| {
@@ -314,7 +314,7 @@ fn restore_task_bucket(src: &Path, dst: &Path) -> Result<(), AtmError> {
     Ok(())
 }
 
-fn recompute_highwatermark(tasks_dir: &Path) -> Result<usize, AtmError> {
+fn recompute_highwatermark(tasks_dir: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
     fs::create_dir_all(tasks_dir).map_err(|error| {
         AtmError::file_policy(format!(
             "failed to create task directory {}: {error}",
@@ -322,30 +322,9 @@ fn recompute_highwatermark(tasks_dir: &Path) -> Result<usize, AtmError> {
         ))
     })?;
 
-    let max_id = fs::read_dir(tasks_dir)
-        .map_err(|error| {
-            AtmError::file_policy(format!(
-                "failed to read task directory {}: {error}",
-                tasks_dir.display()
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            AtmError::file_policy(format!(
-                "failed to read task directory entry under {}: {error}",
-                tasks_dir.display()
-            ))
-        })?
+    let max_id = numeric_task_ids(tasks_dir, skipped)?
         .into_iter()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json")
-        })
-        .filter_map(|path| {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse::<usize>().ok())
-        })
+        .filter_map(|id| usize::try_from(id).ok())
         .max()
         .unwrap_or(0);
 
@@ -367,36 +346,20 @@ fn restore_staging_dir(team_dir: &Path) -> PathBuf {
     team_dir.join(".restore-staging")
 }
 
-fn restore_staging_inboxes_dir(team_dir: &Path) -> PathBuf {
-    restore_staging_dir(team_dir).join("inboxes")
-}
-
-fn prepare_restore_staging_dir(team_dir: &Path) -> Result<(), AtmError> {
-    let staging_root = restore_staging_dir(team_dir);
-    if staging_root.exists() {
-        return Err(AtmError::file_policy(format!(
-            "restore staging directory already exists at {}",
-            staging_root.display()
-        )));
-    }
-    Ok(())
-}
-
-fn copy_restored_inbox_to_staging(from: &Path, staged: &Path) -> Result<u64, std::io::Error> {
-    if std::env::var_os("ATM_TEST_FAIL_RESTORE_INBOX_STAGE").is_some() {
-        return Err(std::io::Error::other(format!(
-            "forced inbox staging failure for {}",
-            staged.display()
-        )));
-    }
-    fs::copy(from, staged)
-}
-
 pub(super) fn prepare_restore_workspace(
     team_dir: &Path,
     backup_dir: &Path,
 ) -> Result<(), AtmError> {
-    prepare_restore_staging_dir(team_dir)?;
+    let staging_root = restore_staging_dir(team_dir);
+    if staging_root.exists() {
+        warn!(path = %staging_root.display(), "removing stale restore staging directory");
+        fs::remove_dir_all(&staging_root).map_err(|error| {
+            AtmError::file_policy(format!(
+                "failed to remove stale restore staging directory {}: {error}",
+                staging_root.display()
+            ))
+        })?;
+    }
     write_restore_marker(team_dir, backup_dir)
 }
 
@@ -426,7 +389,7 @@ pub(super) fn apply_restored_inboxes(
             inboxes_dir.display()
         ))
     })?;
-    let inbox_staging_dir = restore_staging_inboxes_dir(team_dir);
+    let inbox_staging_dir = restore_staging_dir(team_dir).join("inboxes");
     fs::create_dir_all(&inbox_staging_dir).map_err(|error| {
         AtmError::mailbox_write(format!(
             "failed to create inbox restore staging directory {}: {error}",
@@ -436,7 +399,14 @@ pub(super) fn apply_restored_inboxes(
     for inbox_name in inboxes_to_restore {
         let from = backup_dir.join("inboxes").join(inbox_name);
         let staged = inbox_staging_dir.join(inbox_name);
-        copy_restored_inbox_to_staging(&from, &staged).map_err(|error| {
+        #[cfg(test)]
+        if std::env::var_os("ATM_TEST_FAIL_RESTORE_INBOX_STAGE").is_some() {
+            return Err(AtmError::mailbox_write(format!(
+                "forced inbox staging failure for {}",
+                staged.display()
+            )));
+        }
+        fs::copy(&from, &staged).map_err(|error| {
             AtmError::mailbox_write(format!(
                 "failed to stage restored inbox {} from {}: {error}",
                 staged.display(),
@@ -456,14 +426,6 @@ pub(super) fn apply_restored_inboxes(
         })?;
     }
     Ok(())
-}
-
-pub(super) fn restore_task_state_from_backup(
-    backup_tasks_dir: &Path,
-    tasks_dir: &Path,
-) -> Result<usize, AtmError> {
-    restore_task_bucket(backup_tasks_dir, tasks_dir)?;
-    recompute_highwatermark(tasks_dir)
 }
 
 fn write_restore_marker(team_dir: &Path, backup_dir: &Path) -> Result<(), AtmError> {
@@ -489,6 +451,7 @@ pub(super) fn clear_restore_marker(team_dir: &Path) -> Result<(), AtmError> {
         return Ok(());
     }
 
+    #[cfg(test)]
     if std::env::var_os("ATM_TEST_FAIL_RESTORE_MARKER_REMOVE").is_some() {
         return Err(AtmError::file_policy(format!(
             "failed to remove restore marker {}: forced test failure",
@@ -517,8 +480,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        clear_restore_marker, prepare_restore_workspace, restore_marker_path, restore_staging_dir,
-        restore_task_state_from_backup, restore_team_with_roster_store,
+        clear_restore_marker, prepare_restore_workspace, recompute_highwatermark,
+        restore_marker_path, restore_staging_dir, restore_task_bucket,
+        restore_team_with_roster_store,
     };
     use crate::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
     use crate::error::AtmError;
@@ -651,22 +615,50 @@ mod tests {
     }
 
     #[test]
-    fn prepare_restore_workspace_rejects_preexisting_staging_dir() {
+    fn skipped_entries_are_reported_in_dry_run_and_applied_results() {
+        let tempdir = tempdir().expect("tempdir");
+        let team = TEST_TEAM.parse().expect("team");
+        let request = RestoreRequest {
+            home_dir: tempdir.path().to_path_buf(),
+            team,
+            from: None,
+            dry_run: false,
+        };
+        let plan = super::RestoreExecutionPlan {
+            team_dir: tempdir.path().join("team"),
+            backup_dir: tempdir.path().join("backup"),
+            members_to_restore: Vec::new(),
+            inboxes_to_restore: Vec::new(),
+            tasks_to_restore: 0,
+            skipped_entries: 2,
+        };
+        let super::RestoreResult::DryRun(dry_run) =
+            super::build_restore_dry_run(&request.team, &plan)
+        else {
+            panic!("dry run")
+        };
+        assert_eq!(
+            serde_json::to_value(dry_run).expect("serialize")["skipped_entries"],
+            2
+        );
+        let outcome = super::apply_restore_execution_plan(&request, &plan).expect("restore");
+        assert_eq!(
+            serde_json::to_value(outcome).expect("serialize")["skipped_entries"],
+            2
+        );
+    }
+
+    #[test]
+    fn prepare_restore_workspace_removes_preexisting_staging_dir() {
         let tempdir = tempdir().expect("tempdir");
         let team_dir = tempdir.path().join(".claude").join("teams").join(TEST_TEAM);
         let backup_dir = tempdir.path().join("backup");
         fs::create_dir_all(restore_staging_dir(&team_dir)).expect("staging dir");
         fs::create_dir_all(&backup_dir).expect("backup dir");
 
-        let error = prepare_restore_workspace(&team_dir, &backup_dir).expect_err("staging error");
-
-        assert!(error.code() == crate::error_codes::AtmErrorCode::FilePolicyRejected);
-        assert!(
-            error
-                .message()
-                .contains("restore staging directory already exists")
-        );
-        assert!(!restore_marker_path(&team_dir).exists());
+        prepare_restore_workspace(&team_dir, &backup_dir).expect("stale staging is removed");
+        assert!(!restore_staging_dir(&team_dir).exists());
+        assert!(restore_marker_path(&team_dir).exists());
     }
 
     #[test]
@@ -689,8 +681,8 @@ mod tests {
         );
         write_text(&tasks_dir.join(".highwatermark"), "1\n");
 
-        let highwatermark =
-            restore_task_state_from_backup(&backup_tasks_dir, &tasks_dir).expect("restore tasks");
+        restore_task_bucket(&backup_tasks_dir, &tasks_dir, &mut 0).expect("restore tasks");
+        let highwatermark = recompute_highwatermark(&tasks_dir, &mut 0).expect("highwatermark");
 
         assert_eq!(highwatermark, 9);
         assert!(!tasks_dir.join("1.json").exists());
