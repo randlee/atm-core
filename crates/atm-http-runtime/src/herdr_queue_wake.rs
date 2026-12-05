@@ -4,7 +4,7 @@ mod release_guard;
 mod task_pass;
 
 use release_guard::ReleasePendingOnDrop;
-use task_pass::{queue_drain_eligible, runtime_state_with_absence};
+use task_pass::runtime_state_with_absence;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -80,6 +80,7 @@ pub struct HerdrQueueWakePump {
     pub(crate) escalation_state: EscalationState,
     pub(crate) daemon_home: PathBuf,
     task_step_available: Arc<Mutex<Option<bool>>>,
+    #[cfg(test)]
     last_stats: Arc<Mutex<HerdrQueueWakeStats>>,
     release_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
     pub(crate) blocking_bridge: BoundedBlockingBridge,
@@ -111,6 +112,7 @@ impl HerdrQueueWakePump {
             escalation_state: EscalationState::default(),
             daemon_home: PathBuf::new(),
             task_step_available: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
             last_stats: Arc::new(Mutex::new(HerdrQueueWakeStats::default())),
             release_handles: Arc::new(Mutex::new(Vec::new())),
             blocking_bridge: BoundedBlockingBridge::new(
@@ -187,17 +189,11 @@ impl HerdrQueueWakePump {
                 return;
             }
             for mut handle in handles {
-                let Some(remaining) = deadline.remaining() else {
-                    handle.abort();
-                    tracing::warn!(
-                        subsystem = "herdr_queue_wake",
-                        action = "queue_claim_release_shutdown",
-                        outcome = "deadline_exceeded",
-                        "Herdr queue release drain exceeded its shutdown deadline"
-                    );
-                    continue;
+                let expired = match deadline.remaining() {
+                    Some(remaining) => tokio::time::timeout(remaining, &mut handle).await.is_err(),
+                    None => true,
                 };
-                if tokio::time::timeout(remaining, &mut handle).await.is_err() {
+                if expired {
                     handle.abort();
                     tracing::warn!(
                         subsystem = "herdr_queue_wake",
@@ -227,98 +223,97 @@ impl HerdrQueueWakePump {
         let pending_store = match self.service_runtime.pending_nudge_store() {
             Ok(store) => store,
             Err(error) => {
-                tracing::warn!(
-                    subsystem = "herdr_queue_wake",
-                    action = "pending_store_resolve",
-                    outcome = "unavailable",
-                    error = %error,
-                    "Herdr queue wake skipped: pending store unavailable"
+                self.log_tick_skip(
+                    &stats,
+                    "pending_store_resolve",
+                    "unavailable",
+                    &error,
+                    "Herdr queue wake skipped: pending store unavailable",
                 );
-                self.save_stats(stats);
                 return;
             }
         };
         let roster_store = self.service_runtime.shared_roster_store_arc();
-        let pending_members = match self.list_pending_members(&pending_store).await {
+        let pending_members = match self
+            .blocking_bridge
+            .run(herdr_request_deadline(), {
+                let pending_store = Arc::clone(&pending_store);
+                move || pending_store.list_pending_members()
+            })
+            .await
+        {
             Ok(members) => members,
             Err(error) => {
-                tracing::warn!(
-                    subsystem = "herdr_queue_wake",
-                    action = "pending_member_list",
-                    outcome = "failed",
-                    error = %error,
-                    "Herdr queue wake skipped: pending roster unavailable"
+                self.log_tick_skip(
+                    &stats,
+                    "pending_member_list",
+                    "failed",
+                    &error,
+                    "Herdr queue wake skipped: pending roster unavailable",
                 );
-                self.save_stats(stats);
                 return;
             }
         };
         stats.pending_members = pending_members.len();
         let pending_set: HashSet<_> = pending_members.into_iter().collect();
         let candidates = match self
-            .load_candidates(roster_store, pending_set.clone())
+            .blocking_bridge
+            .run(herdr_request_deadline(), {
+                let pending_set = pending_set.clone();
+                move || herdr_candidates(roster_store.as_ref(), &pending_set)
+            })
             .await
         {
             Ok(candidates) => candidates,
             Err(error) => {
-                tracing::warn!(
-                    subsystem = "herdr_queue_wake",
-                    action = "roster_candidates",
-                    outcome = "failed",
-                    error = %error,
-                    "Herdr queue wake skipped: roster unavailable"
+                self.log_tick_skip(
+                    &stats,
+                    "roster_candidates",
+                    "failed",
+                    &error,
+                    "Herdr queue wake skipped: roster unavailable",
                 );
-                self.save_stats(stats);
                 return;
             }
         };
-        self.prune_member_state(&candidates);
-
-        let (mut eligible, task_candidates) = self.list_eligible(candidates, &mut stats).await;
-        let prepared_task_pass = self.prepare_task_pass(&mut stats, &task_candidates).await;
-        if let Some(prepared) = prepared_task_pass.as_ref() {
-            eligible.retain(|candidate| prepared.queue_drain_allowed(&candidate.key));
-        }
-        self.drain_eligible(pending_store, eligible, &mut stats)
+        self.process_candidates(pending_store, pending_set, candidates, &mut stats)
             .await;
-        if let Some(prepared_task_pass) = prepared_task_pass {
-            self.remind_open_tasks(
-                prepared_task_pass,
-                task_candidates,
-                &pending_set,
-                &mut stats,
-            )
-            .await;
-        }
         self.finish_tick(stats);
     }
 
-    async fn list_pending_members(
+    async fn process_candidates(
         &self,
-        pending_store: &Arc<dyn PendingNudgeStore + Send + Sync>,
-    ) -> Result<Vec<MemberKey>, AtmError> {
-        self.blocking_bridge
-            .run(herdr_request_deadline(), {
-                let pending_store = Arc::clone(pending_store);
-                move || pending_store.list_pending_members()
-            })
-            .await
+        pending_store: Arc<dyn PendingNudgeStore + Send + Sync>,
+        pending_set: HashSet<MemberKey>,
+        candidates: Vec<HerdrCandidate>,
+        stats: &mut HerdrQueueWakeStats,
+    ) {
+        let (mut eligible, task_candidates) = self.list_eligible(candidates, stats).await;
+        let prepared_task_pass = self.prepare_task_pass(stats, &task_candidates).await;
+        if let Some(prepared) = prepared_task_pass.as_ref() {
+            eligible.retain(|candidate| prepared.queue_drain_allowed(&candidate.key));
+        }
+        self.drain_eligible(pending_store, eligible, stats).await;
+        if let Some(prepared_task_pass) = prepared_task_pass {
+            self.remind_open_tasks(prepared_task_pass, task_candidates, &pending_set, stats)
+                .await;
+        }
     }
 
-    async fn load_candidates(
+    fn log_tick_skip(
         &self,
-        roster_store: Arc<dyn DurableRosterStore + Send + Sync>,
-        pending_set: HashSet<MemberKey>,
-    ) -> Result<Vec<HerdrCandidate>, AtmError> {
-        self.blocking_bridge
-            .run(herdr_request_deadline(), move || {
-                herdr_candidates(roster_store.as_ref(), &pending_set)
-            })
-            .await
+        stats: &HerdrQueueWakeStats,
+        action: &str,
+        outcome: &str,
+        error: &AtmError,
+        reason: &str,
+    ) {
+        tracing::warn!(subsystem = "herdr_queue_wake", action, outcome, error = %error, "{reason}");
+        self.save_stats(stats);
     }
 
     fn finish_tick(&self, stats: HerdrQueueWakeStats) {
-        self.save_stats(stats.clone());
+        self.save_stats(&stats);
         tracing::info!(
             event = "herdr_queue_poll_tick",
             listed_sessions = stats.listed_sessions,
@@ -343,6 +338,7 @@ impl HerdrQueueWakePump {
         candidates: Vec<HerdrCandidate>,
         stats: &mut HerdrQueueWakeStats,
     ) -> (Vec<HerdrCandidate>, Vec<MemberObservation>) {
+        self.prune_member_state(&candidates);
         let mut by_session: HashMap<Option<HerdrSession>, Vec<HerdrCandidate>> = HashMap::new();
         let mut eligible = Vec::new();
         let mut task_candidates = Vec::new();
@@ -359,18 +355,14 @@ impl HerdrQueueWakePump {
                         .service_runtime
                         .roster_ephemeral_state(candidate.key.team(), candidate.key.agent())
                     {
-                        task_candidates.push(MemberObservation {
+                        let observation = MemberObservation {
                             member: candidate.key.clone(),
                             state: record.runtime.state,
                             state_changed_at: record.runtime.state_changed_at,
-                        });
-                        if candidate.pending
-                            && queue_drain_eligible(&MemberObservation {
-                                member: candidate.key.clone(),
-                                state: record.runtime.state,
-                                state_changed_at: record.runtime.state_changed_at,
-                            })
-                        {
+                        };
+                        let idle = observation.state == RuntimeMemberState::Idle;
+                        task_candidates.push(observation);
+                        if candidate.pending && idle {
                             eligible.push(candidate);
                         }
                     }
@@ -414,10 +406,9 @@ impl HerdrQueueWakePump {
         members: &[HerdrCandidate],
         observed_at: IsoTimestamp,
     ) -> HashMap<MemberKey, RosterRuntimeObservation> {
-        let mut updates_by_team = HashMap::new();
-        for member in members {
+        let updates = members.iter().filter_map(|member| {
             let CandidateTarget::Herdr(target) = &member.target else {
-                continue;
+                return None;
             };
             let mut absences = self
                 .absence_started_at
@@ -431,49 +422,52 @@ impl HerdrQueueWakePump {
                     .map(|snapshot| snapshot.status),
                 observed_at,
             );
-            updates_by_team
-                .entry(member.key.team().clone())
-                .or_insert_with(Vec::new)
-                .push(RosterRuntimeObservationUpdate::observed(
+            Some((
+                member.key.team().clone(),
+                RosterRuntimeObservationUpdate::observed(
                     member.key.agent().clone(),
                     state,
                     RuntimeObservationSource::HerdrPoll,
                     observed_at,
                     None,
-                ));
+                ),
+            ))
+        });
+        self.apply_member_updates(updates)
+    }
+
+    fn record_unavailable_members(&self, members: &[HerdrCandidate], observed_at: IsoTimestamp) {
+        let updates = members.iter().map(|member| {
+            (
+                member.key.team().clone(),
+                RosterRuntimeObservationUpdate::unavailable(
+                    member.key.agent().clone(),
+                    RuntimeObservationSource::HerdrPoll,
+                    observed_at,
+                ),
+            )
+        });
+        let _ = self.apply_member_updates(updates);
+    }
+
+    fn apply_member_updates(
+        &self,
+        updates: impl Iterator<Item = (atm_core::types::TeamName, RosterRuntimeObservationUpdate)>,
+    ) -> HashMap<MemberKey, RosterRuntimeObservation> {
+        let mut teams = HashMap::<_, Vec<_>>::new();
+        for (team, update) in updates {
+            teams.entry(team).or_default().push(update);
         }
         let mut accepted = HashMap::new();
-        for (team, updates) in updates_by_team {
+        for (team, updates) in teams {
             for outcome in self
                 .service_runtime
                 .apply_roster_runtime_observations(&team, &updates)
             {
-                accepted.insert(
-                    MemberKey::new(team.clone(), outcome.agent.clone()),
-                    outcome.current,
-                );
+                accepted.insert(MemberKey::new(team.clone(), outcome.agent), outcome.current);
             }
         }
         accepted
-    }
-
-    fn record_unavailable_members(&self, members: &[HerdrCandidate], observed_at: IsoTimestamp) {
-        let mut updates_by_team = HashMap::new();
-        for member in members {
-            updates_by_team
-                .entry(member.key.team().clone())
-                .or_insert_with(Vec::new)
-                .push(RosterRuntimeObservationUpdate::unavailable(
-                    member.key.agent().clone(),
-                    RuntimeObservationSource::HerdrPoll,
-                    observed_at,
-                ));
-        }
-        for (team, updates) in updates_by_team {
-            let _ = self
-                .service_runtime
-                .apply_roster_runtime_observations(&team, &updates);
-        }
     }
 
     async fn drain_eligible(
@@ -527,7 +521,16 @@ impl HerdrQueueWakePump {
         member: &HerdrCandidate,
         stats: &mut HerdrQueueWakeStats,
     ) -> Option<atm_core::schema::AtmMessageId> {
-        let claim = self.claim_next_pending(pending_store, member).await?;
+        let claim = self
+            .blocking_bridge
+            .run(herdr_request_deadline(), {
+                let pending_store = Arc::clone(pending_store);
+                let member = member.key.clone();
+                move || pending_store.claim_next_pending(&member)
+            })
+            .await
+            .ok()
+            .flatten()?;
         // A claimed nudge is now a real, in-flight Herdr wake attempt for this
         // member: mark the ephemeral roster state pending. `ReleasePendingOnDrop`
         // clears it unconditionally when the attempt concludes below.
@@ -548,63 +551,44 @@ impl HerdrQueueWakePump {
         let queued_dispatch = match self.rebuild_dispatch(member, claim.msg).await {
             Ok(Some(dispatch)) => dispatch,
             Ok(None) | Err(_) => {
-                release.release_without_input().await;
-                stats.released += 1;
-                tracing::info!(
-                    event = "herdr_queue_poll_outcome",
-                    member = %member.key,
-                    msg_id = %claim.msg,
-                    queue_kind = NudgeKind::Queue.as_str(),
-                    outcome = "dispatch_failed_released",
-                    "Herdr queue dispatch could not be rebuilt"
-                );
+                release_failed_claim(
+                    &mut release,
+                    stats,
+                    member,
+                    &claim,
+                    "dispatch_failed_released",
+                    "Herdr queue dispatch could not be rebuilt",
+                )
+                .await;
                 return None;
             }
         };
         if !still_idle(&self.service_runtime, &member.key) {
-            release.release_without_input().await;
-            stats.released += 1;
-            tracing::info!(
-                event = "herdr_queue_poll_outcome",
-                member = %member.key,
-                msg_id = %claim.msg,
-                queue_kind = NudgeKind::Queue.as_str(),
-                outcome = "held_not_idle",
-                "Herdr queue prompt skipped after the live idle recheck"
-            );
+            release_failed_claim(
+                &mut release,
+                stats,
+                member,
+                &claim,
+                "held_not_idle",
+                "Herdr queue prompt skipped after the live idle recheck",
+            )
+            .await;
             return None;
         }
         let Some(emitter) = self.selector.select_emitter(&queued_dispatch.dispatch) else {
-            release.release_without_input().await;
-            stats.released += 1;
-            tracing::info!(
-                event = "herdr_queue_poll_outcome",
-                member = %member.key,
-                msg_id = %claim.msg,
-                queue_kind = NudgeKind::Queue.as_str(),
-                outcome = "held_target_not_present",
-                "Herdr queue selector returned no emitter"
-            );
+            release_failed_claim(
+                &mut release,
+                stats,
+                member,
+                &claim,
+                "held_target_not_present",
+                "Herdr queue selector returned no emitter",
+            )
+            .await;
             return None;
         };
         self.emit_claim(emitter, queued_dispatch, member, claim, &mut release, stats)
             .await
-    }
-
-    async fn claim_next_pending(
-        &self,
-        pending_store: &Arc<dyn PendingNudgeStore + Send + Sync>,
-        member: &HerdrCandidate,
-    ) -> Option<atm_core::boundary::NudgeClaim> {
-        self.blocking_bridge
-            .run(herdr_request_deadline(), {
-                let pending_store = Arc::clone(pending_store);
-                let member = member.key.clone();
-                move || pending_store.claim_next_pending(&member)
-            })
-            .await
-            .ok()
-            .flatten()
     }
 
     async fn rebuild_dispatch(
@@ -675,28 +659,22 @@ impl HerdrQueueWakePump {
                 Some(message_id)
             }
             Err(error) => {
-                if terminal_after_handoff && terminal_handoff_rejected_before_input(&error) {
+                if terminal_after_handoff && error.code() == AtmErrorCode::PostSendHerdrPromptFailed
+                {
                     self.restore_terminal_handoff(member, &claim).await;
                 }
                 if error.code() == AtmErrorCode::HerdrUnavailable {
                     stats.breaker_open += 1;
                 }
-                let outcome = match error.code() {
-                    AtmErrorCode::HerdrPromptFailed => {
-                        release.requeue().await;
-                        "dispatch_failed_requeued"
-                    }
-                    AtmErrorCode::HerdrAgentNotVisible => {
-                        release.release_without_input().await;
-                        "held_target_not_present"
-                    }
-                    AtmErrorCode::PostSendHerdrPromptFailed => {
-                        release.release_without_input().await;
-                        "blocked_before_input_released"
-                    }
-                    _ => {
-                        release.release_without_input().await;
-                        "dispatch_failed_released"
+                let outcome = if error.code() == AtmErrorCode::HerdrPromptFailed {
+                    release.requeue().await;
+                    "dispatch_failed_requeued"
+                } else {
+                    release.release_without_input().await;
+                    match error.code() {
+                        AtmErrorCode::HerdrAgentNotVisible => "held_target_not_present",
+                        AtmErrorCode::PostSendHerdrPromptFailed => "blocked_before_input_released",
+                        _ => "dispatch_failed_released",
                     }
                 };
                 stats.released += 1;
@@ -721,19 +699,7 @@ impl HerdrQueueWakePump {
         release: &mut ReleasePendingOnDrop,
         stats: &mut HerdrQueueWakeStats,
     ) -> bool {
-        let runtime = self.service_runtime.clone();
-        let member_key = member.key.clone();
-        let reservation_claim = claim.clone();
-        let result = self
-            .blocking_bridge
-            .run(herdr_request_deadline(), move || {
-                atm_core::nudge_dispatch::reserve_queue_marker_for_terminal_handoff(
-                    &runtime,
-                    &member_key,
-                    &reservation_claim,
-                )
-            })
-            .await;
+        let result = self.terminal_handoff(member, claim, true).await;
         let Err(error) = result else {
             // The reservation is now the durable terminal state. Disarm the
             // claim guard so an ambiguous emitter error cannot requeue it.
@@ -762,20 +728,7 @@ impl HerdrQueueWakePump {
         member: &HerdrCandidate,
         claim: &atm_core::boundary::NudgeClaim,
     ) {
-        let runtime = self.service_runtime.clone();
-        let member_key = member.key.clone();
-        let restore_claim = claim.clone();
-        if let Err(error) = self
-            .blocking_bridge
-            .run(herdr_request_deadline(), move || {
-                atm_core::nudge_dispatch::restore_queue_marker_after_failed_terminal_handoff(
-                    &runtime,
-                    &member_key,
-                    &restore_claim,
-                )
-            })
-            .await
-        {
+        if let Err(error) = self.terminal_handoff(member, claim, false).await {
             self.runtime_health
                 .record_graft_queue_marker_clear_failure();
             tracing::warn!(
@@ -788,6 +741,30 @@ impl HerdrQueueWakePump {
                 "rejected terminal escalation handoff could not restore its queue marker"
             );
         }
+    }
+
+    async fn terminal_handoff(
+        &self,
+        member: &HerdrCandidate,
+        claim: &atm_core::boundary::NudgeClaim,
+        reserve: bool,
+    ) -> Result<(), AtmError> {
+        let runtime = self.service_runtime.clone();
+        let member = member.key.clone();
+        let claim = claim.clone();
+        self.blocking_bridge
+            .run(herdr_request_deadline(), move || {
+                if reserve {
+                    atm_core::nudge_dispatch::reserve_queue_marker_for_terminal_handoff(
+                        &runtime, &member, &claim,
+                    )
+                } else {
+                    atm_core::nudge_dispatch::restore_queue_marker_after_failed_terminal_handoff(
+                        &runtime, &member, &claim,
+                    )
+                }
+            })
+            .await
     }
 
     async fn complete_successful_claim(
@@ -863,13 +840,16 @@ impl HerdrQueueWakePump {
             .unwrap_or_default()
     }
 
-    fn save_stats(&self, stats: HerdrQueueWakeStats) {
+    fn save_stats(&self, stats: &HerdrQueueWakeStats) {
         self.runtime_health
             .record_herdr_queue_tick(stats.last_tick_at);
-        *self
-            .last_stats
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = stats;
+        #[cfg(test)]
+        {
+            *self
+                .last_stats
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = stats.clone();
+        }
     }
 
     fn reset_release_streak(&self, member: &MemberKey) {
@@ -880,10 +860,18 @@ impl HerdrQueueWakePump {
     }
 }
 
-/// Only this error code is emitted for Herdr's explicit blocked-before-input
-/// result. All other errors leave delivery uncertain after the reservation.
-fn terminal_handoff_rejected_before_input(error: &AtmError) -> bool {
-    error.code() == AtmErrorCode::PostSendHerdrPromptFailed
+async fn release_failed_claim(
+    release: &mut ReleasePendingOnDrop,
+    stats: &mut HerdrQueueWakeStats,
+    member: &HerdrCandidate,
+    claim: &atm_core::boundary::NudgeClaim,
+    outcome: &str,
+    reason: &str,
+) {
+    release.release_without_input().await;
+    stats.released += 1;
+    tracing::info!(event = "herdr_queue_poll_outcome", member = %member.key,
+        msg_id = %claim.msg, queue_kind = NudgeKind::Queue.as_str(), outcome, "{reason}");
 }
 
 fn log_herdr_list_failure(session: &Option<HerdrSession>, error: &atm_herdr::HerdrError) {

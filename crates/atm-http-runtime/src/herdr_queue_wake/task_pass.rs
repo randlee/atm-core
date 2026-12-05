@@ -20,19 +20,12 @@ use super::{
     HerdrQueueWakePump, HerdrQueueWakeStats, MemberObservation, herdr_request_deadline,
 };
 
-pub(super) fn queue_drain_eligible(observation: &MemberObservation) -> bool {
-    observation.state == RuntimeMemberState::Idle
-}
-
-pub(super) fn runtime_state(status: Option<HerdrAgentStatus>) -> RuntimeMemberState {
+pub(super) fn runtime_state(status: HerdrAgentStatus) -> RuntimeMemberState {
     match status {
-        None => RuntimeMemberState::Unknown,
-        Some(status) => match status {
-            HerdrAgentStatus::Idle | HerdrAgentStatus::Done => RuntimeMemberState::Idle,
-            HerdrAgentStatus::Working => RuntimeMemberState::Active,
-            HerdrAgentStatus::Blocked => RuntimeMemberState::Blocked,
-            HerdrAgentStatus::Unknown => RuntimeMemberState::Unknown,
-        },
+        HerdrAgentStatus::Idle | HerdrAgentStatus::Done => RuntimeMemberState::Idle,
+        HerdrAgentStatus::Working => RuntimeMemberState::Active,
+        HerdrAgentStatus::Blocked => RuntimeMemberState::Blocked,
+        HerdrAgentStatus::Unknown => RuntimeMemberState::Unknown,
     }
 }
 
@@ -54,7 +47,7 @@ pub(super) fn runtime_state_with_absence(
         };
     };
     absences.remove(member);
-    runtime_state(Some(status))
+    runtime_state(status)
 }
 
 pub(super) fn observe_escalation_episode_if_eligible(
@@ -157,18 +150,14 @@ impl HerdrQueueWakePump {
             let Some(observation) = accepted.get(&member.key) else {
                 continue;
             };
-            task_candidates.push(MemberObservation {
+            let observation = MemberObservation {
                 member: member.key.clone(),
                 state: observation.state,
                 state_changed_at: observation.state_changed_at,
-            });
-            if member.pending
-                && queue_drain_eligible(&MemberObservation {
-                    member: member.key.clone(),
-                    state: observation.state,
-                    state_changed_at: observation.state_changed_at,
-                })
-            {
+            };
+            let idle = observation.state == RuntimeMemberState::Idle;
+            task_candidates.push(observation);
+            if member.pending && idle {
                 stats.idle_members += 1;
                 eligible.push(member);
             }
@@ -231,33 +220,16 @@ impl HerdrQueueWakePump {
             candidate.state_changed_at,
             head.is_some(),
         );
-        let provisional = dispose(
-            mail_pending,
-            candidate.state,
-            head,
-            now,
-            active_since,
-            new_episode,
-            0,
-        );
-        if candidate.state != RuntimeMemberState::Idle || head.is_none() {
-            self.apply_task_disposition(
-                task_store,
-                reader,
-                member_open,
-                candidate,
-                now,
-                stats,
-                provisional,
-            )
-            .await;
-            return;
-        }
-        let Some(refusal_count) = self
-            .refusal_check(reader, task_store, &candidate.member, head, stats)
-            .await
-        else {
-            return;
+        let refusal_count = if candidate.state == RuntimeMemberState::Idle && head.is_some() {
+            let Some(count) = self
+                .refusal_check(reader, task_store, &candidate.member, head, stats)
+                .await
+            else {
+                return;
+            };
+            count
+        } else {
+            0
         };
         let disposition = dispose(
             mail_pending,
@@ -432,10 +404,7 @@ impl HerdrQueueWakePump {
         let Some(row) = open.first().cloned() else {
             return;
         };
-        let context = crate::herdr_queue_wake_escalation::TaskReminderContext {
-            task_store,
-            member: &candidate.member,
-        };
+        let context = (task_store, &candidate.member);
         if stats.prompted >= HERDR_MAX_PROMPTS_PER_TICK {
             return;
         }
@@ -457,7 +426,7 @@ impl HerdrQueueWakePump {
             }
             Err(error) => {
                 tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_render", outcome = "unrenderable", error = %error, member = %candidate.member, "Herdr task reminder could not render");
-                self.record_task_outcome(&context, &row, now, ReminderOutcome::Unrenderable, stats)
+                self.record_task_outcome(context, &row, now, ReminderOutcome::Unrenderable, stats)
                     .await;
                 return;
             }
@@ -480,7 +449,7 @@ impl HerdrQueueWakePump {
             .await
         {
             Ok(_) => {
-                self.record_task_outcome(&context, &row, now, ReminderOutcome::Emitted, stats)
+                self.record_task_outcome(context, &row, now, ReminderOutcome::Emitted, stats)
                     .await;
                 crate::prompt_handoff_record::record_prompt_handoff(
                     &self.blocking_bridge,
@@ -503,14 +472,17 @@ impl HerdrQueueWakePump {
 
     async fn record_task_outcome(
         &self,
-        context: &crate::herdr_queue_wake_escalation::TaskReminderContext<'_>,
+        context: (
+            &Arc<dyn atm_core::boundary::TaskStore + Send + Sync>,
+            &MemberKey,
+        ),
         row: &TaskRow,
         now: IsoTimestamp,
         outcome: ReminderOutcome,
         stats: &mut HerdrQueueWakeStats,
     ) {
-        let recorded_row = self
-            .record_task_reminder(context.task_store, context.member, row, now, outcome)
+        let _ = self
+            .record_task_reminder(context.0, context.1, row, now, outcome)
             .await;
         match outcome {
             ReminderOutcome::Emitted => {
@@ -521,26 +493,6 @@ impl HerdrQueueWakePump {
             // Retained for decoding durable pre-BA.3 reminder rows; this
             // runtime no longer produces a blocked reminder outcome.
             ReminderOutcome::Blocked => {}
-        }
-        self.warn_failed_reminder_record(context, row, recorded_row);
-    }
-
-    fn warn_failed_reminder_record(
-        &self,
-        context: &crate::herdr_queue_wake_escalation::TaskReminderContext<'_>,
-        row: &TaskRow,
-        recorded_row: Result<TaskRow, AtmError>,
-    ) {
-        if let Err(error) = recorded_row {
-            tracing::warn!(
-                subsystem = "herdr_queue_wake",
-                action = "task_reminder_handoff",
-                outcome = "failed",
-                member = %context.member,
-                task_id = %row.task_id,
-                error = %error,
-                "Task reminder was emitted but its durable handoff failed"
-            );
         }
     }
 
@@ -553,10 +505,8 @@ impl HerdrQueueWakePump {
         outcome: ReminderOutcome,
     ) -> Result<TaskRow, AtmError> {
         let store = Arc::clone(store);
-        let member = member.clone();
-        let task_id = row.task_id.clone();
         let write_member = member.clone();
-        let write_task_id = task_id.clone();
+        let write_task_id = row.task_id.clone();
         match self
             .blocking_bridge
             .run(herdr_request_deadline(), move || {
@@ -572,7 +522,7 @@ impl HerdrQueueWakePump {
                 Ok(record.row)
             }
             Err(error) => {
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %error, member = %member, task_id = %task_id, "Herdr task reminder bookkeeping failed");
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %error, member = %member, task_id = %row.task_id, "Herdr task reminder bookkeeping failed");
                 Err(error)
             }
         }
@@ -590,10 +540,8 @@ impl HerdrQueueWakePump {
         now: IsoTimestamp,
     ) {
         let store = Arc::clone(task_store);
-        let member = member.clone();
-        let task_id = row.task_id.clone();
         let write_member = member.clone();
-        let write_task_id = task_id.clone();
+        let write_task_id = row.task_id.clone();
         match self
             .blocking_bridge
             .run(herdr_request_deadline(), move || {
@@ -611,7 +559,7 @@ impl HerdrQueueWakePump {
                     action = "task_reminder_reset",
                     outcome = "reset",
                     member = %member,
-                    task_id = %task_id,
+                    task_id = %row.task_id,
                     "Herdr task reminder budget reset after sustained assignee activity"
                 );
             }
@@ -622,7 +570,7 @@ impl HerdrQueueWakePump {
                     outcome = "failed",
                     error = %error,
                     member = %member,
-                    task_id = %task_id,
+                    task_id = %row.task_id,
                     "Herdr task reminder reset bookkeeping failed"
                 );
             }

@@ -74,44 +74,26 @@ impl ReleasePendingOnDrop {
     }
 
     pub(crate) async fn release_without_input(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let should_requeue = self.claim_release_action();
-        self.armed = false;
-        let store = Arc::clone(&self.store);
-        let member = self.member.clone();
-        let claim = self.claim.clone();
-        if let Err(error) = self
-            .blocking_bridge
-            .run(herdr_request_deadline(), move || {
-                if should_requeue {
-                    store.requeue_pending(&member, &claim)
-                } else {
-                    store.release_pending(&member, &claim)
-                }
-            })
-            .await
-        {
-            tracing::warn!(
-                subsystem = "herdr_queue_wake",
-                action = "queue_claim_release",
-                outcome = "failed",
-                error = %error,
-                member = %self.member,
-                "failed to resolve Herdr queue claim"
-            );
-        }
+        self.resolve(false).await;
     }
 
     pub(crate) async fn requeue(&mut self) {
+        self.resolve(true).await;
+    }
+
+    async fn resolve(&mut self, force_requeue: bool) {
         if !self.armed {
             return;
         }
-        self.release_streaks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.member);
+        let should_requeue = if force_requeue {
+            self.release_streaks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&self.member);
+            true
+        } else {
+            self.claim_release_action()
+        };
         self.armed = false;
         let store = Arc::clone(&self.store);
         let member = self.member.clone();
@@ -119,18 +101,16 @@ impl ReleasePendingOnDrop {
         if let Err(error) = self
             .blocking_bridge
             .run(herdr_request_deadline(), move || {
-                store.requeue_pending(&member, &claim)
+                resolve_claim(store.as_ref(), &member, &claim, should_requeue)
             })
             .await
         {
-            tracing::warn!(
-                subsystem = "herdr_queue_wake",
-                action = "queue_claim_requeue",
-                outcome = "failed",
-                error = %error,
-                member = %self.member,
-                "failed to requeue Herdr queue claim"
-            );
+            let (action, reason) = if force_requeue {
+                ("queue_claim_requeue", "failed to requeue Herdr queue claim")
+            } else {
+                ("queue_claim_release", "failed to resolve Herdr queue claim")
+            };
+            tracing::warn!(subsystem = "herdr_queue_wake", action, outcome = "failed", error = %error, member = %self.member, "{reason}");
         }
     }
 
@@ -169,11 +149,7 @@ impl ReleasePendingOnDrop {
             if let Some(gate) = test_gate {
                 gate.enter_and_wait();
             }
-            if should_requeue {
-                store.requeue_pending(&member, &claim)
-            } else {
-                store.release_pending(&member, &claim)
-            }
+            resolve_claim(store.as_ref(), &member, &claim, should_requeue)
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let bridge = self.blocking_bridge.clone();
@@ -234,5 +210,18 @@ impl Drop for ReleasePendingOnDrop {
             self.member.agent(),
             false,
         );
+    }
+}
+
+fn resolve_claim(
+    store: &dyn PendingNudgeStore,
+    member: &MemberKey,
+    claim: &atm_core::boundary::NudgeClaim,
+    requeue: bool,
+) -> Result<(), atm_core::error::AtmError> {
+    if requeue {
+        store.requeue_pending(member, claim)
+    } else {
+        store.release_pending(member, claim)
     }
 }
