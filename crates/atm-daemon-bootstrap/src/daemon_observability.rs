@@ -641,6 +641,59 @@ mod tests {
     }
 
     #[test]
+    fn unknown_herdr_key_reaches_the_production_retained_bridge() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let root = TempDir::new().expect("tempdir");
+        let config_path = root.path().join(".atm.toml");
+        std::fs::write(
+            &config_path,
+            "[herdr]\nprivate_setting = \"sensitive-value\"\ntransport = \"cli\"\n",
+        )
+        .expect("write config");
+        let env = atm_core::test_support::FakeEnvSource::new([(
+            "HOME",
+            Some(root.path().to_str().expect("home")),
+        )]);
+        let (observability, _provider) = routed_observability(
+            &root,
+            atm_core::LogDestination::File,
+            &CapturingLogExporter::default(),
+        );
+        let subscriber = tracing_subscriber::registry().with(
+            atm_observability::TracingBridgeLayer::new(Arc::clone(&observability.logger)),
+        );
+        let config = tracing::subscriber::with_default(subscriber, || {
+            crate::herdr_config::daemon_herdr_config(&env)
+        })
+        .expect("unknown key is tolerated");
+        assert_eq!(
+            config.client.transport(),
+            &atm_core::doctor::HerdrTransportKind::Cli
+        );
+        observability.logger.flush().expect("flush retained logger");
+        let file = std::fs::read_to_string(&observability.active_log_path).expect("retained JSONL");
+        let records: Vec<serde_json::Value> = file
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON record"))
+            .collect();
+        assert_eq!(records.len(), 1, "{file}");
+        let record = &records[0];
+        assert_eq!(record["fields"]["action"], "herdr_config_load");
+        assert_eq!(record["fields"]["outcome"], "ignored");
+        assert_eq!(
+            record["fields"]["code"],
+            "ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED"
+        );
+        assert!(
+            !file.contains("private_setting")
+                && !file.contains("sensitive-value")
+                && !file.contains(&config_path.display().to_string()),
+            "{file}"
+        );
+        observability.logger.shutdown_shared();
+    }
+
+    #[test]
     fn daemon_log_destinations_filter_secrets_and_thresholds() {
         use tracing_subscriber::layer::SubscriberExt as _;
 
