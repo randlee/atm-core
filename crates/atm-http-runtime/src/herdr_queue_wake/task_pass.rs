@@ -504,23 +504,11 @@ impl HerdrQueueWakePump {
         now: IsoTimestamp,
         outcome: ReminderOutcome,
     ) -> Result<TaskRow, AtmError> {
-        let store = Arc::clone(store);
-        let write_member = member.clone();
-        let write_task_id = row.task_id.clone();
         match self
-            .blocking_bridge
-            .run(herdr_request_deadline(), move || {
-                store.record_reminder(&write_member, &write_task_id, now, outcome)
-            })
+            .write_reminder(store, member, row, now, Some(outcome))
             .await
         {
-            Ok(record) => {
-                crate::task_telemetry::project_task_events(
-                    &self.task_telemetry,
-                    std::slice::from_ref(&record.event),
-                );
-                Ok(record.row)
-            }
+            Ok(row) => Ok(row),
             Err(error) => {
                 tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %error, member = %member, task_id = %row.task_id, "Herdr task reminder bookkeeping failed");
                 Err(error)
@@ -539,21 +527,11 @@ impl HerdrQueueWakePump {
         row: &TaskRow,
         now: IsoTimestamp,
     ) {
-        let store = Arc::clone(task_store);
-        let write_member = member.clone();
-        let write_task_id = row.task_id.clone();
         match self
-            .blocking_bridge
-            .run(herdr_request_deadline(), move || {
-                store.reset_reminders(&write_member, &write_task_id, now)
-            })
+            .write_reminder(task_store, member, row, now, None)
             .await
         {
-            Ok(record) => {
-                crate::task_telemetry::project_task_events(
-                    &self.task_telemetry,
-                    std::slice::from_ref(&record.event),
-                );
+            Ok(_) => {
                 tracing::info!(
                     subsystem = "herdr_queue_wake",
                     action = "task_reminder_reset",
@@ -575,6 +553,31 @@ impl HerdrQueueWakePump {
                 );
             }
         }
+    }
+
+    async fn write_reminder(
+        &self,
+        store: &Arc<dyn atm_core::boundary::TaskStore + Send + Sync>,
+        member: &MemberKey,
+        row: &TaskRow,
+        now: IsoTimestamp,
+        outcome: Option<ReminderOutcome>,
+    ) -> Result<TaskRow, AtmError> {
+        let store = Arc::clone(store);
+        let member = member.clone();
+        let task_id = row.task_id.clone();
+        let record = self
+            .blocking_bridge
+            .run(herdr_request_deadline(), move || match outcome {
+                Some(outcome) => store.record_reminder(&member, &task_id, now, outcome),
+                None => store.reset_reminders(&member, &task_id, now),
+            })
+            .await?;
+        crate::task_telemetry::project_task_events(
+            &self.task_telemetry,
+            std::slice::from_ref(&record.event),
+        );
+        Ok(record.row)
     }
 
     fn note_task_step_availability(&self, available: bool, error: Option<&AtmError>) {

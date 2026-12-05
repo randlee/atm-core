@@ -214,26 +214,23 @@ pub(crate) async fn escalate_episode(
     if !task.state.is_open() || task.assignee != *member.agent() {
         return;
     }
-    let body = episode_body(member, kind, since);
-    let Ok(outcome) = escalate_mail(
-        &pump.blocking_bridge,
-        &pump.service_runtime,
-        Some(task_store),
+    if !record_blocked(
+        pump,
+        task_store,
+        member,
         &task,
-        Some((kind.runtime_state(), since)),
-        &pump.daemon_home,
-        member.team(),
-        &escalation_summary(kind.into(), member, None),
-        &body,
-        kind.into(),
-        Some(since),
+        since,
+        (
+            kind.into(),
+            episode_body(member, kind, since),
+            Some(kind.runtime_state()),
+        ),
+        stats,
     )
     .await
-    else {
+    {
         pump.escalation_state.hold_targets_unavailable(member);
-        return;
-    };
-    record_escalation_stats(stats, &outcome, true);
+    }
 }
 
 fn episode_is_current(
@@ -268,24 +265,51 @@ pub(crate) async fn escalate_refusals(
         since,
         member.agent(),
     );
+    record_blocked(
+        pump,
+        task_store,
+        member,
+        source_task,
+        since,
+        (EscalationKind::RefusalsEscalated, body, None),
+        stats,
+    )
+    .await;
+}
+
+async fn record_blocked(
+    pump: &HerdrQueueWakePump,
+    task_store: &Arc<dyn atm_core::boundary::TaskStore + Send + Sync>,
+    member: &MemberKey,
+    task: &TaskRow,
+    since: IsoTimestamp,
+    escalation: (
+        EscalationKind,
+        String,
+        Option<atm_core::protocol::RuntimeMemberState>,
+    ),
+    stats: &mut HerdrQueueWakeStats,
+) -> bool {
+    let (kind, body, state) = escalation;
     let Ok(outcome) = escalate_mail(
         &pump.blocking_bridge,
         &pump.service_runtime,
         Some(task_store),
-        source_task,
-        None,
+        task,
+        state.map(|state| (state, since)),
         &pump.daemon_home,
         member.team(),
-        &escalation_summary(EscalationKind::RefusalsEscalated, member, None),
+        &escalation_summary(kind, member, None),
         &body,
-        EscalationKind::RefusalsEscalated,
+        kind,
         Some(since),
     )
     .await
     else {
-        return;
+        return false;
     };
     record_escalation_stats(stats, &outcome, true);
+    true
 }
 
 fn episode_body(member: &MemberKey, kind: EpisodeKind, since: IsoTimestamp) -> String {
