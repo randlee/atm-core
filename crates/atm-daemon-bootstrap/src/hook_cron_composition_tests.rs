@@ -1283,7 +1283,7 @@ async fn migrated_cron_stop_false_runs_tick() {
 #[tokio::test]
 async fn cron_send_sender_precedence_is_durable() {
     guarded_cron_test("cron_send_sender_precedence_is_durable", async {
-        for mode in ["from", "as", "default", "self"] {
+        for mode in ["from", "as", "as_other", "default", "self"] {
             let mut world = World::new();
             world.seed_roster();
             let mut request = world.write();
@@ -1300,6 +1300,10 @@ async fn cron_send_sender_precedence_is_durable() {
                     action["request"]["to"] = json!(format!("{recipient}@{TEST_TEAM}"));
                 }
                 "as" => action["as"] = json!(TEST_SENDER),
+                "as_other" => {
+                    action["as"] = json!(TEST_RECIPIENT);
+                    action["request"]["to"] = json!(format!("{TEST_SENDER}@{TEST_TEAM}"));
+                }
                 _ => {}
             }
             let probe = json!({"result":"handled","atm-action":[action.clone()]});
@@ -1354,7 +1358,13 @@ async fn cron_send_sender_precedence_is_durable() {
                 .message_store()
                 .list_messages(&atm_storage::MessageQuery {
                     team: TEST_TEAM.parse().unwrap(),
-                    agent: TEST_RECIPIENT.parse().unwrap(),
+                    agent: if mode == "as_other" {
+                        TEST_SENDER
+                    } else {
+                        TEST_RECIPIENT
+                    }
+                    .parse()
+                    .unwrap(),
                     sender: None,
                     task_id: None,
                     limit: None,
@@ -1381,7 +1391,9 @@ async fn cron_send_sender_precedence_is_durable() {
             let envelope = &messages[0].envelope;
             assert_eq!(
                 envelope.from.as_str(),
-                if mode == "default" {
+                if mode == "as_other" {
+                    TEST_RECIPIENT
+                } else if mode == "default" {
                     "cron"
                 } else {
                     TEST_SENDER

@@ -107,8 +107,8 @@ module prints one JSON reply to stdout; send diagnostics to stderr.
 
 A pass-through reply can include normal output. A handled reply returns actions
 instead of pass-through. An action with no `from` uses daemon-owned `cron@tool`;
-a cron action may set an explicit ordinary `from` only when it equals the
-schedule's persisted creator and passes BK-9 authorization.
+a cron send may set an ordinary `from` to the schedule's persisted creator. The `as` selector may name a same-team
+roster member; `from` and `as` cannot be combined.
 The examples below are contract fixtures; BK-15 executes the same fixture IDs
 through the production cron-only parser and controlled runner.
 

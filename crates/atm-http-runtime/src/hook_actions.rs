@@ -45,11 +45,6 @@ fn cron_action_identity<'a>(
         return Ok((&spec.default_as, false));
     }
     if let Some(identity) = &action.run_as {
-        if action.command == HookActionCommand::Send && identity != &spec.default_as {
-            return Err(AtmError::hook_malformed(
-                "cron as must name the schedule creator",
-            ));
-        }
         return Ok((identity, false));
     }
     Ok((&spec.default_as, action.command == HookActionCommand::Send))
@@ -324,6 +319,7 @@ mod tests {
             "sender@other-team",
             "other@test-team",
             "cron@tool",
+            "other@tool",
             "sender",
             "sender@test-team.rand-m4",
         ] {
@@ -335,7 +331,13 @@ mod tests {
         }
         action.from = None;
         action.run_as = Some(agent("other"));
-        assert!(super::cron_action_identity(&action, &spec).is_err());
+        assert_eq!(
+            super::cron_action_identity(&action, &spec)
+                .unwrap()
+                .0
+                .as_str(),
+            "other"
+        );
         action.run_as = None;
         action.from = Some(format!("{}@{}", spec.default_as, spec.team));
         action.command = HookActionCommand::TaskAssign;
