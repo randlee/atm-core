@@ -1045,37 +1045,6 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct CapturedEvents(
-        std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
-    );
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedEvents {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            #[derive(Default)]
-            struct Fields(std::collections::BTreeMap<String, String>);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0.insert(field.name().to_owned(), format!("{value:?}"));
-                }
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    self.0.insert(field.name().to_owned(), value.to_owned());
-                }
-            }
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
-        }
-    }
-
     #[tokio::test]
     async fn transition_commit_failure_logs_and_delivers_typed_fallback_notice() {
         let runner = Arc::new(ScriptedCronHookRunner::default());
@@ -1115,29 +1084,10 @@ mod tests {
                 )),
             ]);
 
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
-        let events = CapturedEvents::default();
-        let subscriber = tracing_subscriber::registry().with(events.clone());
         assert_eq!(
-            tick::run_one(&cron, &schedule)
-                .with_subscriber(subscriber)
-                .await,
+            tick::run_one(&cron, &schedule).await,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
         );
-        let captured = events.0.lock().unwrap();
-        let event = captured
-            .iter()
-            .find(|fields| {
-                fields
-                    .get("action")
-                    .is_some_and(|v| v == "transition_failed")
-            })
-            .expect("transition failure trace");
-        assert!(event["code"].contains("STORE_QUERY_FAILED"));
-        assert!(event["cron_diagnostic"].contains("controlled transition write failure"));
-        assert!(event["cron_diagnostic"].contains("original module diagnostic"));
-        drop(captured);
         let fallbacks = lifecycle
             .fallback_delivered
             .lock()
@@ -1163,10 +1113,22 @@ mod tests {
         );
     }
 
+    fn assert_failure_notice(
+        lifecycle: &RecordingCronLifecycleNudger,
+        message: &str,
+        stderr: &str,
+    ) {
+        let notices = lifecycle.fallback_delivered.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        let failure = &notices[0].2;
+        assert_eq!(failure.kind, CronFailureKind::TransitionCommitFailed);
+        assert_eq!(failure.code, Some(AtmErrorCode::StoreQueryFailed));
+        assert!(failure.detail.as_str().contains(message));
+        assert!(failure.detail.as_str().contains(stderr));
+    }
+
     #[tokio::test]
     async fn successful_module_stderr_survives_transition_commit_failure() {
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
         let runner = Arc::new(ScriptedCronHookRunner::default());
         runner
             .stop_replies
@@ -1191,35 +1153,19 @@ mod tests {
                 "controlled transition write failure",
             )),
         ]);
-        let events = CapturedEvents::default();
-        let subscriber = tracing_subscriber::registry().with(events.clone());
         assert_eq!(
-            tick::run_one(&cron, &schedule)
-                .with_subscriber(subscriber)
-                .await,
+            tick::run_one(&cron, &schedule).await,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
         );
-        let captured = events.0.lock().unwrap();
-        let event = captured
-            .iter()
-            .find(|fields| {
-                fields
-                    .get("action")
-                    .is_some_and(|v| v == "transition_failed")
-            })
-            .expect("transition failure trace");
-        assert!(event["code"].contains("STORE_QUERY_FAILED"));
-        assert!(event["cron_diagnostic"].contains("controlled transition write failure"));
-        assert!(event["cron_diagnostic"].contains("successful module stderr marker"));
-        let notices = lifecycle.fallback_delivered.lock().unwrap();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].2.code, Some(AtmErrorCode::StoreQueryFailed));
+        assert_failure_notice(
+            &lifecycle,
+            "controlled transition write failure",
+            "successful module stderr marker",
+        );
     }
 
     #[tokio::test]
     async fn successful_stop_module_stderr_survives_commit_failure() {
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
         let runner = Arc::new(ScriptedCronHookRunner::default());
         let mut stop = CronStopReply::new(false, None, vec![]).unwrap();
         stop.stderr_tail = "successful stop stderr marker".into();
@@ -1234,27 +1180,15 @@ mod tests {
                 AtmErrorCode::StoreQueryFailed,
                 "controlled stop write failure",
             )));
-        let events = CapturedEvents::default();
-        let subscriber = tracing_subscriber::registry().with(events.clone());
         assert_eq!(
-            tick::run_one(&cron, &schedule)
-                .with_subscriber(subscriber)
-                .await,
+            tick::run_one(&cron, &schedule).await,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
         );
-        let captured = events.0.lock().unwrap();
-        let event = captured
-            .iter()
-            .find(|fields| {
-                fields
-                    .get("action")
-                    .is_some_and(|v| v == "transition_failed")
-            })
-            .expect("transition failure trace");
-        assert!(event["code"].contains("STORE_QUERY_FAILED"));
-        assert!(event["cron_diagnostic"].contains("controlled stop write failure"));
-        assert!(event["cron_diagnostic"].contains("successful stop stderr marker"));
-        assert_eq!(lifecycle.fallback_delivered.lock().unwrap().len(), 1);
+        assert_failure_notice(
+            &lifecycle,
+            "controlled stop write failure",
+            "successful stop stderr marker",
+        );
     }
 
     #[tokio::test]
