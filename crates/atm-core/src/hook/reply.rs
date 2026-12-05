@@ -38,19 +38,17 @@ pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
             let actions = object.get("atm-action").ok_or_else(|| {
                 AtmError::hook_malformed("handled cron reply requires atm-action")
             })?;
-            if actions.as_array().is_some_and(|actions| {
-                actions.iter().any(|action| {
-                    action.as_object().is_some_and(|item| {
-                        item.get("from").is_some_and(Value::is_null)
-                            || (item.contains_key("from") && item.contains_key("as"))
-                    })
-                })
-            }) {
-                return Err(AtmError::hook_malformed(
-                    "cron from must be a non-null address and cannot be combined with as",
-                ));
+            let mut actions = actions.clone();
+            if let Some(actions) = actions.as_array_mut() {
+                for action in actions {
+                    if let Some(action) = action.as_object_mut()
+                        && action.get("command").and_then(Value::as_str) != Some("send")
+                    {
+                        action.remove("from");
+                    }
+                }
             }
-            let actions: Vec<HookAction> = serde_json::from_value(actions.clone())
+            let actions: Vec<HookAction> = serde_json::from_value(actions)
                 .map_err(|error| AtmError::hook_malformed(&format!("cron atm-action: {error}")))?;
             if actions
                 .iter()
@@ -287,24 +285,16 @@ impl HookReply {
         })?;
         match object.get("result").and_then(Value::as_str) {
             Some("handled") if object.len() == 2 && object.contains_key("atm-action") => {
-                if object["atm-action"].as_array().is_some_and(|actions| {
-                    actions.iter().any(|action| {
-                        action
-                            .as_object()
-                            .is_some_and(|item| item.contains_key("from"))
-                    })
-                }) {
-                    return Err(AtmError::hook_malformed(
-                        "from is only supported by cron actions",
-                    ));
+                let mut raw = object["atm-action"].clone();
+                if let Some(actions) = raw.as_array_mut() {
+                    for action in actions {
+                        if let Some(action) = action.as_object_mut() {
+                            action.remove("from");
+                        }
+                    }
                 }
-                let actions: Vec<HookAction> = serde_json::from_value(object["atm-action"].clone())
+                let actions: Vec<HookAction> = serde_json::from_value(raw)
                     .map_err(|error| AtmError::hook_malformed(&format!("atm-action: {error}")))?;
-                if actions.iter().any(|action| action.from.is_some()) {
-                    return Err(AtmError::hook_malformed(
-                        "from is only supported by cron actions",
-                    ));
-                }
                 if actions.is_empty() || actions.len() > HOOK_ACTIONS_MAX {
                     return Err(AtmError::hook_malformed(&format!(
                         "atm-action must contain 1..={HOOK_ACTIONS_MAX} actions"
@@ -467,6 +457,9 @@ impl HookAction {
         identity: &AgentName,
     ) -> Result<ApiRequest, AtmError> {
         let mut action = self.clone();
+        if action.command == HookActionCommand::Send && action.from.is_some() {
+            action.run_as = None;
+        }
         if action.command == HookActionCommand::Send
             && let Some(to) = action.request.get("to").and_then(Value::as_str)
         {
@@ -936,14 +929,14 @@ mod tests {
     }
 
     #[test]
-    fn cron_from_and_as_are_exclusive_and_task_from_stays_invalid() {
+    fn cron_sender_precedence_and_task_from_are_accepted() {
         for body in [
             r#"{"result":"handled","atm-action":[{"command":"send","from":null,"request":{}}]}"#,
             r#"{"result":"handled","atm-action":[{"command":"send","from":"sender@test-team","as":"sender","request":{}}]}"#,
         ] {
-            assert!(parse_cron_tick_reply(body.as_bytes()).is_err());
+            assert!(parse_cron_tick_reply(body.as_bytes()).is_ok());
         }
-        assert!(HookReply::parse(br#"{"result":"handled","atm-action":[{"command":"send","from":null,"request":{}}]}"#).is_err());
+        assert!(HookReply::parse(br#"{"result":"handled","atm-action":[{"command":"send","from":null,"request":{}}]}"#).is_ok());
     }
 
     #[test]

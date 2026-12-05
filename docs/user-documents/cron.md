@@ -106,9 +106,9 @@ args and persisted creator under request; custom is the object supplied by
 module prints one JSON reply to stdout; send diagnostics to stderr.
 
 A pass-through reply can include normal output. A handled reply returns actions
-instead of pass-through. An action with no `from` uses daemon-owned `cron@tool`;
-a cron send may set an ordinary `from` to the schedule's persisted creator. The `as` selector may name a same-team
-roster member; `from` and `as` cannot be combined.
+instead of pass-through. A cron send may set `from` to the schedule creator
+or `as` to a same-team roster member; `from` takes precedence. With neither,
+the sender is daemon-owned `cron@tool`.
 The examples below are contract fixtures; BK-15 executes the same fixture IDs
 through the production cron-only parser and controlled runner.
 

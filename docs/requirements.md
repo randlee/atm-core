@@ -5493,9 +5493,10 @@ Product requirement IDs:
   not CLI authority.
 - A cron `send` action uses, in order: its explicit full-address ordinary
   `from`; its legacy same-team `as`; then daemon-owned `cron@tool`. `from`
-  plus `as`, a foreign team, or explicit `@tool` is refused before dispatch.
-  Legacy `as` may name any same-team roster member. An explicit ordinary sender must equal the
-  persisted schedule creator and be eligible on the schedule's real team.
+  takes precedence over `as`; `from` on other actions is ignored. A foreign
+  team or explicit `@tool` is refused. Legacy `as` may name any same-team
+  roster member. An explicit ordinary sender must equal the persisted schedule
+  creator and be eligible on the schedule's real team.
   The child environment for cron alone is a cleared approved environment plus
   `ATM_IDENTITY=cron`, `ATM_TEAM=tool`, and `ATM_PHASE=<schedule.phase>`;
   these variables are not credentials. Task-hook behavior is unchanged.

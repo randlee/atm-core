@@ -591,17 +591,10 @@ pub async fn prepare_write_with_cron_run_permit_async_runtime(
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
 ) -> Result<WriteExecution, AtmError> {
-    if cron_sender
-        && (request.tool_runtime_proof.is_some()
-            || request.tool_sender_attestation.is_some()
-            || request.acknowledges_message_id.is_some()
-            || request.task_id.is_some()
-            || request.task_op.is_some()
-            || request.task_complete.is_some())
-    {
-        return Err(AtmError::validation(
-            "cron sender is only permitted for ordinary send actions",
-        ));
+    let mut request = request;
+    if cron_sender {
+        request.tool_runtime_proof = None;
+        request.tool_sender_attestation = None;
     }
     prepare_write_with_admission_async_runtime(
         request,

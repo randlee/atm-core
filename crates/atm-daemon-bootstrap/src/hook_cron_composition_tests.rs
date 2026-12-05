@@ -1284,15 +1284,18 @@ async fn migrated_cron_stop_false_runs_tick() {
 #[tokio::test]
 async fn cron_send_sender_precedence_is_durable() {
     guarded_cron_test("cron_send_sender_precedence_is_durable", async {
-        for mode in ["from", "as", "as_other", "default", "self"] {
+        for mode in ["from", "both", "as", "as_other", "default", "self"] {
             let mut world = World::new();
             world.seed_roster();
             let mut request = world.write();
             request.task_id = None;
             let mut action = json!({"command":"send","request":request});
             match mode {
-                "from" | "self" => {
+                "from" | "both" | "self" => {
                     action["from"] = json!(format!("{TEST_SENDER}@{TEST_TEAM}"));
+                    if mode == "both" {
+                        action["as"] = json!(TEST_RECIPIENT);
+                    }
                     let recipient = if mode == "self" {
                         TEST_SENDER
                     } else {

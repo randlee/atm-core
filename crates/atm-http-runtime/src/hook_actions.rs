@@ -30,17 +30,7 @@ fn cron_action_identity<'a>(
     action: &'a HookAction,
     spec: &'a DispatchSpec,
 ) -> Result<(&'a atm_core::types::AgentName, bool), AtmError> {
-    if action.from.is_some() && action.run_as.is_some() {
-        return Err(AtmError::hook_malformed(
-            "cron action cannot combine from and as",
-        ));
-    }
-    if action.from.is_some() {
-        if action.command != HookActionCommand::Send {
-            return Err(AtmError::hook_malformed(
-                "from is only supported by cron send",
-            ));
-        }
+    if action.command == HookActionCommand::Send && action.from.is_some() {
         action.validate_cron_from(&spec.team, &spec.default_as)?;
         return Ok((&spec.default_as, false));
     }
@@ -114,11 +104,6 @@ impl HookActionDispatcher for UnhookedRouter {
     ) -> Result<Vec<DispatchedAction>, AtmError> {
         let mut requests = Vec::with_capacity(actions.len());
         for action in &actions {
-            if action.from.is_some() {
-                return Err(AtmError::hook_malformed(
-                    "from is only supported by cron actions",
-                ));
-            }
             let request = action.into_api_request(&spec.team, &spec.default_as)?;
             let identity = action.run_as.as_ref().unwrap_or(&spec.default_as);
             self.router
@@ -313,7 +298,10 @@ mod tests {
             (&spec.default_as, false)
         );
         action.run_as = Some(spec.default_as.clone());
-        assert!(super::cron_action_identity(&action, &spec).is_err());
+        assert_eq!(
+            super::cron_action_identity(&action, &spec).unwrap(),
+            (&spec.default_as, false)
+        );
         action.run_as = None;
         for from in [
             "sender@other-team",
@@ -341,7 +329,10 @@ mod tests {
         action.run_as = None;
         action.from = Some(format!("{}@{}", spec.default_as, spec.team));
         action.command = HookActionCommand::TaskAssign;
-        assert!(super::cron_action_identity(&action, &spec).is_err());
+        assert_eq!(
+            super::cron_action_identity(&action, &spec).unwrap(),
+            (&spec.default_as, false)
+        );
         action.from = None;
         action.run_as = Some(agent("other"));
         assert_eq!(

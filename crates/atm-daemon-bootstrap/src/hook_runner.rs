@@ -30,7 +30,9 @@ use atm_core::types::TeamName;
 use tokio::sync::Semaphore;
 use tracing::Instrument;
 
-use crate::process_deadline::{SpawnFailure, SpawnSpec, SpawnedOutput, spawn_with_deadline};
+use crate::process_deadline::{
+    SpawnFailure, SpawnSpec, SpawnedOutput, spawn_with_deadline, stderr_tail,
+};
 
 #[cfg(feature = "test-support")]
 #[path = "hook_runner/controlled_deadline.rs"]
@@ -310,18 +312,14 @@ fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
             return Err(AtmError::hook_exit(HookExitCause::Signal(signal)));
         }
     }
-    let tail = &output.stderr[output.stderr.len().saturating_sub(512)..];
-    Err(with_stderr_tail(
-        AtmError::hook_exit(HookExitCause::Exit {
-            code: output.status.code().unwrap_or(-1),
-            stderr_tail: String::from_utf8_lossy(tail).into_owned(),
-        }),
-        &output.stderr,
-    ))
+    Err(AtmError::hook_exit(HookExitCause::Exit {
+        code: output.status.code().unwrap_or(-1),
+        stderr_tail: String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned(),
+    }))
 }
 
 fn with_stderr_tail(error: AtmError, stderr: &[u8]) -> AtmError {
-    let tail = &stderr[stderr.len().saturating_sub(512)..];
+    let tail = stderr_tail(stderr);
     if tail.is_empty() {
         error
     } else {
@@ -396,10 +394,7 @@ impl CronHookRunner for DaemonHookRunner {
         Ok(CronHookOutcome {
             reply,
             elapsed_ms: output.elapsed_ms,
-            stderr_tail: String::from_utf8_lossy(
-                &output.stderr[output.stderr.len().saturating_sub(512)..],
-            )
-            .into_owned(),
+            stderr_tail: String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned(),
         })
     }
 
@@ -416,9 +411,7 @@ impl CronHookRunner for DaemonHookRunner {
             .await?;
         let mut reply = parse_cron_stop_reply(&output.stdout)
             .map_err(|error| with_stderr_tail(error, &output.stderr))?;
-        reply.stderr_tail =
-            String::from_utf8_lossy(&output.stderr[output.stderr.len().saturating_sub(512)..])
-                .into_owned();
+        reply.stderr_tail = String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned();
         Ok(reply)
     }
 }

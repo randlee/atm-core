@@ -254,12 +254,16 @@ pub(crate) async fn spawn_until(
             } else {
                 error.with_cause(format!(
                     "stderr tail: {}",
-                    String::from_utf8_lossy(&stderr[stderr.len().saturating_sub(512)..])
+                    String::from_utf8_lossy(stderr_tail(&stderr))
                 ))
             };
             Err(SpawnFailure::Failed(error))
         }
     }
+}
+
+pub(crate) fn stderr_tail(stderr: &[u8]) -> &[u8] {
+    &stderr[stderr.len().saturating_sub(512)..]
 }
 
 #[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-005), reason = "The timer enforces the child process deadline and triggers cleanup. See https://github.com/randlee/atm-core/issues/2512.")]
