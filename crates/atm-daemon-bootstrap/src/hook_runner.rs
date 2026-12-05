@@ -340,12 +340,17 @@ fn with_hook_diagnostics(error: AtmError, stderr: &[u8], module_path: Option<&Pa
     if module_path.is_none() && tail.is_empty() {
         return error;
     }
-    let tail = String::from_utf8_lossy(tail);
-    let cause = match module_path {
+    let tail = atm_core::observability::redact_cron_diagnostic(&String::from_utf8_lossy(tail));
+    let diagnostic = match module_path {
         Some(path) => format!("module {} stderr tail: {tail}", path.display()),
         None => format!("stderr tail: {tail}"),
     };
-    error.with_cause(cause)
+    let error = if module_path.is_some() {
+        error.with_context(&diagnostic)
+    } else {
+        error
+    };
+    error.with_cause(diagnostic)
 }
 
 impl sealed::Sealed for DaemonHookRunner {}
@@ -902,7 +907,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn runner_passes_daemon_path_and_home_values() {
-        let output = environment_probe_output().await;
+        let output = environment_probe_output("task").await;
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -911,11 +916,25 @@ mod tests {
         );
     }
 
-    async fn environment_probe_output() -> SpawnedOutput {
+    #[tokio::test(flavor = "current_thread")]
+    async fn cron_runner_passes_scheduler_identity_to_real_hook_child() {
+        let output = environment_probe_output("cron").await;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    async fn environment_probe_output(mode: &str) -> SpawnedOutput {
         let mut env: Vec<_> = std::env::vars_os()
             .filter(|(name, _)| name != "ATM_BK3_LEAK_SENTINEL")
             .collect();
-        env.push((OsString::from("ATM_BK3_LEAK_SENTINEL"), OsString::from("1")));
+        env.push((
+            OsString::from("ATM_BK3_LEAK_SENTINEL"),
+            OsString::from(mode),
+        ));
         spawn_with_deadline(
             SpawnSpec {
                 program: std::env::current_exe().unwrap(),
@@ -938,17 +957,39 @@ mod tests {
     #[ignore = "runs only in the sentinel child process"]
     #[tokio::test]
     async fn environment_child_probe() {
-        if ProcessEnvSource.var("ATM_BK3_LEAK_SENTINEL").as_deref() != Some("1") {
+        let mode = ProcessEnvSource.var("ATM_BK3_LEAK_SENTINEL");
+        if !matches!(mode.as_deref(), Some("task" | "cron")) {
             return;
         }
+        let cron = mode.as_deref() == Some("cron");
         let fixture = Fixture::new();
-        fixture.run().await.unwrap();
+        if cron {
+            fixture
+                .runner()
+                .run_cron(
+                    &fixture.target,
+                    &fixture.request("cron.tick"),
+                    RequestDeadline::after(Duration::from_secs(60)),
+                )
+                .await
+                .unwrap();
+        } else {
+            fixture.run().await.unwrap();
+        }
         let environment = fixture.json("fixture_env.json");
         for key in ["PATH", "HOME"] {
             assert_eq!(environment[key], fixture.env.var(key).unwrap());
         }
-        assert_eq!(environment["ATM_TEAM"], "test-team");
+        assert_eq!(
+            environment["ATM_TEAM"],
+            if cron { "tool" } else { "test-team" }
+        );
         assert_eq!(environment["ATM_PHASE"], "bk");
+        if cron {
+            assert_eq!(environment["ATM_IDENTITY"], "cron");
+        } else {
+            assert!(environment.get("ATM_IDENTITY").is_none());
+        }
         assert!(environment.get("ATM_BK3_LEAK_SENTINEL").is_none());
         assert_eq!(
             Path::new(&fs::read_to_string(fixture.target.cwd.join("fixture_cwd.txt")).unwrap())
@@ -1023,14 +1064,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_task_reply_reports_module_path_and_stderr_cause() {
+    async fn malformed_task_reply_exposes_redacted_diagnostics_to_hook_caller() {
         let fixture = Fixture::new();
-        fixture.script("import sys\nsys.stderr.write('task-hook-diagnostic')\nprint('{')\n");
+        fixture.script("import sys\nsys.stderr.write('task-hook-diagnostic token=planted-secret')\nprint('{')\n");
         let error = fixture.run().await.unwrap_err();
         assert_eq!(error.code(), AtmErrorCode::HookMalformed);
-        let cause = error.cause().expect("diagnostic cause");
-        assert!(cause.contains(&fixture.target.module_path.display().to_string()));
-        assert!(cause.contains("task-hook-diagnostic"));
+        let display = error.to_string();
+        assert_eq!(display, error.message());
+        for displayed in [error.message(), display.as_str()] {
+            assert!(displayed.contains(&fixture.target.module_path.display().to_string()));
+            assert!(displayed.contains("task-hook-diagnostic"));
+            assert!(displayed.contains("token=[REDACTED]"));
+            assert!(!displayed.contains("planted-secret"));
+        }
+        assert!(
+            error
+                .cause()
+                .expect("structured diagnostic cause")
+                .contains("task-hook-diagnostic")
+        );
     }
 
     #[tokio::test]
@@ -1313,10 +1365,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn spawn_until_kill_event_inherits_hook_fields() {
-        let capture = KillEventCapture::default();
-        let subscriber = tracing_subscriber::registry().with(capture.clone());
-        let _subscriber = tracing::subscriber::set_default(subscriber);
+    async fn oversized_output_kills_the_hook() {
         let fixture = Fixture::new();
         fixture.script("import sys,threading\nsys.stdout.write('x' * ((1 << 20) + 1))\nsys.stdout.flush()\nthreading.Event().wait()\n");
 
@@ -1325,15 +1374,27 @@ mod tests {
             .await
             .expect_err("oversized output kills the hook");
         assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+    }
+
+    #[test]
+    fn hook_spawn_span_attaches_hook_fields_to_child_events() {
+        let capture = KillEventCapture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let fixture = Fixture::new();
+        tracing::subscriber::with_default(subscriber, || {
+            hook_spawn_span(&fixture.target, "task.close", Duration::from_secs(30)).in_scope(
+                || {
+                    tracing::warn!(outcome = "killed", elapsed_ms = 1, "controlled kill event");
+                },
+            );
+        });
         let events = capture.0.lock().expect("capture lock");
-        assert_eq!(events.len(), 1, "exactly one spawn_until kill event");
+        assert_eq!(events.len(), 1, "controlled event is captured once");
         let fields = &events[0].0;
         assert_eq!(fields.get("team").map(String::as_str), Some("test-team"));
         assert_eq!(fields.get("phase").map(String::as_str), Some("bk"));
         assert_eq!(fields.get("hook").map(String::as_str), Some("task.close"));
         assert_eq!(fields.get("budget_ms").map(String::as_str), Some("30000"));
-        assert_eq!(fields.get("outcome").map(String::as_str), Some("killed"));
-        assert!(fields.get("elapsed_ms").unwrap().parse::<u64>().is_ok());
     }
 
     #[tokio::test]

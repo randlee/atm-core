@@ -1167,6 +1167,7 @@ mod tests {
         validate_connection_budget,
     };
     use crate::shared_db::SharedDbTarget;
+    use atm_storage::testing::HANG_GUARD;
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, mpsc};
@@ -1485,19 +1486,22 @@ mod tests {
             .expect("reader lifecycle event lock") = Some(lifecycle_tx);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let controlled_deadline = Duration::from_secs(3600);
         let reservation = pool.reserve_worker().expect("worker is ready");
         let request_id = RequestId::next(&pool.inner.next_request);
         let request = Request {
             id: request_id,
             queued_at: Instant::now(),
-            deadline: Instant::now() + Duration::from_secs(3600),
+            deadline: Instant::now() + controlled_deadline,
             _tool_class_slot: None,
             run: Box::new(move |_, _, disposition| {
                 assert!(matches!(disposition, RequestDisposition::Execute));
                 let _ = started_tx.send(());
                 // Deliberately ignores SQLite's interrupt handle. The test
                 // releases this worker only after observing quarantine.
-                release_rx.recv().expect("test releases the active worker");
+                release_rx
+                    .recv_timeout(HANG_GUARD)
+                    .expect("test releases the active worker before the failure guard");
             }),
         };
         pool.inner
@@ -1509,9 +1513,11 @@ mod tests {
             .send(WorkerMessage::Request(request))
             .await
             .expect("worker accepts the request");
-        started_rx.await.expect("worker started");
-        let timed_out =
-            pool.expire_waiting_request(reservation, request_id, Duration::from_secs(3600));
+        tokio::time::timeout(HANG_GUARD, started_rx)
+            .await
+            .expect("worker starts before the failure guard")
+            .expect("worker start signal remains connected");
+        let timed_out = pool.expire_waiting_request(reservation, request_id, controlled_deadline);
         assert_eq!(
             timed_out,
             atm_storage::ReadLaneError::DeadlineExpired {
@@ -1520,7 +1526,7 @@ mod tests {
                 elapsed_ms: 3_600_000,
             }
         );
-        let quarantine_event = tokio::time::timeout(Duration::from_secs(30), lifecycle_rx.recv())
+        let quarantine_event = tokio::time::timeout(HANG_GUARD, lifecycle_rx.recv())
             .await
             .expect("nonresponsive worker enters quarantine after the controlled deadline")
             .expect("reader lifecycle event channel remains open");
@@ -1529,9 +1535,7 @@ mod tests {
         assert_eq!(quarantined.current_quarantined_workers, 1);
         assert_eq!(quarantined.pool_size, 1, "no early replacement is allowed");
         let exhausted = pool
-            .submit(Duration::from_millis(20), |_, _| {
-                Ok::<_, atm_storage::ReadLaneError>(())
-            })
+            .submit(HANG_GUARD, |_, _| Ok::<_, atm_storage::ReadLaneError>(()))
             .await
             .expect_err("quarantine exhaustion rejects new reads");
         assert!(matches!(
@@ -1543,7 +1547,7 @@ mod tests {
         release_tx
             .send(())
             .expect("active worker is waiting for the release signal");
-        let replacement_event = tokio::time::timeout(Duration::from_secs(30), lifecycle_rx.recv())
+        let replacement_event = tokio::time::timeout(HANG_GUARD, lifecycle_rx.recv())
             .await
             .expect("returned worker must retire and be replaced after its connection drops")
             .expect("reader lifecycle event channel remains open");
@@ -1553,7 +1557,7 @@ mod tests {
         assert_eq!(replaced.retired_replaced_workers, 1);
         assert_eq!(replaced.pool_size, 1);
         assert_eq!(
-            pool.submit(Duration::from_secs(1), |_, _| {
+            pool.submit(HANG_GUARD, |_, _| {
                 Ok::<_, atm_storage::ReadLaneError>("reclaimed")
             })
             .await
