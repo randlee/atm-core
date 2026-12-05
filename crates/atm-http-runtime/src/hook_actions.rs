@@ -26,6 +26,30 @@ pub struct UnhookedRouter {
     deadline_probe: Option<DeadlineProbe>,
 }
 
+fn cron_action_identity<'a>(
+    action: &'a HookAction,
+    spec: &'a DispatchSpec,
+) -> Result<(&'a atm_core::types::AgentName, bool), AtmError> {
+    if action.from.is_some() && action.run_as.is_some() {
+        return Err(AtmError::hook_malformed(
+            "cron action cannot combine from and as",
+        ));
+    }
+    if action.from.is_some() {
+        if action.command != HookActionCommand::Send {
+            return Err(AtmError::hook_malformed(
+                "from is only supported by cron send",
+            ));
+        }
+        action.validate_cron_from(&spec.team, &spec.default_as)?;
+        return Ok((&spec.default_as, false));
+    }
+    if let Some(identity) = &action.run_as {
+        return Ok((identity, false));
+    }
+    Ok((&spec.default_as, action.command == HookActionCommand::Send))
+}
+
 #[cfg(test)]
 struct DeadlineProbe {
     now: std::sync::Arc<dyn Fn() -> Instant + Send + Sync>,
@@ -90,6 +114,11 @@ impl HookActionDispatcher for UnhookedRouter {
     ) -> Result<Vec<DispatchedAction>, AtmError> {
         let mut requests = Vec::with_capacity(actions.len());
         for action in &actions {
+            if action.from.is_some() {
+                return Err(AtmError::hook_malformed(
+                    "from is only supported by cron actions",
+                ));
+            }
             let request = action.into_api_request(&spec.team, &spec.default_as)?;
             let identity = action.run_as.as_ref().unwrap_or(&spec.default_as);
             self.router
@@ -141,8 +170,8 @@ impl HookActionDispatcher for UnhookedRouter {
     ) -> Result<Vec<DispatchedAction>, AtmError> {
         let mut requests = Vec::with_capacity(actions.len());
         for action in &actions {
-            let request = action.into_api_request(&spec.team, &spec.default_as)?;
-            let identity = action.run_as.as_ref().unwrap_or(&spec.default_as);
+            let (identity, cron_sender) = cron_action_identity(action, &spec)?;
+            let request = action.into_cron_api_request(&spec.team, identity)?;
             self.router
                 .check_roster_member(&spec.team, identity)
                 .map_err(|_| {
@@ -151,7 +180,7 @@ impl HookActionDispatcher for UnhookedRouter {
                         action.command
                     ))
                 })?;
-            requests.push((action.command, identity.clone(), request));
+            requests.push((action.command, identity.clone(), request, cron_sender));
         }
         // Validate the permit before a dry-run reports a valid action set.
         let initial_deadline = self.action_deadline(&spec);
@@ -163,7 +192,7 @@ impl HookActionDispatcher for UnhookedRouter {
         }
         let total = requests.len();
         let mut done = Vec::with_capacity(total);
-        for (index, (command, run_as, request)) in requests.into_iter().enumerate() {
+        for (index, (command, run_as, request, cron_sender)) in requests.into_iter().enumerate() {
             let deadline = self.action_deadline(&spec);
             #[cfg(test)]
             self.record_deadline(deadline);
@@ -179,6 +208,7 @@ impl HookActionDispatcher for UnhookedRouter {
                         permit: &permit,
                         team: &spec.team,
                         phase: &spec.phase,
+                        cron_sender,
                     },
                 )
                 .await;
@@ -258,6 +288,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cron_sender_precedence_and_refusals_are_checked_before_dispatch() {
+        let spec = spec(deadline(), false);
+        let mut action = HookAction {
+            command: HookActionCommand::Send,
+            run_as: None,
+            from: None,
+            request: serde_json::json!({}),
+        };
+        assert_eq!(
+            super::cron_action_identity(&action, &spec).unwrap(),
+            (&spec.default_as, true)
+        );
+        action.run_as = Some(spec.default_as.clone());
+        assert_eq!(
+            super::cron_action_identity(&action, &spec).unwrap(),
+            (&spec.default_as, false)
+        );
+        action.run_as = None;
+        action.from = Some(format!("{}@{}", spec.default_as, spec.team));
+        assert_eq!(
+            super::cron_action_identity(&action, &spec).unwrap(),
+            (&spec.default_as, false)
+        );
+        action.run_as = Some(spec.default_as.clone());
+        assert!(super::cron_action_identity(&action, &spec).is_err());
+        action.run_as = None;
+        for from in [
+            "sender@other-team",
+            "other@test-team",
+            "cron@tool",
+            "other@tool",
+            "sender",
+            "sender@test-team.rand-m4",
+        ] {
+            action.from = Some(from.into());
+            assert!(
+                super::cron_action_identity(&action, &spec).is_err(),
+                "{from}"
+            );
+        }
+        action.from = None;
+        action.run_as = Some(agent("other"));
+        assert_eq!(
+            super::cron_action_identity(&action, &spec)
+                .unwrap()
+                .0
+                .as_str(),
+            "other"
+        );
+        action.run_as = None;
+        action.from = Some(format!("{}@{}", spec.default_as, spec.team));
+        action.command = HookActionCommand::TaskAssign;
+        assert!(super::cron_action_identity(&action, &spec).is_err());
+        action.from = None;
+        action.run_as = Some(agent("other"));
+        assert_eq!(
+            super::cron_action_identity(&action, &spec)
+                .unwrap()
+                .0
+                .as_str(),
+            "other"
+        );
+        action.run_as = None;
+        let mut tool_spec = spec.clone();
+        tool_spec.team = "tool".parse().unwrap();
+        action.command = HookActionCommand::Send;
+        action.from = Some("sender@tool".into());
+        assert!(super::cron_action_identity(&action, &tool_spec).is_err());
+    }
+
     fn no_deadline_spec(dry_run: bool) -> DispatchSpec {
         let mut spec = spec(deadline(), dry_run);
         spec.deadline = None;
@@ -279,6 +380,7 @@ mod tests {
         HookAction {
             command: HookActionCommand::TaskAssign,
             run_as: None,
+            from: None,
             request: serde_json::to_value(request).expect("json"),
         }
     }
@@ -295,6 +397,7 @@ mod tests {
         HookAction {
             command: HookActionCommand::TaskAssign,
             run_as: run_as.map(agent),
+            from: None,
             request: serde_json::to_value(assign_request(fixture, task)).expect("json"),
         }
     }
@@ -440,6 +543,7 @@ mod tests {
             let action = HookAction {
                 command: HookActionCommand::CronTrigger,
                 run_as: None,
+                from: None,
                 request: serde_json::json!({"phase":"bk", "delay_secs":delay}),
             };
             let error = fixture
@@ -471,6 +575,7 @@ mod tests {
                 HookAction {
                     command: HookActionCommand::CronTrigger,
                     run_as: None,
+                    from: None,
                     request: serde_json::json!({"phase":"bk", "delay_secs":0}),
                 },
             ]),
@@ -527,6 +632,7 @@ mod tests {
                     HookAction {
                         command: HookActionCommand::CronTrigger,
                         run_as: None,
+                        from: None,
                         request: serde_json::json!({"phase":"bk", "delay_secs":0}),
                     },
                 ]),
@@ -652,6 +758,7 @@ mod tests {
             HookAction {
                 command: HookActionCommand::TaskAssign,
                 run_as: None,
+                from: None,
                 request: serde_json::to_value(other_team).expect("json"),
             },
         ];

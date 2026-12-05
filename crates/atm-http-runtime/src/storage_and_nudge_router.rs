@@ -138,6 +138,7 @@ impl StorageAndNudgeRouter {
         tool_capability: Option<atm_core::boundary::ToolSenderCapability>,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
+        cron_sender: bool,
     ) -> Result<CommittedWrite, AtmError> {
         let source_preflight = self
             .write_source_preflight_bridge
@@ -165,6 +166,7 @@ impl StorageAndNudgeRouter {
                     prepare_write_with_cron_run_permit_async_runtime(
                         request,
                         permit,
+                        cron_sender,
                         self.observability.as_ref(),
                         &self.service_runtime,
                         source_preflight,
@@ -782,6 +784,7 @@ pub(crate) struct CronPermitContext<'a> {
     pub(crate) permit: &'a atm_core::boundary::CronRunPermit,
     pub(crate) team: &'a atm_core::types::TeamName,
     pub(crate) phase: &'a atm_core::boundary::PhaseId,
+    pub(crate) cron_sender: bool,
 }
 
 impl crate::RuntimeMaintenance for StorageAndNudgeRouter {
@@ -893,7 +896,7 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
         request_id: RequestId,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        self.write_unhooked_with_cron_permit(request, ingress, deadline, request_id, None)
+        self.write_unhooked_with_cron_permit(request, ingress, deadline, request_id, None, false)
     }
 
     fn write_unhooked_with_cron_permit<'a>(
@@ -903,6 +906,7 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
         request_id: RequestId,
         cron_permit: Option<&'a atm_core::boundary::CronRunPermit>,
+        cron_sender: bool,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + 'a>> {
         Box::pin(async move {
             if deadline.expired() {
@@ -931,7 +935,14 @@ impl StorageAndNudgeRouter {
                     .await?
             };
             let committed = self
-                .prepare_and_commit_write(request, deadline, tool_capability, cron_permit, None)
+                .prepare_and_commit_write(
+                    request,
+                    deadline,
+                    tool_capability,
+                    cron_permit,
+                    None,
+                    cron_sender,
+                )
                 .await?;
             let (outcome, task_rejection) = self
                 .finish_write_delivery(committed, ingress, deadline, request_id)
