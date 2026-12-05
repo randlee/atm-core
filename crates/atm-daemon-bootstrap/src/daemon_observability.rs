@@ -41,14 +41,6 @@ pub(crate) const RETAINED_LOG_WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from
 /// limits need at most two 400ms exports per quiescent signal.
 pub(crate) const EXPORT_SHUTDOWN_BOUND: Duration = Duration::from_secs(1);
 
-struct LoggerLifecycle(Arc<RetainedLogger>);
-
-impl LoggerLifecycle {
-    fn health(&self, active_log_path: PathBuf) -> Result<AtmObservabilityHealth, AtmError> {
-        self.0.health_at(active_log_path)
-    }
-}
-
 /// Resolved export selection. Only validated endpoints are retained.
 enum ExportSelection {
     Absent,
@@ -173,9 +165,7 @@ impl Export {
 /// into daemon composition, which drains and shuts it down.
 #[derive(Clone)]
 pub(crate) struct DaemonObservability {
-    // Keep one shared logger lifecycle behind a mutex so emit/health paths and
-    // shutdown can coordinate a single transition into the stopped state.
-    logger: Arc<Mutex<LoggerLifecycle>>,
+    logger: Arc<RetainedLogger>,
     active_log_path: PathBuf,
     export: Arc<Export>,
 }
@@ -246,7 +236,7 @@ impl DaemonObservability {
             ))
         })??;
         Ok(Self {
-            logger: Arc::new(Mutex::new(LoggerLifecycle(Arc::new(logger)))),
+            logger: Arc::new(logger),
             active_log_path,
             export: Arc::new(export.export),
         })
@@ -355,9 +345,7 @@ impl DaemonObservability {
             shutdown_probe::record("logger.flush.skipped", started, bound);
             return;
         }
-        // The guarded value is an immutable `Arc`, so a poisoned lock still
-        // holds a valid logger to flush.
-        let logger = Arc::clone(&self.logger.lock().unwrap_or_else(PoisonError::into_inner).0);
+        let logger = Arc::clone(&self.logger);
         let stall = shutdown_probe::logger_flush_stall();
         let flush = tokio::task::spawn_blocking(move || {
             stall();
@@ -380,7 +368,7 @@ impl DaemonObservability {
         if bound <= Instant::now() {
             return;
         }
-        let logger = Arc::clone(&self.logger.lock().unwrap_or_else(PoisonError::into_inner).0);
+        let logger = Arc::clone(&self.logger);
         let shutdown = tokio::task::spawn_blocking(move || logger.shutdown_shared());
         drop(tokio::time::timeout_at(bound, shutdown).await);
     }
@@ -390,12 +378,7 @@ impl DaemonObservability {
         // subscriber. A pre-installed subscriber is a bootstrap configuration
         // error, so fail closed instead of silently dropping retained events
         // into an unknown logging pipeline.
-        let logger = self.logger.lock().map_err(|_| {
-            AtmError::observability_bootstrap(
-                "failed to install tracing bridge because the logger lock was poisoned",
-            )
-        })?;
-        atm_observability::TracingBridgeLayer::install(Arc::clone(&logger.0))
+        atm_observability::TracingBridgeLayer::install(Arc::clone(&self.logger))
             .map(|bridge| {
                 bridge.set_export_diagnostics(Arc::clone(&self.export.diagnostics));
                 crate::diagnostic_timeline::register_bridge(bridge);
@@ -542,12 +525,10 @@ impl atm_core::boundary::sealed::Sealed for DaemonObservability {}
 
 impl ObservabilityPort for DaemonObservability {
     fn emit(&self, event: CommandEvent) -> Result<(), AtmError> {
-        let logger = self.logger.lock().map_err(|_| {
-            AtmError::observability_emit(
-                "shared daemon observability emit failed because the logger lock was poisoned",
-            )
-        })?;
-        match logger.0.try_log_command(retained_command_event(&event))? {
+        match self
+            .logger
+            .try_log_command(retained_command_event(&event))?
+        {
             RetainedLogOffer::Accepted | RetainedLogOffer::QueueFull => Ok(()),
             RetainedLogOffer::Rejected { diagnostic_code } => Err(AtmError::observability_emit(
                 format!("shared daemon observability log admission failed ({diagnostic_code})"),
@@ -568,12 +549,7 @@ impl ObservabilityPort for DaemonObservability {
     }
 
     fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
-        let logger = self.logger.lock().map_err(|_| {
-            AtmError::observability_health(
-                "failed to read daemon observability health because the logger lock was poisoned",
-            )
-        })?;
-        let mut health = logger.health(self.active_log_path.clone())?;
+        let mut health = self.logger.health_at(self.active_log_path.clone())?;
         health.export = Some(self.export.health());
         Ok(health)
     }
@@ -600,7 +576,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ATM_SERVICE_NAME, DaemonObservability, Export, ExportSelection, LoggerLifecycle,
+        ATM_SERVICE_NAME, DaemonObservability, Export, ExportSelection,
         RETAINED_LOG_ROTATION_MAX_BYTES, build_routed_retained_logger, retained_log_policy,
     };
 
@@ -656,9 +632,7 @@ mod tests {
         );
         (
             DaemonObservability {
-                logger: Arc::new(std::sync::Mutex::new(LoggerLifecycle(Arc::new(
-                    retained_logger,
-                )))),
+                logger: Arc::new(retained_logger),
                 active_log_path: log_dir.join(atm_observability::CANONICAL_LOG_FILE_NAME),
                 export: Arc::new(export),
             },
@@ -677,7 +651,7 @@ mod tests {
             let tempdir = TempDir::new().expect("tempdir");
             let exporter = CapturingLogExporter::default();
             let (observability, _provider) = routed_observability(&tempdir, destination, &exporter);
-            let retained_logger = Arc::clone(&observability.logger.lock().expect("logger lock").0);
+            let retained_logger = Arc::clone(&observability.logger);
             let dispatch = tracing::Dispatch::new(
                 tracing_subscriber::registry()
                     .with(atm_observability::TracingBridgeLayer::new(retained_logger)),
@@ -692,13 +666,7 @@ mod tests {
                 target: "atm_daemon_bootstrap::observability_test_below_threshold",
                 "below threshold"
             );
-            observability
-                .logger
-                .lock()
-                .expect("logger lock")
-                .0
-                .flush()
-                .expect("flush routed logs");
+            observability.logger.flush().expect("flush routed logs");
             drop(subscriber);
             drop(dispatch);
 
@@ -742,12 +710,7 @@ mod tests {
                 "{file}"
             );
             assert!(!file.contains("observability-test-secret"), "{file}");
-            observability
-                .logger
-                .lock()
-                .expect("logger lock")
-                .0
-                .shutdown_shared();
+            observability.logger.shutdown_shared();
         }
     }
 
@@ -993,53 +956,6 @@ mod tests {
         assert!(!observability.export_providers_present_for_test());
     }
 
-    /// Positive: a poisoned logger lock still drains the retained logger: every
-    /// event admitted before the call is on disk when `flush_logger` returns.
-    /// No negative control is claimed: without a writer barrier the writer may
-    /// drain the burst before the flush, so a skipped flush is not reliably
-    /// observable here; the setups and providers regressions are the
-    /// deterministic poison controls.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn poisoned_logger_lock_still_drains_the_retained_logger() {
-        use atm_core::observability::{
-            CommandEvent, ObservabilityPort, action_name, outcome_label,
-        };
-        const BURST: usize = 64;
-        let (_root, observability) = configured().await;
-        for _ in 0..BURST {
-            observability
-                .emit(CommandEvent {
-                    command: "atm",
-                    action: action_name("poison_drain"),
-                    outcome: outcome_label("ok"),
-                    team: "bd6-team".parse().expect("team"),
-                    agent: "sender".parse().expect("agent"),
-                    sender: "sender".parse().expect("agent"),
-                    message_id: None,
-                    requires_ack: false,
-                    dry_run: false,
-                    task_id: None,
-                    error_code: None,
-                    error_message: None,
-                })
-                .expect("admitted before the poison");
-        }
-        let logger = Arc::clone(&observability.logger);
-        poison(move || {
-            let _guard = logger.lock().expect("lock before poisoning");
-            panic!("deliberate poison");
-        });
-        assert!(observability.logger.is_poisoned());
-        observability
-            .flush_logger(tokio::time::Instant::now() + Duration::from_secs(5))
-            .await;
-        let written = std::fs::read_to_string(&observability.active_log_path)
-            .expect("log file")
-            .matches("poison_drain")
-            .count();
-        assert_eq!(written, BURST, "the flush drained every admitted event");
-    }
-
     /// Positive: `shutdown_logger` drains every admitted event and leaves the
     /// shared writer `Stopped` although the bridge's clone is still held.
     /// Negative control: without the call the writer stays `running`.
@@ -1049,18 +965,11 @@ mod tests {
             CommandEvent, ObservabilityPort, action_name, outcome_label,
         };
         let (_root, observability) = configured().await;
-        let bridge_clone = tokio::task::spawn_blocking({
-            let logger = Arc::clone(&observability.logger);
-            move || Arc::clone(&logger.lock().expect("logger lock").0)
-        })
-        .await
-        .expect("clone the logger as the bridge does");
+        let bridge_clone = Arc::clone(&observability.logger);
         let health = |observability: &DaemonObservability| {
             observability
                 .logger
-                .lock()
-                .expect("logger lock")
-                .health(observability.active_log_path.clone())
+                .health_at(observability.active_log_path.clone())
                 .expect("logger health")
                 .detail
                 .unwrap_or_default()

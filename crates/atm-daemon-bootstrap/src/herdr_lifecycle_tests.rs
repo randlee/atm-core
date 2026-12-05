@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::active_received_hook_selector_with_health;
+use crate::received_hook_selector::active_received_hook_transports_with_health_and_fifo;
 use atm_core::LocalServiceRuntime;
 use atm_core::boundary::RosterEntry;
 use atm_core::delivery_channel::test_backend_type_metadata;
@@ -85,11 +85,14 @@ fn fixture() -> Fixture {
     let process: Arc<dyn HerdrProcessAdapter> = fake.clone();
     let pump = HerdrQueueWakePump::new(
         runtime.clone(),
-        active_received_hook_selector_with_health(
+        active_received_hook_transports_with_health_and_fifo(
             runtime.clone(),
             Arc::clone(&process),
             RuntimeHealth::default(),
-        ),
+            Default::default(),
+            Default::default(),
+        )
+        .selector,
         RuntimeHealth::default(),
         process,
     )

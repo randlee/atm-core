@@ -91,35 +91,6 @@ impl CronLifecycleNudgeEmitter for TestNoopReceivedHookSelector {
     }
 }
 
-/// Builds the selector injected into every production replacement daemon.
-///
-/// Production startup has no hook-disable configuration surface: every
-/// durable new write gets the selected receiver hook. The benchmark harness
-/// is compiled as a separate feature-gated binary below.
-pub fn active_received_hook_selector(
-    service_runtime: LocalServiceRuntime,
-    herdr_process: Arc<dyn HerdrProcessAdapter>,
-) -> Arc<dyn MessageReceivedHookSelector> {
-    active_received_hook_selector_with_health(
-        service_runtime,
-        herdr_process,
-        RuntimeHealth::default(),
-    )
-}
-
-/// Builds the production selector with the daemon's shared health projection.
-pub fn active_received_hook_selector_with_health(
-    service_runtime: LocalServiceRuntime,
-    herdr_process: Arc<dyn HerdrProcessAdapter>,
-    runtime_health: RuntimeHealth,
-) -> Arc<dyn MessageReceivedHookSelector> {
-    Arc::new(ReplacementReceivedHookSelector::with_herdr_process(
-        service_runtime,
-        herdr_process,
-        runtime_health,
-    ))
-}
-
 pub(crate) fn active_received_hook_transports_with_health_and_fifo(
     service_runtime: LocalServiceRuntime,
     herdr_process: Arc<dyn HerdrProcessAdapter>,
@@ -157,38 +128,6 @@ impl BenchmarkHookMode {
                 "benchmark hook mode must be `active` or `disabled`",
             )),
         }
-    }
-}
-
-/// Builds a selector solely for the feature-gated benchmark executable.
-#[cfg(feature = "benchmark-harness")]
-pub fn benchmark_received_hook_selector(
-    service_runtime: LocalServiceRuntime,
-    mode: BenchmarkHookMode,
-    herdr_process: Arc<dyn HerdrProcessAdapter>,
-) -> Arc<dyn MessageReceivedHookSelector> {
-    benchmark_received_hook_selector_with_health(
-        service_runtime,
-        mode,
-        herdr_process,
-        RuntimeHealth::default(),
-    )
-}
-
-#[cfg(feature = "benchmark-harness")]
-pub fn benchmark_received_hook_selector_with_health(
-    service_runtime: LocalServiceRuntime,
-    mode: BenchmarkHookMode,
-    herdr_process: Arc<dyn HerdrProcessAdapter>,
-    runtime_health: RuntimeHealth,
-) -> Arc<dyn MessageReceivedHookSelector> {
-    match mode {
-        BenchmarkHookMode::Active => active_received_hook_selector_with_health(
-            service_runtime,
-            herdr_process,
-            runtime_health,
-        ),
-        BenchmarkHookMode::Disabled => Arc::new(DisabledReceivedHookSelector),
     }
 }
 
@@ -304,23 +243,10 @@ impl ReplacementReceivedHookSelector {
     #[cfg(test)]
     #[must_use]
     fn new(service_runtime: LocalServiceRuntime) -> Self {
-        Self::with_herdr_process(
+        Self::with_herdr_process_and_fifo(
             service_runtime,
             Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
             RuntimeHealth::default(),
-        )
-    }
-
-    #[must_use]
-    fn with_herdr_process(
-        service_runtime: LocalServiceRuntime,
-        herdr_process: Arc<dyn HerdrProcessAdapter>,
-        runtime_health: RuntimeHealth,
-    ) -> Self {
-        Self::with_herdr_process_and_fifo(
-            service_runtime,
-            herdr_process,
-            runtime_health,
             Default::default(),
             Default::default(),
         )
@@ -1411,10 +1337,12 @@ mod tests {
         let other_message_id = queue_write(root.path(), &runtime, &team);
         let member = MemberKey::new(team.clone(), recipient.clone());
         let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
-        let selector = ReplacementReceivedHookSelector::with_herdr_process(
+        let selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
             runtime.clone(),
             Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
             RuntimeHealth::default(),
+            Default::default(),
+            Default::default(),
         );
         selector
             .select_emitter(&dispatch)
@@ -1490,10 +1418,12 @@ mod tests {
         let member = MemberKey::new(team.clone(), recipient.clone());
         let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
         let health = RuntimeHealth::default();
-        let selector = ReplacementReceivedHookSelector::with_herdr_process(
+        let selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
             runtime.clone(),
             Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
             health.clone(),
+            Default::default(),
+            Default::default(),
         );
         let result = selector
             .select_emitter(&dispatch)
@@ -1627,10 +1557,12 @@ mod tests {
             atm_runtime_test_support::open_isolated_sqlite_boundary(temporary_root.path())
                 .expect("assemble isolated selector runtime");
         let fake = std::sync::Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default());
-        let selector = ReplacementReceivedHookSelector::with_herdr_process(
+        let selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
             assembly.service_runtime,
             fake.clone(),
             RuntimeHealth::default(),
+            Default::default(),
+            Default::default(),
         );
         for kind in [NudgeKind::Steer, NudgeKind::Queue] {
             let emitter = selector
