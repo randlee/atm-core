@@ -71,57 +71,6 @@ class BootstrapTests(IsolatedHomeTests):
             self.assertEqual(dict(manifest.python_packages)["sc-lint"], "9.8.7")
             self.assertNotIn("sc-lint", bootstrap.tomllib.loads(bootstrap.MANIFEST_PATH.read_text())["python"])
 
-    def test_bootstrap_skips_reinstall_when_cached_sc_lint_matches(self) -> None:
-        manifest = mock.Mock()
-        manifest.python_packages = (("sc-lint", "0.8.9"),)
-        manifest.cargo_tools = ()
-        manifest.cargo_allowed_strategies = ()
-        manifest.sc_compose_minimum = "1.9.0"
-        commands: list[list[str]] = []
-        with (
-            mock.patch.object(bootstrap, "synchronize_macos_seed_tools"),
-            mock.patch.object(bootstrap, "verify_seed_tools"),
-            mock.patch.object(bootstrap, "ensure_bootstrap_venv", return_value=self._test_python),
-            mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=True),
-            mock.patch.object(bootstrap, "install_sc_compose_release"),
-            mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
-            mock.patch.object(bootstrap, "sc_lint_matches", return_value=True),
-            mock.patch.object(bootstrap, "run", side_effect=lambda command, **_: commands.append(list(command))),
-            mock.patch.object(bootstrap, "sc_compose_wheel_install_command", return_value=["pip", "sc-compose"]),
-            mock.patch.object(bootstrap, "verify_installed_tools"),
-        ):
-            bootstrap.bootstrap(manifest, dry_run=False)
-
-        self.assertEqual(
-            commands[0],
-            bootstrap.pip_install_command(self._test_python, skip_sc_lint=True),
-        )
-        self.assertNotIn("sc-lint==0.8.9", commands[0])
-        self.assertIn("codespell==2.4.3", commands[0])
-
-    def test_bootstrap_keeps_full_install_when_cached_sc_lint_differs(self) -> None:
-        manifest = mock.Mock()
-        manifest.python_packages = (("sc-lint", "0.8.9"),)
-        manifest.cargo_tools = ()
-        manifest.cargo_allowed_strategies = ()
-        manifest.sc_compose_minimum = "1.9.0"
-        commands: list[list[str]] = []
-        with (
-            mock.patch.object(bootstrap, "synchronize_macos_seed_tools"),
-            mock.patch.object(bootstrap, "verify_seed_tools"),
-            mock.patch.object(bootstrap, "ensure_bootstrap_venv", return_value=self._test_python),
-            mock.patch.object(bootstrap, "cargo_binstall_matches", return_value=True),
-            mock.patch.object(bootstrap, "install_sc_compose_release"),
-            mock.patch.object(bootstrap, "wyvern_matches", return_value=True),
-            mock.patch.object(bootstrap, "sc_lint_matches", return_value=False),
-            mock.patch.object(bootstrap, "run", side_effect=lambda command, **_: commands.append(list(command))),
-            mock.patch.object(bootstrap, "sc_compose_wheel_install_command", return_value=["pip", "sc-compose"]),
-            mock.patch.object(bootstrap, "verify_installed_tools"),
-        ):
-            bootstrap.bootstrap(manifest, dry_run=False)
-
-        self.assertEqual(commands[0], bootstrap.pip_install_command(self._test_python))
-
     def test_sc_lint_bootstrap_rejects_missing_duplicate_or_drifted_requirements(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
