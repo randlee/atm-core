@@ -31,7 +31,7 @@ use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
-    prepare_write_with_preflight_async_runtime, prepare_write_with_tool_capability_async_runtime,
+    prepare_write_with_preflight_async_runtime,
 };
 use atm_runtime::{
     AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext, PeerPortResolver,
@@ -54,7 +54,6 @@ mod peer_port;
 mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
-mod tool_sender_routes;
 
 /// The replacement implementation of the canonical write operation.
 ///
@@ -135,7 +134,6 @@ impl StorageAndNudgeRouter {
         &self,
         request: atm_core::send::WriteRequest,
         deadline: RequestDeadline,
-        tool_capability: Option<atm_core::boundary::ToolSenderCapability>,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
@@ -145,11 +143,6 @@ impl StorageAndNudgeRouter {
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
         let execution = if let Some(permit) = cron_permit {
-            if tool_capability.is_some() {
-                return Err(AtmError::validation(
-                    "cron action cannot combine a cron permit with tool sender admission",
-                ));
-            }
             match stable_message_id {
                 Some(message_id) => {
                     prepare_cron_module_mail_async_runtime(
@@ -174,15 +167,6 @@ impl StorageAndNudgeRouter {
                     .await?
                 }
             }
-        } else if let Some(capability) = tool_capability {
-            prepare_write_with_tool_capability_async_runtime(
-                request,
-                capability,
-                self.observability.as_ref(),
-                &self.service_runtime,
-                source_preflight,
-            )
-            .await?
         } else {
             prepare_write_with_preflight_async_runtime(
                 request,
@@ -928,21 +912,8 @@ impl StorageAndNudgeRouter {
             {
                 return Ok(ApiResponse::new(write_response(outcome)));
             }
-            let tool_capability = if cron_permit.is_some() {
-                None
-            } else {
-                self.admit_tool_write(&request, ingress.clone(), deadline)
-                    .await?
-            };
             let committed = self
-                .prepare_and_commit_write(
-                    request,
-                    deadline,
-                    tool_capability,
-                    cron_permit,
-                    None,
-                    cron_sender,
-                )
+                .prepare_and_commit_write(request, deadline, cron_permit, None, cron_sender)
                 .await?;
             let (outcome, task_rejection) = self
                 .finish_write_delivery(committed, ingress, deadline, request_id)
@@ -1939,11 +1910,20 @@ pub(crate) mod tests {
         roster_store: &Arc<dyn StorageRosterStore + Send + Sync>,
         team: &TeamName,
     ) {
+        seed_fixture_roster_with_members(roster_store, team, &["recipient", "sender", "third"]);
+    }
+
+    fn seed_fixture_roster_with_members(
+        roster_store: &Arc<dyn StorageRosterStore + Send + Sync>,
+        team: &TeamName,
+        members: &[&str],
+    ) {
         roster_store
             .save_roster(&RosterSnapshot {
                 team_name: team.clone(),
-                members: ["recipient", "sender", "third"]
-                    .into_iter()
+                members: members
+                    .iter()
+                    .copied()
                     .map(|agent_name| RosterEntry {
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
@@ -2000,6 +1980,59 @@ pub(crate) mod tests {
             false,
         )
         .expect("write request")
+    }
+
+    #[tokio::test]
+    async fn roster_tool_sender_delivers_and_cron_identity_remains_reserved() {
+        let fixture = fixture(true, None, None);
+        let assembly = open_sqlite_boundary(&fixture.database_path).expect("open roster store");
+        seed_fixture_roster_with_members(
+            &assembly.shared_roster_store_arc(),
+            &"tool".parse().expect("tool team"),
+            &["tool-sender", "cron"],
+        );
+        let mut request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
+        request.caller_team = "tool".parse().expect("tool team");
+        request.caller_identity = "tool-sender".parse().expect("tool sender");
+        let response = fixture
+            .router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Write(Box::new(request.clone()))),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("roster tool sender delivers")
+            .into_inner();
+        let ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) = response else {
+            panic!("expected sent outcome");
+        };
+        assert_eq!(outcome.sender.as_str(), "tool-sender");
+        let stored = fixture
+            .message_store
+            .load_message(&MessageKey::from(outcome.message_id))
+            .expect("read delivered message")
+            .expect("message persisted");
+        assert_eq!(stored.envelope.from.as_str(), "tool-sender");
+        assert_eq!(
+            stored
+                .envelope
+                .source_team
+                .as_ref()
+                .map(|team| team.as_str()),
+            Some("tool")
+        );
+        request.caller_identity = "cron".parse().expect("cron identity");
+        let error = fixture
+            .router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect_err("cron sender is reserved");
+        assert!(error.message().contains("cron@tool"));
     }
 
     pub(crate) fn task_write_request(fixture: &Fixture, task_id: &str) -> WriteRequest {

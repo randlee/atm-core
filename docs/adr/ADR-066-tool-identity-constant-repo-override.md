@@ -8,6 +8,14 @@
 | Scope | Every tool that sends ATM messages or assigns ATM tasks on a team's behalf: `atm-bd` (console and cron) today, cron oversight and gateways next |
 | Relates to | ADR-065; atm-core issue #1870 (reserved `tool` team) |
 
+## BW.1 ruling — roster-backed tool senders (2026-12-05)
+
+Rand approved deleting the unused signed sender subsystem in issue #2644.
+The BK-9 signing and virtual-namespace amendment is superseded: tool senders
+use ordinary `tool` roster membership as in D4, while `cron@tool` remains
+reserved for the daemon. Legacy write proof and attestation fields are
+accepted and ignored. No signed registration or peer attestation is required.
+
 ## Context
 
 `atm-bd` 0.16.1 runs every `atm send` and `atm task assign` as the phase
@@ -76,13 +84,15 @@ are tracked separately so neither waits on the other.
 
 ## BK-9 amendment — reserved virtual namespace and authenticated principals
 
+> **Superseded by BW.1 (2026-12-05); historical record follows.**
+>
 > **Suspended (2026-10-24).** Rand ruled: "we need to disable the signing
 > bullshit on develop until we have a plan that is actually well thought out."
 > Signed admission against the trust root is suspended on the send path. D4 is
 > in force: an ordinary caller whose identity is `<name>` in the `tool` team
 > (a roster member created by the tool's installer) sends like any other
 > caller. Only the daemon-owned `cron@tool` principal stays reserved. The
-> signing, registry and trust-root code remains in the tree, unused by send.
+> signing, registry and trust-root code was unused by send and was deleted in BW.1.
 
 The historical temporary physical `tool` roster workaround is superseded.
 `tool` is a reserved virtual namespace, not an ordinary `TeamName`; no normal

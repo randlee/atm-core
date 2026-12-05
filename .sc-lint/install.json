@@ -342,7 +342,7 @@
             "tracing",
             "tracing-subscriber"
           ],
-          "boundary_record_path": "boundaries/atm-storage-rusqlite/tool-sender-registry-sqlite.toml",
+          "boundary_record_path": "boundaries/atm-storage-rusqlite/shared-db.toml",
           "owner_manifest_path": "crates/atm-storage-rusqlite/Cargo.toml"
         },
         {

@@ -39,7 +39,6 @@ pub use atm_storage::{
     RuntimeObservationAvailability, RuntimeObservationSource,
 };
 use atm_storage::{MoveTarget, QueuePosition};
-pub use atm_storage::{ToolInstallReceipt, ToolInstallerRequest};
 
 /// Body representation for the local graft receiver lookup route.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,8 +87,6 @@ pub enum RequestEnvelope {
     CronTrigger(CronTriggerRequest),
     CronEnd(CronEndRequest),
     CronList(CronListQuery),
-    ToolSenderApply(ToolInstallerRequest),
-    ToolSenderUnregister(ToolInstallerRequest),
 }
 
 /// Shared protocol response envelope.
@@ -118,7 +115,6 @@ pub enum ResponseEnvelope {
     CronTriggered(CronTriggerResponse),
     CronList(Vec<CronSchedule>),
     CronEnded(Vec<CronSchedule>),
-    ToolSenderApplied(ToolInstallReceipt),
     /// Hook actions ran in place of the hooked command; the count is also sent in `X-ATM-Hook-Actions`.
     HookActions(HookActionsResponse),
     Error(AtmError),
@@ -1050,8 +1046,6 @@ mod tests {
             RequestEnvelope::CronTrigger(_) => "CronTrigger",
             RequestEnvelope::CronEnd(_) => "CronEnd",
             RequestEnvelope::CronList(_) => "CronList",
-            RequestEnvelope::ToolSenderApply(_) => "ToolSenderApply",
-            RequestEnvelope::ToolSenderUnregister(_) => "ToolSenderUnregister",
         }
     }
 
@@ -1083,7 +1077,6 @@ mod tests {
             ResponseEnvelope::CronTriggered(_) => "CronTriggered",
             ResponseEnvelope::CronList(_) => "CronList",
             ResponseEnvelope::CronEnded(_) => "CronEnded",
-            ResponseEnvelope::ToolSenderApplied(_) => "ToolSenderApplied",
         }
     }
 
