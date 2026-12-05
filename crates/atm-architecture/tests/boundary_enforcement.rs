@@ -271,7 +271,7 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
         launch_config.contains(".list_interfaces()?")
             && launch_config.contains(".create_new(true)")
             && launch_config.contains("store.save_interface(&interface)")
-            && launch_config.contains("--direct-peer-port is unsupported"),
+            && launch_config.contains("retired flag is ignored"),
         "direct-peer launch configuration must claim and persist the account interface port"
     );
     let plaintext_adapter_arm = bootstrap
