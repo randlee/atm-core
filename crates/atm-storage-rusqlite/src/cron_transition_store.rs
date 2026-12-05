@@ -90,14 +90,6 @@ impl CronCommittedNoticeRecord for SqliteCommittedCronNoticeRecord {
     }
 }
 
-fn stored_id(id: CronScheduleId) -> Result<i64, AtmError> {
-    i64::try_from(id.get())
-        .map_err(|_| AtmError::validation("cron schedule id exceeds SQLite range"))
-}
-fn stored_seq(sequence: u64) -> Result<i64, AtmError> {
-    i64::try_from(sequence)
-        .map_err(|_| AtmError::validation("cron transition sequence exceeds SQLite range"))
-}
 fn failure_columns(transition: &CronRunTransition) -> (&'static str, Option<&CronFailure>) {
     match transition {
         CronRunTransition::Success { .. } => ("success", None),
@@ -264,7 +256,7 @@ impl SqliteCronTransitionStore {
                 _ => unreachable!("module mail has module key"),
             },
         };
-        transaction.execute("INSERT INTO cron_delivery_intent (schedule_id, generation, transition_seq, output_index, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![stored_id(id)?, i64::from(generation.get()), stored_seq(sequence)?, output_index, kind, encode(intent)?]).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to persist cron delivery intent: {error}")))?;
+        transaction.execute("INSERT INTO cron_delivery_intent (schedule_id, generation, transition_seq, output_index, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![crate::sqlite_integer(id.get(), "cron schedule id")?, i64::from(generation.get()), crate::sqlite_integer(sequence, "cron transition sequence")?, output_index, kind, encode(intent)?]).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to persist cron delivery intent: {error}")))?;
         Ok(())
     }
 }
@@ -275,7 +267,7 @@ impl CronTransitionStore for SqliteCronTransitionStore {
             return Ok(CronCommitResult::Applied { intents: vec![] });
         }
         self.db.with_transaction(|transaction| {
-            let id = stored_id(write.id)?;
+            let id = crate::sqlite_integer(write.id.get(), "cron schedule id")?;
             let schedule: Option<(String, String, String)> = transaction.query_row("SELECT team, name, created_by FROM cron_schedule WHERE id = ?1 AND generation = ?2 AND active = 1", params![id, i64::from(write.generation.get())], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to load cron schedule: {error}")))?;
             let Some((team, name, creator)) = schedule else { return Ok(CronCommitResult::StaleGeneration); };
             let (kind, failure) = failure_columns(&write.transition);
@@ -322,7 +314,7 @@ impl CronTransitionStore for SqliteCronTransitionStore {
         self.db.with_transaction(|transaction| {
             let (id, generation, sequence, output_index) = match key { CronDeliveryKey::Lifecycle(key) => (key.schedule_id, key.generation, key.transition_seq, None), CronDeliveryKey::ModuleMail { schedule_id, generation, transition_seq, output_index } => (schedule_id, generation, transition_seq, Some(i64::from(output_index))) };
             let (state, receipt_text, retry_cause) = match receipt { DeliveryReceipt::Accepted { receipt_id } => ("delivered", Some(receipt_id), None), DeliveryReceipt::Suppressed => ("suppressed", None, None), DeliveryReceipt::RecipientUnavailable => ("recipient_unavailable", None, None), DeliveryReceipt::Unknown { retry_cause } => ("unknown", None, Some(retry_cause.as_str().to_owned())) };
-            let changed = transaction.execute("UPDATE cron_delivery_intent SET state = ?1, receipt = ?2, retry_cause = ?3 WHERE schedule_id = ?4 AND generation = ?5 AND transition_seq = ?6 AND ((output_index IS NULL AND ?7 IS NULL) OR output_index = ?7) AND state = 'pending'", params![state, receipt_text, retry_cause, stored_id(id)?, i64::from(generation.get()), stored_seq(sequence)?, output_index]).map_err(|error| write_error(&self.db, INTENTS, error))?;
+            let changed = transaction.execute("UPDATE cron_delivery_intent SET state = ?1, receipt = ?2, retry_cause = ?3 WHERE schedule_id = ?4 AND generation = ?5 AND transition_seq = ?6 AND ((output_index IS NULL AND ?7 IS NULL) OR output_index = ?7) AND state = 'pending'", params![state, receipt_text, retry_cause, crate::sqlite_integer(id.get(), "cron schedule id")?, i64::from(generation.get()), crate::sqlite_integer(sequence, "cron transition sequence")?, output_index]).map_err(|error| write_error(&self.db, INTENTS, error))?;
             Ok(changed == 1)
         })
     }
