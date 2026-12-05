@@ -50,16 +50,16 @@ pub use contract::{
     GraftEndpointStoreError, GraftReceiverEndpointStore, GraftReceiverLease,
     GraftReceiverRegistration, HttpsInterface, LocalCertificate, MAX_NUDGE_ATTEMPTS,
     MailMessageState, MailboxBucketCounts, MailboxListQuery, MailboxScope, Message,
-    MessageAdmissionOutcome, MessageFingerprint, MessageKey, MessageQuery, MessageReceivedEvent,
-    MessageStore, NudgeClaim, NudgeTemplateOverrideStore, PeerConfigStore, PendingNudgeStore,
-    PrivateKeyRef, ReadDeadline, RosterChangedEvent, RosterHarness, RosterMember,
-    RosterMemberEphemeralState, RosterMemberKind, RosterRuntimeIdentity, RosterRuntimeMirror,
-    RosterRuntimeMutationOutcome, RosterRuntimeObservation, RosterRuntimeObservationUpdate,
-    RosterSnapshot, RosterStateRevision, RosterStore, RosterUniqueName, RuntimeMemberState,
-    RuntimeObservationAvailability, RuntimeObservationSource, StaleNudgeTemplateOverrideKind,
-    StorageNotifier, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow, TrustedPeer,
-    derive_ack_requirement, roster_unique_name_collision_error, roster_unique_name_collisions,
-    roster_write_delta, team_scoped_roster_unique_name_collisions,
+    MessageAdmissionOutcome, MessageFingerprint, MessageKey, MessageQuery, MessageStore,
+    NudgeClaim, NudgeTemplateOverrideStore, PeerConfigStore, PendingNudgeStore, PrivateKeyRef,
+    ReadDeadline, RosterHarness, RosterMember, RosterMemberEphemeralState, RosterMemberKind,
+    RosterRuntimeIdentity, RosterRuntimeMirror, RosterRuntimeMutationOutcome,
+    RosterRuntimeObservation, RosterRuntimeObservationUpdate, RosterSnapshot, RosterStateRevision,
+    RosterStore, RosterUniqueName, RuntimeMemberState, RuntimeObservationAvailability,
+    RuntimeObservationSource, StaleNudgeTemplateOverrideKind, TeamNudgeTemplateOverrideMode,
+    TeamNudgeTemplateOverrideRow, TrustedPeer, derive_ack_requirement,
+    roster_unique_name_collision_error, roster_unique_name_collisions, roster_write_delta,
+    team_scoped_roster_unique_name_collisions,
 };
 pub use cron_schedule_store::{
     CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule,
@@ -90,12 +90,14 @@ pub use peer_catalog_audit::TrustedPeerCatalogAudit;
 pub use read_lane_error::ReadLaneError;
 pub use roles::ROLE_WORKER;
 pub use schema::{AlertKind, AtmMessageId, InboxMessage, MessageEnvelope, PendingAck, ThreadMode};
+#[cfg(any(test, feature = "test-utils"))]
+pub use search::InMemoryMessageSearchStore;
 pub use search::{
-    AsyncMessageSearchStore, InMemoryMessageSearchStore, MailboxBucket, MessageSearchPage,
-    MessageSearchQuery, MessageSearchStore, SearchAckState, SearchAggregate, SearchAtom,
-    SearchCount, SearchCountGroupBy, SearchCountKey, SearchCursor, SearchDeadline,
-    SearchExpression, SearchFilters, SearchGroup, SearchGroupBy, SearchGroupField, SearchKey,
-    SearchLimit, SearchMailboxSelection, SearchMatchField, SearchMetadataMatch, SearchPageRequest,
+    AsyncMessageSearchStore, MailboxBucket, MessageSearchPage, MessageSearchQuery,
+    MessageSearchStore, SearchAckState, SearchAggregate, SearchAtom, SearchCount,
+    SearchCountGroupBy, SearchCountKey, SearchCursor, SearchDeadline, SearchExpression,
+    SearchFilters, SearchGroup, SearchGroupBy, SearchGroupField, SearchKey, SearchLimit,
+    SearchMailboxSelection, SearchMatchField, SearchMetadataMatch, SearchPageRequest,
     SearchReadState, SearchResultKey, SearchTimestampField, SearchValue, SimpleAggregate,
     StoredSearchAddress, StoredSearchMatch, StoredWorkflowMetadata, TimeRange,
 };

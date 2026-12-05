@@ -323,11 +323,6 @@ impl PendingCronDelivery {
             Self::ReadyToSend(intent) | Self::ReconciliationRequired { intent, .. } => intent,
         }
     }
-
-    #[must_use]
-    pub fn is_safe_to_resend(&self) -> bool {
-        matches!(self, Self::ReadyToSend(_))
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

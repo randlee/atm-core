@@ -28,10 +28,6 @@ impl AtmMessageId {
         Self(Ulid::new())
     }
 
-    pub fn into_ulid(self) -> Ulid {
-        self.0
-    }
-
     pub fn timestamp(self) -> IsoTimestamp {
         let datetime: DateTime<Utc> = self.0.datetime().into();
         IsoTimestamp::from_datetime(datetime)
