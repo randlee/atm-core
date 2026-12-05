@@ -661,15 +661,19 @@ fn remove_owned_path(
 
 #[cfg(unix)]
 fn reclaim_orphaned_staging_directories(parent: &Path, owner_uid: u32) -> Result<(), AtmError> {
-    reclaim_orphaned_staging_directories_with(parent, owner_uid, |path| {
-        std::fs::remove_dir_all(path)
-    })
+    reclaim_orphaned_staging_directories_with(
+        parent,
+        owner_uid,
+        std::time::SystemTime::now(),
+        |path| std::fs::remove_dir_all(path),
+    )
 }
 
 #[cfg(unix)]
 fn reclaim_orphaned_staging_directories_with(
     parent: &Path,
     owner_uid: u32,
+    now: std::time::SystemTime,
     mut remove_directory: impl FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), AtmError> {
     use std::fs;
@@ -677,7 +681,6 @@ fn reclaim_orphaned_staging_directories_with(
     // listener binder.  Thus a matching old directory cannot belong to a
     // concurrently-starting daemon.  Require both our private name and owner
     // before reclaiming crash leftovers.
-    let now = std::time::SystemTime::now();
     let entries = fs::read_dir(parent).map_err(|source| {
         AtmError::daemon_unavailable("failed to scan Unix HTTP socket staging directories")
             .with_cause(source)
@@ -975,11 +978,7 @@ mod tests {
         std::fs::create_dir(&orphan).expect("create orphan staging directory");
         let orphan_handle = std::fs::File::open(&orphan).expect("open orphan staging directory");
         orphan_handle
-            .set_times(std::fs::FileTimes::new().set_modified(
-                std::time::SystemTime::now()
-                    - ORPHAN_STAGING_MIN_AGE
-                    - std::time::Duration::from_secs(60),
-            ))
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
             .expect("age orphan staging directory");
 
         let staging = PrivateStagingDirectory::create(directory.path(), owner_uid)
@@ -1006,13 +1005,16 @@ mod tests {
             .uid();
         let first = directory.path().join(".atm-uds-01-unremovable");
         let second = directory.path().join(".atm-uds-02-reclaimable");
+        let now =
+            std::time::SystemTime::UNIX_EPOCH + ORPHAN_STAGING_MIN_AGE + Duration::from_secs(60);
         for orphan in [&first, &second] {
             std::fs::create_dir(orphan).expect("create orphan staging directory");
             std::fs::File::open(orphan)
                 .expect("open orphan staging directory")
-                .set_times(std::fs::FileTimes::new().set_modified(
-                    std::time::SystemTime::now() - ORPHAN_STAGING_MIN_AGE - Duration::from_secs(60),
-                ))
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(now - ORPHAN_STAGING_MIN_AGE - Duration::from_secs(60)),
+                )
                 .expect("age orphan staging directory");
         }
 
@@ -1035,7 +1037,7 @@ mod tests {
         let bridge = TracingBridgeLayer::new(logger.clone());
         let subscriber = tracing_subscriber::Registry::default().with(bridge);
         tracing::subscriber::with_default(subscriber, || {
-            reclaim_orphaned_staging_directories_with(directory.path(), owner_uid, |path| {
+            reclaim_orphaned_staging_directories_with(directory.path(), owner_uid, now, |path| {
                 if path == first {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
