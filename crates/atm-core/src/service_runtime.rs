@@ -306,6 +306,10 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
     }
 }
 
+fn required<T>(value: Option<T>, message: &str) -> Result<T, AtmError> {
+    value.ok_or_else(|| AtmError::daemon_unavailable(message))
+}
+
 #[derive(Clone)]
 pub struct LocalServiceRuntime {
     pub(crate) message_store: std::sync::Arc<dyn SharedMessageStore + Send + Sync>,
@@ -491,9 +495,10 @@ impl LocalServiceRuntime {
     pub fn async_mailbox_reader(
         &self,
     ) -> Result<std::sync::Arc<dyn atm_storage::AsyncMailboxReader + Send + Sync>, AtmError> {
-        self.async_mailbox_reader.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable("Tokio mailbox reader was not installed in this runtime")
-        })
+        required(
+            self.async_mailbox_reader.clone(),
+            "Tokio mailbox reader was not installed in this runtime",
+        )
     }
 
     /// Attaches the bounded read-only task-ledger capability selected by the
@@ -511,11 +516,10 @@ impl LocalServiceRuntime {
     pub fn async_task_ledger_reader(
         &self,
     ) -> Result<std::sync::Arc<dyn AsyncTaskLedgerReader + Send + Sync>, AtmError> {
-        self.async_task_ledger_reader.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio task-ledger reader was not installed in this runtime",
-            )
-        })
+        required(
+            self.async_task_ledger_reader.clone(),
+            "Tokio task-ledger reader was not installed in this runtime",
+        )
     }
 
     /// Attaches the Tokio-safe typed search capability selected by the one
@@ -534,11 +538,10 @@ impl LocalServiceRuntime {
     pub fn async_message_search_store(
         &self,
     ) -> Result<std::sync::Arc<dyn AsyncMessageSearchStore + Send + Sync>, AtmError> {
-        self.async_message_search_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio typed message search was not installed in this runtime",
-            )
-        })
+        required(
+            self.async_message_search_store.clone(),
+            "Tokio typed message search was not installed in this runtime",
+        )
     }
 
     /// Attaches the durable at-most-once delivery capability for deferred
@@ -561,11 +564,10 @@ impl LocalServiceRuntime {
     pub fn pending_nudge_store(
         &self,
     ) -> Result<std::sync::Arc<dyn PendingNudgeStore + Send + Sync>, AtmError> {
-        self.pending_nudge_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "the deferred-nudge pending store was not installed in this runtime",
-            )
-        })
+        required(
+            self.pending_nudge_store.clone(),
+            "the deferred-nudge pending store was not installed in this runtime",
+        )
     }
 
     /// Attaches the durable task-ledger capability selected by composition.
@@ -580,9 +582,10 @@ impl LocalServiceRuntime {
 
     /// Returns the runtime-selected task ledger capability.
     pub fn task_store(&self) -> Result<std::sync::Arc<dyn TaskStore + Send + Sync>, AtmError> {
-        self.task_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable("the task store was not installed in this runtime")
-        })
+        required(
+            self.task_store.clone(),
+            "the task store was not installed in this runtime",
+        )
     }
 
     #[must_use]
@@ -592,11 +595,10 @@ impl LocalServiceRuntime {
     }
 
     pub fn hook_registration_store(&self) -> Result<Arc<dyn HookRegistrationStore>, AtmError> {
-        self.hook_registration_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "the hook registration store was not installed in this runtime",
-            )
-        })
+        required(
+            self.hook_registration_store.clone(),
+            "the hook registration store was not installed in this runtime",
+        )
     }
 
     #[must_use]
@@ -606,11 +608,10 @@ impl LocalServiceRuntime {
     }
 
     pub fn cron_schedule_store(&self) -> Result<Arc<dyn CronScheduleStore>, AtmError> {
-        self.cron_schedule_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "the cron schedule store was not installed in this runtime",
-            )
-        })
+        required(
+            self.cron_schedule_store.clone(),
+            "the cron schedule store was not installed in this runtime",
+        )
     }
 
     #[must_use]
@@ -620,11 +621,10 @@ impl LocalServiceRuntime {
     }
 
     pub fn cron_transition_store(&self) -> Result<Arc<dyn CronTransitionStore>, AtmError> {
-        self.cron_transition_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "the cron transition store was not installed in this runtime",
-            )
-        })
+        required(
+            self.cron_transition_store.clone(),
+            "the cron transition store was not installed in this runtime",
+        )
     }
 
     /// Attaches the durable graft receiver endpoint registry for local-only
@@ -641,11 +641,10 @@ impl LocalServiceRuntime {
     pub fn graft_receiver_endpoint_store(
         &self,
     ) -> Result<std::sync::Arc<dyn AsyncGraftReceiverEndpointStore + Send + Sync>, AtmError> {
-        self.graft_receiver_endpoint_store.clone().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "the graft receiver endpoint store was not installed in this runtime",
-            )
-        })
+        required(
+            self.graft_receiver_endpoint_store.clone(),
+            "the graft receiver endpoint store was not installed in this runtime",
+        )
     }
 
     /// Invalidates a receiver's admission snapshot after a durable lease
@@ -687,11 +686,10 @@ impl LocalServiceRuntime {
         &self,
         message: crate::boundary::Message,
     ) -> Result<Option<crate::boundary::Message>, AtmError> {
-        let store = self.async_message_store.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio durable message admission was not installed in this runtime",
-            )
-        })?;
+        let store = required(
+            self.async_message_store.as_ref(),
+            "Tokio durable message admission was not installed in this runtime",
+        )?;
         store.save_message_if_absent_async(message).await
     }
 
@@ -703,11 +701,10 @@ impl LocalServiceRuntime {
         provenance: atm_storage::MessageWriteOrigin,
     ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
     {
-        let store = self.async_message_store.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio durable message admission was not installed in this runtime",
-            )
-        })?;
+        let store = required(
+            self.async_message_store.as_ref(),
+            "Tokio durable message admission was not installed in this runtime",
+        )?;
         store
             .admit_message_with_provenance_async(message, provenance)
             .await
@@ -719,11 +716,10 @@ impl LocalServiceRuntime {
         admission: atm_storage::TemplateMessageAdmission,
     ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
     {
-        let store = self.async_message_store.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio template message admission was not installed in this runtime",
-            )
-        })?;
+        let store = required(
+            self.async_message_store.as_ref(),
+            "Tokio template message admission was not installed in this runtime",
+        )?;
         store.admit_template_message_async(admission).await
     }
 
@@ -748,11 +744,10 @@ impl LocalServiceRuntime {
         source: atm_storage::AcknowledgementSource,
         builder: std::sync::Arc<dyn atm_storage::AcknowledgementReplyBuilder>,
     ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::AcknowledgementCommit>, AtmError> {
-        let store = self.async_message_store.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio acknowledgement admission was not installed in this runtime",
-            )
-        })?;
+        let store = required(
+            self.async_message_store.as_ref(),
+            "Tokio acknowledgement admission was not installed in this runtime",
+        )?;
         store
             .acknowledge_message_atomically_async(source, builder)
             .await
@@ -766,11 +761,10 @@ impl LocalServiceRuntime {
         builder: std::sync::Arc<dyn atm_storage::AcknowledgementReplyBuilder>,
         origin: atm_storage::MessageWriteOrigin,
     ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::AcknowledgementCommit>, AtmError> {
-        let store = self.async_message_store.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "Tokio acknowledgement admission was not installed in this runtime",
-            )
-        })?;
+        let store = required(
+            self.async_message_store.as_ref(),
+            "Tokio acknowledgement admission was not installed in this runtime",
+        )?;
         store
             .acknowledge_message_atomically_with_origin_async(source, builder, origin)
             .await
@@ -915,29 +909,23 @@ impl fmt::Debug for LocalServiceRuntime {
 
 impl crate::boundary::sealed::Sealed for LocalServiceRuntime {}
 
-type OutputPathFactory = std::sync::Arc<dyn Fn() -> Result<PathBuf, AtmError> + Send + Sync>;
-
 #[derive(Clone)]
 /// Production fallback boundary used when the daemon runtime is not composing
 /// a dedicated non-Claude outbound adapter. This is not a test double.
 pub struct LocalFileNonClaudeOutbound {
-    path_factory: OutputPathFactory,
+    output_path: Option<PathBuf>,
 }
 
 impl LocalFileNonClaudeOutbound {
     pub fn new() -> Self {
-        Self::new_with_path_factory(std::sync::Arc::new(|| {
-            Ok(crate::home::host_runtime_dir()?.join("non_claude_outbound.jsonl"))
-        }))
-    }
-
-    fn new_with_path_factory(path_factory: OutputPathFactory) -> Self {
-        Self { path_factory }
+        Self { output_path: None }
     }
 
     #[cfg(test)]
     pub(crate) fn new_for_test_with_path(path: PathBuf) -> Self {
-        Self::new_with_path_factory(std::sync::Arc::new(move || Ok(path.clone())))
+        Self {
+            output_path: Some(path),
+        }
     }
 }
 
@@ -960,7 +948,10 @@ impl crate::boundary::NonClaudeOutbound for LocalFileNonClaudeOutbound {
         &self,
         request: crate::boundary::NonClaudeOutboundDeliveryRequest,
     ) -> Result<crate::boundary::NonClaudeOutboundDeliveryResponse, AtmError> {
-        let output_path = (self.path_factory)()?;
+        let output_path = match &self.output_path {
+            Some(path) => path.clone(),
+            None => crate::home::host_runtime_dir()?.join("non_claude_outbound.jsonl"),
+        };
         let bytes = serde_json::to_vec(&request)?;
         if bytes.len() > MAX_NON_CLAUDE_PAYLOAD_BYTES {
             return Err(AtmError::mailbox_write(format!(
@@ -1101,20 +1092,6 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         self.roster_runtime.list_teams()
     }
 
-    fn resolve_roster_member_at_ingress(
-        &self,
-        addressed_team: &TeamName,
-        candidate: &AgentName,
-        allow_database_wide_alias: bool,
-    ) -> Option<(TeamName, AgentName)> {
-        roster_resolution::resolve_retained_roster_member_at_ingress(
-            self,
-            addressed_team,
-            candidate,
-            allow_database_wide_alias,
-        )
-    }
-
     fn deliver_non_claude_payloads(
         &self,
         recipient: &DeliveryRecipientSnapshot,
@@ -1131,22 +1108,6 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
     }
 }
 
-/// Canonical `GraftEndpointStoreError` -> `AtmError` mapping.
-///
-/// This is the single source of truth for how graft-receiver store errors
-/// surface as `AtmError`s (and therefore as HTTP statuses, via the shared
-/// `error_response` translation in `atm-http-runtime`). QA-1 finding: this
-/// mapping used to be duplicated here and in
-/// `atm-http-runtime::storage_and_nudge_router`, with different outcomes
-/// (`NotOwner` mapped to `daemon_unavailable`/503 here but to
-/// `validation`/400 there) depending on which call path produced the error.
-/// A generation mismatch is a caller-input problem, not a backend outage, so
-/// the unified mapping treats it (and the reserved `AlreadyActive` variant)
-/// as a validation error. Genuine backend I/O failures (`Storage`) preserve
-/// the originating error's own code and cause (RBP-F001) instead of
-/// collapsing every failure into one generic `daemon_unavailable` shape —
-/// a caller-input constraint violation surfaced by the backend therefore no
-/// longer looks identical to a true outage.
 #[cfg(test)]
 mod workspace_config_tests {
     use super::{WorkspaceConfigAccess, load_workspace_config};
