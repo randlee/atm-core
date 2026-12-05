@@ -11,13 +11,11 @@
 
 use crate::config::AtmConfig;
 use crate::error::AtmError;
-use crate::schema::{AgentMember, HOME_DIR_METADATA_KEY, InboxMessage};
+use crate::schema::InboxMessage;
 use crate::types::{AgentName, IsoTimestamp, PaneId, TeamName};
 pub use atm_storage::contract::{RosterHarness, RosterMemberKind};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use super::mail::DoctorFinding;
 use super::sealed;
@@ -33,97 +31,6 @@ pub struct RosterStoreHealthSnapshot {
 }
 
 pub type RosterEntry = atm_storage::contract::RosterMember;
-
-pub fn roster_member_record_from_claude_code_member(
-    team_name: TeamName,
-    member: AgentMember,
-) -> RosterEntry {
-    let harness = member
-        .extra
-        .get("harness")
-        .and_then(Value::as_str)
-        .and_then(roster_harness_from_metadata)
-        .unwrap_or(RosterHarness::CodexCli);
-    let recipient_pane_id = member.tmux_pane_id;
-    let mut metadata_json = member.extra;
-    if !member.agent_id.is_empty() {
-        metadata_json.insert(
-            "agentId".to_string(),
-            Value::String(member.agent_id.to_string()),
-        );
-    }
-    if let Some(joined_at) = member.joined_at {
-        metadata_json.insert(
-            "joinedAt".to_string(),
-            Value::Number(serde_json::Number::from(joined_at)),
-        );
-    }
-    if !member.home_dir.is_empty() {
-        metadata_json.insert(
-            HOME_DIR_METADATA_KEY.to_string(),
-            Value::String(member.home_dir.as_path().display().to_string()),
-        );
-    }
-
-    RosterEntry {
-        team_name,
-        agent_name: member.name,
-        member_kind: RosterMemberKind::Permanent,
-        harness,
-        agent_type: member.agent_type,
-        model: member.model,
-        recipient_pane_id,
-        metadata_json,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectedRosterEntry {
-    pub member_name: AgentName,
-    pub harness: RosterHarness,
-    pub inbox_path: Option<PathBuf>,
-    pub tmux_pane_id: Option<PaneId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectionRoster {
-    pub team_name: TeamName,
-    pub members: Arc<[ProjectedRosterEntry]>,
-}
-
-impl ProjectionRoster {
-    pub fn from_roster_snapshot(team_name: TeamName, records: &[RosterEntry]) -> Self {
-        let members = records
-            .iter()
-            .map(|record| ProjectedRosterEntry {
-                member_name: record.agent_name.clone(),
-                harness: record.harness,
-                inbox_path: None,
-                tmux_pane_id: record.recipient_pane_id.clone(),
-            })
-            .collect::<Vec<_>>()
-            .into();
-        Self { team_name, members }
-    }
-
-    pub fn contains_member(&self, member: &AgentName) -> bool {
-        self.members
-            .iter()
-            .any(|entry| entry.member_name == *member)
-    }
-}
-
-fn roster_harness_from_metadata(value: &str) -> Option<RosterHarness> {
-    match value {
-        "claude-code" => Some(RosterHarness::ClaudeCode),
-        "codex-cli" => Some(RosterHarness::CodexCli),
-        "gemini-cli" => Some(RosterHarness::GeminiCli),
-        "opencode" => Some(RosterHarness::Opencode),
-        "hermes" => Some(RosterHarness::Hermes),
-        "python-graft" => Some(RosterHarness::PythonGraft),
-        _ => None,
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct RosterStoreDoctorReport {

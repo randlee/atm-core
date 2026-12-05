@@ -35,26 +35,8 @@ impl MailboxQueryFilters {
     }
 
     #[must_use]
-    pub fn target_address(mut self, value: impl Into<String>) -> Self {
-        self.target_address = Some(value.into());
-        self
-    }
-
-    #[must_use]
-    pub fn message_id(mut self, value: impl Into<String>) -> Self {
-        self.message_id = Some(value.into());
-        self
-    }
-
-    #[must_use]
     pub fn message_id_opt(mut self, value: Option<&str>) -> Self {
         self.message_id = value.map(str::to_owned);
-        self
-    }
-
-    #[must_use]
-    pub fn sender(mut self, value: impl Into<String>) -> Self {
-        self.sender = Some(value.into());
         self
     }
 
@@ -65,20 +47,8 @@ impl MailboxQueryFilters {
     }
 
     #[must_use]
-    pub fn timestamp(mut self, value: IsoTimestamp) -> Self {
-        self.timestamp = Some(value);
-        self
-    }
-
-    #[must_use]
     pub const fn timestamp_opt(mut self, value: Option<IsoTimestamp>) -> Self {
         self.timestamp = value;
-        self
-    }
-
-    #[must_use]
-    pub fn task(mut self, value: impl Into<String>) -> Self {
-        self.task = Some(value.into());
         self
     }
 
@@ -89,20 +59,8 @@ impl MailboxQueryFilters {
     }
 
     #[must_use]
-    pub fn contains(mut self, value: impl Into<String>) -> Self {
-        self.contains = Some(value.into());
-        self
-    }
-
-    #[must_use]
     pub fn contains_opt(mut self, value: Option<&str>) -> Self {
         self.contains = value.map(str::to_owned);
-        self
-    }
-
-    #[must_use]
-    pub const fn timeout_secs(mut self, value: u64) -> Self {
-        self.timeout_secs = Some(value);
         self
     }
 

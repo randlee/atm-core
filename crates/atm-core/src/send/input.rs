@@ -28,22 +28,6 @@ pub const fn default_message_max_bytes() -> usize {
     DEFAULT_MESSAGE_MAX_BYTES
 }
 
-/// Read a message body from stdin.
-///
-/// This is a synchronous CLI boundary. ATM caps the total stdin payload so the
-/// command cannot buffer an unbounded message into memory.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::MailboxReadFailed`] when stdin cannot
-/// be read or decoded as UTF-8 text, and
-/// [`crate::error_codes::AtmErrorCode::MessageValidationFailed`] when stdin is
-/// empty, whitespace-only, or exceeds the inline/stdin byte limit.
-pub fn read_message_from_stdin() -> Result<String, AtmError> {
-    read_message_from_stdin_with_limit(DEFAULT_MESSAGE_MAX_BYTES)
-}
-
 /// Materialize stdin under the caller-selected bounded message policy.
 pub fn read_message_from_stdin_with_limit(max_message_bytes: usize) -> Result<String, AtmError> {
     read_message_from_reader_with_limit(std::io::stdin(), max_message_bytes)

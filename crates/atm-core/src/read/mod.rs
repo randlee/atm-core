@@ -1,29 +1,47 @@
 pub mod async_projection;
 pub(crate) mod filters;
+#[cfg(any(test, feature = "test-utils"))]
 pub(crate) mod metadata_selection;
 pub(crate) mod render;
 mod request;
+#[cfg(any(test, feature = "test-utils"))]
 pub(crate) mod seen_state;
 pub mod selection;
 pub(crate) mod state;
+#[cfg(any(test, feature = "test-utils"))]
 pub(crate) mod wait;
 
-use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "test-utils"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::address::AgentAddress;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::boundary;
 use crate::error::AtmError;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::mailbox::source::resolve_target;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::mailbox::source::validate_target_member_in_roster;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::observability::{CommandEvent, ObservabilityPort, action_name, outcome_label};
 use crate::schema::{AtmMessageId, InboxMessage};
-use crate::service_runtime::{LocalServiceRuntime, RetainedServiceRuntime};
-use crate::service_runtime_store::{RetainedMailboxRuntime, default_runtime};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime::LocalServiceRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime::RetainedServiceRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime_store::RetainedMailboxRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime_store::default_runtime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::types::IsoTimestamp;
 use crate::types::{
-    AgentName, CommandAction, DisplayBucket, IsoTimestamp, MessageClass, ReadSelection,
-    SourceIndex, TeamName,
+    AgentName, CommandAction, DisplayBucket, MessageClass, ReadSelection, SourceIndex, TeamName,
 };
+#[cfg(any(test, feature = "test-utils"))]
 use metadata_selection::{
     filter_metadata_backed_contains_candidates, load_durable_metadata_message,
     selection_state_for_mailbox_metadata_rows, sort_and_limit_selected,
@@ -160,6 +178,7 @@ pub struct ReadOutcome {
 /// target resolution fails, the team or agent cannot be validated, shared
 /// mailbox locks cannot be acquired, or the selected mailbox state cannot be
 /// reloaded or persisted safely.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn read_mail(
     query: ReadQuery,
     observability: &dyn ObservabilityPort,
@@ -168,6 +187,7 @@ pub fn read_mail(
     read_mail_with_runtime_impl(query, observability, &runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn peek_mail(
     query: PeekQuery,
     observability: &dyn ObservabilityPort,
@@ -176,6 +196,7 @@ pub fn peek_mail(
     peek_mail_with_runtime(query, observability, &runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn read_mail_with_runtime(
     query: ReadQuery,
     observability: &dyn ObservabilityPort,
@@ -184,6 +205,7 @@ pub fn read_mail_with_runtime(
     read_mail_with_runtime_impl(query, observability, runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn peek_mail_with_runtime(
     query: PeekQuery,
     observability: &dyn ObservabilityPort,
@@ -192,6 +214,7 @@ pub fn peek_mail_with_runtime(
     peek_mail_with_runtime_impl(query, observability, runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn peek_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntime>(
     mut query: PeekQuery,
     observability: &dyn ObservabilityPort,
@@ -260,6 +283,7 @@ fn peek_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
     Ok(outcome)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn read_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntime>(
     mut query: ReadQuery,
     observability: &dyn ObservabilityPort,
@@ -336,6 +360,7 @@ fn read_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
     Ok(outcome)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 struct ReadSelectionState {
     metadata_rows: Vec<boundary::MailboxMetadataRow>,
     bucket_counts: BucketCounts,
@@ -343,6 +368,7 @@ struct ReadSelectionState {
     timed_out: bool,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 struct ReadDisplayState {
     mutation_applied: bool,
     output_message: Option<ClassifiedMessage>,
@@ -353,11 +379,13 @@ struct ReadDisplayState {
     selected: Vec<ClassifiedMessage>,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 struct ReadSelectionSummary {
     selected_message_id: Option<AtmMessageId>,
     match_count: usize,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn load_read_selection<R: RetainedMailboxRuntime>(
     runtime: &R,
     query: &ReadQuery,
@@ -412,6 +440,7 @@ fn load_read_selection<R: RetainedMailboxRuntime>(
     })
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn resolve_read_display<R: RetainedMailboxRuntime>(
     runtime: &R,
     query: &ReadQuery,
@@ -452,18 +481,21 @@ fn resolve_read_display<R: RetainedMailboxRuntime>(
     )
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 type WaitedSelection = Option<(
     Vec<boundary::MailboxMetadataRow>,
     BucketCounts,
     Vec<ClassifiedMessage>,
 )>;
 
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DisplayMutationMode {
     MutatingRead,
     NonMutatingPeek,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn wait_for_selection_candidates<R: RetainedMailboxRuntime>(
     runtime: &R,
     query: &ReadQuery,
@@ -519,6 +551,7 @@ fn wait_for_selection_candidates<R: RetainedMailboxRuntime>(
     Ok(Some((metadata_rows, updated_counts, updated_selected)))
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn build_unmodified_read_display<R: RetainedMailboxRuntime>(
     runtime: &R,
     query: &ReadQuery,
@@ -548,6 +581,7 @@ fn build_unmodified_read_display<R: RetainedMailboxRuntime>(
     })
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn build_mutated_read_display<R: RetainedMailboxRuntime>(
     runtime: &R,
     query: &ReadQuery,
@@ -599,6 +633,7 @@ fn build_mutated_read_display<R: RetainedMailboxRuntime>(
     })
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 struct ReadRuntimeContext {
     actor: AgentName,
     actor_team: Option<TeamName>,
@@ -606,6 +641,7 @@ struct ReadRuntimeContext {
     seen_watermark: Option<IsoTimestamp>,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn resolve_read_context<R: RetainedServiceRuntime>(
     query: &ReadQuery,
     runtime: &R,
@@ -642,24 +678,6 @@ fn resolve_read_context<R: RetainedServiceRuntime>(
     })
 }
 
-fn validate_target_member_in_roster<R: RetainedServiceRuntime>(
-    runtime: &R,
-    target: &crate::mailbox::source::ResolvedTarget,
-) -> Result<(), AtmError> {
-    if !target.explicit {
-        return Ok(());
-    }
-
-    if runtime
-        .load_roster_member(&target.team, &target.agent)
-        .is_none()
-    {
-        return Err(AtmError::agent_not_found(&target.agent, &target.team));
-    }
-
-    Ok(())
-}
-
 fn ensure_owner_only_read_target(
     actor: &AgentName,
     actor_team: &TeamName,
@@ -680,6 +698,7 @@ fn ensure_owner_only_read_target(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn message_key_for_classified(
     message: &ClassifiedMessage,
 ) -> Result<boundary::MessageKey, AtmError> {
@@ -690,6 +709,7 @@ fn message_key_for_classified(
     Ok(boundary::MessageKey::from(message_id))
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn load_checked_read_metadata(
     runtime: &(impl RetainedMailboxRuntime + ?Sized),
     home_dir: &Path,
@@ -700,6 +720,7 @@ fn load_checked_read_metadata(
     Ok(metadata_rows)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn output_messages_from_metadata_selection<R: RetainedMailboxRuntime>(
     runtime: &R,
     home_dir: &Path,
@@ -725,6 +746,7 @@ fn output_messages_from_metadata_selection<R: RetainedMailboxRuntime>(
         .collect()
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn apply_display_mutations_to_store<R: RetainedMailboxRuntime>(
     runtime: &R,
     team: &TeamName,
@@ -757,6 +779,7 @@ fn apply_display_mutations_to_store<R: RetainedMailboxRuntime>(
     Ok(changed)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn displayed_messages_require_mutation(
     mutation_mode: DisplayMutationMode,
     displayed_messages: &[ClassifiedMessage],
@@ -769,6 +792,7 @@ fn displayed_messages_require_mutation(
         .any(|message| !message.envelope.read)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn transition_displayed_message(message: &ClassifiedMessage) -> state::TransitionedMessage {
     let read_state = state::derive_read_state(&message.envelope);
     let ack_state = state::derive_ack_state(&message.envelope);
@@ -807,7 +831,9 @@ fn transition_displayed_message(message: &ClassifiedMessage) -> state::Transitio
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
+    #[cfg(any(test, feature = "test-utils"))]
+    use std::path::Path;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -826,7 +852,9 @@ mod tests {
     use crate::read::selection;
     use crate::roles::ROLE_TEAM_LEAD;
     use crate::schema::{AtmMessageId, InboxMessage, ThreadMode};
+    #[cfg(any(test, feature = "test-utils"))]
     use crate::service_runtime::RetainedServiceRuntime;
+    #[cfg(any(test, feature = "test-utils"))]
     use crate::service_runtime_store::RetainedMailboxRuntime;
     use crate::test_support::{TEST_SENDER, TEST_TEAM};
     use crate::threading::ThreadIndex;

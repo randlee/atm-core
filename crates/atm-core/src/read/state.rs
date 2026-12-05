@@ -1,13 +1,14 @@
+#[cfg(any(test, feature = "test-utils"))]
 use std::marker::PhantomData;
 
 pub use atm_storage::derive_ack_requirement;
 
 use crate::schema::InboxMessage;
-use crate::types::{
-    AckRequirementState, AckState, DisplayBucket, MessageClass, NoAckState, PendingAckState,
-    ReadReadState, ReadState, UnreadReadState,
-};
+use crate::types::{AckRequirementState, AckState, DisplayBucket, MessageClass, ReadState};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::types::{NoAckState, PendingAckState, ReadReadState, UnreadReadState};
 
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Clone)]
 pub struct StoredMessage<R, A> {
     pub envelope: InboxMessage,
@@ -15,6 +16,7 @@ pub struct StoredMessage<R, A> {
     _ack: PhantomData<A>,  // covariant in A; the typestate marker is never mutably borrowed.
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl StoredMessage<UnreadReadState, NoAckState> {
     pub(crate) fn unread_no_ack(envelope: InboxMessage) -> Self {
         Self {
@@ -34,6 +36,7 @@ impl StoredMessage<UnreadReadState, NoAckState> {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl StoredMessage<UnreadReadState, PendingAckState> {
     pub(crate) fn unread_pending_ack(envelope: InboxMessage) -> Self {
         Self {
@@ -49,6 +52,7 @@ impl StoredMessage<UnreadReadState, PendingAckState> {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl StoredMessage<ReadReadState, NoAckState> {
     pub(crate) fn read_no_ack(envelope: InboxMessage) -> Self {
         Self {
@@ -59,6 +63,7 @@ impl StoredMessage<ReadReadState, NoAckState> {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl StoredMessage<ReadReadState, PendingAckState> {
     pub(crate) fn read_pending_ack(envelope: InboxMessage) -> Self {
         Self {
@@ -69,6 +74,7 @@ impl StoredMessage<ReadReadState, PendingAckState> {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Clone)]
 pub enum TransitionedMessage {
     ReadNoAck(StoredMessage<ReadReadState, NoAckState>),
@@ -76,6 +82,7 @@ pub enum TransitionedMessage {
     Unchanged(InboxMessage),
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl TransitionedMessage {
     pub fn into_envelope(self) -> InboxMessage {
         match self {
