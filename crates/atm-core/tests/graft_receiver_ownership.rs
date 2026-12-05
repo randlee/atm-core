@@ -16,9 +16,8 @@ fn receiver_root_from_test_root() -> std::path::PathBuf {
 fn child_owner_exits_without_drop() {
     let team = TeamName::from_validated(TEST_TEAM);
     let agent = AgentName::from_validated(TEST_AGENT);
-    let listener =
-        GraftReceiverListener::bind(&receiver_root_from_test_root(), &team, &agent, None)
-            .expect("child owner");
+    let listener = GraftReceiverListener::bind(&receiver_root_from_test_root(), &team, &agent)
+        .expect("child owner");
     std::mem::forget(listener);
 }
 
@@ -29,7 +28,7 @@ fn parent_reclaims_child_owner_lock() {
     let team = TeamName::from_validated(TEST_TEAM);
     let agent = AgentName::from_validated(TEST_AGENT);
     drop(
-        GraftReceiverListener::bind(&receiver_root_from_test_root(), &team, &agent, None)
+        GraftReceiverListener::bind(&receiver_root_from_test_root(), &team, &agent)
             .expect("parent reclaims OS-released child ownership lock"),
     );
 }
