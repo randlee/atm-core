@@ -1460,7 +1460,7 @@ fn transition_failure_reaches_retained_jsonl() {
                 .push_back(Ok(atm_core::hook::CronHookOutcome {
                     reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
                     elapsed_ms: 0,
-                    stderr_tail: "controlled module diagnostic".into(),
+                    stderr_tail: "controlled module diagnostic token=planted-secret".into(),
                 }));
             let transitions =
                 Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
@@ -1506,8 +1506,9 @@ fn transition_failure_reaches_retained_jsonl() {
         .find(|event| event["fields"]["action"] == "transition_failed")
         .expect("retained transition failure");
     assert_eq!(event["fields"]["code"], "ATM_STORE_QUERY_FAILED");
-    assert_eq!(
-        event["fields"]["failure_class"],
-        "cron failure; inspect cron status and error notice"
-    );
+    let diagnostic = event["fields"]["cron_diagnostic"].as_str().unwrap();
+    assert!(diagnostic.contains("controlled transition failure"));
+    assert!(diagnostic.contains("controlled module diagnostic"));
+    assert!(diagnostic.contains("token=[REDACTED]"));
+    assert!(!content.contains("planted-secret"));
 }

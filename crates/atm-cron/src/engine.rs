@@ -623,7 +623,7 @@ fn diagnostic_bounded(value: &str) -> CronDiagnosticDetail {
 
 fn log_failure(schedule: &CronSchedule, action: &'static str, failure: &CronFailure) {
     tracing::error!(subsystem = "atm_cron", action, schedule = %schedule.id, failure_kind = ?failure.kind,
-        code = %failure.code.unwrap_or(AtmErrorCode::InternalError), failure_class = "cron failure; inspect cron status and error notice", error_message = %failure.detail.as_str(), "cron run failed");
+        code = %failure.code.unwrap_or(AtmErrorCode::InternalError), cron_diagnostic = %failure.detail.as_str(), "cron run failed");
 }
 
 fn fallback_notice_key(schedule: &CronSchedule) -> CronNoticeKey {
@@ -1135,8 +1135,8 @@ mod tests {
             })
             .expect("transition failure trace");
         assert!(event["code"].contains("STORE_QUERY_FAILED"));
-        assert!(event["error_message"].contains("controlled transition write failure"));
-        assert!(event["error_message"].contains("original module diagnostic"));
+        assert!(event["cron_diagnostic"].contains("controlled transition write failure"));
+        assert!(event["cron_diagnostic"].contains("original module diagnostic"));
         drop(captured);
         let fallbacks = lifecycle
             .fallback_delivered
@@ -1209,8 +1209,8 @@ mod tests {
             })
             .expect("transition failure trace");
         assert!(event["code"].contains("STORE_QUERY_FAILED"));
-        assert!(event["error_message"].contains("controlled transition write failure"));
-        assert!(event["error_message"].contains("successful module stderr marker"));
+        assert!(event["cron_diagnostic"].contains("controlled transition write failure"));
+        assert!(event["cron_diagnostic"].contains("successful module stderr marker"));
         let notices = lifecycle.fallback_delivered.lock().unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].2.code, Some(AtmErrorCode::StoreQueryFailed));
@@ -1252,8 +1252,8 @@ mod tests {
             })
             .expect("transition failure trace");
         assert!(event["code"].contains("STORE_QUERY_FAILED"));
-        assert!(event["error_message"].contains("controlled stop write failure"));
-        assert!(event["error_message"].contains("successful stop stderr marker"));
+        assert!(event["cron_diagnostic"].contains("controlled stop write failure"));
+        assert!(event["cron_diagnostic"].contains("successful stop stderr marker"));
         assert_eq!(lifecycle.fallback_delivered.lock().unwrap().len(), 1);
     }
 
