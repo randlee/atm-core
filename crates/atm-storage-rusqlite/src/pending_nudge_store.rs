@@ -4,12 +4,14 @@ use atm_storage::error::AtmError;
 use atm_storage::schema::AtmMessageId;
 use atm_storage::types::{IsoTimestamp, MemberKey};
 use atm_storage::{MAX_NUDGE_ATTEMPTS, PendingNudgeStore, next_reminder_due};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Params, params};
 use std::sync::Arc;
 
 /// A queue item is open while unread, or while an acknowledgement is owed.
 const OPEN_ITEM_SQL: &str =
     "(read = 0 OR (pending_ack_at IS NOT NULL AND acknowledged_at IS NULL)) AND deleted_at IS NULL";
+
+const MEMBER_WHERE_SQL: &str = "team = ?1 AND agent = ?2 AND message_key = ?3";
 
 #[derive(Debug)]
 pub(crate) struct SqlitePendingNudgeStore {
@@ -19,6 +21,19 @@ pub(crate) struct SqlitePendingNudgeStore {
 impl SqlitePendingNudgeStore {
     pub(crate) fn new(db: Arc<SharedDb>) -> Self {
         Self { db }
+    }
+
+    fn update_pending(
+        &self,
+        sql: &str,
+        params: impl Params,
+        context: &str,
+    ) -> Result<usize, AtmError> {
+        self.db.with_transaction(|connection| {
+            connection
+                .execute(sql, params)
+                .map_err(|error| self.db.error(context, error))
+        })
     }
 }
 
@@ -37,23 +52,22 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         // concurrent callers wait under the configured busy_timeout instead
         // of hitting shared-cache SQLITE_LOCKED during deferred lock
         // escalation; see SharedDb::with_transaction.
-        self.db.with_transaction(|connection| {
-            let changed = connection
-                .execute(
-                    "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = ?4, nudge_attempts = 0, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
-                       AND read = 0 AND deleted_at IS NULL;",
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &at_raw,
-                    ],
-                )
-                .map_err(|error| self.db.error("failed to mark pending nudge", error))?;
-            Ok(changed == 1)
-        })
+                     WHERE {MEMBER_WHERE_SQL}
+                       AND read = 0 AND deleted_at IS NULL;"
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &at_raw,
+            ],
+            "failed to mark pending nudge",
+        )
+        .map(|changed| changed == 1)
     }
 
     fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, AtmError> {
@@ -103,15 +117,13 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         let at_raw = now.to_string();
         let next_due = next_reminder_due(now).to_string();
         let next_attempt = claim.attempt + 1;
-        self.db.with_transaction(|connection| {
-            connection
-                .execute(
-                    &format!("UPDATE mail_message_states
+        self.update_pending(
+            &format!("UPDATE mail_message_states
                      SET nudge_pending_at = CASE WHEN ?5 >= ?7 THEN ?8 ELSE ?4 END,
                          nudge_attempts = CASE WHEN ?5 >= ?7 THEN 0 ELSE ?5 END, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?6 AND {OPEN_ITEM_SQL};"),
-                    params![
+            params![
                         member.team().as_str(),
                         member.agent().as_str(),
                         message_key.as_str(),
@@ -121,33 +133,27 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
                         MAX_NUDGE_ATTEMPTS,
                         &next_due,
                     ],
-                )
-                .map_err(|error| self.db.error("failed to requeue pending nudge", error))?;
-            Ok(())
-        })
+            "failed to requeue pending nudge",
+        ).map(|_| ())
     }
 
     fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
         let message_key = MessageKey::from(claim.msg);
         let at_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            connection
-                .execute(
-                    &format!("UPDATE mail_message_states
+        self.update_pending(
+            &format!("UPDATE mail_message_states
                      SET nudge_pending_at = ?4, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?5 AND {OPEN_ITEM_SQL};"),
-                    params![
+            params![
                         member.team().as_str(),
                         member.agent().as_str(),
                         message_key.as_str(),
                         &at_raw,
                         claim.attempt,
                     ],
-                )
-                .map_err(|error| self.db.error("failed to release pending nudge", error))?;
-            Ok(())
-        })
+            "failed to release pending nudge",
+        ).map(|_| ())
     }
 
     fn rearm_pending_after_handoff(
@@ -159,28 +165,22 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         let message_key = MessageKey::from(*msg);
         let next_due_raw = next_due.to_string();
         let now_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            connection
-                .execute(
-                    &format!(
-                        "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = ?4, updated_at = ?5
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3 AND {OPEN_ITEM_SQL};"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &next_due_raw,
-                        &now_raw,
-                    ],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to rearm pending nudge after handoff", error)
-                })?;
-            Ok(())
-        })
+                     WHERE {MEMBER_WHERE_SQL} AND {OPEN_ITEM_SQL};"
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &next_due_raw,
+                &now_raw,
+            ],
+            "failed to rearm pending nudge after handoff",
+        )
+        .map(|_| ())
     }
 
     fn complete_pending_before_terminal_handoff(
@@ -195,30 +195,24 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         // they cannot call mark_pending to create another episode for this ID.
         let message_key = MessageKey::from(claim.msg);
         let now_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            let changed = connection
-                .execute(
-                    &format!(
-                        "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = NULL, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?5
                        AND {OPEN_ITEM_SQL};"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &now_raw,
-                        claim.attempt,
-                    ],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to reserve terminal nudge before handoff", error)
-                })?;
-            Ok(changed == 1)
-        })
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &now_raw,
+                claim.attempt,
+            ],
+            "failed to reserve terminal nudge before handoff",
+        )
+        .map(|changed| changed == 1)
     }
 
     fn restore_pending_after_failed_terminal_handoff(
@@ -228,30 +222,24 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
     ) -> Result<bool, AtmError> {
         let message_key = MessageKey::from(claim.msg);
         let now_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            let changed = connection
-                .execute(
-                    &format!(
-                        "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = ?4, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NULL AND nudge_attempts = ?5
                        AND {OPEN_ITEM_SQL};"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &now_raw,
-                        claim.attempt,
-                    ],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to restore rejected terminal nudge handoff", error)
-                })?;
-            Ok(changed == 1)
-        })
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &now_raw,
+                claim.attempt,
+            ],
+            "failed to restore rejected terminal nudge handoff",
+        )
+        .map(|changed| changed == 1)
     }
 
     fn list_pending_members(&self) -> Result<Vec<MemberKey>, AtmError> {
