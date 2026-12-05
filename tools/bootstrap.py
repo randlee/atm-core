@@ -54,6 +54,11 @@ class BootstrapManifest:
     python_packages: tuple[tuple[str, str], ...]
 
 
+def is_sc_lint_requirement(line: str) -> bool:
+    """Match normalized sc-lint requirement names in the pinned closure."""
+    return re.match(r"(?i)^sc[-_.]lint(?:\s|[<=>!~\[]|$)", line.strip()) is not None
+
+
 def sc_lint_version(install_path: Path, requirements_path: Path) -> str:
     """Use the kit version as authority and reject drift in the pip closure."""
     version = json.loads(install_path.read_text(encoding="utf-8")).get("minimum_version")
@@ -61,7 +66,7 @@ def sc_lint_version(install_path: Path, requirements_path: Path) -> str:
         raise BootstrapError(".sc-lint/install.json minimum_version must be an exact release version.")
     pins = [
         line.strip() for line in requirements_path.read_text(encoding="utf-8").splitlines()
-        if re.match(r"(?i)^sc[-_.]lint(?:\s|[<=>!~\[]|$)", line.strip())
+        if is_sc_lint_requirement(line)
     ]
     if pins != [f"sc-lint=={version}"]:
         raise BootstrapError(f"bootstrap requirements must contain exactly sc-lint=={version}.")
@@ -361,17 +366,30 @@ def ensure_bootstrap_venv(manifest: BootstrapManifest, *, dry_run: bool) -> Path
     return python
 
 
-def pip_install_command(python: Path) -> list[str]:
-    """Install only the exact, checked-in Python dependency closure."""
-    return [
+def pip_install_command(python: Path, *, skip_sc_lint: bool = False) -> list[str]:
+    """Install the pinned Python closure, optionally leaving a matching sc-lint in place."""
+    command = [
         str(python),
         "-m",
         "pip",
         "install",
         "--disable-pip-version-check",
         "--no-deps",
-        "--requirement",
-        str(REQUIREMENTS_PATH),
+    ]
+    if not skip_sc_lint:
+        return [*command, "--requirement", str(REQUIREMENTS_PATH)]
+    requirements = [
+        line.strip()
+        for line in REQUIREMENTS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    return [
+        *command,
+        *(
+            requirement
+            for requirement in requirements
+            if not is_sc_lint_requirement(requirement)
+        ),
     ]
 
 
@@ -805,6 +823,14 @@ def python_package_version(python: Path, package: str) -> str:
     return command_output([str(python), "-c", program]).strip()
 
 
+def sc_lint_matches(python: Path, expected: str) -> bool:
+    """Leave a matching cached sc-lint installation untouched."""
+    try:
+        return python_package_version(python, "sc-lint") == expected
+    except (BootstrapError, OSError):
+        return False
+
+
 def verify_installed_tools(manifest: BootstrapManifest, python: Path) -> None:
     """Prove installed tools meet their manifest compatibility contracts."""
     if not cargo_binstall_matches(manifest):
@@ -855,7 +881,9 @@ def bootstrap(manifest: BootstrapManifest, *, dry_run: bool) -> None:
     install_sc_compose_release(manifest, dry_run=dry_run)
     if not wyvern_matches(manifest):
         install_wyvern_release(manifest, dry_run=dry_run)
-    run(pip_install_command(python), dry_run=dry_run)
+    sc_lint_version = dict(manifest.python_packages)["sc-lint"]
+    skip_sc_lint = not dry_run and sc_lint_matches(python, sc_lint_version)
+    run(pip_install_command(python, skip_sc_lint=skip_sc_lint), dry_run=dry_run)
     run(sc_compose_wheel_install_command(python, manifest.sc_compose_minimum), dry_run=dry_run)
     if not dry_run:
         verify_installed_tools(manifest, python)
