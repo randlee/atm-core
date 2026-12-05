@@ -485,6 +485,14 @@ mod tests {
             transition: CronRunTransition::Failure(failure.clone()),
             outputs: vec![],
         };
+        // First run of an until-hook schedule: its stop check is recorded before
+        // the tick, so the first failure follows a row with NULL failure columns.
+        store
+            .commit(CronTransitionWrite {
+                transition: CronRunTransition::StopCheckContinues,
+                ..write(1)
+            })
+            .expect("stop check continues");
         let first = store.commit(write(2)).expect("first failure");
         let second = store.commit(write(3)).expect("repeat failure");
         assert!(matches!(first, CronCommitResult::Applied { intents } if intents.len() == 1));
