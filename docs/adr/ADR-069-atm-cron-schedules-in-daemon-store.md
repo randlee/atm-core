@@ -172,8 +172,9 @@ Lifecycle notices target the persisted creator and are rendered by the
 dedicated `cron` template family.
 
 Cron action sender precedence is explicit ordinary `from`, legacy same-team
-`as`, then daemon-owned `cron@tool`. Mixed `from` and `as`, foreign/different
-senders, and explicit virtual senders are refused. A scheduler-minted permit
+`as`, then daemon-owned `cron@tool`. Mixed `from` and `as`, foreign senders, ordinary `from` senders other than
+the creator, and explicit virtual senders are refused. Legacy `as` accepts
+any same-team roster member. A scheduler-minted permit
 fences each action admission after manual end/restart. No capability is passed
 to a module or represented by child environment values.
 

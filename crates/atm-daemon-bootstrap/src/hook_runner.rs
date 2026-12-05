@@ -396,6 +396,10 @@ impl CronHookRunner for DaemonHookRunner {
         Ok(CronHookOutcome {
             reply,
             elapsed_ms: output.elapsed_ms,
+            stderr_tail: String::from_utf8_lossy(
+                &output.stderr[output.stderr.len().saturating_sub(512)..],
+            )
+            .into_owned(),
         })
     }
 
@@ -410,8 +414,12 @@ impl CronHookRunner for DaemonHookRunner {
         let output = self
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
-        parse_cron_stop_reply(&output.stdout)
-            .map_err(|error| with_stderr_tail(error, &output.stderr))
+        let mut reply = parse_cron_stop_reply(&output.stdout)
+            .map_err(|error| with_stderr_tail(error, &output.stderr))?;
+        reply.stderr_tail =
+            String::from_utf8_lossy(&output.stderr[output.stderr.len().saturating_sub(512)..])
+                .into_owned();
+        Ok(reply)
     }
 }
 
@@ -994,6 +1002,34 @@ mod tests {
             error.cause(),
             Some("stderr tail: controlled-parser-diagnostic")
         );
+    }
+
+    #[tokio::test]
+    async fn successful_cron_hooks_retain_bounded_stderr() {
+        let fixture = Fixture::new();
+        fixture.script("import sys\nsys.stderr.write('x' * 600 + 'tail-marker')\nprint('{\"result\":\"pass-through\"}')\n");
+        let tick = fixture
+            .runner()
+            .run_cron(
+                &fixture.target,
+                &fixture.request("cron.tick"),
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tick.stderr_tail.len(), 512);
+        assert!(tick.stderr_tail.ends_with("tail-marker"));
+        fixture.script("import sys\nsys.stderr.write('stop-marker')\nprint('{\"stop\":false}')\n");
+        let stop = fixture
+            .runner()
+            .stop_cron(
+                &fixture.target,
+                &fixture.request("cron.stop"),
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop.stderr_tail, "stop-marker");
     }
 
     #[tokio::test]

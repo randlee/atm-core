@@ -1232,6 +1232,7 @@ async fn migrated_cron_stop_false_runs_tick() {
                 .push_back(Ok(atm_core::hook::CronHookOutcome {
                     reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
                     elapsed_ms: 0,
+                    stderr_tail: String::new(),
                 }));
             if distinct_instants {
                 let tick_clock = clock.clone();

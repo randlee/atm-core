@@ -46,6 +46,7 @@ async fn cron_engine_consumer_keeps_tick_and_stop_contracts_separate() {
         .push_back(Ok(CronHookOutcome {
             reply: CronTickReply::PassThrough { output: vec![] },
             elapsed_ms: 0,
+            stderr_tail: String::new(),
         }));
     runner
         .stop_replies
