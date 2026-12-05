@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::StorageAndNudgeRouter;
+use crate::router_support::validate_roster_member;
 use atm_core::boundary::{
     BuiltInNudgeTemplateKind, CronFailure, CronLifecycleEvent, CronLifecycleNudge,
     CronLifecycleNudgeEmitter, CronLifecycleNudger, CronModuleMailDelivery, CronModuleMailIntent,
@@ -68,7 +69,7 @@ impl CronLifecycleNudgerAdapter {
         name: &CronName,
         event: &CronLifecycleEvent,
     ) -> Result<DeliveryReceipt, AtmError> {
-        if let Err(error) = self.router.check_roster_member(team, recipient) {
+        if let Err(error) = validate_roster_member(&self.router.service_runtime, team, recipient) {
             if error.code() == atm_core::error::AtmErrorCode::AgentNotFound {
                 return Ok(DeliveryReceipt::RecipientUnavailable);
             }

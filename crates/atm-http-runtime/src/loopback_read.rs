@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use atm_core::api::{HttpRequest, RequestDeadline};
-use atm_core::error::{AtmError, AtmErrorCode};
+use atm_core::error::AtmError;
 
 use crate::client::{HttpRuntimeClientFailure, HttpRuntimeConnector, LoopbackTcpConnector};
 
@@ -13,24 +13,11 @@ pub(crate) async fn get_json(
     path: String,
     request_timeout: Duration,
 ) -> Result<Vec<u8>, AtmError> {
-    if request_timeout.is_zero() {
-        return Err(AtmError::config(
-            "loopback HTTP client request timeout must be greater than zero",
-        ));
-    }
-    if !path.starts_with('/') {
-        return Err(AtmError::config(
-            "loopback HTTP route path must start with '/'",
-        ));
-    }
     let connector = LoopbackTcpConnector::new(endpoint_record_path)?;
     let deadline = RequestDeadline::after(request_timeout);
-    let remaining = deadline.remaining().ok_or_else(|| {
-        AtmError::new(
-            AtmErrorCode::WaitTimeout,
-            "loopback diagnostic request budget elapsed before dispatch",
-        )
-    })?;
+    let remaining = deadline
+        .remaining()
+        .ok_or_else(|| connector.deadline_elapsed().into_atm_error())?;
     let response = tokio::time::timeout(
         remaining,
         connector.exchange(
