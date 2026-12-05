@@ -925,7 +925,12 @@ mod tests {
             recipient_team: dispatch.event.recipient_team.clone(),
             rendered_nudge: "<atm>queue</atm>".to_owned(),
         });
-        assert!(selector.select_emitter(&dispatch).is_some());
+        let selected = selector.select_emitter(&dispatch).expect("graft emitter");
+        let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.graft;
+        assert!(
+            std::ptr::eq(selected, graft),
+            "queue graft must use the graft emitter"
+        );
     }
 
     fn graft_roster_entry(team: &TeamName, agent: &str, root: &std::path::Path) -> RosterEntry {
