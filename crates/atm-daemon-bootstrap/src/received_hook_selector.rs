@@ -1297,7 +1297,7 @@ mod tests {
     async fn queue_graft_handoff_clears_only_the_handed_message_marker() {
         let root = tempfile::tempdir().expect("temporary runtime root");
         let (runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
-        let listener = GraftReceiverListener::bind(root.path(), &team, &recipient, None)
+        let listener = GraftReceiverListener::bind(root.path(), &team, &recipient)
             .expect("bind graft receiver");
         endpoint_store
             .register(
@@ -1321,9 +1321,13 @@ mod tests {
                     }
                     thread::yield_now();
                 };
-                let _request = listener
-                    .read_request(&mut stream, std::time::Duration::from_secs(3))
+                let request = listener
+                    .read_receiver_request(&mut stream, std::time::Duration::from_secs(3))
                     .expect("read request");
+                assert!(matches!(
+                    request,
+                    atm_core::graft::GraftReceiverRequest::PostSend(_)
+                ));
                 listener
                     .write_response(
                         &mut stream,
@@ -1378,7 +1382,7 @@ mod tests {
                 .with_rearm_failure(AtmError::mailbox_write("rearm marker test failure")),
         );
         let runtime = base_runtime.with_pending_nudge_store(failing_store.clone());
-        let listener = GraftReceiverListener::bind(root.path(), &team, &recipient, None)
+        let listener = GraftReceiverListener::bind(root.path(), &team, &recipient)
             .expect("bind graft receiver");
         endpoint_store
             .register(
@@ -1402,9 +1406,13 @@ mod tests {
                     }
                     thread::yield_now();
                 };
-                listener
-                    .read_request(&mut stream, std::time::Duration::from_secs(3))
+                let request = listener
+                    .read_receiver_request(&mut stream, std::time::Duration::from_secs(3))
                     .expect("read request");
+                assert!(matches!(
+                    request,
+                    atm_core::graft::GraftReceiverRequest::PostSend(_)
+                ));
                 listener
                     .write_response(
                         &mut stream,
