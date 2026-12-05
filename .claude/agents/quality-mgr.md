@@ -229,10 +229,12 @@ no project-plan entry and no phase stack:
      agent prompt
    - `flaky-test-qa` from `.claude/skills/codex-orchestration/flaky-test-qa-assignment.json.j2` only when tests changed or instability is suspected
    - Rust reviewer assignments from `.claude/assets/sc-rust/quality-mgr/templates/` exactly as directed by `.claude/assets/sc-rust/quality-mgr/quality-mgr.rust.md`
-   - when rechecking prior findings, pass `triage_records`, `round_limit`,
-     `changed_files`, `duplicate_sweep_symbols`, and
-     `carry_forward_findings_json` through the rendered reviewer templates
-     instead of wrapper prose
+   - when rechecking prior findings, pass them through the rendered reviewer
+     templates instead of wrapper prose: the Rust reviewer templates take only
+     `carry_forward_findings_json` (whole findings `{id, issue, file}`) and
+     `qa_round`; the other reviewer templates take `triage_records`,
+     `round_limit`, `changed_files`, `duplicate_sweep_symbols` and
+     `carry_forward_findings_json` as their own contracts define
    - pass structured assignment context only; reviewers still execute the
      explicit scope and policy checks required by their prompts plus the
      authoritative sprint doc
