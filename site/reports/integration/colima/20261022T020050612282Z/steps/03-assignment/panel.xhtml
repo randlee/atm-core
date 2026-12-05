@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>assignment · step 03 · PASS</title>
+<meta http-equiv="Content-Type" content="application/xhtml+xml; charset=UTF-8" />
+<meta name="integration-step" content="Step 03 · assignment" /><meta name="integration-generated-at" content="2026-10-22T02:11:20Z" />
+<style type="text/css">body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#1b1b1b;margin:1.5rem;line-height:1.45}h1{font-size:1.25rem;margin:0 0 .25rem}h2{font-size:1.05rem;margin:1.5rem 0 .5rem;border-bottom:1px solid #d5d9de;padding-bottom:.2rem}h3{font-size:1rem;margin:1.2rem 0 .3rem}h4{font-size:.85rem;margin:.8rem 0 .2rem;color:#555;text-transform:uppercase;letter-spacing:.03em}p.meta{margin:.2rem 0;color:#555}table{border-collapse:collapse;width:100%;margin:.4rem 0}th,td{border:1px solid #d5d9de;padding:.35rem .5rem;text-align:left;vertical-align:top}th{background:#f3f5f7;font-weight:600;color:#555;font-size:.85em}table.facts{width:auto;min-width:24rem}table.facts th{width:11rem;font-weight:600}pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:.82em;background:#f7f9fa;padding:.4rem .5rem;border:1px solid #e3e3e3;max-height:24rem;overflow:auto}code{white-space:pre-wrap;word-break:break-all}.verdict{font-weight:700;padding:.1rem .5rem;border-radius:.25rem}.pass{background:#e8f5e9;color:#1a7f37}.fail{background:#ffebee;color:#c62828}a{color:#0b57d0}dl{margin:.5rem 0}dt{color:#555;font-size:.85em}dd{margin:0 0 .4rem}</style>
+</head><body>
+<h1>Step 03 · assignment <span class="verdict pass">PASS</span></h1>
+<p class="meta">Test plan: <a href="../../../../../procedures/colima-assignment/10f80d6e.html">colima-assignment @ 10f80d6e</a></p>
+<p class="meta">Container: <code>hermes-testbed</code> · Image: <code>unknown</code> · atm: <code>1.6.5</code> · Recorded: 2026-10-22T02:11:20Z</p>
+<h2>Cases</h2><h3>1. three-queued-then-one-ready <span class="verdict other">pass</span></h3><p>Setup note: `atm task assign ... --as fx-at10-alpha --team fx-at10` failed with &#x27;identity is not configured&#x27; (no task created, events empty); used ATM_IDENTITY/ATM_TEAM env prefix instead. Assigned c1-1/c1-2/c1-3-1792635007 to beta; each returned {&quot;task_id&quot;:...}. `atm list --pending-ack --json` as beta after each assignment: count 0, bucket_counts {&quot;unread&quot;:1|2|3,&quot;pending_ack&quot;:0,&quot;history&quot;:0} (rows []). `atm task list --json` as beta: c1-1 state assigned position 1, c1-2 position 2, c1-3 position 3. `atm task events c1-1-1792635007 --json` handoffs: kind task_queued, kind task_ready (trigger task_pass); c1-2 and c1-3 only task_queued, so exactly one ready task.</p><h3>2. close-releases-next <span class="verdict other">pass</span></h3><p>`atm task start c1-1-1792635007 go --json` -&gt; outcome sent, message_id 01M5GNZFY9S0RG6ZFGZH2W73V3; `atm task close c1-1-1792635007 completed done --json` -&gt; outcome sent, message_id 01M5GNZFYEQHA9B212KBSVN9YR. Poll (1s) found on pass 4 `atm task events c1-2-1792635007 --json` handoffs kind task_ready at 2026-10-22T02:10:29.562160873Z; `atm task list --json` then: c1-2 position 1, c1-3 position 2.</p><h3>3. reassign-notifies-both <span class="verdict other">pass</span></h3><p>As alpha `atm task assign fx-at10-gamma reassigned --task-id c1-3-1792635007 --json` -&gt; {&quot;task_id&quot;:&quot;c1-3-1792635007&quot;}. events: event reassigned assignee fx-at10-gamma (seq 2); handoffs: {agent fx-at10-gamma, kind task_queued}, {agent fx-at10-beta, kind task_closed, message_key atm:01M5GNZQJMVG1J2BHE8N3WMP8N}. `atm peek --message-id 01M5GNZQJMVG1J2BHE8N3WMP8N --json` as beta: summary &quot;task_closed:c1-3-1792635007&quot;, text &quot;task c1-3-1792635007 was reassigned to fx-at10-gamma&quot;. gamma `atm list --json`: message 01M5GNZQJKQ6ZKTEHKV31M1FMA task_id c1-3-1792635007 from alpha.</p><h3>4. move-head-readies-once <span class="verdict other">pass</span></h3><p>Assigned c4a-1792635007 then c4b-1792635007 to beta; c4a showed task_ready on poll 3. `atm task move c4b-1792635007 --head --json` -&gt; {&quot;task_id&quot;:&quot;c4b-1792635007&quot;,&quot;assignee&quot;:&quot;fx-at10-beta&quot;,&quot;from&quot;:2,&quot;to&quot;:1}. Afterwards `atm task events &lt;id&gt; --json | grep -c &#x27;&quot;task_ready&quot;&#x27;`: c4a 1, c4b 1 (c4b events: assigned, moved, reminded; handoffs task_queued, task_ready).</p><h3>5. cancel-notifies-assignee <span class="verdict other">pass</span></h3><p>Alpha assigned c5-1792635007 to beta, then `atm task close c5-1792635007 cancelled &quot;cancel it&quot; --json` -&gt; outcome sent, message_id 01M5GP0G972KN48KF96Q3N5ZCY. beta `atm task events c5-1792635007 --json`: event cancelled with close_outcome &quot;cancelled&quot;, to_state complete; handoffs {agent fx-at10-beta, kind task_closed, message_key atm:01M5GP0G972KN48KF96Q3N5ZCY}. beta `atm list --json` includes that message id with task_id c5-1792635007.</p><h3>6. busy-assigner-sees-terminal-lines <span class="verdict other">pass</span></h3><p>c6a-1792635007 assigned to alpha (by beta); alpha ran `atm task start c6a-1792635007 &quot;alpha go&quot; --json`. Alpha `atm task list --json`: {&quot;task_id&quot;:&quot;c6a-1792635007&quot;,&quot;assignee&quot;:&quot;fx-at10-alpha&quot;,&quot;assigner&quot;:&quot;fx-at10-beta&quot;,&quot;state&quot;:&quot;active&quot;,&quot;position&quot;:1,...}. Then alpha assigned c6b-1792635007 to beta; beta started (01M5GP0VCWZ43GMHF82BMRFPY7) and completed (01M5GP0VD1GE425Y7A1WPF351D). Alpha `atm list --json`: &quot;beta done&quot; at 02:11:11.905576588Z and &quot;beta go&quot; at 02:11:11.900812364Z; c6b events: started at 02:11:11.900Z then completed at 02:11:11.905Z, handoffs task_started, task_complete.</p><h3>7. cleanup <span class="verdict other">pass</span></h3><p>Closed every created task with `atm task close`: c1-1 completed, c1-2/c1-3 cancelled, c4a/c4b cancelled, c5 cancelled, c6a completed, c6b completed, each returning outcome sent. Final `atm task list --json` for alpha, beta and gamma: [] each.</p><h2>prompt-AT10.json</h2><pre>{
+  &quot;schema&quot;: &quot;prompt-report-1&quot;,
+  &quot;test_id&quot;: &quot;AT10-assignment&quot;,
+  &quot;agent&quot;: &quot;claude-code&quot;,
+  &quot;steps&quot;: [
+    {
+      &quot;name&quot;: &quot;three-queued-then-one-ready&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;Setup note: `atm task assign ... --as fx-at10-alpha --team fx-at10` failed with &#x27;identity is not configured&#x27; (no task created, events empty); used ATM_IDENTITY/ATM_TEAM env prefix instead. Assigned c1-1/c1-2/c1-3-1792635007 to beta; each returned {\&quot;task_id\&quot;:...}. `atm list --pending-ack --json` as beta after each assignment: count 0, bucket_counts {\&quot;unread\&quot;:1|2|3,\&quot;pending_ack\&quot;:0,\&quot;history\&quot;:0} (rows []). `atm task list --json` as beta: c1-1 state assigned position 1, c1-2 position 2, c1-3 position 3. `atm task events c1-1-1792635007 --json` handoffs: kind task_queued, kind task_ready (trigger task_pass); c1-2 and c1-3 only task_queued, so exactly one ready task.&quot;
+    },
+    {
+      &quot;name&quot;: &quot;close-releases-next&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;`atm task start c1-1-1792635007 go --json` -&gt; outcome sent, message_id 01M5GNZFY9S0RG6ZFGZH2W73V3; `atm task close c1-1-1792635007 completed done --json` -&gt; outcome sent, message_id 01M5GNZFYEQHA9B212KBSVN9YR. Poll (1s) found on pass 4 `atm task events c1-2-1792635007 --json` handoffs kind task_ready at 2026-10-22T02:10:29.562160873Z; `atm task list --json` then: c1-2 position 1, c1-3 position 2.&quot;
+    },
+    {
+      &quot;name&quot;: &quot;reassign-notifies-both&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;As alpha `atm task assign fx-at10-gamma reassigned --task-id c1-3-1792635007 --json` -&gt; {\&quot;task_id\&quot;:\&quot;c1-3-1792635007\&quot;}. events: event reassigned assignee fx-at10-gamma (seq 2); handoffs: {agent fx-at10-gamma, kind task_queued}, {agent fx-at10-beta, kind task_closed, message_key atm:01M5GNZQJMVG1J2BHE8N3WMP8N}. `atm peek --message-id 01M5GNZQJMVG1J2BHE8N3WMP8N --json` as beta: summary \&quot;task_closed:c1-3-1792635007\&quot;, text \&quot;task c1-3-1792635007 was reassigned to fx-at10-gamma\&quot;. gamma `atm list --json`: message 01M5GNZQJKQ6ZKTEHKV31M1FMA task_id c1-3-1792635007 from alpha.&quot;
+    },
+    {
+      &quot;name&quot;: &quot;move-head-readies-once&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;Assigned c4a-1792635007 then c4b-1792635007 to beta; c4a showed task_ready on poll 3. `atm task move c4b-1792635007 --head --json` -&gt; {\&quot;task_id\&quot;:\&quot;c4b-1792635007\&quot;,\&quot;assignee\&quot;:\&quot;fx-at10-beta\&quot;,\&quot;from\&quot;:2,\&quot;to\&quot;:1}. Afterwards `atm task events &lt;id&gt; --json | grep -c &#x27;\&quot;task_ready\&quot;&#x27;`: c4a 1, c4b 1 (c4b events: assigned, moved, reminded; handoffs task_queued, task_ready).&quot;
+    },
+    {
+      &quot;name&quot;: &quot;cancel-notifies-assignee&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;Alpha assigned c5-1792635007 to beta, then `atm task close c5-1792635007 cancelled \&quot;cancel it\&quot; --json` -&gt; outcome sent, message_id 01M5GP0G972KN48KF96Q3N5ZCY. beta `atm task events c5-1792635007 --json`: event cancelled with close_outcome \&quot;cancelled\&quot;, to_state complete; handoffs {agent fx-at10-beta, kind task_closed, message_key atm:01M5GP0G972KN48KF96Q3N5ZCY}. beta `atm list --json` includes that message id with task_id c5-1792635007.&quot;
+    },
+    {
+      &quot;name&quot;: &quot;busy-assigner-sees-terminal-lines&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;c6a-1792635007 assigned to alpha (by beta); alpha ran `atm task start c6a-1792635007 \&quot;alpha go\&quot; --json`. Alpha `atm task list --json`: {\&quot;task_id\&quot;:\&quot;c6a-1792635007\&quot;,\&quot;assignee\&quot;:\&quot;fx-at10-alpha\&quot;,\&quot;assigner\&quot;:\&quot;fx-at10-beta\&quot;,\&quot;state\&quot;:\&quot;active\&quot;,\&quot;position\&quot;:1,...}. Then alpha assigned c6b-1792635007 to beta; beta started (01M5GP0VCWZ43GMHF82BMRFPY7) and completed (01M5GP0VD1GE425Y7A1WPF351D). Alpha `atm list --json`: \&quot;beta done\&quot; at 02:11:11.905576588Z and \&quot;beta go\&quot; at 02:11:11.900812364Z; c6b events: started at 02:11:11.900Z then completed at 02:11:11.905Z, handoffs task_started, task_complete.&quot;
+    },
+    {
+      &quot;name&quot;: &quot;cleanup&quot;,
+      &quot;status&quot;: &quot;pass&quot;,
+      &quot;detail&quot;: &quot;Closed every created task with `atm task close`: c1-1 completed, c1-2/c1-3 cancelled, c4a/c4b cancelled, c5 cancelled, c6a completed, c6b completed, each returning outcome sent. Final `atm task list --json` for alpha, beta and gamma: [] each.&quot;
+    }
+  ],
+  &quot;verdict&quot;: &quot;pass&quot;,
+  &quot;atm_versions&quot;: {
+    &quot;atm&quot;: &quot;1.6.5&quot;,
+    &quot;hermes_atm&quot;: &quot;&quot;,
+    &quot;atm_graft&quot;: &quot;&quot;
+  },
+  &quot;started_at&quot;: &quot;2026-10-22T02:10:04Z&quot;,
+  &quot;finished_at&quot;: &quot;2026-10-22T02:11:20Z&quot;
+}</pre><h2>run-prompts.log</h2><pre>prompt: /opt/testbed/prompts/atm-team/AT10-assignment.md (agent=claude-code model=sonnet timeout=900s)
+SMOKE-REPORT-WRITTEN /opt/testbed/results/prompt-AT10.json
+VERDICT AT10: pass (/opt/testbed/results/prompt-AT10.json)
+</pre></body></html>

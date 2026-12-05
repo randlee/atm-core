@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "report_type": "smoke",
+  "generated_at": "2026-12-04T22:33:23.757154+00:00",
+  "host_label": "rand-m5.local",
+  "report_html": "smoke/macos/rand-m5.local/20261204T223323703466Z-pid66626-localhost/index.html",
+  "status": "PASS",
+  "source_revision": "08db61f4f4e5057b1f6b77301a9a6766b2224a1d"
+}

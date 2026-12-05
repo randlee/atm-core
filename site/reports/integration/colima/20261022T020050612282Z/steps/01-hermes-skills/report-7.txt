@@ -1,0 +1,11 @@
+ATM TEST REPORT
+skill: atm-nudge-roundtrip
+fixture: hermes-testbed
+agent: tester@testbed  tools: cli
+atm: client 1.6.5 daemon 1.6.5
+result: PASS   (3/3 steps)
+steps:
+  0 PASS Start line — message id 01M5GNRJ20M12D51194TS5CKES
+  1 PASS Role tester, send — ack-required nudge 01M5GNRJ2HH269QT0RPARAHHJD to hermes, run-id 1792634800
+  2 PASS Ack arrives — hermes ack 01M5GNS2JDHQ0KHA5ZC695YG90 read by id (count 1, mutation_applied true), reply text "roundtrip 1792634800", about 20 s after send
+elapsed: 24s

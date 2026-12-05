@@ -1,0 +1,13 @@
+ATM TEST REPORT
+skill: atm-hermes-ready
+fixture: hermes-testbed
+agent: tester@testbed  tools: cli
+atm: client 1.6.5 daemon 1.6.5
+result: PASS   (4/4 steps)
+steps:
+  0 PASS Start line — message id 01M5GNQN16SF2AGMR4ASB0S9XD
+  1 PASS Roster — hermes present in team testbed; missing 0
+  2 PASS Receivers registered — hermes receiver last_seen_age_seconds 0, last_seen_at 2026-10-22T02:06:10.072892325Z
+  3 PASS Ping — ack-required ping 01M5GNQP9TJB8WDED1T40Q82CW sent to hermes
+  4 PASS Pong — reply 01M5GNQVHZPBC3S75GK6PA1M7W from hermes, text "ready", about 13 s after the ping
+elapsed: 19s
