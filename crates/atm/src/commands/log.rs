@@ -309,13 +309,21 @@ fn render_timeline_output(records: Vec<TimelineRecord>, json: bool) -> Result<St
     for event in records {
         output.push_str(&format!(
             "{} {} {} {} {}\n",
-            event.ts_unix_ms, event.source, event.level, event.component, event.message
+            event.ts_unix_ms,
+            event.source,
+            event.level,
+            event.component,
+            if event.message.is_empty() {
+                event.detail.as_deref().unwrap_or("")
+            } else {
+                &event.message
+            }
         ));
     }
     Ok(output)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct TimelineRecord {
     source: &'static str,
     ts_unix_ms: i64,
@@ -601,6 +609,7 @@ mod tests {
         let body = serde_json::to_vec(&response).expect("fixture response");
         let expected_capability = capability.to_base64url();
         let request = tokio::spawn(async move {
+            tokio::time::timeout(atm_core::test_support::HANG_GUARD, async move {
             let (mut stream, _) = listener.accept().await.expect("fixture connection");
             let mut bytes = Vec::new();
             let mut chunk = [0_u8; 1024];
@@ -626,6 +635,7 @@ mod tests {
                 .expect("write fixture headers");
             stream.write_all(&body).await.expect("write fixture body");
             request
+            }).await.expect("timeline fixture hang guard")
         });
         (fixture, endpoint, request)
     }
@@ -891,6 +901,27 @@ mod tests {
 
     #[tokio::test]
     async fn timeline_json_exposes_retained_cron_diagnostic() {
+        const CHILD: &str = "ATM_TIMELINE_FIXTURE_GUARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::log::tests::timeline_json_exposes_retained_cron_diagnostic",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            match tokio::time::timeout(atm_core::test_support::HANG_GUARD, child.wait()).await {
+                Ok(status) => assert!(status.unwrap().success(), "timeline fixture child failed"),
+                Err(_) => {
+                    child.kill().await.expect("kill stuck timeline fixture");
+                    panic!("timeline fixture hang guard expired");
+                }
+            }
+            return;
+        }
         let (fixture, endpoint, request) = timeline_fixture_endpoint(
             DiagnosticTimelineResponse {
                 records: vec![DiagnosticTimelineRecord {
@@ -915,6 +946,8 @@ mod tests {
             .timeline_records_from_endpoint(&endpoint)
             .await
             .unwrap();
+        let text = super::render_timeline_output(records.clone(), false).unwrap();
+        assert!(text.contains("write failed; stderr token=[REDACTED]"));
         let output: serde_json::Value =
             serde_json::from_str(&super::render_timeline_output(records, true).unwrap()).unwrap();
         let detail: serde_json::Value =
