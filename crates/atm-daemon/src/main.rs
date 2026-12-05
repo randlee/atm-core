@@ -9,7 +9,7 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    match run().await {
+    match atm_daemon_bootstrap::run_replacement_daemon().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -24,10 +24,6 @@ fn version_requested(argument: Option<&str>) -> bool {
 
 fn version_string() -> String {
     format!("atm-daemon {}", env!("CARGO_PKG_VERSION"))
-}
-
-async fn run() -> Result<(), AtmError> {
-    atm_daemon_bootstrap::run_replacement_daemon().await
 }
 
 fn replacement_exit_code(error: &AtmError) -> u8 {

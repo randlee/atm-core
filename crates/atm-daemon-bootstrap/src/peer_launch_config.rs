@@ -160,7 +160,7 @@ fn take_single_flag_value(
 }
 
 /// Parse the sole non-durable peer-wire launch policy before composition.
-pub fn parse_peer_wire_mode(
+pub(crate) fn parse_peer_wire_mode(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<PeerWireMode, AtmError> {
     if std::env::var_os("ATM_PEER_WIRE_SECURITY").is_some() {
@@ -204,16 +204,14 @@ pub fn parse_peer_wire_mode(
 /// Resolve the account's durable peer-listener port, claiming and persisting a
 /// free system port on first launch. Every enabled interface must advertise
 /// the same port because the direct listener binds all IPv4 addresses on it.
-pub fn configured_direct_peer_port(
+pub(crate) fn configured_direct_peer_port(
     store: &(dyn PeerConfigStore + Send + Sync),
-    arguments: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<NonZeroU16, AtmError> {
-    configured_direct_peer_port_with(store, arguments, &system_claims_dir()?, port_is_free)
+    configured_direct_peer_port_with(store, &system_claims_dir()?, port_is_free)
 }
 
 fn configured_direct_peer_port_with(
     store: &(dyn PeerConfigStore + Send + Sync),
-    _arguments: impl IntoIterator<Item = std::ffi::OsString>,
     claims_dir: &Path,
     is_free: impl Fn(NonZeroU16) -> bool,
 ) -> Result<NonZeroU16, AtmError> {
@@ -284,12 +282,8 @@ mod direct_peer_port_tests {
 
     use super::{FIRST_PEER_PORT, LAST_PEER_PORT, configured_direct_peer_port_with};
 
-    fn args() -> [OsString; 1] {
-        [OsString::from("atm-daemon")]
-    }
-
     fn resolve(store: &(dyn atm_storage::PeerConfigStore + Send + Sync), claims: &Path) -> u16 {
-        configured_direct_peer_port_with(store, args(), claims, |_| true)
+        configured_direct_peer_port_with(store, claims, |_| true)
             .expect("claimed port")
             .get()
     }
@@ -310,7 +304,7 @@ mod direct_peer_port_tests {
             })
             .expect("save account interface");
         assert_eq!(
-            configured_direct_peer_port_with(store.as_ref(), args(), &claims, |_| false)
+            configured_direct_peer_port_with(store.as_ref(), &claims, |_| false)
                 .expect("configured port"),
             NonZeroU16::new(43201).expect("non-zero port"),
         );
@@ -320,26 +314,27 @@ mod direct_peer_port_tests {
         assert_eq!(
             configured_direct_peer_port_with(
                 reopened.peer_config_store().as_ref(),
-                args(),
                 &claims,
                 |_| false
             )
             .expect("port survives a new runtime assembly"),
             NonZeroU16::new(43201).expect("non-zero port"),
         );
+        let retired = [
+            OsString::from("atm-daemon"),
+            OsString::from("--direct-peer-port=43101"),
+        ];
         assert_eq!(
-            configured_direct_peer_port_with(
-                store.as_ref(),
-                [
-                    OsString::from("atm-daemon"),
-                    OsString::from("--direct-peer-port=43101")
-                ],
-                &claims,
-                |_| true,
-            )
-            .expect("retired flag is ignored")
-            .get(),
-            43201
+            super::parse_peer_wire_mode(retired.clone())
+                .expect("retired flag is ignored")
+                .security()
+                .as_launch_value(),
+            "mutual-tls"
+        );
+        assert_eq!(
+            super::parse_peer_pool_config_with_environment(retired, |_| None)
+                .expect("retired flag is ignored"),
+            atm_http_runtime::PeerPoolConfig::default()
         );
     }
 
@@ -395,7 +390,7 @@ mod direct_peer_port_tests {
                 .is_empty()
         );
 
-        let port = configured_direct_peer_port_with(store.as_ref(), args(), &claims, |_| true)
+        let port = configured_direct_peer_port_with(store.as_ref(), &claims, |_| true)
             .expect("first launch claims a port");
         assert_eq!(port.get(), FIRST_PEER_PORT);
         let interfaces = store.list_interfaces().expect("persisted interfaces");
@@ -437,13 +432,11 @@ mod direct_peer_port_tests {
                 enabled: false,
             })
             .expect("save disabled interface");
-        let error = configured_direct_peer_port_with(
-            account.peer_config_store().as_ref(),
-            args(),
-            &claims,
-            |_| true,
-        )
-        .expect_err("disabled interface must stay disabled");
+        let error =
+            configured_direct_peer_port_with(account.peer_config_store().as_ref(), &claims, |_| {
+                true
+            })
+            .expect_err("disabled interface must stay disabled");
         assert_eq!(
             error.code(),
             atm_core::error::AtmErrorCode::PeerConfigValidationFailed
@@ -461,7 +454,6 @@ mod direct_peer_port_tests {
         let account = open_sqlite_boundary(root.path().join("account.sqlite")).expect("account");
         let claimed = configured_direct_peer_port_with(
             account.peer_config_store().as_ref(),
-            args(),
             &claims,
             |port| port.get() != FIRST_PEER_PORT + 1,
         )
@@ -483,13 +475,11 @@ mod direct_peer_port_tests {
             std::fs::write(claims.join(port.to_string()), "occupied").expect("occupy claim");
         }
         let account = open_sqlite_boundary(root.path().join("account.sqlite")).expect("account");
-        let error = configured_direct_peer_port_with(
-            account.peer_config_store().as_ref(),
-            args(),
-            &claims,
-            |_| true,
-        )
-        .expect_err("range is exhausted");
+        let error =
+            configured_direct_peer_port_with(account.peer_config_store().as_ref(), &claims, |_| {
+                true
+            })
+            .expect_err("range is exhausted");
         assert_eq!(
             error.code(),
             atm_core::error::AtmErrorCode::PeerConfigValidationFailed
@@ -503,13 +493,11 @@ mod direct_peer_port_tests {
         let claims = root.path().join("claims");
         std::fs::write(&claims, "a file blocks directory creation").expect("blocking file");
         let account = open_sqlite_boundary(root.path().join("account.sqlite")).expect("account");
-        let error = configured_direct_peer_port_with(
-            account.peer_config_store().as_ref(),
-            args(),
-            &claims,
-            |_| true,
-        )
-        .expect_err("claim directory unavailable");
+        let error =
+            configured_direct_peer_port_with(account.peer_config_store().as_ref(), &claims, |_| {
+                true
+            })
+            .expect_err("claim directory unavailable");
         assert_eq!(
             error.code(),
             atm_core::error::AtmErrorCode::PeerConfigValidationFailed
@@ -527,13 +515,11 @@ mod direct_peer_port_tests {
         let claims = root.path().join("claims");
         std::os::unix::fs::symlink(&real_dir, &claims).expect("claims symlink");
         let account = open_sqlite_boundary(root.path().join("account.sqlite")).expect("account");
-        let error = configured_direct_peer_port_with(
-            account.peer_config_store().as_ref(),
-            args(),
-            &claims,
-            |_| true,
-        )
-        .expect_err("symlinked claims directory");
+        let error =
+            configured_direct_peer_port_with(account.peer_config_store().as_ref(), &claims, |_| {
+                true
+            })
+            .expect_err("symlinked claims directory");
         assert!(error.message().contains("symlink"));
         assert!(
             std::fs::read_dir(real_dir)
@@ -545,7 +531,7 @@ mod direct_peer_port_tests {
 }
 
 /// Resolves bounded outbound peer-pool settings before daemon composition.
-pub fn parse_peer_pool_config(
+pub(crate) fn parse_peer_pool_config(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<PeerPoolConfig, AtmError> {
     parse_peer_pool_config_with_environment(arguments, |name| std::env::var_os(name))
