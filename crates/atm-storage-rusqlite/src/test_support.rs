@@ -17,6 +17,20 @@ pub fn create_legacy_cron_table_for_test(path: &Path) -> Result<(), AtmError> {
         .map_err(|error| AtmError::mailbox_read(format!("create legacy fixture: {error}")))
 }
 
+/// Reads a cron transition failure code from an isolated test database.
+#[doc(hidden)]
+pub fn cron_failure_code_for_test(
+    path: &Path,
+    schedule_id: i64,
+) -> Result<Option<String>, AtmError> {
+    let connection = Connection::open(path)
+        .map_err(|error| AtmError::mailbox_read(format!("open cron fixture: {error}")))?;
+    connection.query_row(
+        "SELECT failure_code FROM cron_transition_event WHERE schedule_id = ?1 ORDER BY transition_seq DESC LIMIT 1",
+        [schedule_id], |row| row.get(0),
+    ).map_err(|error| AtmError::mailbox_read(format!("read cron failure: {error}")))
+}
+
 /// Returns the concrete lower-priority diagnostic queue bound for
 /// cross-crate saturation fixtures.
 #[doc(hidden)]

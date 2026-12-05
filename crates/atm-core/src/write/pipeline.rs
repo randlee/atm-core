@@ -533,10 +533,12 @@ pub async fn prepare_write_with_preflight_async_runtime(
         observability,
         runtime,
         source_preflight,
-        None,
-        None,
-        None,
-        false,
+        AsyncAdmission {
+            tool_capability: None,
+            cron_run_fence: None,
+            stable_message_id: None,
+            cron_sender: false,
+        },
     )
     .await
 }
@@ -557,10 +559,12 @@ pub async fn prepare_write_with_tool_capability_async_runtime(
         observability,
         runtime,
         source_preflight,
-        Some(capability),
-        None,
-        None,
-        false,
+        AsyncAdmission {
+            tool_capability: Some(capability),
+            cron_run_fence: None,
+            stable_message_id: None,
+            cron_sender: false,
+        },
     )
     .await
 }
@@ -604,10 +608,12 @@ pub async fn prepare_write_with_cron_run_permit_async_runtime(
         observability,
         runtime,
         source_preflight,
-        None,
-        Some((permit.schedule_id(), permit.generation())),
-        None,
-        cron_sender,
+        AsyncAdmission {
+            tool_capability: None,
+            cron_run_fence: Some((permit.schedule_id(), permit.generation())),
+            stable_message_id: None,
+            cron_sender,
+        },
     )
     .await
 }
@@ -637,10 +643,12 @@ pub async fn prepare_cron_module_mail_async_runtime(
         observability,
         runtime,
         source_preflight,
-        None,
-        Some((permit.schedule_id(), permit.generation())),
-        Some(message_id),
-        false,
+        AsyncAdmission {
+            tool_capability: None,
+            cron_run_fence: Some((permit.schedule_id(), permit.generation())),
+            stable_message_id: Some(message_id),
+            cron_sender: false,
+        },
     )
     .await
 }
@@ -650,11 +658,14 @@ async fn prepare_write_with_admission_async_runtime(
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
-    tool_capability: Option<crate::boundary::ToolSenderCapability>,
-    cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-    stable_message_id: Option<AtmMessageId>,
-    cron_sender: bool,
+    admission: AsyncAdmission,
 ) -> Result<WriteExecution, AtmError> {
+    let AsyncAdmission {
+        tool_capability,
+        cron_run_fence,
+        stable_message_id,
+        cron_sender,
+    } = admission;
     validate_async_write_admission(
         &request,
         tool_capability.is_some(),

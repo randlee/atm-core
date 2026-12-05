@@ -8,6 +8,13 @@
 
 pub(crate) use pipeline::has_authenticated_peer_provenance;
 
+struct AsyncAdmission {
+    tool_capability: Option<crate::boundary::ToolSenderCapability>,
+    cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
+    stable_message_id: Option<crate::schema::AtmMessageId>,
+    cron_sender: bool,
+}
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
