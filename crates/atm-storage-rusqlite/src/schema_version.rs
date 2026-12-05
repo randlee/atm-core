@@ -5,11 +5,11 @@ use atm_storage::AtmError;
 
 /// Semver for the SQLite schema installed by this crate.
 ///
-/// The 2.3.0 minor adds the cron delivery retry cause to existing databases.
-pub const STORAGE_SCHEMA_VERSION: &str = "2.3.0";
+/// The 3.0.0 major removes the retired signed tool-sender tables.
+pub const STORAGE_SCHEMA_VERSION: &str = "3.0.0";
 
-const STORAGE_SCHEMA_MAJOR: i64 = 2;
-const STORAGE_SCHEMA_MINOR: i64 = 3;
+const STORAGE_SCHEMA_MAJOR: i64 = 3;
+const STORAGE_SCHEMA_MINOR: i64 = 0;
 const STORAGE_SCHEMA_PATCH: i64 = 0;
 
 const STORAGE_SCHEMA_VERSION_DDL: &str = r#"

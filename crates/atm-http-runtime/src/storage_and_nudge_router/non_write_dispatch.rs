@@ -119,13 +119,6 @@ impl StorageAndNudgeRouter {
             ApiRequest::CronTrigger(request) => self.cron_trigger(request, ingress, deadline).await,
             ApiRequest::CronEnd(request) => self.cron_end(request, ingress, deadline).await,
             ApiRequest::CronList(request) => self.cron_list(request, ingress, deadline).await,
-            ApiRequest::ToolSenderApply(request) => {
-                self.tool_sender_apply(request, ingress, deadline).await
-            }
-            ApiRequest::ToolSenderUnregister(request) => {
-                self.tool_sender_unregister(request, ingress, deadline)
-                    .await
-            }
         }
     }
 

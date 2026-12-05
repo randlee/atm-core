@@ -16,15 +16,9 @@ type TemplateAdmissionParts = (
 
 pub(crate) fn validate_async_write_admission(
     request: &WriteRequest,
-    has_tool_capability: bool,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<AtmMessageId>,
 ) -> Result<(), AtmError> {
-    if has_tool_capability && cron_run_fence.is_some() {
-        return Err(AtmError::validation(
-            "tool sender admission cannot be combined with a cron run permit",
-        ));
-    }
     if stable_message_id.is_some() && cron_run_fence.is_none() {
         return Err(AtmError::validation(
             "a caller-selected stable message id requires a cron run permit",
@@ -35,19 +29,6 @@ pub(crate) fn validate_async_write_admission(
     {
         return Err(AtmError::validation(
             "cron module mail cannot override canonical origin metadata",
-        ));
-    }
-    if has_tool_capability && request.acknowledges_message_id.is_some() {
-        return Err(AtmError::validation(
-            "virtual tool sender admission cannot authorize acknowledgement writes",
-        ));
-    }
-    if !has_tool_capability
-        && (request.tool_runtime_proof.is_some() || request.tool_sender_attestation.is_some())
-    {
-        return Err(AtmError::validation_with_recovery(
-            "tool sender proof was not admitted by the daemon",
-            "submit the signed proof through the configured local or authenticated-peer admission route",
         ));
     }
     validate_write_provenance(
@@ -142,11 +123,6 @@ pub fn preflight_write_source_request(
         }),
         SendMessageSource::File { .. } => {
             let mut canonical_request = request.clone();
-            // Source preflight resolves paths and policy only; it is not an
-            // emission admission. Strip wire proofs here and require the later
-            // canonical write to supply a verified capability.
-            canonical_request.tool_runtime_proof = None;
-            canonical_request.tool_sender_attestation = None;
             let context = prepare_send_context(runtime, &mut canonical_request)?;
             Ok(WriteSourcePreflight {
                 kind: PreflightSourceKind::File,

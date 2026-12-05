@@ -31,47 +31,6 @@ CREATE TABLE IF NOT EXISTS hook_registration (
 );
 "#;
 
-pub(crate) const TOOL_SENDER_REGISTRY_DDL: &str = r#"
-CREATE TABLE IF NOT EXISTS tool_sender_registry (
-    sender TEXT PRIMARY KEY,
-    installer_id TEXT NOT NULL,
-    installer_key_id TEXT NOT NULL,
-    host_id TEXT NOT NULL,
-    runtime_key_id TEXT NOT NULL,
-    runtime_public_key TEXT NOT NULL,
-    registration_generation INTEGER NOT NULL CHECK(registration_generation >= 1),
-    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
-    installed_at TEXT NOT NULL,
-    revoked_at TEXT NULL
-);
-CREATE TABLE IF NOT EXISTS tool_sender_nonce_ledger (
-    nonce TEXT PRIMARY KEY,
-    sender TEXT NOT NULL,
-    operation_digest TEXT NOT NULL,
-    result_digest TEXT NULL,
-    consumed_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS tool_sender_install_receipt (
-    nonce TEXT PRIMARY KEY,
-    result_json TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS tool_sender_runtime_binding (
-    nonce TEXT PRIMARY KEY,
-    result_json TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS tool_sender_peer_binding (
-    origin_host TEXT NOT NULL,
-    sender TEXT NOT NULL,
-    nonce TEXT NOT NULL,
-    registration_generation INTEGER NOT NULL CHECK(registration_generation >= 1),
-    message_id TEXT NOT NULL,
-    message_digest TEXT NOT NULL,
-    signature TEXT NOT NULL,
-    admitted_at TEXT NOT NULL,
-    PRIMARY KEY (origin_host, sender, nonce)
-);
-"#;
-
 pub(crate) const CRON_DELIVERY_INTENT_DDL: &str = r#"
 -- A transition event is retained before its delivery projections.  This makes
 -- the generation fence and failure-suppression key durable across reopen, and
@@ -153,8 +112,12 @@ pub(crate) fn ensure_schema(
     target: &SharedDbTarget,
 ) -> Result<(), AtmError> {
     connection
-        .execute_batch(&format!("{HOOK_REGISTRATION_DDL}{CRON_SCHEDULE_DDL}{TOOL_SENDER_REGISTRY_DDL}{CRON_DELIVERY_INTENT_DDL}"))
+        .execute_batch(&format!(
+            "{HOOK_REGISTRATION_DDL}{CRON_SCHEDULE_DDL}{CRON_DELIVERY_INTENT_DDL}"
+        ))
         .map_err(|error| sqlite_error(target, "failed to initialize hook schema", error))?;
+    connection.execute_batch("DROP TABLE IF EXISTS tool_sender_peer_binding; DROP TABLE IF EXISTS tool_sender_runtime_binding; DROP TABLE IF EXISTS tool_sender_install_receipt; DROP TABLE IF EXISTS tool_sender_nonce_ledger; DROP TABLE IF EXISTS tool_sender_registry;")
+        .map_err(|error| sqlite_error(target, "failed to remove retired tool sender tables", error))?;
     // CREATE TABLE IF NOT EXISTS does not upgrade databases created before
     // retry causes were recorded. Keep unknown handoffs in reconciliation.
     ensure_column(
@@ -184,6 +147,29 @@ mod tests {
         SharedDbTarget::InMemory {
             uri: "file:atm-storage-rusqlite-hook-schema-module?mode=memory&cache=shared".to_owned(),
         }
+    }
+
+    #[test]
+    fn retired_tool_sender_tables_are_removed_idempotently() {
+        let connection = Connection::open_in_memory().unwrap();
+        for table in [
+            "tool_sender_peer_binding",
+            "tool_sender_runtime_binding",
+            "tool_sender_install_receipt",
+            "tool_sender_nonce_ledger",
+            "tool_sender_registry",
+        ] {
+            connection
+                .execute_batch(&format!(
+                    "CREATE TABLE {table} (value TEXT); INSERT INTO {table} VALUES ('retired');"
+                ))
+                .unwrap();
+        }
+        ensure_schema(&connection, &target()).unwrap();
+        ensure_schema(&connection, &target()).unwrap();
+        let count: i64 = connection.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'tool_sender_%'", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        assert!(connection.prepare("SELECT * FROM cron_schedule").is_ok());
     }
 
     #[test]

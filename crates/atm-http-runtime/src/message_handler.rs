@@ -561,16 +561,6 @@ fn decode_framework_request(
             | HttpRouteKind::TaskMove),
         ) => decode_framework_control_request(kind, body)
             .expect("control route kind must decode to a control request"),
-        Some(HttpRouteKind::ToolSenderApply) => {
-            serde_json::from_slice::<atm_core::protocol::ToolInstallerRequest>(body)
-                .map(ApiRequest::ToolSenderApply)
-                .map_err(|source| invalid_framework_body("tool sender apply", source))
-        }
-        Some(HttpRouteKind::ToolSenderUnregister) => {
-            serde_json::from_slice::<atm_core::protocol::ToolInstallerRequest>(body)
-                .map(ApiRequest::ToolSenderUnregister)
-                .map_err(|source| invalid_framework_body("tool sender unregister", source))
-        }
         Some(
             kind @ (HttpRouteKind::GraftReceiverRegister
             | HttpRouteKind::GraftReceiverRefresh
@@ -893,7 +883,6 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmErr
         ResponseEnvelope::HookRegistered(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::HookList(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::HookDisabled(value) => json_response(StatusCode::OK, &value, None),
-        ResponseEnvelope::ToolSenderApplied(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronStarted(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronTriggered(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::CronList(value) => json_response(StatusCode::OK, &value, None),
@@ -1566,6 +1555,40 @@ mod tests {
             peer_calls[0].0.has_daemon_escalation_provenance(),
             "the authenticated peer path retains daemon escalation provenance"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn legacy_tool_proof_fields_are_accepted_and_discarded() {
+        let mut body = serde_json::to_value(write_request()).expect("write JSON");
+        body["tool_runtime_proof"] = serde_json::json!({"obsolete": [1, 2]});
+        body["tool_sender_attestation"] = serde_json::json!("obsolete");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let app = canonical_message_router(
+            Arc::new(RecordingRouter {
+                response: sent_response(),
+                calls: Arc::clone(&calls),
+            }),
+            AuthenticatedConnector::local(),
+            limits(4096, 2),
+            timeouts(),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(canonical_write_path())
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&body).expect("wire JSON")))
+                    .expect("HTTP request"),
+            )
+            .await
+            .expect("Axum response");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let calls = calls.lock().expect("record calls");
+        assert_eq!(calls.len(), 1);
+        let forwarded = serde_json::to_value(&calls[0].0).expect("forwarded JSON");
+        assert!(forwarded.get("tool_runtime_proof").is_none());
+        assert!(forwarded.get("tool_sender_attestation").is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -265,7 +265,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -444,7 +443,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 0.8.23",
- "trybuild",
  "ulid",
  "x509-parser",
  "zeroize",
@@ -456,14 +454,11 @@ version = "1.7.0"
 dependencies = [
  "async-trait",
  "atm-storage",
- "base64 0.22.1",
  "chrono",
- "ring",
  "rusqlite",
  "sc-lint-attributes 0.8.9",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",

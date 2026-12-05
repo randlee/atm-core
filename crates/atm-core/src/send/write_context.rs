@@ -93,15 +93,14 @@ pub(crate) fn prepare_send_context<
     runtime: &R,
     request: &mut SendRequest,
 ) -> Result<SendExecutionContext, AtmError> {
-    prepare_send_context_with_tool_capability(runtime, request, None, false)
+    prepare_send_context_with_cron_sender(runtime, request, false)
 }
 
-pub(crate) fn prepare_send_context_with_tool_capability<
+pub(crate) fn prepare_send_context_with_cron_sender<
     R: RetainedServiceRuntime + RetainedMailboxRuntime + crate::boundary::sealed::Sealed,
 >(
     runtime: &R,
     request: &mut SendRequest,
-    tool_capability: Option<&crate::boundary::ToolSenderCapability>,
     cron_sender: bool,
 ) -> Result<SendExecutionContext, AtmError> {
     // This is the durable-admission half of the pipeline. A daemon must not
@@ -119,7 +118,7 @@ pub(crate) fn prepare_send_context_with_tool_capability<
         request.caller_identity = member;
     }
     let (canonical_sender, canonical_sender_team, canonical_sender_chat_id) =
-        canonical_sender_identity(request, tool_capability, cron_sender)?;
+        canonical_sender_identity(request, cron_sender)?;
     let target = request.to.as_ref().ok_or_else(|| {
         AtmError::validation("write request destination must be resolved before persistence")
     })?;
@@ -175,7 +174,6 @@ pub(crate) fn prepare_send_context_with_tool_capability<
 
 fn canonical_sender_identity(
     request: &SendRequest,
-    tool_capability: Option<&crate::boundary::ToolSenderCapability>,
     cron_sender: bool,
 ) -> Result<
     (
@@ -192,29 +190,7 @@ fn canonical_sender_identity(
             None,
         ));
     }
-    if let Some(capability) = tool_capability {
-        let address = capability.sender_address();
-        if address.team() != Some(&crate::types::TeamName::from_validated("tool"))
-            || address.host().is_some()
-            || address.chat_id().is_some()
-        {
-            return Err(AtmError::validation(
-                "verified tool admission contains an invalid virtual sender address",
-            ));
-        }
-        return Ok((
-            address.agent().clone(),
-            address.team().expect("validated tool team").clone(),
-            address.chat_id().cloned(),
-        ));
-    }
-    if request.tool_runtime_proof.is_some() || request.tool_sender_attestation.is_some() {
-        return Err(AtmError::validation_with_recovery(
-            "tool sender proof was not admitted by the daemon",
-            "submit the signed proof through the configured local or authenticated-peer admission route",
-        ));
-    }
-    // Signed tool-sender admission is suspended (ADR-066 D4 is in force): an
+    // Under ADR-066 D4, an
     // ordinary roster caller in team `tool` sends like any other caller. Only
     // the daemon-owned `cron` principal name stays unavailable to them.
     if request.caller_team == crate::types::TeamName::from_validated("tool")

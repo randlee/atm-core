@@ -272,23 +272,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Provision protected tool-sender trust root on Unix
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' && matrix.os != 'windows-latest' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo install -d -o root -g 0 -m 0755 /etc/atm
-          sudo install -o root -g 0 -m 0644 \
-            .github/fixtures/tool-sender-trust-root-ci.json \
-            /etc/atm/tool-sender-trust-root.json
-
-      - name: Provision protected tool-sender trust root on Windows
-        if: ${{ needs.ci-scope.outputs.runtime == 'true' && matrix.os == 'windows-latest' }}
-        shell: pwsh
-        run: |
-          & .github/scripts/provision_windows_trust_root.ps1
-          & .github/scripts/provision_windows_trust_root.ps1
-
       - name: Install Rust toolchain
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         uses: dtolnay/rust-toolchain@stable
