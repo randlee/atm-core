@@ -102,8 +102,7 @@ send rows fail here until that is fixed. The doctor row is valid.
 - `thorough` is the full CLI plus common-error-path lane
 - the real same-host `atm-graft` advisory and unary ICD lane is the explicit
   managed-profile command `just smoke graft-hermes`; it is not part of the
-  clean-room `thorough` fixture because that fixture must never start the
-  frozen legacy daemon
+  clean-room `thorough` fixture
 - shared fixture labels are sprint-scoped on purpose:
   - `fast` uses `z19-team`
   - `normal` uses `z20-team`
