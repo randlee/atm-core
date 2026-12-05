@@ -135,7 +135,7 @@ fn apply_restore_execution_plan(
 
     let tasks_dir = super::filesystem::tasks_dir_from_home(&request.home_dir, &request.team)?;
     let mut skipped_entries = plan.skipped_entries;
-    restore_task_bucket(
+    let tasks_restored = restore_task_bucket(
         &plan.backup_dir.join("tasks"),
         &tasks_dir,
         &mut skipped_entries,
@@ -148,7 +148,7 @@ fn apply_restore_execution_plan(
         backup_path: plan.backup_dir.clone(),
         members_restored: plan.members_to_restore.len(),
         inboxes_restored: plan.inboxes_to_restore.len(),
-        tasks_restored: plan.tasks_to_restore,
+        tasks_restored,
         skipped_entries,
     })
 }
@@ -227,6 +227,15 @@ fn list_backup_inboxes(backup_dir: &Path, skipped: &mut usize) -> Result<Vec<Str
     Ok(names)
 }
 
+fn numeric_task_id(path: &Path) -> Option<u64> {
+    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        return None;
+    }
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.parse::<u64>().ok())
+}
+
 fn numeric_task_ids(tasks_dir: &Path, skipped: &mut usize) -> Result<Vec<u64>, AtmError> {
     if !tasks_dir.exists() {
         return Ok(Vec::new());
@@ -240,14 +249,8 @@ fn numeric_task_ids(tasks_dir: &Path, skipped: &mut usize) -> Result<Vec<u64>, A
         })?
         .into_iter()
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json")
-        })
-        .filter_map(|path| {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse::<u64>().ok())
-        })
+        .filter(|path| path.is_file())
+        .filter_map(|path| numeric_task_id(&path))
         .collect(),
     )
 }
@@ -256,7 +259,7 @@ fn count_numeric_task_files(tasks_dir: &Path, skipped: &mut usize) -> Result<usi
     Ok(numeric_task_ids(tasks_dir, skipped)?.len())
 }
 
-fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<(), AtmError> {
+fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
     if !src.exists() {
         fs::create_dir_all(dst).map_err(|error| {
             AtmError::file_policy(format!(
@@ -264,7 +267,7 @@ fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<()
                 dst.display()
             ))
         })?;
-        return Ok(());
+        return Ok(0);
     }
 
     let staging = dst.with_file_name(format!(
@@ -282,13 +285,17 @@ fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<()
             ))
         })?;
     }
-    super::filesystem::copy_regular_files(
+    let copied = super::filesystem::copy_regular_files(
         src,
         &staging,
         |name| name == ".highwatermark" || name.ends_with(".json"),
         skipped,
     )?;
 
+    let copied_count = copied
+        .iter()
+        .filter(|path| numeric_task_id(path).is_some())
+        .count();
     if dst.exists() {
         fs::remove_dir_all(dst).map_err(|error| {
             AtmError::file_policy(format!(
@@ -311,7 +318,7 @@ fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<()
             dst.display()
         ))
     })?;
-    Ok(())
+    Ok(copied_count)
 }
 
 fn recompute_highwatermark(tasks_dir: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
@@ -646,6 +653,36 @@ mod tests {
             serde_json::to_value(outcome).expect("serialize")["skipped_entries"],
             2
         );
+    }
+
+    #[test]
+    fn restore_counts_only_tasks_copied_after_an_unreadable_entry() {
+        let tempdir = tempdir().expect("temporary home");
+        let store = RecordingRosterStore::default();
+        store.seed_team(TEST_TEAM, vec![roster_member(TEST_TEAM, ROLE_TEAM_LEAD)]);
+        let backup = tempdir.path().join("backup");
+        let tasks = backup.join("tasks");
+        write_json(&tasks.join("2.json"), &json!({"id": 2}));
+        write_json(&tasks.join("9.json"), &json!({"id": 9}));
+        super::super::filesystem::fail_entry_after_scans(tasks, "9.json".into(), 1);
+        let result = restore_team_with_roster_store(
+            &store,
+            RestoreRequest {
+                home_dir: tempdir.path().to_path_buf(),
+                team: TEST_TEAM.parse().expect("team"),
+                from: Some(backup),
+                dry_run: false,
+            },
+        )
+        .expect("restore succeeds with an entry skipped");
+        let RestoreResult::Applied(outcome) = result else {
+            panic!("expected applied restore")
+        };
+        let restored = tempdir.path().join(".claude").join("tasks").join(TEST_TEAM);
+        assert!(restored.join("2.json").is_file());
+        assert!(!restored.join("9.json").exists());
+        assert_eq!(outcome.skipped_entries, 1);
+        assert_eq!(outcome.tasks_restored, 1);
     }
 
     #[test]
