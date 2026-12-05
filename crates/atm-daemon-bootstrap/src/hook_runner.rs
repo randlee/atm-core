@@ -328,12 +328,24 @@ fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
 }
 
 fn with_stderr_tail(error: AtmError, stderr: &[u8]) -> AtmError {
+    with_hook_diagnostics(error, stderr, None)
+}
+
+fn with_module_stderr(error: AtmError, stderr: &[u8], module_path: &Path) -> AtmError {
+    with_hook_diagnostics(error, stderr, Some(module_path))
+}
+
+fn with_hook_diagnostics(error: AtmError, stderr: &[u8], module_path: Option<&Path>) -> AtmError {
     let tail = stderr_tail(stderr);
-    if tail.is_empty() {
-        error
-    } else {
-        error.with_cause(format!("stderr tail: {}", String::from_utf8_lossy(tail)))
+    if module_path.is_none() && tail.is_empty() {
+        return error;
     }
+    let tail = String::from_utf8_lossy(tail);
+    let cause = match module_path {
+        Some(path) => format!("module {} stderr tail: {tail}", path.display()),
+        None => format!("stderr tail: {tail}"),
+    };
+    error.with_cause(cause)
 }
 
 impl sealed::Sealed for DaemonHookRunner {}
@@ -351,8 +363,11 @@ impl HookRunner for DaemonHookRunner {
         let output = self
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
+        let module_path = target.cwd.join(&target.module_path);
+        let reply = HookReply::parse(&output.stdout)
+            .map_err(|error| with_module_stderr(error, &output.stderr, &module_path))?;
         Ok(HookOutcome {
-            reply: HookReply::parse(&output.stdout)?,
+            reply,
             elapsed_ms: output.elapsed_ms,
         })
     }
@@ -1005,6 +1020,17 @@ mod tests {
             fixture.run().await.unwrap_err().code(),
             AtmErrorCode::HookMalformed
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_task_reply_reports_module_path_and_stderr_cause() {
+        let fixture = Fixture::new();
+        fixture.script("import sys\nsys.stderr.write('task-hook-diagnostic')\nprint('{')\n");
+        let error = fixture.run().await.unwrap_err();
+        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        let cause = error.cause().expect("diagnostic cause");
+        assert!(cause.contains(&fixture.target.module_path.display().to_string()));
+        assert!(cause.contains("task-hook-diagnostic"));
     }
 
     #[tokio::test]
