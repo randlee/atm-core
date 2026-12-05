@@ -857,7 +857,21 @@ async fn typed_hook_panic_detail_is_persisted_in_sqlite() {
     let world = World::new();
     let clock = Arc::new(ManualClock::new(now()));
     let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
-    *runner.on_tick.lock().unwrap() = Some(Box::new(|| panic!("durable panic marker")));
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    *runner.on_tick.lock().unwrap() = Some(Arc::new(move || {
+        if first.swap(false, Ordering::SeqCst) {
+            panic!("durable panic marker");
+        }
+    }));
+    runner
+        .tick_replies
+        .lock()
+        .unwrap()
+        .push_back(Ok(atm_core::hook::CronHookOutcome {
+            reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+            elapsed_ms: 0,
+            stderr_tail: String::new(),
+        }));
     let mut composition = world.runtime_cron_composition();
     composition.cron_runner = runner;
     let cron = crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
@@ -880,6 +894,20 @@ async fn typed_hook_panic_detail_is_persisted_in_sqlite() {
     assert_eq!(
         rows[0].last_outcome.as_deref(),
         Some("failure:hook runner panicked: durable panic marker")
+    );
+    let next = cron.register_run_completion(&schedule);
+    clock.advance(chrono::Duration::minutes(1));
+    next.wait().await.unwrap();
+    let rows = world
+        .runtime
+        .cron_schedule_store()
+        .unwrap()
+        .list(None, None)
+        .unwrap();
+    assert_eq!(
+        rows[0].last_outcome.as_deref(),
+        Some("ok"),
+        "worker continues after the panic"
     );
     worker.shutdown(stop_deadline()).await;
     world.shutdown().await;
@@ -1274,7 +1302,7 @@ async fn migrated_cron_stop_false_runs_tick() {
                 }));
             if distinct_instants {
                 let tick_clock = clock.clone();
-                *runner.on_tick.lock().unwrap() = Some(Box::new(move || {
+                *runner.on_tick.lock().unwrap() = Some(Arc::new(move || {
                     tick_clock.advance(chrono::Duration::milliseconds(1))
                 }));
             }

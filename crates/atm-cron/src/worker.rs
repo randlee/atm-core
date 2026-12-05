@@ -591,7 +591,7 @@ mod tests {
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
         *runner.on_tick.lock().expect("callback") =
-            Some(Box::new(|| panic!("controlled cron panic detail")));
+            Some(Arc::new(|| panic!("controlled cron panic detail")));
         let cron = Arc::new(
             AtmCron::new(AtmCronDeps {
                 store: Arc::new(InMemoryCronScheduleStore::new()),
