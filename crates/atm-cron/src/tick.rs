@@ -149,7 +149,13 @@ fn transition_for_record(outcome: &CronRunOutcome) -> atm_core::boundary::CronRu
         }
         CronRunOutcome::Timeout => failure_for_record(CronFailureKind::Timeout, None),
         CronRunOutcome::Malformed => failure_for_record(CronFailureKind::MalformedReply, None),
-        CronRunOutcome::Exit(_) => failure_for_record(CronFailureKind::RunnerExit, None),
+        CronRunOutcome::Exit(message) => {
+            atm_core::boundary::CronRunTransition::Failure(CronFailure {
+                kind: CronFailureKind::RunnerExit,
+                code: None,
+                detail: diagnostic(message),
+            })
+        }
         CronRunOutcome::ActionErr(code) => {
             failure_for_record(CronFailureKind::ActionFailed, Some(*code))
         }
