@@ -271,7 +271,7 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
         launch_config.contains(".list_interfaces()?")
             && launch_config.contains(".create_new(true)")
             && launch_config.contains("store.save_interface(&interface)")
-            && launch_config.contains("--direct-peer-port is unsupported"),
+            && launch_config.contains("retired flag is ignored"),
         "direct-peer launch configuration must claim and persist the account interface port"
     );
     let plaintext_adapter_arm = bootstrap
@@ -2968,7 +2968,7 @@ fn al8_active_daemon_root_cannot_reach_frozen_server_composition() {
     assert!(
         bootstrap.contains("HttpRuntimeBuilder::new(config, handler)")
             && bootstrap.contains(".start()")
-            && bootstrap.contains("active_received_hook_selector")
+            && bootstrap.contains("active_received_hook_transports_with_health_and_fifo")
             && bootstrap.contains("DaemonOwnerGuard::acquire_at")
             && bootstrap.contains("REPLACEMENT_DRAIN_DEADLINE"),
         "AL.8 must acquire the owner gate, inject the received-hook selector, start the Tokio runtime, and retain the one five-second drain bound"
@@ -3109,9 +3109,10 @@ fn al9_received_hook_selector_exposes_only_its_factory_boundary() {
         "AL.9 keeps the concrete received-hook selector internal to daemon bootstrap"
     );
     assert!(
-        bootstrap.contains("pub use received_hook_selector::active_received_hook_selector;")
-            && !bootstrap.contains("ReplacementReceivedHookSelector"),
-        "AL.9 exposes only the received-hook selector factory across the bootstrap boundary"
+        bootstrap.contains(
+            "received_hook_selector::active_received_hook_transports_with_health_and_fifo("
+        ) && !bootstrap.contains("ReplacementReceivedHookSelector"),
+        "AL.9 composes the received-hook transports while keeping the concrete selector internal"
     );
 }
 
