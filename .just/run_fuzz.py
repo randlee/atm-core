@@ -83,7 +83,7 @@ HTTP_FRAMING_WORKERS = {
     "shape-probe": {
         "seam_id": "atm_http_runtime::axum_router::malformed_json",
         "diagnostic_code": "ATM_MESSAGE_VALIDATION_FAILED",
-        "diagnostic_recovery": "Correct the invalid ATM request or state before retrying.",
+        "diagnostic_recovery": "ensure the client sends the documented JSON request body and retry",
         "command": (
             "cargo", "test", "-p", "atm-http-runtime",
             "message_handler::tests::an15_http_shape_probe_rejects_malformed_json_before_dispatch", "--", "--exact", "--nocapture",
@@ -95,25 +95,23 @@ HTTP_FRAMING_WORKERS = {
     "template-probe": {
         "seam_id": "atm_http_runtime::axum_router::content_type",
         "diagnostic_code": "ATM_MESSAGE_VALIDATION_FAILED",
-        "diagnostic_recovery": "Correct the invalid ATM request or state before retrying.",
+        "diagnostic_recovery": "ensure the client sends the documented JSON request body and retry",
         "command": (
             "cargo", "test", "-p", "atm-http-runtime",
-            "message_handler::tests::an15_http_template_probe_rejects_non_json_content_before_dispatch", "--", "--exact", "--nocapture",
+            "message_handler::tests::an15_http_template_probe_accepts_valid_json_with_any_content_type", "--", "--exact", "--nocapture",
         ),
-        "negative_cases": [
-            ("non-json-content", "unsupported content is rejected before dispatch", "HTTP framing rejected non-JSON content"),
-        ],
+        "negative_cases": [],
     },
     "boundary-probe": {
         "seam_id": "atm_http_runtime::axum_router::retired_provenance",
         "diagnostic_code": "ATM_MESSAGE_VALIDATION_FAILED",
-        "diagnostic_recovery": "Correct the invalid ATM request or state before retrying.",
+        "diagnostic_recovery": "ensure the client sends the documented JSON request body and retry",
         "command": (
             "cargo", "test", "-p", "atm-http-runtime",
-            "message_handler::tests::an15_http_boundary_probe_rejects_retired_provenance_before_dispatch", "--", "--exact", "--nocapture",
+            "message_handler::tests::an15_http_boundary_probe_ignores_retired_provenance_and_rejects_bad_framing", "--", "--exact", "--nocapture",
         ),
         "negative_cases": [
-            ("retired-provenance", "client provenance claims are rejected before dispatch", "HTTP framing rejected retired provenance"),
+            ("malformed-json", "invalid JSON is rejected before dispatch", "HTTP framing rejected malformed JSON"),
         ],
     },
     "differential-probe": {

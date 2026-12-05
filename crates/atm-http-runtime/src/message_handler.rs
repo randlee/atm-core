@@ -340,21 +340,6 @@ async fn dispatch_request_with_request_id(
     request_id: RequestId,
 ) -> Response {
     info!(%request_id, "accepted canonical HTTP ingress request");
-    if http_route_kind(method.as_str(), uri.path()) == Some(HttpRouteKind::Write)
-        && !headers
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|part| part.trim().eq_ignore_ascii_case("application/json"))
-            })
-    {
-        return error_response(AtmError::validation(
-            "invalid HTTP messages request: Content-Type must be application/json",
-        ));
-    }
     let headers = match canonical_headers(&headers) {
         Ok(headers) => headers,
         Err(error) => return error_response(error),
@@ -462,15 +447,7 @@ fn decode_framework_message_request(
     Some(match kind {
         HttpRouteKind::Write => serde_json::from_slice::<WriteRequest>(body)
             .map(|value| ApiRequest::Write(Box::new(value)))
-            .map_err(|source| {
-                let detail = if source.is_data() {
-                    "JSON fields have invalid types"
-                } else {
-                    "malformed JSON"
-                };
-                AtmError::validation(format!("invalid HTTP messages request: {detail}"))
-                    .with_cause(source)
-            }),
+            .map_err(|source| invalid_framework_body("write", source)),
         HttpRouteKind::List => serde_json::from_slice(body)
             .map(|value| ApiRequest::Messages(Box::new(MessageCollectionRequest::List(value))))
             .map_err(|source| invalid_framework_body("messages list", source)),
@@ -1194,12 +1171,12 @@ mod tests {
                 .expect("typed validation error response");
             assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
             assert!(
-                error.message().contains("invalid HTTP messages request"),
+                error.message().contains("invalid write HTTP request body"),
                 "case {case_index} must retain the stable malformed-request diagnostic"
             );
             assert!(
                 error.message().contains(
-                    "Recovery: Correct the invalid ATM request or state before retrying."
+                    "Recovery: ensure the client sends the documented JSON request body and retry"
                 ),
                 "case {case_index} must retain the actionable validation recovery"
             );
@@ -1208,7 +1185,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an15_http_template_probe_rejects_non_json_content_before_dispatch() {
+    async fn an15_http_template_probe_accepts_valid_json_with_any_content_type() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let app = canonical_api_router(
             Arc::new(RecordingRouter {
@@ -1233,22 +1210,9 @@ mod tests {
             eprintln!("AN15_CASE_SHAPE={shape}");
             let response =
                 post_with_headers(app.clone(), body.clone(), &[(CONTENT_TYPE, content_type)]).await;
-            assert_eq!(
-                response.status(),
-                StatusCode::BAD_REQUEST,
-                "case {case_index}"
-            );
-            let error: AtmError = serde_json::from_slice(&response_body(response).await)
-                .expect("typed validation error response");
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-            assert!(
-                error.message().contains(
-                    "Recovery: Correct the invalid ATM request or state before retrying."
-                ),
-                "case {case_index} must retain the actionable validation recovery"
-            );
+            assert_eq!(response.status(), StatusCode::CREATED, "case {case_index}");
         }
-        assert!(calls.lock().expect("record calls").is_empty());
+        assert_eq!(calls.lock().expect("record calls").len(), 100);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1285,18 +1249,18 @@ mod tests {
                 2 => (
                     b"{".to_vec(),
                     vec![(CONTENT_TYPE, "application/json")],
-                    "invalid HTTP messages request: malformed JSON",
+                    "invalid write HTTP request body",
                 ),
                 3 => (
                     b"{\"to\":true}".to_vec(),
                     vec![(CONTENT_TYPE, "application/json")],
-                    "invalid HTTP messages request: JSON fields have invalid types",
+                    "invalid write HTTP request body",
                 ),
                 _ => unreachable!("header-boundary corpus has four shapes"),
             };
             eprintln!("AN15_CASE_SHAPE={shape}");
             let response = post_with_headers(app.clone(), body, &headers).await;
-            if shape_slot == 0 {
+            if shape_slot <= 1 {
                 assert_eq!(response.status(), StatusCode::CREATED);
                 continue;
             }
@@ -1314,13 +1278,13 @@ mod tests {
             );
             assert!(
                 error.message().contains(
-                    "Recovery: Correct the invalid ATM request or state before retrying."
+                    "Recovery: ensure the client sends the documented JSON request body and retry"
                 ),
                 "case {case_index} must retain the actionable validation recovery"
             );
         }
         let calls = calls.lock().expect("record calls");
-        assert_eq!(calls.len(), 25);
+        assert_eq!(calls.len(), 50);
         assert!(calls.iter().all(
             |(request, ingress)| request.authenticated_source_host.is_none()
                 && *ingress == AuthenticatedIngress::Local
@@ -1757,7 +1721,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn malformed_headers_are_rejected_as_direct_adr_032_errors() {
+    async fn non_json_content_type_does_not_reject_valid_json() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let app = canonical_api_router(
             Arc::new(RecordingRouter {
@@ -1771,11 +1735,8 @@ mod tests {
         let request = serde_json::to_vec(&write_request()).expect("typed JSON");
 
         let response = post_with_headers(app, request, &[(CONTENT_TYPE, "text/plain")]).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error: AtmError =
-            serde_json::from_slice(&response_body(response).await).expect("header error JSON");
-        assert!(error.is_validation(), "{error:?}");
-        assert!(calls.lock().expect("calls").is_empty());
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(calls.lock().expect("calls").len(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
