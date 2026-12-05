@@ -33,7 +33,7 @@ response_types = ["MessageSearchPage"]
 error_types = ["AtmError"]
 
 [testing]
-allowed_test_double_paths = ["crate::search::InMemoryMessageSearchStore"]
+allowed_test_double_paths = ["crate::testing::search::InMemoryMessageSearchStore"]
 forbidden_test_bypasses = ["sqlite_connection"]
 
 [status]
