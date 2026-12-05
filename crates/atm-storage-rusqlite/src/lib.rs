@@ -126,7 +126,7 @@ use template_catalog_store::template_catalog_store;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{
     TemplateAdmissionMessage, TemplateAdmissionSnapshot, create_legacy_cron_table_for_test,
-    cron_failure_code_for_test, diagnostic_queue_batches_for_test,
+    cron_failure_code_for_test, cron_transition_kinds_for_test, diagnostic_queue_batches_for_test,
     inspect_mail_message_state_columns_for_test, inspect_message_ack_state_for_test,
     inspect_pending_marker_state_for_test, inspect_template_admission_for_test,
 };
