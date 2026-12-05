@@ -979,7 +979,7 @@ mod tests {
         assert!(
             composition.has_herdr_prompt(
                 TEST_RECIPIENT,
-                "<atm cron name=\"lifecycle-error\" event=\"error\" error=\"cron hook runner failed\">",
+                "<atm cron name=\"lifecycle-error\" event=\"error\" error=\"HOOK.EXIT: exit 1: unknown fixture mode: unknown Recovery: Fix the hook module so it starts and exits with a valid reply, then retry.\">",
             ),
             "production lifecycle transport emits the rendered error notice to the configured Herdr recipient: {:?}",
             composition.herdr_calls()

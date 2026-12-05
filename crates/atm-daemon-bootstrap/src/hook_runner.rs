@@ -281,16 +281,20 @@ fn spawn_failure_error(
     failure: SpawnFailure,
 ) -> AtmError {
     match failure {
-        SpawnFailure::TimedOut { after_ms } => {
+        SpawnFailure::TimedOut {
+            after_ms,
+            stderr_tail,
+        } => {
             let limit = if budget < Duration::from_millis(u64::from(timeout_ms)) {
                 "request deadline"
             } else {
                 "configured timeout"
             };
-            AtmError::hook_timeout(
+            let error = AtmError::hook_timeout(
                 phase,
                 &format!("no reply within {after_ms} ms (limited by {limit})"),
-            )
+            );
+            with_stderr_tail(error, &stderr_tail)
         }
         SpawnFailure::Failed(error) => error,
     }
@@ -307,10 +311,22 @@ fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
         }
     }
     let tail = &output.stderr[output.stderr.len().saturating_sub(512)..];
-    Err(AtmError::hook_exit(HookExitCause::Exit {
-        code: output.status.code().unwrap_or(-1),
-        stderr_tail: String::from_utf8_lossy(tail).into_owned(),
-    }))
+    Err(with_stderr_tail(
+        AtmError::hook_exit(HookExitCause::Exit {
+            code: output.status.code().unwrap_or(-1),
+            stderr_tail: String::from_utf8_lossy(tail).into_owned(),
+        }),
+        &output.stderr,
+    ))
+}
+
+fn with_stderr_tail(error: AtmError, stderr: &[u8]) -> AtmError {
+    let tail = &stderr[stderr.len().saturating_sub(512)..];
+    if tail.is_empty() {
+        error
+    } else {
+        error.with_cause(format!("stderr tail: {}", String::from_utf8_lossy(tail)))
+    }
 }
 
 impl sealed::Sealed for DaemonHookRunner {}
@@ -375,8 +391,10 @@ impl CronHookRunner for DaemonHookRunner {
         let output = self
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
+        let reply = parse_cron_tick_reply(&output.stdout)
+            .map_err(|error| with_stderr_tail(error, &output.stderr))?;
         Ok(CronHookOutcome {
-            reply: parse_cron_tick_reply(&output.stdout)?,
+            reply,
             elapsed_ms: output.elapsed_ms,
         })
     }
@@ -393,6 +411,7 @@ impl CronHookRunner for DaemonHookRunner {
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
         parse_cron_stop_reply(&output.stdout)
+            .map_err(|error| with_stderr_tail(error, &output.stderr))
     }
 }
 
@@ -957,6 +976,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_cron_reply_retains_the_stderr_tail() {
+        let fixture = Fixture::new();
+        fixture
+            .script("import sys\nsys.stderr.write('controlled-parser-diagnostic')\nprint('{')\n");
+        let error = fixture
+            .runner()
+            .run_cron(
+                &fixture.target,
+                &fixture.request("cron.tick"),
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(
+            error.cause(),
+            Some("stderr tail: controlled-parser-diagnostic")
+        );
+    }
+
+    #[tokio::test]
     async fn python3_missing_returns_hook_exit() {
         let mut fixture = Fixture::new();
         fixture
@@ -1097,7 +1137,10 @@ mod tests {
             &phase,
             200,
             configured_timeout,
-            SpawnFailure::TimedOut { after_ms: 200 },
+            SpawnFailure::TimedOut {
+                after_ms: 200,
+                stderr_tail: Vec::new(),
+            },
         );
         assert_eq!(
             configured_timeout_error.message(),
@@ -1113,7 +1156,10 @@ mod tests {
             &phase,
             30000,
             request_deadline,
-            SpawnFailure::TimedOut { after_ms: 75 },
+            SpawnFailure::TimedOut {
+                after_ms: 75,
+                stderr_tail: Vec::new(),
+            },
         );
         assert_eq!(
             request_deadline_error.message(),
