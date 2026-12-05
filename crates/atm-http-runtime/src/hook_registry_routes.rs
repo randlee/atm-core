@@ -856,6 +856,13 @@ mod tests {
         let rows = routes.hooks.active_all().expect("rows");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].timeout_ms, atm_core::boundary::HOOK_TIMEOUT_MAX_MS);
+        let mut zero = register_request("sender", "task.start", "bk");
+        zero.timeout_ms = 0;
+        register(&routes, zero)
+            .await
+            .expect("zero timeout is clamped");
+        let rows = routes.hooks.active_all().expect("rows");
+        assert!(rows.iter().any(|row| row.timeout_ms == 1));
     }
 
     #[tokio::test]
