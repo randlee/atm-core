@@ -1413,8 +1413,17 @@ async fn cron_send_sender_precedence_is_durable() {
     .await;
 }
 
-#[test]
-fn transition_failure_reaches_retained_jsonl() {
+#[tokio::test]
+async fn transition_failure_reaches_retained_jsonl() {
+    guarded_cron_test("transition_failure_reaches_retained_jsonl", async {
+        tokio::task::spawn_blocking(transition_failure_reaches_retained_jsonl_inner)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+fn transition_failure_reaches_retained_jsonl_inner() {
     use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
     use tracing_subscriber::prelude::*;
     let directory = tempfile::tempdir().unwrap();
@@ -1494,6 +1503,7 @@ fn transition_failure_reaches_retained_jsonl() {
             worker.shutdown(stop_deadline()).await;
             world.shutdown().await;
         });
+        runtime.shutdown_timeout(atm_core::test_support::HANG_GUARD);
     });
     logger.flush().unwrap();
     let content = std::fs::read_to_string(logs.join("atm.log.jsonl")).unwrap();

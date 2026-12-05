@@ -325,6 +325,8 @@ struct TimelineRecord {
     correlation_id: Option<String>,
     origin: String,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     #[serde(skip)]
     seq: usize,
 }
@@ -344,6 +346,7 @@ impl TimelineRecord {
             correlation_id: event.correlation_id,
             origin: event.origin,
             message: event.message,
+            detail: event.detail,
             seq: 0,
         }
     }
@@ -372,6 +375,7 @@ impl TimelineRecord {
                 .unwrap_or("jsonl")
                 .to_owned(),
             message: event.message.unwrap_or_default(),
+            detail: None,
             seq,
         }
     }
@@ -397,6 +401,7 @@ impl TimelineRecord {
                 .unwrap_or("graft")
                 .to_owned(),
             message: object.get("message")?.as_str()?.to_owned(),
+            detail: None,
             seq,
         })
     }
@@ -695,6 +700,7 @@ mod tests {
                 correlation_id: None,
                 origin: "daemon".to_owned(),
                 message: "timeline".to_owned(),
+                detail: None,
                 seq: 0,
             },
             TimelineRecord {
@@ -706,6 +712,7 @@ mod tests {
                 correlation_id: None,
                 origin: "graft".to_owned(),
                 message: "graft".to_owned(),
+                detail: None,
                 seq: 0,
             },
             TimelineRecord {
@@ -717,6 +724,7 @@ mod tests {
                 correlation_id: None,
                 origin: "cli".to_owned(),
                 message: "jsonl".to_owned(),
+                detail: None,
                 seq: 0,
             },
             TimelineRecord {
@@ -728,6 +736,7 @@ mod tests {
                 correlation_id: None,
                 origin: "cli".to_owned(),
                 message: "later-jsonl".to_owned(),
+                detail: None,
                 seq: 1,
             },
         ];
@@ -877,6 +886,45 @@ mod tests {
             ]
         );
         request.await.expect("fixture request task");
+        drop(fixture);
+    }
+
+    #[tokio::test]
+    async fn timeline_json_exposes_retained_cron_diagnostic() {
+        let (fixture, endpoint, request) = timeline_fixture_endpoint(
+            DiagnosticTimelineResponse {
+                records: vec![DiagnosticTimelineRecord {
+                    ts_unix_ms: 100, level: "error".into(), component: "atm_cron::engine".into(),
+                    code: Some("ATM_STORE_QUERY_FAILED".into()), correlation_id: None,
+                    origin: "tracing".into(), message: String::new(),
+                    detail: Some(r#"{"action":"transition_failed","cron_diagnostic":"write failed; stderr token=[REDACTED]"}"#.into()),
+                }], truncated: false, next_cursor: None,
+            }, format!("/v1/diagnostics?limit={}", atm_http_runtime::DEFAULT_DIAGNOSTICS_LIMIT),
+        ).await;
+        let args = QueryArgs {
+            source: LogSource::Timeline,
+            levels: Vec::new(),
+            matches: Vec::new(),
+            since: None,
+            until: None,
+            component: None,
+            limit: None,
+            json: true,
+        };
+        let records = args
+            .timeline_records_from_endpoint(&endpoint)
+            .await
+            .unwrap();
+        let output: serde_json::Value =
+            serde_json::from_str(&super::render_timeline_output(records, true).unwrap()).unwrap();
+        let detail: serde_json::Value =
+            serde_json::from_str(output["records"][0]["detail"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            detail["cron_diagnostic"],
+            "write failed; stderr token=[REDACTED]"
+        );
+        assert_eq!(output["records"][0]["code"], "ATM_STORE_QUERY_FAILED");
+        request.await.unwrap();
         drop(fixture);
     }
 
