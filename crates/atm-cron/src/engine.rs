@@ -623,7 +623,7 @@ fn diagnostic_bounded(value: &str) -> CronDiagnosticDetail {
 
 fn log_failure(schedule: &CronSchedule, action: &'static str, failure: &CronFailure) {
     tracing::error!(subsystem = "atm_cron", action, schedule = %schedule.id, failure_kind = ?failure.kind,
-        error_code = %failure.code.unwrap_or(AtmErrorCode::InternalError), error_message = %failure.detail.as_str(), "cron run failed");
+        code = %failure.code.unwrap_or(AtmErrorCode::InternalError), failure_class = "cron failure; inspect cron status and error notice", error_message = %failure.detail.as_str(), "cron run failed");
 }
 
 fn fallback_notice_key(schedule: &CronSchedule) -> CronNoticeKey {
@@ -1134,7 +1134,7 @@ mod tests {
                     .is_some_and(|v| v == "transition_failed")
             })
             .expect("transition failure trace");
-        assert!(event["error_code"].contains("STORE_QUERY_FAILED"));
+        assert!(event["code"].contains("STORE_QUERY_FAILED"));
         assert!(event["error_message"].contains("controlled transition write failure"));
         assert!(event["error_message"].contains("original module diagnostic"));
         drop(captured);
@@ -1208,7 +1208,7 @@ mod tests {
                     .is_some_and(|v| v == "transition_failed")
             })
             .expect("transition failure trace");
-        assert!(event["error_code"].contains("STORE_QUERY_FAILED"));
+        assert!(event["code"].contains("STORE_QUERY_FAILED"));
         assert!(event["error_message"].contains("controlled transition write failure"));
         assert!(event["error_message"].contains("successful module stderr marker"));
         let notices = lifecycle.fallback_delivered.lock().unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
                     .is_some_and(|v| v == "transition_failed")
             })
             .expect("transition failure trace");
-        assert!(event["error_code"].contains("STORE_QUERY_FAILED"));
+        assert!(event["code"].contains("STORE_QUERY_FAILED"));
         assert!(event["error_message"].contains("controlled stop write failure"));
         assert!(event["error_message"].contains("successful stop stderr marker"));
         assert_eq!(lifecycle.fallback_delivered.lock().unwrap().len(), 1);

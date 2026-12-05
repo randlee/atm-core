@@ -309,7 +309,10 @@ fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
     #[cfg(unix)]
     {
         if let Some(signal) = output.status.signal() {
-            return Err(AtmError::hook_exit(HookExitCause::Signal(signal)));
+            return Err(with_stderr_tail(
+                AtmError::hook_exit(HookExitCause::Signal(signal)),
+                &output.stderr,
+            ));
         }
     }
     Err(AtmError::hook_exit(HookExitCause::Exit {
@@ -950,10 +953,15 @@ mod tests {
     #[tokio::test]
     async fn hook_killed_by_signal_reports_signal() {
         let fixture = Fixture::new();
-        fixture.script("import os,signal\nos.kill(os.getpid(),signal.SIGKILL)\n");
+        fixture.script("import os,signal,sys\nsys.stderr.write('x' * 600 + 'signal-tail')\nsys.stderr.flush()\nos.kill(os.getpid(),signal.SIGKILL)\n");
+        let error = fixture.run().await.unwrap_err();
         assert_eq!(
-            fixture.run().await.unwrap_err().message(),
+            error.message(),
             AtmError::hook_exit(HookExitCause::Signal(9)).message()
+        );
+        assert_eq!(
+            error.cause(),
+            Some(format!("stderr tail: {}signal-tail", "x".repeat(501)).as_str())
         );
     }
 

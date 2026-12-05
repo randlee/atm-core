@@ -1412,3 +1412,102 @@ async fn cron_send_sender_precedence_is_durable() {
     })
     .await;
 }
+
+#[test]
+fn transition_failure_reaches_retained_jsonl() {
+    use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+    use tracing_subscriber::prelude::*;
+    let directory = tempfile::tempdir().unwrap();
+    let logs = directory.path().join("logs");
+    let duration = Duration::from_secs(60);
+    let logger = Arc::new(
+        build_retained_logger(
+            "atm",
+            &logs,
+            RetainedLogPolicy {
+                rotation_max_bytes: 1024 * 1024,
+                rotation_max_files: 2,
+                retention_max_age: duration,
+                maintenance_cadence: duration,
+                writer_shutdown_timeout: duration,
+                maintenance_max_work_per_pass: Some(2),
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let subscriber = tracing_subscriber::registry().with(TracingBridgeLayer::new(logger.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let world = World::new();
+            let clock = Arc::new(ManualClock::new(now()));
+            let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+            runner
+                .stop_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(
+                    atm_core::hook::CronStopReply::new(false, None, vec![]).unwrap()
+                ));
+            runner
+                .tick_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(atm_core::hook::CronHookOutcome {
+                    reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+                    elapsed_ms: 0,
+                    stderr_tail: "controlled module diagnostic".into(),
+                }));
+            let transitions =
+                Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+            transitions.commit_results.lock().unwrap().extend([
+                Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+                Err(AtmError::new(
+                    AtmErrorCode::StoreQueryFailed,
+                    "controlled transition failure",
+                )),
+            ]);
+            let cron = Arc::new(
+                AtmCron::new(world.deps(clock.clone())).with_typed_execution(
+                    atm_cron::CronEngineDeps {
+                        runner,
+                        transitions,
+                        lifecycle_delivery: Arc::new(
+                            atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+                        ),
+                        module_mail_delivery: Arc::new(
+                            atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+                        ),
+                    },
+                ),
+            );
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            let worker = cron.start_worker().await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            worker.shutdown(stop_deadline()).await;
+            world.shutdown().await;
+        });
+    });
+    logger.flush().unwrap();
+    let content = std::fs::read_to_string(logs.join("atm.log.jsonl")).unwrap();
+    let records: Vec<Value> = content
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let event = records
+        .iter()
+        .find(|event| event["fields"]["action"] == "transition_failed")
+        .expect("retained transition failure");
+    assert_eq!(event["fields"]["code"], "ATM_STORE_QUERY_FAILED");
+    assert_eq!(
+        event["fields"]["failure_class"],
+        "cron failure; inspect cron status and error notice"
+    );
+}
