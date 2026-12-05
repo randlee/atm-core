@@ -96,9 +96,15 @@ pub(crate) fn hook_env(
     team: &TeamName,
     phase: &PhaseId,
     windows: bool,
+    cron: bool,
 ) -> Result<Vec<(OsString, OsString)>, AtmError> {
     let mut values = base_environment(env, windows)?;
-    values.push(("ATM_TEAM".into(), team.as_str().into()));
+    if cron {
+        values.push(("ATM_IDENTITY".into(), "cron".into()));
+        values.push(("ATM_TEAM".into(), "tool".into()));
+    } else {
+        values.push(("ATM_TEAM".into(), team.as_str().into()));
+    }
     values.push(("ATM_PHASE".into(), phase.as_str().into()));
     Ok(values)
 }
@@ -742,15 +748,31 @@ mod tests {
             ("HOME".into(), "/home/test".into()),
         ]);
         assert_eq!(
-            hook_env(&TestEnv(unix.clone()), &team, &phase, false)
+            hook_env(&TestEnv(unix.clone()), &team, &phase, false, false)
                 .unwrap()
                 .len(),
             4
         );
+        let cron: BTreeMap<_, _> = hook_env(&TestEnv(unix.clone()), &team, &phase, false, true)
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            cron.get(&OsString::from("ATM_IDENTITY")),
+            Some(&OsString::from("cron"))
+        );
+        assert_eq!(
+            cron.get(&OsString::from("ATM_TEAM")),
+            Some(&OsString::from("tool"))
+        );
+        assert_eq!(
+            cron.get(&OsString::from("ATM_PHASE")),
+            Some(&OsString::from("bk"))
+        );
         for key in ["PATH", "HOME"] {
             let mut values = unix.clone();
             values.remove(key);
-            let error = hook_env(&TestEnv(values), &team, &phase, false).unwrap_err();
+            let error = hook_env(&TestEnv(values), &team, &phase, false, false).unwrap_err();
             assert_eq!(error.code(), AtmErrorCode::HookExit);
             assert!(error.message().contains(key));
         }
@@ -759,10 +781,11 @@ mod tests {
             ("SystemRoot".into(), "C:\\Windows".into()),
             ("USERPROFILE".into(), "C:\\Users\\test".into()),
         ]);
-        let captured: BTreeMap<_, _> = hook_env(&WindowsEnv(windows.clone()), &team, &phase, true)
-            .unwrap()
-            .into_iter()
-            .collect();
+        let captured: BTreeMap<_, _> =
+            hook_env(&WindowsEnv(windows.clone()), &team, &phase, true, false)
+                .unwrap()
+                .into_iter()
+                .collect();
         assert_eq!(
             captured.get(&OsString::from("PATH")),
             Some(&OsString::from("C:\\Python"))
@@ -772,7 +795,7 @@ mod tests {
             let mut values = windows.clone();
             values.remove(key);
             assert_eq!(
-                hook_env(&WindowsEnv(values), &team, &phase, true)
+                hook_env(&WindowsEnv(values), &team, &phase, true, false)
                     .unwrap_err()
                     .code(),
                 AtmErrorCode::HookExit
@@ -793,7 +816,7 @@ mod tests {
             calls: Cell::new(0),
         };
 
-        let actual: BTreeMap<_, _> = hook_env(&env, &team, &phase, true)
+        let actual: BTreeMap<_, _> = hook_env(&env, &team, &phase, true, false)
             .unwrap()
             .into_iter()
             .collect();
