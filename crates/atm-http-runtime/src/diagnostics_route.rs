@@ -271,6 +271,8 @@ mod tests {
 
     use super::{WorkerCompletion, diagnostics_router, diagnostics_router_with_worker_completion};
 
+    const NON_TIMEOUT_QUERY_DEADLINE: Duration = Duration::from_secs(5);
+
     /// Synchronizes a fixture query with its test so a bounded-deadline test
     /// can advance paused tokio time deterministically instead of racing a
     /// real wall-clock sleep against the configured deadline (AW-READY-O7
@@ -415,14 +417,14 @@ mod tests {
         (status, bytes.to_vec())
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn limits_are_clamped_to_the_shared_bounds() {
         let rows = (0..=DIAGNOSTIC_QUERY_MAX_LIMIT)
             .map(|id| fixture_event(id as i64, id as i64))
             .collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore { rows, gate: None });
-        let router = diagnostics_router(Some(store), atm_core::test_support::HANG_GUARD, 8);
+        let router = diagnostics_router(Some(store), Duration::from_millis(200), 8);
         for (requested, expected) in [
             (0, 1),
             (DIAGNOSTIC_QUERY_MAX_LIMIT + 1, DIAGNOSTIC_QUERY_MAX_LIMIT),
@@ -439,11 +441,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn accepts_a_limit_exactly_at_the_shared_max_cap() {
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore::default());
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
         let (status, _) = get(
             router,
             &format!("/v1/diagnostics?limit={DIAGNOSTIC_QUERY_MAX_LIMIT}"),
@@ -452,12 +454,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn truncated_flag_and_cursor_page_through_every_row_once() {
         let rows: Vec<_> = (0..7).map(|id| fixture_event(id, 100 - id)).collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore { rows, gate: None });
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
 
         let (status, body) = get(router.clone(), "/v1/diagnostics?limit=3").await;
         assert_eq!(status, StatusCode::OK);
@@ -507,11 +509,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn rejects_a_malformed_cursor() {
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore::default());
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
         let (status, _) = get(router, "/v1/diagnostics?cursor=not-a-cursor").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -538,6 +540,11 @@ mod tests {
         // (on its own `spawn_blocking` thread) before advancing the paused
         // clock, instead of racing a real sleep against the deadline.
         gate.wait_for_entered(1, "before the deadline").await;
+        tokio::task::yield_now().await;
+        assert!(
+            !request.is_finished(),
+            "the paused clock must not fire the deadline while the blocking query is held"
+        );
         tokio::time::advance(deadline + Duration::from_millis(1)).await;
 
         let (status, _) = request
@@ -607,14 +614,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn cursor_pagination_is_stable_across_rows_sharing_one_timestamp() {
         // Same millisecond timestamp for every row exercises the `id`
         // tie-break exclusively.
         let rows: Vec<_> = (0..5).map(|id| fixture_event(id, 1)).collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore { rows, gate: None });
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
 
         let (status, body) = get(router.clone(), "/v1/diagnostics?limit=2").await;
         assert_eq!(status, StatusCode::OK);
