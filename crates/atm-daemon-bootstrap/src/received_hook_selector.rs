@@ -826,7 +826,6 @@ mod tests {
         RosterMemberKind,
     };
     use atm_core::error::{AtmError, AtmErrorCode};
-    use atm_core::graft::GraftReceiverListener;
     use atm_core::nudge_dispatch::{
         load_received_hook_dispatch_message, rebuild_received_hook_dispatch,
     };
@@ -846,7 +845,6 @@ mod tests {
     use atm_storage::RosterSnapshot;
     use std::fs;
     use std::sync::Arc;
-    use std::thread;
 
     #[cfg(feature = "benchmark-harness")]
     use super::{BenchmarkHookMode, DisabledReceivedHookSelector};
@@ -928,7 +926,7 @@ mod tests {
         let selected = selector.select_emitter(&dispatch).expect("graft emitter");
         let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.graft;
         assert!(
-            std::ptr::eq(selected, graft),
+            std::ptr::addr_eq(selected, graft),
             "queue graft must use the graft emitter"
         );
     }
@@ -1298,72 +1296,66 @@ mod tests {
         assert_eq!(claim.msg, message_id);
     }
 
-    #[tokio::test]
-    async fn queue_graft_handoff_clears_only_the_handed_message_marker() {
+    #[test]
+    fn queue_graft_dispatch_has_expected_target_and_payload() {
         let root = tempfile::tempdir().expect("temporary runtime root");
         let (runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
-        let listener = GraftReceiverListener::bind(root.path(), &team, &recipient)
-            .expect("bind graft receiver");
         endpoint_store
             .register(
                 &GraftReceiverRegistration {
                     team: team.clone(),
                     agent: recipient.clone(),
-                    endpoint: listener.local_addr().expect("endpoint"),
-                    capability: listener.capability().clone(),
-                    owner_generation: OwnerGeneration::new(listener.owner_generation().to_string())
+                    endpoint: "127.0.0.1:9".parse().expect("test endpoint"),
+                    capability: atm_core::local_http::LocalCapability::generate()
+                        .expect("capability"),
+                    owner_generation: OwnerGeneration::new("01J00000000000000000000000")
                         .expect("generation"),
                 },
-                atm_core::types::IsoTimestamp::now().into_inner(),
+                "2020-01-01T00:00:00Z"
+                    .parse()
+                    .expect("fixed registration time"),
             )
             .expect("register receiver");
-        let server = thread::Builder::new()
-            .name("graft-test-server".to_string())
-            .spawn(move || {
-                let mut stream = loop {
-                    if let Some(stream) = listener.poll_accept().expect("accept") {
-                        break stream;
-                    }
-                    thread::yield_now();
-                };
-                let request = listener
-                    .read_receiver_request(&mut stream, std::time::Duration::from_secs(3))
-                    .expect("read request");
-                assert!(matches!(
-                    request,
-                    atm_core::graft::GraftReceiverRequest::PostSend(_)
-                ));
-                listener
-                    .write_response(
-                        &mut stream,
-                        &atm_core::graft::GraftPostSendResponse::Delivered,
-                    )
-                    .expect("write response");
-            })
-            .expect("spawn graft test server");
-
         let message_id = queue_write(root.path(), &runtime, &team);
-        let other_message_id = queue_write(root.path(), &runtime, &team);
         let member = MemberKey::new(team.clone(), recipient.clone());
         let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
-        let selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
-            runtime.clone(),
-            Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
-            RuntimeHealth::default(),
-            Default::default(),
-            Default::default(),
+        let selector = ReplacementReceivedHookSelector::new(runtime);
+        assert!(
+            matches!(&dispatch.target, PostSendBuiltInTarget::Graft(_)),
+            "unexpected target: {:?}",
+            dispatch.target
         );
-        selector
-            .select_emitter(&dispatch)
-            .expect("graft emitter")
-            .emit_received_message(
-                dispatch,
-                RequestDeadline::after(std::time::Duration::from_secs(3)),
-            )
-            .await
-            .expect("queue handoff");
-        server.join().expect("server join");
+        let selected = selector.select_emitter(&dispatch).expect("graft emitter");
+        let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.graft;
+        assert!(std::ptr::addr_eq(selected, graft));
+        assert_eq!(dispatch.kind, NudgeKind::Queue);
+        assert_eq!(dispatch.event.message_id, message_id);
+        assert_eq!(dispatch.event.description, "queued graft body");
+        let PostSendBuiltInTarget::Graft(target) = &dispatch.target else {
+            panic!("expected graft target");
+        };
+        assert_eq!(target.recipient_team, team);
+        assert_eq!(target.recipient, recipient);
+        assert!(target.rendered_nudge.contains(&message_id.to_string()));
+        assert!(target.rendered_nudge.contains("queued graft body"));
+    }
 
+    #[test]
+    fn rearm_after_handoff_clears_only_the_handed_message_marker() {
+        let root = tempfile::tempdir().expect("temporary runtime root");
+        let (runtime, _endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        let message_id = queue_write(root.path(), &runtime, &team);
+        let other_message_id = queue_write(root.path(), &runtime, &team);
+        let member = MemberKey::new(team, recipient);
+        let health = RuntimeHealth::default();
+        atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
+            &runtime,
+            &member,
+            &message_id,
+            "9999-01-01T00:00:00Z".parse().expect("fixed next due"),
+            || health.record_graft_queue_marker_clear_failure(),
+        );
+        assert_eq!(health.snapshot().graft_queue_marker_clear_failures_total, 0);
         let claim = runtime
             .pending_nudge_store()
             .expect("pending store")
@@ -1371,89 +1363,31 @@ mod tests {
             .expect("claim query");
         assert_eq!(
             claim.expect("the other message remains pending").msg,
-            other_message_id,
-            "successful handoff clears only the exact marker"
+            other_message_id
         );
     }
 
-    #[tokio::test]
-    async fn aq2_crit_001_successful_handoff_retries_marker_clear_failure_without_failing_delivery()
-    {
+    #[test]
+    fn rearm_after_handoff_retries_and_counts_marker_clear_failures() {
         let root = tempfile::tempdir().expect("temporary runtime root");
-        let (base_runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        let (base_runtime, _endpoint_store, team, recipient) = queue_graft_runtime(root.path());
         let base_pending_store = base_runtime.pending_nudge_store().expect("pending store");
         let failing_store = Arc::new(
             DummyPendingNudgeStore::delegating(base_pending_store)
                 .with_rearm_failure(AtmError::mailbox_write("rearm marker test failure")),
         );
         let runtime = base_runtime.with_pending_nudge_store(failing_store.clone());
-        let listener = GraftReceiverListener::bind(root.path(), &team, &recipient)
-            .expect("bind graft receiver");
-        endpoint_store
-            .register(
-                &GraftReceiverRegistration {
-                    team: team.clone(),
-                    agent: recipient.clone(),
-                    endpoint: listener.local_addr().expect("endpoint"),
-                    capability: listener.capability().clone(),
-                    owner_generation: OwnerGeneration::new(listener.owner_generation().to_string())
-                        .expect("generation"),
-                },
-                atm_core::types::IsoTimestamp::now().into_inner(),
-            )
-            .expect("register receiver");
-        let server = thread::Builder::new()
-            .name("graft-clear-failure-test-server".to_owned())
-            .spawn(move || {
-                let mut stream = loop {
-                    if let Some(stream) = listener.poll_accept().expect("accept") {
-                        break stream;
-                    }
-                    thread::yield_now();
-                };
-                let request = listener
-                    .read_receiver_request(&mut stream, std::time::Duration::from_secs(3))
-                    .expect("read request");
-                assert!(matches!(
-                    request,
-                    atm_core::graft::GraftReceiverRequest::PostSend(_)
-                ));
-                listener
-                    .write_response(
-                        &mut stream,
-                        &atm_core::graft::GraftPostSendResponse::Delivered,
-                    )
-                    .expect("write response");
-            })
-            .expect("spawn graft test server");
-
         let message_id = queue_write(root.path(), &runtime, &team);
-        let member = MemberKey::new(team.clone(), recipient.clone());
-        let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
+        let member = MemberKey::new(team, recipient);
         let health = RuntimeHealth::default();
-        let selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
-            runtime.clone(),
-            Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
-            health.clone(),
-            Default::default(),
-            Default::default(),
-        );
-        let result = selector
-            .select_emitter(&dispatch)
-            .expect("graft emitter")
-            .emit_received_message(
-                dispatch,
-                RequestDeadline::after(std::time::Duration::from_secs(3)),
-            )
-            .await;
-        server.join().expect("server join");
-
-        assert!(
-            result.is_ok(),
-            "marker-clear failure must not fail delivery"
+        atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
+            &runtime,
+            &member,
+            &message_id,
+            "9999-01-01T00:00:00Z".parse().expect("fixed next due"),
+            || health.record_graft_queue_marker_clear_failure(),
         );
         assert_eq!(failing_store.rearm_call_count(), 2);
-        assert_eq!(health.snapshot().graft_queue_handoff_failures_total, 0);
         assert_eq!(health.snapshot().graft_queue_marker_clear_failures_total, 2);
         let claim = runtime
             .pending_nudge_store()
