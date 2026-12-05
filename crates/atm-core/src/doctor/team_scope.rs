@@ -114,11 +114,12 @@ fn load_member_roster(
     findings: &mut Vec<DoctorFinding>,
 ) -> Option<MembersList> {
     if let Err(error) = crate::address::validate_path_segment(team.as_str(), "team") {
-        push_doctor_error_for_team(
+        push_doctor_error(
             findings,
             DoctorSeverity::Error,
             error,
             team_context.then_some(team),
+            None,
         );
         return None;
     }
@@ -194,23 +195,4 @@ pub(super) fn graft_receivers_for_teams(
         })
         .collect();
     super::GraftReceiversDoctorReport { receivers }
-}
-
-pub(super) fn push_doctor_error_for_team(
-    findings: &mut Vec<DoctorFinding>,
-    severity: DoctorSeverity,
-    error: crate::error::AtmError,
-    team: Option<&TeamName>,
-) {
-    if let Some(team) = team {
-        let remediation = Some(error.remediation().to_owned());
-        findings.push(DoctorFinding {
-            severity,
-            code: error.code(),
-            message: team_message(team, error.detail()),
-            remediation,
-        });
-    } else {
-        push_doctor_error(findings, severity, error);
-    }
 }

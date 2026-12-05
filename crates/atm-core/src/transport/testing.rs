@@ -148,10 +148,17 @@ impl LoopbackClientTransport {
             RequestEnvelope::Clear(query) => {
                 clear::clear_mail(query, self.observability.as_ref()).map(ResponseEnvelope::Clear)
             }
-            RequestEnvelope::Doctor(query) => {
-                doctor::run_doctor(query, self.observability.as_ref())
-                    .map(|report| ResponseEnvelope::Doctor(Box::new(report)))
-            }
+            RequestEnvelope::Doctor(query) => crate::service_runtime_store::default_runtime()
+                .and_then(|runtime| {
+                    doctor::run_doctor_with_runtime_ports(
+                        query,
+                        self.observability.as_ref(),
+                        &runtime,
+                        &doctor::testing::runtime_doctor_ports(),
+                        None,
+                    )
+                })
+                .map(|report| ResponseEnvelope::Doctor(Box::new(report))),
             RequestEnvelope::Search(_) => Err(AtmError::daemon_unavailable(
                 "loopback search transport is not wired outside the replacement daemon runtime",
             )),
