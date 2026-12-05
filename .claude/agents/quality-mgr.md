@@ -231,7 +231,7 @@ no project-plan entry and no phase stack:
    - Rust reviewer assignments from `.claude/assets/sc-rust/quality-mgr/templates/` exactly as directed by `.claude/assets/sc-rust/quality-mgr/quality-mgr.rust.md`
    - when rechecking prior findings, pass them through the rendered reviewer
      templates instead of wrapper prose: the Rust reviewer templates take only
-     `carry_forward_findings_json` (whole findings `{id, issue, file}`) and
+     `carry_forward_findings_json` (each the original finding `{id, issue, file, line, severity}`, plus `practice_id` for RBP) and
      `qa_round`; the other reviewer templates take `triage_records`,
      `round_limit`, `changed_files`, `duplicate_sweep_symbols` and
      `carry_forward_findings_json` as their own contracts define
