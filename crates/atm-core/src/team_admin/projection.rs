@@ -72,28 +72,12 @@ pub(super) fn ordered_roster_member_summaries(
     caller_identity: Option<&AgentName>,
     live_cwd: Option<&Path>,
 ) -> Vec<MemberSummary> {
-    let mut members = Vec::with_capacity(records.len());
-    if let Some(team_lead) = records
-        .iter()
-        .find(|member| member.agent_name == ROLE_TEAM_LEAD)
-    {
-        members.push(member_summary_from_roster(
-            team_lead,
-            caller_identity,
-            live_cwd,
-        ));
-    }
-    for record in records {
-        if record.agent_name == ROLE_TEAM_LEAD {
-            continue;
-        }
-        members.push(member_summary_from_roster(
-            record,
-            caller_identity,
-            live_cwd,
-        ));
-    }
-    members
+    let mut ordered = records.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|record| record.agent_name != ROLE_TEAM_LEAD);
+    ordered
+        .into_iter()
+        .map(|record| member_summary_from_roster(record, caller_identity, live_cwd))
+        .collect()
 }
 
 fn member_summary_from_roster(

@@ -428,14 +428,20 @@ impl AddMemberCommand {
                 },
             )
         } else {
-            AddMemberRequest::new(
+            AddMemberRequest::new_with_backend(
                 atm_home_dir,
                 &self.team,
                 &self.member,
                 self.agent_type,
                 self.model,
                 member_home_dir,
-                self.pane_id,
+                atm_core::team_admin::BackendOptions {
+                    backend: self.pane_id.as_ref().map(|_| "tmux"),
+                    target: self.pane_id.as_deref(),
+                    session: None,
+                    alias: None,
+                    clear_alias: false,
+                },
             )
         }?;
         request.with_host(host.as_deref()).map_err(Into::into)
@@ -566,7 +572,7 @@ impl UpdateMemberCommand {
                 },
             )
         } else {
-            UpdateMemberRequest::new(
+            UpdateMemberRequest::new_with_backend(
                 caller_context.caller_identity,
                 caller_context.caller_team,
                 &self.team,
@@ -576,7 +582,13 @@ impl UpdateMemberCommand {
                 self.harness,
                 self.agent_type,
                 self.model,
-                self.pane_id,
+                atm_core::team_admin::BackendOptions {
+                    backend: self.pane_id.as_ref().map(|_| "tmux"),
+                    target: self.pane_id.as_deref(),
+                    session: None,
+                    alias: None,
+                    clear_alias: false,
+                },
             )
         }?;
         request
@@ -616,10 +628,24 @@ impl RestoreCommand {
             team_admin::restore_team_with_roster_store(roster_store, request)
         })? {
             RestoreResult::Applied(outcome) => {
+                if !json && outcome.skipped_entries > 0 {
+                    eprintln!(
+                        "Warning: skipped {} unreadable directory entries during restore",
+                        outcome.skipped_entries
+                    );
+                }
                 reload_runtime_view().await?;
                 output::print_restore_result(&outcome, json)
             }
-            RestoreResult::DryRun(plan) => output::print_restore_plan(&plan, json),
+            RestoreResult::DryRun(plan) => {
+                if !json && plan.skipped_entries > 0 {
+                    eprintln!(
+                        "Warning: skipped {} unreadable directory entries while planning restore",
+                        plan.skipped_entries
+                    );
+                }
+                output::print_restore_plan(&plan, json)
+            }
         }
     }
 
@@ -1038,7 +1064,9 @@ mod tests {
 
         assert_eq!(request.atm_home_dir.as_ref(), atm_home_dir.as_path());
         assert_eq!(request.member_home_dir.as_ref(), member_home_dir.as_path());
-        assert_eq!(request.tmux_pane_id.as_deref(), Some("%17"));
+        assert!(
+            matches!(request.local_backend, Some(atm_core::delivery_channel::LocalMessageReceivedBackend::Tmux { ref pane_id }) if pane_id.as_str() == "%17")
+        );
     }
 
     #[test]
@@ -1174,7 +1202,9 @@ mod tests {
             request.home_dir.as_ref().map(AsRef::as_ref),
             Some(member_home_dir.as_path())
         );
-        assert_eq!(request.tmux_pane_id.as_deref(), Some("%17"));
+        assert!(
+            matches!(request.local_backend, Some(atm_core::delivery_channel::LocalMessageReceivedBackend::Tmux { ref pane_id }) if pane_id.as_str() == "%17")
+        );
     }
 
     #[test]
