@@ -1,6 +1,6 @@
 ---
 name: rust-service-hardening-agent
-version: 0.11.1
+version: 0.15.1
 description: Reviews Rust services for runtime-hardening gaps through a fenced-JSON contract and returns a structured skipped result when service indicators are absent.
 tools: Glob, Grep, LS, Read, NotebookRead
 model: sonnet
@@ -46,6 +46,10 @@ with free-form input.
   ],
   "carry_forward_findings": [],
   "findings_scope_locked": false,
+  "round_limit": false,
+  "changed_files": [],
+  "triage_records": [],
+  "policy_path": ".claude/project/quality-policy.md",
   "notes": "optional context"
 }
 ```
@@ -56,6 +60,8 @@ Rules:
 - `topics` is optional. Omit to use the default topic set for the selected review mode.
 - `service_indicator_dependencies` is optional. Omit to use the default service-indicator dependency list shown above.
 - `review_targets` is optional. Omit to review default changed-file scope plus directly impacted runtime boundaries.
+- `round_limit`, `changed_files` and `triage_records` are optional prior-review context, not a substitute for re-verification.
+- `policy_path` is optional. When given, read it and apply the repository's rules for this agent; it adds repository-specific rules and never overrides this prompt.
 
 ## Verification-Locked Dispatch
 
@@ -108,11 +114,10 @@ This agent is not responsible for:
 - The pre-existing/new distinction is informational only.
 - Every finding must include `file:line` when a concrete file location exists, plus a remediation note.
 
-**Legacy Daemon Exemption**: Do not file a finding against legacy synchronous-daemon runtime behavior (e.g. a private Tokio runtime bridged via `spawn_blocking`, or a duplicate sync/async dispatch path) solely because it predates this sprint. That code is a known, deferred Phase-AM deletion target — the daemon's target architecture is Tokio+Axum (`atm-http-runtime`); note it under `notes` instead of `findings`. Exception: a NEW defect introduced by this sprint's diff inside legacy daemon code is still a real finding.
 
 ## Output Contract
 
-Return fenced JSON only.
+Return fenced JSON only. Every finding `id` is `RSH-F<NNN>` (global prefix `RSH`), stable across rounds so carried ids match.
 
 ```json
 {
@@ -124,7 +129,7 @@ Return fenced JSON only.
     "topics_reviewed": ["config_validation", "timeouts", "graceful_shutdown"],
     "findings": [
       {
-        "id": "RSH-001",
+        "id": "RSH-F001",
         "topic": "timeouts",
         "severity": "critical | important | minor",
         "file": "src/client.rs",

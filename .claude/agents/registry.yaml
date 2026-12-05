@@ -45,25 +45,25 @@ agents:
     version: 1.0.0
     path: .claude/agents/qa-triage.md
   rust-architect:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-architect.md
   rust-code-reviewer:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-code-reviewer.md
   rust-code-explorer:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-code-explorer.md
   rust-developer:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-developer.md
   rust-qa-agent:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-qa-agent.md
   rust-best-practices-agent:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-best-practices-agent.md
   rust-service-hardening-agent:
-    version: 0.11.0
+    version: 0.15.1
     path: .claude/agents/rust-service-hardening-agent.md
   sc-git-worktree-create:
     version: 0.12.0
@@ -95,22 +95,6 @@ agents:
   anchor-tuning:
     version: 0.6.1
     path: .claude/agents/anchor-tuning.md
-# Values the atm-bd-orchestration package renders at install time (install.py).
-bead_prefix: atm
-worktree_base: ../atm-core-worktrees
-test_command: just test
-lint_command: just lint
-integration_branch_pattern: integrate/phase-{phase}
-plans_dir: docs/plans
-requirements_globs: [docs/requirements.md]
-adr_globs: [docs/architecture.md, docs/adr/ADR-*.md]
-policy_path: .claude/project/quality-policy.md
-reviewers_round1: [req-qa, arch-qa, ruthless-boundary-qa, rust-qa-agent, rust-best-practices-agent, rust-service-hardening-agent]
-
-roles:
-  dev-sanity: atm-sanity
-  quality-mgr: quality-mgr
-  lead: team-lead
 skills:
   atm-beads:
     version: 0.1.0
@@ -149,21 +133,21 @@ skills:
   sprint-report:
     version: 3.1.0
   rust-development:
-    version: 0.11.0
+    version: 0.15.1
     depends_on:
       rust-architect: 0.x
       rust-code-reviewer: 0.x
       rust-code-explorer: 0.x
       rust-developer: 0.x
   rust-best-practices:
-    version: 0.11.0
+    version: 0.15.1
     depends_on:
       rust-best-practices-agent: 0.x
       rust-architect: 0.x
       rust-code-reviewer: 0.x
       rust-code-explorer: 0.x
   rust-service-hardening:
-    version: 0.11.0
+    version: 0.15.1
     depends_on:
       rust-service-hardening-agent: 0.x
       rust-architect: 0.x
@@ -173,3 +157,26 @@ skills:
   sc-git-worktree:
     version: 0.12.0
     entry_point: /sc-git-worktree
+bead_prefix: atm
+worktree_base: ../atm-core-worktrees
+test_command: just test
+lint_command: just lint
+integration_branch_pattern: integrate/phase-{phase}
+plans_dir: docs/plans
+requirements_globs:
+- docs/requirements.md
+adr_globs:
+- docs/architecture.md
+- docs/adr/ADR-*.md
+policy_path: .claude/project/quality-policy.md
+reviewers_round1:
+- req-qa
+- arch-qa
+- ruthless-boundary-qa
+- rust-qa-agent
+- rust-best-practices-agent
+- rust-service-hardening-agent
+roles:
+  dev-sanity: atm-sanity
+  quality-mgr: quality-mgr
+  lead: team-lead
