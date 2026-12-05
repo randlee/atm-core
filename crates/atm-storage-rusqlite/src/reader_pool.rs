@@ -1486,13 +1486,12 @@ mod tests {
             .expect("reader lifecycle event lock") = Some(lifecycle_tx);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let controlled_deadline = Duration::from_secs(3600);
         let reservation = pool.reserve_worker().expect("worker is ready");
         let request_id = RequestId::next(&pool.inner.next_request);
         let request = Request {
             id: request_id,
             queued_at: Instant::now(),
-            deadline: Instant::now() + controlled_deadline,
+            deadline: Instant::now() + HANG_GUARD,
             _tool_class_slot: None,
             run: Box::new(move |_, _, disposition| {
                 assert!(matches!(disposition, RequestDisposition::Execute));
@@ -1515,13 +1514,13 @@ mod tests {
             .await
             .expect("worker starts before the failure guard")
             .expect("worker start signal remains connected");
-        let timed_out = pool.expire_waiting_request(reservation, request_id, controlled_deadline);
+        let timed_out = pool.expire_waiting_request(reservation, request_id, HANG_GUARD);
         assert_eq!(
             timed_out,
             atm_storage::ReadLaneError::DeadlineExpired {
                 stage: "executing active query",
-                budget_ms: 3_600_000,
-                elapsed_ms: 3_600_000,
+                budget_ms: HANG_GUARD.as_millis() as u64,
+                elapsed_ms: HANG_GUARD.as_millis() as u64,
             }
         );
         let quarantine_event = tokio::time::timeout(HANG_GUARD, lifecycle_rx.recv())
@@ -1532,15 +1531,10 @@ mod tests {
         let quarantined = pool.metrics();
         assert_eq!(quarantined.current_quarantined_workers, 1);
         assert_eq!(quarantined.pool_size, 1, "no early replacement is allowed");
-        let exhausted = tokio::time::timeout(
-            HANG_GUARD,
-            pool.submit(controlled_deadline, |_, _| {
-                Ok::<_, atm_storage::ReadLaneError>(())
-            }),
-        )
-        .await
-        .expect("quarantine rejection completes before the failure guard")
-        .expect_err("quarantine exhaustion rejects new reads");
+        let exhausted = pool
+            .submit(HANG_GUARD, |_, _| Ok::<_, atm_storage::ReadLaneError>(()))
+            .await
+            .expect_err("quarantine exhaustion rejects new reads");
         assert!(matches!(
             exhausted,
             atm_storage::ReadLaneError::Saturated {
@@ -1559,16 +1553,14 @@ mod tests {
         assert_eq!(replaced.current_quarantined_workers, 0);
         assert_eq!(replaced.retired_replaced_workers, 1);
         assert_eq!(replaced.pool_size, 1);
-        let reclaimed = tokio::time::timeout(
-            HANG_GUARD,
-            pool.submit(controlled_deadline, |_, _| {
+        assert_eq!(
+            pool.submit(HANG_GUARD, |_, _| {
                 Ok::<_, atm_storage::ReadLaneError>("reclaimed")
-            }),
-        )
-        .await
-        .expect("replacement serves a new request before the failure guard")
-        .expect("replacement read succeeds");
-        assert_eq!(reclaimed, "reclaimed");
+            })
+            .await
+            .expect("replacement serves a new request"),
+            "reclaimed"
+        );
         let metrics = pool.metrics();
         assert_eq!(metrics.quarantined, 1);
         assert_eq!(metrics.interrupted_while_active, 1);
