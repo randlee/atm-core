@@ -890,11 +890,12 @@ mod tests {
         extra: Map<String, serde_json::Value>,
     ) {
         backend
-            .save_message_record(
-                team.parse().expect("team"),
-                agent.parse().expect("agent"),
-                MessageKey::new(key).expect("message key"),
-                MessageEnvelope {
+            .message_store()
+            .save_message(&atm_storage::Message {
+                team: team.parse().expect("team"),
+                agent: agent.parse().expect("agent"),
+                message_key: MessageKey::new(key).expect("message key"),
+                envelope: MessageEnvelope {
                     from: "sender".parse().expect("sender"),
                     source_chat_id: None,
                     text: format!("durable query fixture {key}"),
@@ -918,7 +919,7 @@ mod tests {
                     task_complete: None,
                     extra,
                 },
-            )
+            })
             .expect("seed production SQLite backend");
     }
 

@@ -91,8 +91,7 @@ pub(super) fn validate_cron_generation_fence(
     else {
         return Ok(());
     };
-    let schedule_id = i64::try_from(schedule_id.get())
-        .map_err(|_| AtmError::validation("cron schedule id exceeds the sqlite integer range"))?;
+    let schedule_id = crate::sqlite_integer(schedule_id.get(), "cron schedule id")?;
     let expected_generation = i64::from(generation.get());
     let actual: Option<(i64, i64)> = connection
         .query_row(

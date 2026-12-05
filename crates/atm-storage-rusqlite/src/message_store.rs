@@ -204,7 +204,7 @@ impl MessageStore for SqliteMessageStore {
                 // The shared contract accepts usize, but SQLite LIMIT is i64.
                 // Saturating oversize fuzz/test inputs at i64::MAX keeps the
                 // query bounded without inventing a second caller-visible cap.
-                .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+                .map(crate::task_sql::clamp_limit_to_i64)
                 .unwrap_or(-1);
             let mut statement = connection
                 .prepare(
