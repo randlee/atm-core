@@ -1499,9 +1499,7 @@ mod tests {
                 let _ = started_tx.send(());
                 // Deliberately ignores SQLite's interrupt handle. The test
                 // releases this worker only after observing quarantine.
-                release_rx
-                    .recv_timeout(HANG_GUARD)
-                    .expect("test releases the active worker before the failure guard");
+                release_rx.recv().expect("test releases the active worker");
             }),
         };
         pool.inner
@@ -1534,10 +1532,15 @@ mod tests {
         let quarantined = pool.metrics();
         assert_eq!(quarantined.current_quarantined_workers, 1);
         assert_eq!(quarantined.pool_size, 1, "no early replacement is allowed");
-        let exhausted = pool
-            .submit(HANG_GUARD, |_, _| Ok::<_, atm_storage::ReadLaneError>(()))
-            .await
-            .expect_err("quarantine exhaustion rejects new reads");
+        let exhausted = tokio::time::timeout(
+            HANG_GUARD,
+            pool.submit(controlled_deadline, |_, _| {
+                Ok::<_, atm_storage::ReadLaneError>(())
+            }),
+        )
+        .await
+        .expect("quarantine rejection completes before the failure guard")
+        .expect_err("quarantine exhaustion rejects new reads");
         assert!(matches!(
             exhausted,
             atm_storage::ReadLaneError::Saturated {
@@ -1556,14 +1559,16 @@ mod tests {
         assert_eq!(replaced.current_quarantined_workers, 0);
         assert_eq!(replaced.retired_replaced_workers, 1);
         assert_eq!(replaced.pool_size, 1);
-        assert_eq!(
-            pool.submit(HANG_GUARD, |_, _| {
+        let reclaimed = tokio::time::timeout(
+            HANG_GUARD,
+            pool.submit(controlled_deadline, |_, _| {
                 Ok::<_, atm_storage::ReadLaneError>("reclaimed")
-            })
-            .await
-            .expect("replacement serves a new request"),
-            "reclaimed"
-        );
+            }),
+        )
+        .await
+        .expect("replacement serves a new request before the failure guard")
+        .expect("replacement read succeeds");
+        assert_eq!(reclaimed, "reclaimed");
         let metrics = pool.metrics();
         assert_eq!(metrics.quarantined, 1);
         assert_eq!(metrics.interrupted_while_active, 1);
