@@ -90,12 +90,14 @@ pub use peer_catalog_audit::TrustedPeerCatalogAudit;
 pub use read_lane_error::ReadLaneError;
 pub use roles::ROLE_WORKER;
 pub use schema::{AlertKind, AtmMessageId, InboxMessage, MessageEnvelope, PendingAck, ThreadMode};
+#[cfg(any(test, feature = "test-utils"))]
+pub use search::InMemoryMessageSearchStore;
 pub use search::{
-    AsyncMessageSearchStore, InMemoryMessageSearchStore, MailboxBucket, MessageSearchPage,
-    MessageSearchQuery, MessageSearchStore, SearchAckState, SearchAggregate, SearchAtom,
-    SearchCount, SearchCountGroupBy, SearchCountKey, SearchCursor, SearchDeadline,
-    SearchExpression, SearchFilters, SearchGroup, SearchGroupBy, SearchGroupField, SearchKey,
-    SearchLimit, SearchMailboxSelection, SearchMatchField, SearchMetadataMatch, SearchPageRequest,
+    AsyncMessageSearchStore, MailboxBucket, MessageSearchPage, MessageSearchQuery,
+    MessageSearchStore, SearchAckState, SearchAggregate, SearchAtom, SearchCount,
+    SearchCountGroupBy, SearchCountKey, SearchCursor, SearchDeadline, SearchExpression,
+    SearchFilters, SearchGroup, SearchGroupBy, SearchGroupField, SearchKey, SearchLimit,
+    SearchMailboxSelection, SearchMatchField, SearchMetadataMatch, SearchPageRequest,
     SearchReadState, SearchResultKey, SearchTimestampField, SearchValue, SimpleAggregate,
     StoredSearchAddress, StoredSearchMatch, StoredWorkflowMetadata, TimeRange,
 };
