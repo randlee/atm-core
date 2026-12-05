@@ -105,8 +105,26 @@ impl DoctorCommand {
                 .doctor(query.clone())
                 .await
                 .map_err(anyhow::Error::from),
-            Err(_) => Ok(local_report),
+            Err(_) => Ok(local_report.clone()),
         }?;
+        // Workspace config is read by the client; the daemon may not see it.
+        for finding in &local_report.config.findings {
+            if finding.code == atm_core::error::AtmErrorCode::ConfigRetiredLegacyHookKeys
+                && !report
+                    .config
+                    .findings
+                    .iter()
+                    .any(|item| item.code == finding.code)
+            {
+                report.config.findings.push(finding.clone());
+                report.findings.push(finding.clone());
+                report.summary.warning_count += 1;
+                if report.summary.status == atm_core::doctor::DoctorStatus::Healthy {
+                    report.summary.status = atm_core::doctor::DoctorStatus::Warning;
+                    report.summary.message = "ATM doctor completed with warnings".to_string();
+                }
+            }
+        }
         append_pane_alias_mismatches(&mut report, &query);
         Ok(report)
     }

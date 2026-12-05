@@ -21,7 +21,7 @@ use toml::Value as TomlValue;
 #[cfg(test)]
 use tracing::warn;
 
-pub use types::AtmConfig;
+pub use types::{AtmConfig, RetiredHookKey};
 
 use crate::caller_context::read_cli_team_from_env;
 use crate::error::{AtmError, AtmErrorCode};
@@ -44,7 +44,7 @@ pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
     let Some(path) = find_config_path(start_dir) else {
         return Ok(None);
     };
-    let parsed = parse_raw_config_file(&path)?;
+    let (parsed, retired_hook_keys) = parse_raw_config_file(&path)?;
     let config_root = path
         .parent()
         .map(Path::to_path_buf)
@@ -52,6 +52,7 @@ pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
 
     Ok(Some(AtmConfig {
         obsolete_identity: parsed.atm.identity.or(parsed.identity),
+        retired_hook_keys,
         default_team: parse_default_team(parsed.atm.default_team.or(parsed.default_team), &path)?,
         team_members: normalize_team_members(parsed.atm.team_members, &path)?,
         max_message_bytes: normalize_max_message_bytes(parsed.atm.max_message_bytes, &path)?,
@@ -73,7 +74,7 @@ pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
     }))
 }
 
-fn parse_raw_config_file(path: &Path) -> Result<RawConfigFile, AtmError> {
+fn parse_raw_config_file(path: &Path) -> Result<(RawConfigFile, Vec<RetiredHookKey>), AtmError> {
     let contents = fs::read_to_string(path).map_err(|error| {
         AtmError::new(
             AtmErrorCode::ConfigParseFailed,
@@ -86,13 +87,14 @@ fn parse_raw_config_file(path: &Path) -> Result<RawConfigFile, AtmError> {
             format!("failed to parse config at {}: {error}", path.display()),
         )
     })?;
-    reject_legacy_post_send_hook_keys(path, &raw_toml)?;
-    raw_toml.try_into::<RawConfigFile>().map_err(|error| {
+    let retired = retired_post_send_hook_keys(&raw_toml);
+    let parsed = raw_toml.try_into::<RawConfigFile>().map_err(|error| {
         AtmError::new(
             AtmErrorCode::ConfigParseFailed,
             format!("failed to parse config at {}: {error}", path.display()),
         )
-    })
+    })?;
+    Ok((parsed, retired))
 }
 
 /// Parses the optional `[atm] local_host` key (ADR-055 decision (f)): this
@@ -234,45 +236,40 @@ struct RawGraftSection {
     enabled: Option<bool>,
 }
 
-fn reject_legacy_post_send_hook_keys(path: &Path, raw_toml: &TomlValue) -> Result<(), AtmError> {
+fn retired_post_send_hook_keys(raw_toml: &TomlValue) -> Vec<RetiredHookKey> {
     let Some(atm) = raw_toml.get("atm").and_then(TomlValue::as_table) else {
-        return Ok(());
+        return Vec::new();
     };
+    [
+        ("post_send_hooks", RetiredHookKey::Hooks),
+        ("post_send_hook_members", RetiredHookKey::Members),
+        ("post_send_hook", RetiredHookKey::Hook),
+        ("post_send_hook_senders", RetiredHookKey::Senders),
+        ("post_send_hook_recipients", RetiredHookKey::Recipients),
+    ]
+    .into_iter()
+    .filter_map(|(name, key)| atm.contains_key(name).then_some(key))
+    .collect()
+}
 
-    if atm.contains_key("post_send_hooks") {
-        return Err(AtmError::new(
-            AtmErrorCode::ConfigRetiredLegacyHookKeys,
-            format!(
-                "error: '{}' [[atm.post_send_hooks]] has been removed; remove this configuration.",
-                path.display()
-            ),
-        ));
+/// Render a typed warning for ignored retired hook configuration.
+pub fn retired_hook_warning(config: &AtmConfig) -> Option<(AtmErrorCode, String)> {
+    if config.retired_hook_keys.is_empty() {
+        return None;
     }
-
-    let retired_present = atm.contains_key("post_send_hook_members");
-    if retired_present {
-        return Err(AtmError::new(
-            AtmErrorCode::ConfigRetiredHookMembersKey,
-            format!(
-                "error: '{}' field 'post_send_hook_members' is no longer supported.",
-                path.display()
-            ),
-        ));
-    }
-
-    let legacy_shape_present = atm.contains_key("post_send_hook")
-        || atm.contains_key("post_send_hook_senders")
-        || atm.contains_key("post_send_hook_recipients");
-    if legacy_shape_present {
-        return Err(AtmError::new(
-            AtmErrorCode::ConfigRetiredLegacyHookKeys,
-            format!(
-                "error: '{}' uses retired post-send hook keys. Remove these unsupported keys.",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
+    let keys = config
+        .retired_hook_keys
+        .iter()
+        .map(|key| key.name())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some((
+        AtmErrorCode::ConfigRetiredLegacyHookKeys,
+        format!(
+            "{}: retired post-send hook configuration {keys} is ignored; remove these keys.",
+            config.config_root.join(".atm.toml").display()
+        ),
+    ))
 }
 
 fn normalize_claude_jsonl_body_export_max_bytes(
@@ -597,17 +594,22 @@ blank = ""
     }
 
     #[test]
-    fn load_config_rejects_retired_post_send_hooks() {
+    fn load_config_warns_for_all_retired_post_send_keys() {
         let root = unique_temp_dir("retired-post-send-hooks");
-        fs::write(
-            root.path().join(".atm.toml"),
-            "[[atm.post_send_hooks]]\nrecipient = \"*\"\ncommand = [\"hook\"]\n",
-        )
-        .expect("config");
-        let error = load_config(root.path()).expect_err("retired hooks must fail");
-        assert_eq!(error.code(), AtmErrorCode::ConfigRetiredLegacyHookKeys);
-        assert!(error.message().contains("[[atm.post_send_hooks]]"));
-        assert!(error.message().contains("removed"));
+        let path = root.path().join(".atm.toml");
+        fs::write(&path, "[atm]\npost_send_hook_members = []\npost_send_hook = []\npost_send_hook_senders = []\npost_send_hook_recipients = []\n[[atm.post_send_hooks]]\ncommand = [\"hook\"]\n").expect("config");
+        let config = load_config(root.path())
+            .expect("valid config")
+            .expect("present");
+        assert_eq!(config.retired_hook_keys.len(), 5);
+        let (code, warning) = super::retired_hook_warning(&config).expect("warning");
+        assert_eq!(code, AtmErrorCode::ConfigRetiredLegacyHookKeys);
+        assert!(warning.contains(&path.display().to_string()));
+        for key in &config.retired_hook_keys {
+            assert!(warning.contains(key.name()));
+        }
+        assert!(warning.contains("ignored"));
+        assert!(warning.contains("remove"));
     }
 
     #[test]
@@ -676,71 +678,6 @@ post_send_hooks = []
                 "config walk must not escape tempdir root; sentinel identity must stay None"
             );
         }
-    }
-
-    #[test]
-    fn load_config_rejects_retired_post_send_hook_members_key() {
-        let root = unique_temp_dir("retired-hook-members");
-        fs::write(
-            root.path().join(".atm.toml"),
-            format!(
-                r#"[atm]
-post_send_hook_members = ["{ROLE_TEAM_LEAD}"]
-"#
-            ),
-        )
-        .expect("config");
-
-        let error = load_config(root.path()).expect_err("retired key should fail");
-
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert_eq!(error.code(), AtmErrorCode::ConfigRetiredHookMembersKey);
-        assert!(
-            error
-                .message()
-                .contains(&root.path().join(".atm.toml").display().to_string())
-        );
-        assert!(error.message().contains("post_send_hook_members"));
-        assert!(error.message().contains("Recovery:"));
-    }
-
-    #[test]
-    fn load_config_rejects_legacy_post_send_filter_keys() {
-        let root = unique_temp_dir("legacy-hook-filters");
-        fs::write(
-            root.path().join(".atm.toml"),
-            format!(
-                r#"[atm]
-post_send_hook = ["bin/hook"]
-post_send_hook_recipients = ["{ROLE_TEAM_LEAD}"]
-"#
-            ),
-        )
-        .expect("config");
-
-        let error = load_config(root.path()).expect_err("legacy hook shape should fail");
-
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert_eq!(error.code(), AtmErrorCode::ConfigRetiredLegacyHookKeys);
-        assert!(error.message().contains("retired post-send hook keys"));
-        assert!(error.message().contains("Remove"));
-        assert!(error.message().contains("Recovery:"));
     }
 
     #[test]

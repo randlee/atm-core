@@ -21,8 +21,8 @@ their wording.
 
 `[[atm.post_send_hooks]]` in `.atm.toml` is retired. No release since the
 Phase AM daemon cutover runs the configured commands after a send. Releases
-before #2591 still parse the table and `atm doctor` lists its rules; from
-#2591 on, the table is a config error. Remove it from `.atm.toml`.
+before #2591 still parse the table and `atm doctor` lists its rules. Current
+releases ignore it and warn; remove it from `.atm.toml`.
 
 ## Installed docs vs runtime state
 

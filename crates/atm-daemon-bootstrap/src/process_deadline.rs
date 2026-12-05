@@ -27,7 +27,7 @@ pub(crate) struct SpawnedOutput {
 
 #[derive(Debug)]
 pub(crate) enum SpawnFailure {
-    TimedOut { after_ms: u64 },
+    TimedOut { after_ms: u64, stderr_tail: Vec<u8> },
     Failed(AtmError),
 }
 
@@ -171,10 +171,9 @@ async fn collect(
     child: &mut Child,
     stdin: &[u8],
     spec: &SpawnSpec,
-) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), SpawnFailure> {
+) -> Result<(ExitStatus, Vec<u8>), SpawnFailure> {
     let mut input = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
     let write = async {
         if let Err(error) = input.write_all(stdin).await
             && error.kind() != io::ErrorKind::BrokenPipe
@@ -185,13 +184,9 @@ async fn collect(
         Ok(())
     };
     let wait = async { child.wait().await.map_err(|error| failed(spec, error)) };
-    let (_, status, stdout, stderr) = tokio::try_join!(
-        write,
-        wait,
-        read_capped(stdout, STDOUT_CAP, "stdout"),
-        read_tail(stderr, STDERR_CAP, "stderr")
-    )?;
-    Ok((status, stdout, stderr))
+    let (_, status, stdout) =
+        tokio::try_join!(write, wait, read_capped(stdout, STDOUT_CAP, "stdout"))?;
+    Ok((status, stdout))
 }
 
 pub(crate) async fn spawn_until(
@@ -214,9 +209,11 @@ pub(crate) async fn spawn_until(
     let started = Instant::now();
     let mut child = command.spawn().map_err(|error| failed(&spec, error))?;
     let mut guard = GroupKillGuard::new(&child);
+    let stderr = child.stderr.take().expect("piped stderr");
+    let stderr_reader = tokio::spawn(read_tail(stderr, STDERR_CAP, "stderr"));
     let result = tokio::select! {
         biased;
-        _ = cancel => Err(SpawnFailure::TimedOut { after_ms: 0 }),
+        _ = cancel => Err(SpawnFailure::TimedOut { after_ms: 0, stderr_tail: Vec::new() }),
         result = collect(&mut child, stdin, &spec) => result,
     };
     if result.is_err() {
@@ -234,12 +231,39 @@ pub(crate) async fn spawn_until(
         }
     }
     guard.disarm();
-    result.map(|(status, stdout, stderr)| SpawnedOutput {
-        status,
-        stdout,
-        stderr,
-        elapsed_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-    })
+    let stderr = stderr_reader.await.map_err(|error| {
+        failed(
+            &spec,
+            io::Error::other(format!("stderr reader task failed: {error}")),
+        )
+    })??;
+    match result {
+        Ok((status, stdout)) => Ok(SpawnedOutput {
+            status,
+            stdout,
+            stderr,
+            elapsed_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+        }),
+        Err(SpawnFailure::TimedOut { after_ms, .. }) => Err(SpawnFailure::TimedOut {
+            after_ms,
+            stderr_tail: stderr,
+        }),
+        Err(SpawnFailure::Failed(error)) => {
+            let error = if stderr.is_empty() {
+                error
+            } else {
+                error.with_cause(format!(
+                    "stderr tail: {}",
+                    String::from_utf8_lossy(stderr_tail(&stderr))
+                ))
+            };
+            Err(SpawnFailure::Failed(error))
+        }
+    }
+}
+
+pub(crate) fn stderr_tail(stderr: &[u8]) -> &[u8] {
+    &stderr[stderr.len().saturating_sub(512)..]
 }
 
 #[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-005), reason = "The timer enforces the child process deadline and triggers cleanup. See https://github.com/randlee/atm-core/issues/2512.")]
@@ -251,8 +275,9 @@ pub(crate) async fn spawn_with_deadline(
     spawn_until(spec, stdin, tokio::time::sleep(remaining))
         .await
         .map_err(|failure| match failure {
-            SpawnFailure::TimedOut { .. } => SpawnFailure::TimedOut {
+            SpawnFailure::TimedOut { stderr_tail, .. } => SpawnFailure::TimedOut {
                 after_ms: remaining.as_millis().min(u128::from(u64::MAX)) as u64,
+                stderr_tail,
             },
             other => other,
         })
@@ -408,6 +433,38 @@ mod tests {
             handle.await.unwrap(),
             Err(SpawnFailure::TimedOut { .. })
         ));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), reader)
+                .await
+                .expect("FIFO reader must finish after child cancellation")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellation_retains_the_stderr_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, ready, reader) = pipe(&root);
+        let script = "import sys,threading\nsys.stderr.write('controlled-timeout-tail')\nsys.stderr.flush()\nopen(sys.argv[1],'wb',buffering=0).write(b'r')\nthreading.Event().wait()\n";
+        let spawn = spec(&root, script, vec![path.into_os_string()]);
+        let (cancel, cancelled) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            spawn_until(spawn, b"{}", async {
+                cancelled.await.unwrap();
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), ready)
+            .await
+            .expect("FIFO reader must observe the child readiness byte")
+            .unwrap();
+        cancel.send(()).unwrap();
+        let Err(SpawnFailure::TimedOut { stderr_tail, .. }) = handle.await.unwrap() else {
+            panic!("controlled cancellation must retain timeout stderr")
+        };
+        assert!(String::from_utf8_lossy(&stderr_tail).ends_with("controlled-timeout-tail"));
         assert!(
             tokio::time::timeout(Duration::from_secs(10), reader)
                 .await

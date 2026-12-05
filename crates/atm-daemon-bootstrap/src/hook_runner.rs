@@ -30,7 +30,9 @@ use atm_core::types::TeamName;
 use tokio::sync::Semaphore;
 use tracing::Instrument;
 
-use crate::process_deadline::{SpawnFailure, SpawnSpec, SpawnedOutput, spawn_with_deadline};
+use crate::process_deadline::{
+    SpawnFailure, SpawnSpec, SpawnedOutput, spawn_with_deadline, stderr_tail,
+};
 
 #[cfg(feature = "test-support")]
 #[path = "hook_runner/controlled_deadline.rs"]
@@ -281,16 +283,20 @@ fn spawn_failure_error(
     failure: SpawnFailure,
 ) -> AtmError {
     match failure {
-        SpawnFailure::TimedOut { after_ms } => {
+        SpawnFailure::TimedOut {
+            after_ms,
+            stderr_tail,
+        } => {
             let limit = if budget < Duration::from_millis(u64::from(timeout_ms)) {
                 "request deadline"
             } else {
                 "configured timeout"
             };
-            AtmError::hook_timeout(
+            let error = AtmError::hook_timeout(
                 phase,
                 &format!("no reply within {after_ms} ms (limited by {limit})"),
-            )
+            );
+            with_stderr_tail(error, &stderr_tail)
         }
         SpawnFailure::Failed(error) => error,
     }
@@ -303,14 +309,25 @@ fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
     #[cfg(unix)]
     {
         if let Some(signal) = output.status.signal() {
-            return Err(AtmError::hook_exit(HookExitCause::Signal(signal)));
+            return Err(with_stderr_tail(
+                AtmError::hook_exit(HookExitCause::Signal(signal)),
+                &output.stderr,
+            ));
         }
     }
-    let tail = &output.stderr[output.stderr.len().saturating_sub(512)..];
     Err(AtmError::hook_exit(HookExitCause::Exit {
         code: output.status.code().unwrap_or(-1),
-        stderr_tail: String::from_utf8_lossy(tail).into_owned(),
+        stderr_tail: String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned(),
     }))
+}
+
+fn with_stderr_tail(error: AtmError, stderr: &[u8]) -> AtmError {
+    let tail = stderr_tail(stderr);
+    if tail.is_empty() {
+        error
+    } else {
+        error.with_cause(format!("stderr tail: {}", String::from_utf8_lossy(tail)))
+    }
 }
 
 impl sealed::Sealed for DaemonHookRunner {}
@@ -375,9 +392,12 @@ impl CronHookRunner for DaemonHookRunner {
         let output = self
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
+        let reply = parse_cron_tick_reply(&output.stdout)
+            .map_err(|error| with_stderr_tail(error, &output.stderr))?;
         Ok(CronHookOutcome {
-            reply: parse_cron_tick_reply(&output.stdout)?,
+            reply,
             elapsed_ms: output.elapsed_ms,
+            stderr_tail: String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned(),
         })
     }
 
@@ -392,7 +412,10 @@ impl CronHookRunner for DaemonHookRunner {
         let output = self
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
-        parse_cron_stop_reply(&output.stdout)
+        let mut reply = parse_cron_stop_reply(&output.stdout)
+            .map_err(|error| with_stderr_tail(error, &output.stderr))?;
+        reply.stderr_tail = String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned();
+        Ok(reply)
     }
 }
 
@@ -930,10 +953,15 @@ mod tests {
     #[tokio::test]
     async fn hook_killed_by_signal_reports_signal() {
         let fixture = Fixture::new();
-        fixture.script("import os,signal\nos.kill(os.getpid(),signal.SIGKILL)\n");
+        fixture.script("import os,signal,sys\nsys.stderr.write('x' * 600 + 'signal-tail')\nsys.stderr.flush()\nos.kill(os.getpid(),signal.SIGKILL)\n");
+        let error = fixture.run().await.unwrap_err();
         assert_eq!(
-            fixture.run().await.unwrap_err().message(),
+            error.message(),
             AtmError::hook_exit(HookExitCause::Signal(9)).message()
+        );
+        assert_eq!(
+            error.cause(),
+            Some(format!("stderr tail: {}signal-tail", "x".repeat(501)).as_str())
         );
     }
 
@@ -954,6 +982,55 @@ mod tests {
             fixture.run().await.unwrap_err().code(),
             AtmErrorCode::HookMalformed
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_cron_reply_retains_the_stderr_tail() {
+        let fixture = Fixture::new();
+        fixture
+            .script("import sys\nsys.stderr.write('controlled-parser-diagnostic')\nprint('{')\n");
+        let error = fixture
+            .runner()
+            .run_cron(
+                &fixture.target,
+                &fixture.request("cron.tick"),
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(
+            error.cause(),
+            Some("stderr tail: controlled-parser-diagnostic")
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_cron_hooks_retain_bounded_stderr() {
+        let fixture = Fixture::new();
+        fixture.script("import sys\nsys.stderr.write('x' * 600 + 'tail-marker')\nprint('{\"result\":\"pass-through\"}')\n");
+        let tick = fixture
+            .runner()
+            .run_cron(
+                &fixture.target,
+                &fixture.request("cron.tick"),
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tick.stderr_tail.len(), 512);
+        assert!(tick.stderr_tail.ends_with("tail-marker"));
+        fixture.script("import sys\nsys.stderr.write('stop-marker')\nprint('{\"stop\":false}')\n");
+        let stop = fixture
+            .runner()
+            .stop_cron(
+                &fixture.target,
+                &fixture.request("cron.stop"),
+                RequestDeadline::after(Duration::from_secs(5)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop.stderr_tail, "stop-marker");
     }
 
     #[tokio::test]
@@ -1097,7 +1174,10 @@ mod tests {
             &phase,
             200,
             configured_timeout,
-            SpawnFailure::TimedOut { after_ms: 200 },
+            SpawnFailure::TimedOut {
+                after_ms: 200,
+                stderr_tail: Vec::new(),
+            },
         );
         assert_eq!(
             configured_timeout_error.message(),
@@ -1113,7 +1193,10 @@ mod tests {
             &phase,
             30000,
             request_deadline,
-            SpawnFailure::TimedOut { after_ms: 75 },
+            SpawnFailure::TimedOut {
+                after_ms: 75,
+                stderr_tail: Vec::new(),
+            },
         );
         assert_eq!(
             request_deadline_error.message(),

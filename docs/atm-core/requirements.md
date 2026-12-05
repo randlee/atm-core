@@ -519,7 +519,7 @@ Required config rules:
   present in `config.json`
 - `[atm].aliases` may define ATM-owned shorthand names for canonical agent
   identities
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 - `[atm].identity` and the legacy top-level `identity` key are obsolete and
   must not participate in runtime identity resolution; doctor should report
   them as configuration drift when present
@@ -565,7 +565,7 @@ Required caller-context rules:
   in the shared `atm-core` send path before persistence and before any
   `dry-run` success result; every syntactically valid host-qualified target
   proceeds to the ordinary host-routing contract
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 - `atm-core` must hand off the canonical post-send event to the shipped built-in in-process delivery
   path; any retained `atm internal-nudge` helper uses the same resolved event
   shape through `InternalNudgeEnvelope`

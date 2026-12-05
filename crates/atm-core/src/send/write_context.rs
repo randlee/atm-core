@@ -93,7 +93,7 @@ pub(crate) fn prepare_send_context<
     runtime: &R,
     request: &mut SendRequest,
 ) -> Result<SendExecutionContext, AtmError> {
-    prepare_send_context_with_tool_capability(runtime, request, None)
+    prepare_send_context_with_tool_capability(runtime, request, None, false)
 }
 
 pub(crate) fn prepare_send_context_with_tool_capability<
@@ -102,6 +102,7 @@ pub(crate) fn prepare_send_context_with_tool_capability<
     runtime: &R,
     request: &mut SendRequest,
     tool_capability: Option<&crate::boundary::ToolSenderCapability>,
+    cron_sender: bool,
 ) -> Result<SendExecutionContext, AtmError> {
     // This is the durable-admission half of the pipeline. A daemon must not
     // inspect caller workspace or hook configuration before a durable reply.
@@ -118,7 +119,7 @@ pub(crate) fn prepare_send_context_with_tool_capability<
         request.caller_identity = member;
     }
     let (canonical_sender, canonical_sender_team, canonical_sender_chat_id) =
-        canonical_sender_identity(request, tool_capability)?;
+        canonical_sender_identity(request, tool_capability, cron_sender)?;
     let target = request.to.as_ref().ok_or_else(|| {
         AtmError::validation("write request destination must be resolved before persistence")
     })?;
@@ -142,7 +143,11 @@ pub(crate) fn prepare_send_context_with_tool_capability<
     }
     validate_non_self_recipient(
         &canonical_sender,
-        &request.caller_team,
+        if cron_sender {
+            &canonical_sender_team
+        } else {
+            &request.caller_team
+        },
         &recipient,
         target,
         provenance,
@@ -171,6 +176,7 @@ pub(crate) fn prepare_send_context_with_tool_capability<
 fn canonical_sender_identity(
     request: &SendRequest,
     tool_capability: Option<&crate::boundary::ToolSenderCapability>,
+    cron_sender: bool,
 ) -> Result<
     (
         AgentName,
@@ -179,6 +185,13 @@ fn canonical_sender_identity(
     ),
     AtmError,
 > {
+    if cron_sender {
+        return Ok((
+            AgentName::from_validated("cron"),
+            crate::types::TeamName::from_validated("tool"),
+            None,
+        ));
+    }
     if let Some(capability) = tool_capability {
         let address = capability.sender_address();
         if address.team() != Some(&crate::types::TeamName::from_validated("tool"))
