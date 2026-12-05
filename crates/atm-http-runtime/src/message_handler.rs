@@ -27,15 +27,14 @@ use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::search::SearchRequest;
 use atm_core::send::WriteRequest;
 use atm_core::types::HostName;
+use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, State};
 use axum::http::header::{CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
 use base64::Engine as _;
 use serde::Serialize;
 use std::net::SocketAddr;
@@ -47,10 +46,7 @@ use tracing::{Instrument, info, info_span, warn};
 
 use crate::{RuntimeLimits, RuntimeTimeouts};
 
-/// Retired peer-provenance claims must never select application routing.
-///
-/// This remains private to the HTTP boundary solely to reject stale callers;
-/// connectors establish provenance independently after authentication.
+#[cfg(test)]
 const RETIRED_PEER_PROVENANCE_HEADER: &str = "X-ATM-Peer-Source-Host";
 const REQUEST_ID_HEADER: &str = "X-ATM-Request-Id";
 
@@ -65,66 +61,13 @@ const REQUEST_ID_HEADER: &str = "X-ATM-Request-Id";
 /// implementation. That preserves one canonical write operation instead of a
 /// public plugin surface.
 pub trait CanonicalWriteHandler: atm_core::boundary::sealed::Sealed + Send + Sync {
-    fn write(
-        &self,
-        request: WriteRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>>;
-
-    /// Writes with the correlation ID established at HTTP ingress.
-    ///
-    /// Focused write-only handlers retain the compatibility implementation;
-    /// the production router overrides this to preserve the ID across a
-    /// directly forwarded peer acknowledgement.
-    fn write_with_request_id(
-        &self,
-        request: WriteRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        _request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        self.write(request, ingress, deadline)
-    }
-
-    /// Dispatches a route decoded by the core-owned HTTP codec.
-    ///
-    /// Existing focused write implementations retain the default, which keeps
-    /// the AL.2 write-only router useful in unit tests. The production
-    /// replacement composition overrides this method so every retained route
-    /// reaches one framework router without falling back to the frozen daemon.
-    fn dispatch(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        match request {
-            ApiRequest::Write(request) => self.write(*request, ingress, deadline),
-            request => Box::pin(async move {
-                Err(AtmError::validation(format!(
-                    "replacement HTTP route is not implemented for {:?}",
-                    request.into_inner()
-                )))
-            }),
-        }
-    }
-
-    /// Dispatches with the correlation ID established at HTTP ingress.
     fn dispatch_with_request_id(
         &self,
         request: ApiRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        match request {
-            ApiRequest::Write(request) => {
-                self.write_with_request_id(*request, ingress, deadline, request_id)
-            }
-            request => self.dispatch(request, ingress, deadline),
-        }
-    }
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>>;
 }
 
 /// Provenance established by the transport adapter after authentication.
@@ -311,45 +254,11 @@ struct MessageRouteState {
     max_body_bytes: usize,
 }
 
-/// Builds the one framework-owned typed message-write route.
-///
-/// `limits` and `timeouts` are the validated AL.1 runtime values. The Tower
-/// layers bound body memory and in-flight work; `LoadShedLayer` rejects rather
-/// than queues a request whenever the configured capacity is unavailable.
-pub fn canonical_message_router(
-    handler: Arc<dyn CanonicalWriteHandler>,
-    connector: AuthenticatedConnector,
-    limits: RuntimeLimits,
-    timeouts: RuntimeTimeouts,
-) -> Router {
-    let state = MessageRouteState {
-        handler,
-        connector,
-        request_timeout: timeouts.request,
-        max_body_bytes: limits.max_body_bytes,
-    };
-    let admission = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(|error: BoxError| async move {
-            overload_response(error).await
-        }))
-        .layer(LoadShedLayer::new())
-        .layer(ConcurrencyLimitLayer::new(limits.max_connections));
-
-    Router::new()
-        .route(canonical_write_path(), post(post_messages).layer(admission))
-        .layer(DefaultBodyLimit::max(limits.max_body_bytes))
-        .with_state(state)
-}
-
 /// Builds the production framework router for the complete retained core HTTP
 /// route surface. Each route is registered from [`http_route_surface`] and is
 /// decoded at this framework boundary, so the loopback and UDS
 /// connectors share the exact route/body contract with their clients.
 ///
-/// This is deliberately distinct from [`canonical_message_router`]: focused
-/// AL.2 tests can exercise the typed write handler alone, while the active
-/// daemon must expose every retained contract route through this one Axum
-/// router. It never invokes the frozen daemon dispatcher.
 pub fn canonical_api_router(
     handler: Arc<dyn CanonicalWriteHandler>,
     connector: AuthenticatedConnector,
@@ -387,6 +296,7 @@ pub fn canonical_api_router(
 ///
 /// The framework adapter intentionally has no path literal of its own: the
 /// existing request codec and the runtime binding must select one declaration.
+#[cfg(test)]
 fn canonical_write_path() -> &'static str {
     let mut matches = http_route_surface()
         .filter(|route| route.method == "POST" && route.path_template.ends_with("/messages"));
@@ -399,62 +309,6 @@ fn canonical_write_path() -> &'static str {
         "core HTTP route surface must declare only one POST messages route"
     );
     path
-}
-
-async fn post_messages(
-    State(state): State<MessageRouteState>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
-    request: Result<Json<WriteRequest>, JsonRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers).unwrap_or_else(next_request_id);
-    post_messages_with_request_id(state, peer, headers, request, request_id)
-        .instrument(info_span!("atm_http_request", %request_id, method = "POST", path = canonical_write_path()))
-        .await
-}
-
-async fn post_messages_with_request_id(
-    state: MessageRouteState,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
-    request: Result<Json<WriteRequest>, JsonRejection>,
-    request_id: RequestId,
-) -> Response {
-    info!(%request_id, "accepted canonical HTTP ingress request");
-    if let Err(error) = validate_request_headers(&headers) {
-        return error_response(error);
-    }
-    let Json(mut request) = match request {
-        Ok(request) => request,
-        Err(rejection) => return error_response(framework_rejection(rejection)),
-    };
-    let ingress = match state
-        .connector
-        .normalize_write(&mut request, peer.map(|Extension(peer)| peer.0))
-    {
-        Ok(ingress) => ingress,
-        Err(error) => return error_response(error),
-    };
-    let peer_ingress = matches!(
-        ingress,
-        AuthenticatedIngress::Peer | AuthenticatedIngress::UntrustedSmoke(_)
-    );
-    let deadline = RequestDeadline::after(state.request_timeout);
-
-    let response = state
-        .handler
-        .write_with_request_id(request, ingress, deadline, request_id)
-        .await;
-    if peer_ingress && let Err(error) = &response {
-        warn!(
-            %request_id,
-            error_code = %error.code(),
-            "rejected inbound peer write"
-        );
-    }
-    response
-        .and_then(map_write_response)
-        .unwrap_or_else(error_response)
 }
 
 async fn dispatch_request(
@@ -486,9 +340,6 @@ async fn dispatch_request_with_request_id(
     request_id: RequestId,
 ) -> Response {
     info!(%request_id, "accepted canonical HTTP ingress request");
-    if let Err(error) = validate_request_headers(&headers) {
-        return error_response(error);
-    }
     let headers = match canonical_headers(&headers) {
         Ok(headers) => headers,
         Err(error) => return error_response(error),
@@ -783,15 +634,6 @@ fn canonical_headers(headers: &HeaderMap) -> Result<Vec<String>, AtmError> {
         .collect()
 }
 
-fn validate_request_headers(headers: &HeaderMap) -> Result<(), AtmError> {
-    if headers.contains_key(RETIRED_PEER_PROVENANCE_HEADER) {
-        return Err(AtmError::validation(format!(
-            "{RETIRED_PEER_PROVENANCE_HEADER} is not accepted by canonical HTTP ingress"
-        )));
-    }
-    Ok(())
-}
-
 fn request_id_from_headers(headers: &HeaderMap) -> Option<RequestId> {
     let values = headers.get_all(REQUEST_ID_HEADER);
     let mut values = values.iter();
@@ -814,41 +656,6 @@ pub(crate) async fn overload_response(_: BoxError) -> Response {
     error_response(AtmError::daemon_connection_saturated(
         "HTTP message ingress is at its configured in-flight capacity",
     ))
-}
-
-fn framework_rejection(rejection: JsonRejection) -> AtmError {
-    let detail = match &rejection {
-        JsonRejection::JsonDataError(_) => {
-            "invalid HTTP messages request: JSON fields have invalid types"
-        }
-        JsonRejection::JsonSyntaxError(_) => "invalid HTTP messages request: malformed JSON",
-        JsonRejection::MissingJsonContentType(_) => {
-            "invalid HTTP messages request: Content-Type must be application/json"
-        }
-        JsonRejection::BytesRejection(_) => "invalid HTTP messages request: body could not be read",
-        _ => "invalid HTTP messages request: request body was rejected",
-    };
-    AtmError::validation(detail).with_cause(rejection)
-}
-
-fn map_write_response(response: ApiResponse) -> Result<Response, AtmError> {
-    match response.into_inner() {
-        ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) => json_response(
-            StatusCode::CREATED,
-            &outcome,
-            Some(outcome.message_id.to_string()),
-        ),
-        ResponseEnvelope::Send(SendResponseEnvelope::Acknowledged(outcome)) => json_response(
-            StatusCode::CREATED,
-            &outcome,
-            Some(outcome.message_id.to_string()),
-        ),
-        ResponseEnvelope::Error(error) => Ok(error_response(error)),
-        _ => Err(AtmError::new(
-            atm_core::error::AtmErrorCode::InternalError,
-            "canonical message route received a non-write application response",
-        )),
-    }
 }
 
 pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmError> {
@@ -1042,9 +849,8 @@ mod tests {
 
     use super::{
         AuthenticatedConnector, CanonicalWriteHandler, REQUEST_ID_HEADER,
-        RETIRED_PEER_PROVENANCE_HEADER, canonical_api_router, canonical_message_router,
-        canonical_write_path, decode_framework_request, json_response, map_write_response,
-        request_id_from_headers,
+        RETIRED_PEER_PROVENANCE_HEADER, canonical_api_router, canonical_write_path,
+        decode_framework_request, json_response, request_id_from_headers,
     };
     use crate::{NonZeroDuration, RuntimeLimits, RuntimeTimeouts};
 
@@ -1057,14 +863,19 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for RecordingRouter {}
 
     impl CanonicalWriteHandler for RecordingRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            request: atm_core::send::WriteRequest,
+            request: ApiRequest,
             ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
+            let ApiRequest::Write(request) = request else {
+                panic!("expected write")
+            };
+            let request = *request;
             Box::pin(async move {
                 self.calls
                     .lock()
@@ -1096,11 +907,12 @@ mod tests {
     }
 
     impl CanonicalWriteHandler for BlockingRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1333,7 +1145,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn an15_http_shape_probe_rejects_malformed_json_before_dispatch() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1359,12 +1171,12 @@ mod tests {
                 .expect("typed validation error response");
             assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
             assert!(
-                error.message().contains("invalid HTTP messages request"),
+                error.message().contains("invalid write HTTP request body"),
                 "case {case_index} must retain the stable malformed-request diagnostic"
             );
             assert!(
                 error.message().contains(
-                    "Recovery: Correct the invalid ATM request or state before retrying."
+                    "Recovery: ensure the client sends the documented JSON request body and retry"
                 ),
                 "case {case_index} must retain the actionable validation recovery"
             );
@@ -1373,9 +1185,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an15_http_template_probe_rejects_non_json_content_before_dispatch() {
+    async fn an15_http_template_probe_accepts_valid_json_with_any_content_type() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1398,28 +1210,15 @@ mod tests {
             eprintln!("AN15_CASE_SHAPE={shape}");
             let response =
                 post_with_headers(app.clone(), body.clone(), &[(CONTENT_TYPE, content_type)]).await;
-            assert_eq!(
-                response.status(),
-                StatusCode::BAD_REQUEST,
-                "case {case_index}"
-            );
-            let error: AtmError = serde_json::from_slice(&response_body(response).await)
-                .expect("typed validation error response");
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-            assert!(
-                error.message().contains(
-                    "Recovery: Correct the invalid ATM request or state before retrying."
-                ),
-                "case {case_index} must retain the actionable validation recovery"
-            );
+            assert_eq!(response.status(), StatusCode::CREATED, "case {case_index}");
         }
-        assert!(calls.lock().expect("record calls").is_empty());
+        assert_eq!(calls.lock().expect("record calls").len(), 100);
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an15_http_boundary_probe_rejects_retired_provenance_before_dispatch() {
+    async fn an15_http_boundary_probe_ignores_retired_provenance_and_rejects_bad_framing() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1450,17 +1249,21 @@ mod tests {
                 2 => (
                     b"{".to_vec(),
                     vec![(CONTENT_TYPE, "application/json")],
-                    "invalid HTTP messages request: malformed JSON",
+                    "invalid write HTTP request body",
                 ),
                 3 => (
                     b"{\"to\":true}".to_vec(),
                     vec![(CONTENT_TYPE, "application/json")],
-                    "invalid HTTP messages request: JSON fields have invalid types",
+                    "invalid write HTTP request body",
                 ),
                 _ => unreachable!("header-boundary corpus has four shapes"),
             };
             eprintln!("AN15_CASE_SHAPE={shape}");
             let response = post_with_headers(app.clone(), body, &headers).await;
+            if shape_slot <= 1 {
+                assert_eq!(response.status(), StatusCode::CREATED);
+                continue;
+            }
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
@@ -1475,12 +1278,17 @@ mod tests {
             );
             assert!(
                 error.message().contains(
-                    "Recovery: Correct the invalid ATM request or state before retrying."
+                    "Recovery: ensure the client sends the documented JSON request body and retry"
                 ),
                 "case {case_index} must retain the actionable validation recovery"
             );
         }
-        assert!(calls.lock().expect("record calls").is_empty());
+        let calls = calls.lock().expect("record calls");
+        assert_eq!(calls.len(), 50);
+        assert!(calls.iter().all(
+            |(request, ingress)| request.authenticated_source_host.is_none()
+                && *ingress == AuthenticatedIngress::Local
+        ));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1499,7 +1307,7 @@ mod tests {
         };
 
         let local_calls = Arc::new(Mutex::new(Vec::new()));
-        let local = canonical_message_router(
+        let local = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: response.clone(),
                 calls: Arc::clone(&local_calls),
@@ -1513,7 +1321,7 @@ mod tests {
         assert_eq!(response_body(local_response).await, expected);
 
         let peer_calls = Arc::new(Mutex::new(Vec::new()));
-        let peer = canonical_message_router(
+        let peer = canonical_api_router(
             Arc::new(RecordingRouter {
                 response,
                 calls: Arc::clone(&peer_calls),
@@ -1563,7 +1371,7 @@ mod tests {
         body["tool_runtime_proof"] = serde_json::json!({"obsolete": [1, 2]});
         body["tool_sender_attestation"] = serde_json::json!("obsolete");
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1598,7 +1406,7 @@ mod tests {
         body["peer_daemon_escalation_provenance"] = serde_json::Value::Bool(true);
         let body = serde_json::to_vec(&body).expect("wire-carried marker JSON");
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1892,7 +1700,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn framework_json_and_body_rejections_keep_the_adr_032_schema() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1913,9 +1721,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn malformed_headers_are_rejected_as_direct_adr_032_errors() {
+    async fn non_json_content_type_does_not_reject_valid_json() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1926,30 +1734,15 @@ mod tests {
         );
         let request = serde_json::to_vec(&write_request()).expect("typed JSON");
 
-        for headers in [
-            vec![(CONTENT_TYPE, "text/plain")],
-            vec![
-                (CONTENT_TYPE, "application/json"),
-                (
-                    HeaderName::from_bytes(RETIRED_PEER_PROVENANCE_HEADER.as_bytes())
-                        .expect("canonical peer source header"),
-                    "not a valid host",
-                ),
-            ],
-        ] {
-            let response = post_with_headers(app.clone(), request.clone(), &headers).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let error: AtmError = serde_json::from_slice(&response_body(response).await)
-                .expect("ADR-032 header error JSON");
-            assert!(error.is_validation(), "{error:?}");
-        }
-        assert!(calls.lock().expect("calls").is_empty());
+        let response = post_with_headers(app, request, &[(CONTENT_TYPE, "text/plain")]).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(calls.lock().expect("calls").len(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn retired_peer_provenance_header_is_rejected_before_dispatch() {
+    async fn retired_peer_provenance_header_is_ignored() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -1969,21 +1762,17 @@ mod tests {
         ];
 
         let response = post_with_headers(app, request, &headers).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error: AtmError = serde_json::from_slice(&response_body(response).await)
-            .expect("ADR-032 header error JSON");
-        assert!(error.is_validation(), "{error:?}");
-        assert!(
-            error.message().contains(RETIRED_PEER_PROVENANCE_HEADER),
-            "{error:?}"
-        );
-        assert!(calls.lock().expect("calls").is_empty());
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, AuthenticatedIngress::Local);
+        assert_eq!(calls[0].0.authenticated_source_host, None);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn typed_core_errors_use_the_one_adr_032_response_mapper() {
         let expected = AtmError::daemon_unavailable("test core failure");
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: ResponseEnvelope::Error(expected.clone()),
                 calls: Arc::new(Mutex::new(Vec::new())),
@@ -2007,13 +1796,6 @@ mod tests {
 
     #[test]
     fn response_translation_uses_internal_and_serialization_error_codes() {
-        let mismatch =
-            match map_write_response(ApiResponse::new(ResponseEnvelope::RuntimeViewReloaded)) {
-                Ok(_) => panic!("non-write response must be rejected"),
-                Err(error) => error,
-            };
-        assert_eq!(mismatch.code(), AtmErrorCode::InternalError);
-
         let serialization = match json_response(StatusCode::OK, &FailingSerialize, None) {
             Ok(_) => panic!("failing serializer must be rejected"),
             Err(error) => error,
@@ -2162,7 +1944,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn authenticated_peer_rejects_a_security_mismatch_before_dispatch() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
@@ -2191,7 +1973,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn load_shed_rejects_without_an_application_queue() {
         let gate = Arc::new(Gate::default());
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(BlockingRouter {
                 gate: Arc::clone(&gate),
                 response: sent_response(),
@@ -2231,7 +2013,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn blocking_handler_operation_does_not_stall_the_tokio_worker() {
         let gate = Arc::new(Gate::default());
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(BlockingRouter {
                 gate: Arc::clone(&gate),
                 response: sent_response(),
@@ -2276,7 +2058,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn started_dispatch_returns_its_actual_response_after_the_advisory_deadline() {
         let gate = Arc::new(Gate::default());
-        let app = canonical_message_router(
+        let app = canonical_api_router(
             Arc::new(BlockingRouter {
                 gate: Arc::clone(&gate),
                 response: sent_response(),

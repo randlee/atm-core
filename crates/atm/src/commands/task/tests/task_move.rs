@@ -196,7 +196,7 @@ async fn peer_ingress_rejects_task_move_explicitly() {
     seed(&f).await;
     let router = f.router(Arc::new(atm_core::observability::NullObservability));
     let error = router
-        .dispatch(
+        .dispatch_with_request_id(
             atm_core::api::ApiRequest::new(RequestEnvelope::TaskMove(TaskMoveRequest {
                 caller_identity: TEST_SENDER.parse().unwrap(),
                 caller_team: TEST_TEAM.parse().unwrap(),
@@ -205,6 +205,7 @@ async fn peer_ingress_rejects_task_move_explicitly() {
             })),
             atm_core::AuthenticatedIngress::Peer,
             atm_core::RequestDeadline::after(std::time::Duration::from_secs(1)),
+            atm_core::protocol::next_request_id(),
         )
         .await
         .unwrap_err();
