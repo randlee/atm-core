@@ -179,6 +179,7 @@ mod tests {
         HookAction {
             command: HookActionCommand::TaskMove,
             run_as: None,
+            from: None,
             request: serde_json::json!({"caller_identity": "other", "caller_team": "test-team", "task_id": task, "target": {"to": "end"}}),
         }
     }

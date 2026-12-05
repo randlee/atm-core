@@ -38,7 +38,17 @@ pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
             let actions = object.get("atm-action").ok_or_else(|| {
                 AtmError::hook_malformed("handled cron reply requires atm-action")
             })?;
-            let actions: Vec<HookAction> = serde_json::from_value(actions.clone())
+            let mut actions = actions.clone();
+            if let Some(actions) = actions.as_array_mut() {
+                for action in actions {
+                    if let Some(action) = action.as_object_mut()
+                        && action.get("command").and_then(Value::as_str) != Some("send")
+                    {
+                        action.remove("from");
+                    }
+                }
+            }
+            let actions: Vec<HookAction> = serde_json::from_value(actions)
                 .map_err(|error| AtmError::hook_malformed(&format!("cron atm-action: {error}")))?;
             if actions
                 .iter()
@@ -275,7 +285,15 @@ impl HookReply {
         })?;
         match object.get("result").and_then(Value::as_str) {
             Some("handled") if object.len() == 2 && object.contains_key("atm-action") => {
-                let actions: Vec<HookAction> = serde_json::from_value(object["atm-action"].clone())
+                let mut raw = object["atm-action"].clone();
+                if let Some(actions) = raw.as_array_mut() {
+                    for action in actions {
+                        if let Some(action) = action.as_object_mut() {
+                            action.remove("from");
+                        }
+                    }
+                }
+                let actions: Vec<HookAction> = serde_json::from_value(raw)
                     .map_err(|error| AtmError::hook_malformed(&format!("atm-action: {error}")))?;
                 if actions.is_empty() || actions.len() > HOOK_ACTIONS_MAX {
                     return Err(AtmError::hook_malformed(&format!(
@@ -408,10 +426,49 @@ pub struct HookAction {
     pub command: HookActionCommand,
     #[serde(rename = "as", default)]
     pub run_as: Option<AgentName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub request: Value,
 }
 
 impl HookAction {
+    /// Verify an explicit cron sender against the persisted schedule creator.
+    pub fn validate_cron_from(&self, team: &TeamName, creator: &AgentName) -> Result<(), AtmError> {
+        let Some(from) = &self.from else {
+            return Ok(());
+        };
+        let address: atm_storage::AgentAddress = from.parse()?;
+        if address.team().is_some_and(|value| value.as_str() == "tool")
+            || address.team() != Some(team)
+            || address.agent() != creator
+            || address.host().is_some()
+            || address.chat_id().is_some()
+        {
+            return Err(
+                self.malformed("cron from must be the schedule creator's ordinary team address")
+            );
+        }
+        Ok(())
+    }
+    /// Convert a cron action, accepting the documented string destination.
+    pub fn into_cron_api_request(
+        &self,
+        team: &TeamName,
+        identity: &AgentName,
+    ) -> Result<ApiRequest, AtmError> {
+        let mut action = self.clone();
+        if action.command == HookActionCommand::Send && action.from.is_some() {
+            action.run_as = None;
+        }
+        if action.command == HookActionCommand::Send
+            && let Some(to) = action.request.get("to").and_then(Value::as_str)
+        {
+            let address: atm_storage::AgentAddress = to.parse()?;
+            action.request["to"] = serde_json::to_value(address)
+                .map_err(|error| action.malformed(&format!("destination: {error}")))?;
+        }
+        action.into_api_request(team, identity)
+    }
     fn malformed(&self, detail: &str) -> AtmError {
         AtmError::hook_malformed(&format!("action {}: {detail}", self.command))
     }
@@ -646,6 +703,7 @@ mod tests {
         HookAction {
             command,
             run_as: None,
+            from: None,
             request,
         }
     }
@@ -775,6 +833,7 @@ mod tests {
             for run_as in [None, Some("lead".parse().unwrap())] {
                 let candidate = HookAction {
                     run_as: run_as.clone(),
+                    from: None,
                     ..action(command, body.clone())
                 };
                 let (actual_variant, mapped) =
@@ -800,6 +859,7 @@ mod tests {
         expected["caller_identity"] = serde_json::to_value(&action_identity).unwrap();
         let candidate = HookAction {
             run_as: Some(action_identity),
+            from: None,
             ..action(HookActionCommand::TaskAssign, assign)
         };
         let ApiRequest::Write(mapped) = candidate.into_api_request(&team(), &identity()).unwrap()
@@ -838,6 +898,7 @@ mod tests {
             }
             let with_as = HookAction {
                 run_as: Some(identity()),
+                from: None,
                 ..action(command, body.clone())
             };
             malformed(with_as.into_api_request(&team(), &identity()));
@@ -868,6 +929,17 @@ mod tests {
     }
 
     #[test]
+    fn cron_sender_precedence_and_task_from_are_accepted() {
+        for body in [
+            r#"{"result":"handled","atm-action":[{"command":"send","from":null,"request":{}}]}"#,
+            r#"{"result":"handled","atm-action":[{"command":"send","from":"sender@test-team","as":"sender","request":{}}]}"#,
+        ] {
+            assert!(parse_cron_tick_reply(body.as_bytes()).is_ok());
+        }
+        assert!(HookReply::parse(br#"{"result":"handled","atm-action":[{"command":"send","from":null,"request":{}}]}"#).is_ok());
+    }
+
+    #[test]
     fn trigger_requires_earlier_matching_close() {
         let mut body = write_body();
         body["task_id"] = json!("work-1");
@@ -881,6 +953,7 @@ mod tests {
         );
         let error = HookAction {
             run_as: Some(identity()),
+            from: None,
             ..trigger.clone()
         }
         .into_api_request(&team(), &identity())

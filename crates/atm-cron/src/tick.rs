@@ -51,6 +51,7 @@ pub(crate) enum CronRunOutcome {
     Timeout,
     Malformed,
     ActionErr(AtmErrorCode),
+    TransitionFailed(AtmErrorCode),
     Stopped(String),
     StopCheckFailed(AtmErrorCode),
 }
@@ -67,6 +68,7 @@ impl CronRunOutcome {
             Self::Timeout => "timeout".into(),
             Self::Malformed => "malformed".into(),
             Self::ActionErr(code) => format!("action_err: {code}"),
+            Self::TransitionFailed(code) => format!("transition_failed: {code}"),
             Self::Stopped(reason) => atm_core::boundary::stopped_outcome(reason),
             Self::StopCheckFailed(code) => format!("stop_check_failed: {code}"),
         }
@@ -150,6 +152,9 @@ fn transition_for_record(outcome: &CronRunOutcome) -> atm_core::boundary::CronRu
         CronRunOutcome::Exit(_) => failure_for_record(CronFailureKind::RunnerExit, None),
         CronRunOutcome::ActionErr(code) => {
             failure_for_record(CronFailureKind::ActionFailed, Some(*code))
+        }
+        CronRunOutcome::TransitionFailed(code) => {
+            failure_for_record(CronFailureKind::TransitionCommitFailed, Some(*code))
         }
         CronRunOutcome::StopCheckFailed(code) => {
             failure_for_record(CronFailureKind::StopCheckFailed, Some(*code))

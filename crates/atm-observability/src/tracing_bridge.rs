@@ -429,6 +429,15 @@ impl RetainedVisitor {
             .and_then(|value| value.as_str().map(ToOwned::to_owned))
     }
     fn into_fields(mut self, component: &str, origin: &str) -> Vec<(&'static str, FieldValue)> {
+        if component == "atm_cron::engine" {
+            if let Some(value) = self.fields.get_mut("cron_diagnostic") {
+                *value = value.as_str().map_or(Value::Null, |text| {
+                    Value::String(atm_core::observability::redact_cron_diagnostic(text))
+                });
+            }
+        } else {
+            self.fields.remove("cron_diagnostic");
+        }
         self.fields
             .insert("component", Value::String(component.to_string()));
         self.fields
@@ -713,7 +722,7 @@ mod tests {
         let (tempdir, bridge) = bridge();
         with_bridge(
             &bridge,
-            || tracing::warn!(target: "atm_http_runtime::delivery", body = "body-secret", recipient = "recipient-secret", token = "token-secret", env = "env-secret", code = "ATM_REDACTION", "redact"),
+            || tracing::warn!(target: "atm_http_runtime::delivery", body = "body-secret", recipient = "recipient-secret", token = "token-secret", env = "env-secret", cron_diagnostic = "unrelated-free-text", code = "ATM_REDACTION", "redact"),
         );
         let content = lines(&tempdir, &bridge, 1);
         for secret in [
@@ -721,6 +730,7 @@ mod tests {
             "recipient-secret",
             "token-secret",
             "env-secret",
+            "unrelated-free-text",
         ] {
             assert!(!content.contains(secret), "secret leaked: {content}");
         }

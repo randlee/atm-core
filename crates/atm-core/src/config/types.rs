@@ -64,6 +64,8 @@ pub struct AtmConfig {
     /// deprecated token only for compatibility reporting, not runtime identity
     /// resolution.
     pub obsolete_identity: Option<String>,
+    /// Retired config keys found in this file, for CLI and doctor diagnostics.
+    pub retired_hook_keys: Vec<RetiredHookKey>,
     pub default_team: Option<TeamName>,
     pub team_members: Vec<TeamName>,
     /// Bounded message payload policy shared by inline, stdin, and daemon
@@ -93,10 +95,33 @@ pub struct AtmConfig {
     pub config_root: PathBuf,
 }
 
+/// Retired post-send configuration inputs, ignored by the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetiredHookKey {
+    Hooks,
+    Members,
+    Hook,
+    Senders,
+    Recipients,
+}
+
+impl RetiredHookKey {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hooks => "[[atm.post_send_hooks]]",
+            Self::Members => "[atm].post_send_hook_members",
+            Self::Hook => "[atm].post_send_hook",
+            Self::Senders => "[atm].post_send_hook_senders",
+            Self::Recipients => "[atm].post_send_hook_recipients",
+        }
+    }
+}
+
 impl Default for AtmConfig {
     fn default() -> Self {
         Self {
             obsolete_identity: None,
+            retired_hook_keys: Vec::new(),
             default_team: None,
             team_members: Vec::new(),
             max_message_bytes: ByteCount::new(DEFAULT_MAX_MESSAGE_BYTES),

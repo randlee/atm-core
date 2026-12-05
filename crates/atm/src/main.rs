@@ -264,6 +264,13 @@ async fn run() -> Result<(), AtmError> {
         tracing::info!(launch_cwd = %launch_cwd.display(), "atm process started");
     }
 
+    if let Ok(cwd) = home::command_invocation_dir()
+        && let Ok(Some(config)) = atm_core::load_atm_config(&cwd)
+        && let Some((code, message)) = atm_core::retired_hook_warning(&config)
+    {
+        eprintln!("warning [{code}]: {message}");
+    }
+
     let result = match cli.run(&observability).await {
         Ok(()) => Ok(()),
         Err(error) => Err(report_and_map_service_error(&observability, error)),

@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use atm_core::ack::{AckRequest, ack_mail_with_runtime};
 use atm_core::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
-use atm_core::list::{ListQuery, TaskLedgerQuery, list_task_ledger_with_runtime_async};
+use atm_core::list::{
+    ListQuery, TaskLedgerQuery, list_mail_with_runtime, list_task_ledger_with_runtime_async,
+};
 use atm_core::observability::NullObservability;
 use atm_core::schema::AtmMessageId;
 use atm_core::send::{NudgeMode, SendMessageSource, WriteRequest, write_mail_with_runtime};
@@ -135,6 +137,53 @@ impl Fixture {
         .expect("list query")
         .with_task_ledger(view)
     }
+}
+
+#[test]
+fn retired_hook_config_allows_real_send_and_persisted_delivery() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.root.path().join(".atm.toml"),
+        "[[atm.post_send_hooks]]\ncommand = [\"never-run\"]\n",
+    )
+    .expect("config");
+    let config = atm_core::load_atm_config(fixture.root.path())
+        .unwrap()
+        .unwrap();
+    let (code, warning) = atm_core::retired_hook_warning(&config).expect("retired key warning");
+    assert_eq!(
+        code,
+        atm_core::error::AtmErrorCode::ConfigRetiredLegacyHookKeys
+    );
+    assert!(warning.contains("[[atm.post_send_hooks]]"));
+    let outcome = write_mail_with_runtime(
+        fixture.request(ASSIGNER, None, None),
+        &NullObservability,
+        &fixture.runtime,
+    )
+    .expect("send succeeds");
+    let id = outcome.persisted_message_id();
+    let query = ListQuery::new(
+        fixture.root.path().to_path_buf(),
+        fixture.root.path().to_path_buf(),
+        ASSIGNEE.parse().unwrap(),
+        None,
+        fixture.team.clone(),
+        ReadSelection::All,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mailbox = list_mail_with_runtime(query, &NullObservability, &fixture.runtime)
+        .expect("recipient mailbox");
+    assert!(
+        mailbox.rows.iter().any(|row| row.message_id == Some(id)),
+        "message must be persisted for recipient: {mailbox:?}"
+    );
 }
 
 #[tokio::test]

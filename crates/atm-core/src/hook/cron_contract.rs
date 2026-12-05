@@ -31,6 +31,7 @@ pub struct CronStopReply {
     pub stop: bool,
     pub reason: Option<CronDiagnosticDetail>,
     pub output: Vec<CronModuleOutput>,
+    pub stderr_tail: String,
 }
 
 impl CronStopReply {
@@ -54,6 +55,7 @@ impl CronStopReply {
             stop,
             reason,
             output,
+            stderr_tail: String::new(),
         })
     }
 }
@@ -62,6 +64,7 @@ impl CronStopReply {
 pub struct CronHookOutcome {
     pub reply: CronTickReply,
     pub elapsed_ms: u64,
+    pub stderr_tail: String,
 }
 
 #[cfg(test)]

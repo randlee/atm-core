@@ -26,6 +26,7 @@ pub const RETAINED_FIELD_ALLOWLIST: &[&str] = &[
     "level",
     "component",
     "code",
+    "cron_diagnostic",
     "command",
     "action",
     "correlation_id",
@@ -52,7 +53,91 @@ pub const RETAINED_FIELD_ALLOWLIST: &[&str] = &[
 /// Removes fields that are not permitted to reach retained diagnostics.
 pub fn sanitize_retained_fields(mut fields: Map<String, Value>) -> Map<String, Value> {
     fields.retain(|key, _| RETAINED_FIELD_ALLOWLIST.contains(&key.as_str()));
+    if let Some(value) = fields.get_mut("cron_diagnostic") {
+        *value = value.as_str().map_or(Value::Null, |text| {
+            Value::String(redact_cron_diagnostic(text))
+        });
+    }
     fields
+}
+
+/// Masks recognized credential assignments and bearer values in cron diagnostics.
+/// Other arbitrary secret formats cannot be recognized automatically.
+pub fn redact_cron_diagnostic(text: &str) -> String {
+    let mut result = text.to_owned();
+    for key in [
+        "token",
+        "password",
+        "secret",
+        "authorization",
+        "api_key",
+        "credential",
+        "bearer",
+    ] {
+        let mut start = 0;
+        while let Some(offset) = result[start..].to_ascii_lowercase().find(key) {
+            let index = start + offset;
+            let after = index + key.len();
+            let bytes = result.as_bytes();
+            if index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_') {
+                start = after;
+                continue;
+            }
+            let mut value = after;
+            if key == "bearer" {
+                if bytes.get(value) != Some(&b' ') {
+                    start = after;
+                    continue;
+                }
+            } else {
+                if bytes.get(value) == Some(&b'\"') || bytes.get(value) == Some(&b'\'') {
+                    value += 1;
+                }
+                while bytes.get(value).is_some_and(u8::is_ascii_whitespace) {
+                    value += 1;
+                }
+                if !matches!(bytes.get(value), Some(b'=' | b':')) {
+                    start = after;
+                    continue;
+                }
+                value += 1;
+            }
+            while bytes.get(value).is_some_and(u8::is_ascii_whitespace) {
+                value += 1;
+            }
+            let quote = bytes
+                .get(value)
+                .copied()
+                .filter(|byte| matches!(*byte, b'\"' | b'\''));
+            if quote.is_some() {
+                value += 1;
+            }
+            if result[value..].to_ascii_lowercase().starts_with("bearer ") {
+                value += 7;
+            }
+            if result[value..].starts_with("[REDACTED]") {
+                start = value + "[REDACTED]".len();
+                continue;
+            }
+            let mut end = value;
+            while bytes.get(end).is_some_and(|byte| match quote {
+                Some(quote) => *byte != quote && *byte != b'\n' && *byte != b'\r',
+                None => {
+                    !byte.is_ascii_whitespace()
+                        && !matches!(*byte, b',' | b';' | b'\"' | b'\'' | b'}' | b']')
+                }
+            }) {
+                end += 1;
+            }
+            if end == value {
+                start = after;
+                continue;
+            }
+            result.replace_range(value..end, "[REDACTED]");
+            start = value + "[REDACTED]".len();
+        }
+    }
+    result
 }
 
 /// Returns the dedicated graft fallback satellite path.
@@ -998,6 +1083,21 @@ fn normalized_number_len_exceeds_limit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cron_diagnostic_masks_recognized_credentials() {
+        let value = super::redact_cron_diagnostic(
+            r#"token=one password:two {"api_key":"three"} Authorization: Bearer four secret='five six'"#,
+        );
+        for secret in ["one", "two", "three", "four", "five", "six"] {
+            assert!(!value.contains(secret), "credential leaked: {value}");
+        }
+        assert!(value.contains("[REDACTED]"));
+        assert_eq!(
+            super::redact_cron_diagnostic("tokenization is unchanged"),
+            "tokenization is unchanged"
+        );
+    }
+
     use super::{
         AtmJsonNumber, AtmLogQuery, AtmObservabilityHealth, AtmObservabilityHealthState,
         AtmTelemetryExportFailure, AtmTelemetryExportHealth, AtmTelemetryExportState, LogFieldKey,

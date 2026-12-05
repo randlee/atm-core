@@ -111,6 +111,7 @@ pub enum CronFailureKind {
     Refused,
     ActionFailed,
     StopCheckFailed,
+    TransitionCommitFailed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -414,6 +415,14 @@ mod tests {
         assert!(DeliveryRetryCause::parse("\n".into()).is_err());
         assert!(
             DeliveryRetryCause::parse("x".repeat(CRON_DELIVERY_RETRY_CAUSE_MAX_BYTES + 1)).is_err()
+        );
+    }
+
+    #[test]
+    fn transition_commit_failure_kind_has_stable_wire_name() {
+        assert_eq!(
+            serde_json::to_value(CronFailureKind::TransitionCommitFailed).expect("serialize"),
+            serde_json::Value::String("transition_commit_failed".to_owned())
         );
     }
 }

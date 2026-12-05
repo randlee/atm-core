@@ -251,6 +251,33 @@ impl World {
     }
 }
 
+fn legacy_cron_world() -> World {
+    let root = tempfile::tempdir().unwrap();
+    let database_dir = root.path().join("runtime");
+    std::fs::create_dir(&database_dir).unwrap();
+    atm_storage_rusqlite::create_legacy_cron_table_for_test(&database_dir.join("mail.sqlite3"))
+        .unwrap();
+    let assembly = open_isolated_sqlite_boundary(root.path())
+        .unwrap()
+        .for_daemon();
+    let world = World::assemble(root, assembly).unwrap();
+    world.seed_roster();
+    world
+}
+
+fn set_creator_pane(world: &World) {
+    let team = TEST_TEAM.parse::<atm_core::types::TeamName>().unwrap();
+    let store = world.runtime.shared_roster_store_arc();
+    let mut roster = store.load_roster(&team).unwrap();
+    let creator = roster
+        .members
+        .iter_mut()
+        .find(|entry| entry.agent_name.as_str() == TEST_SENDER)
+        .unwrap();
+    creator.recipient_pane_id = Some(atm_core::types::PaneId::from_cli("%1").unwrap());
+    store.save_roster(&roster).unwrap();
+}
+
 fn registration(root: &std::path::Path, phase: &str, hook: &str) -> HookRegistration {
     HookRegistration {
         team: TEST_TEAM.parse().unwrap(),
@@ -1084,4 +1111,571 @@ async fn cron_tick_action_runs_unhooked() {
     );
     assert!(!cwd_b.join("fixture_request.json").exists());
     world.shutdown().await;
+}
+
+async fn guarded_cron_test(name: &str, run: impl std::future::Future<Output = ()>) {
+    const CHILD: &str = "ATM_CRON_REGRESSION_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        run.await;
+        return;
+    }
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("hook_cron_composition_tests::{name}"),
+            "--nocapture",
+        ])
+        .env(CHILD, name)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    match tokio::time::timeout(atm_core::test_support::HANG_GUARD, child.wait()).await {
+        Ok(status) => assert!(
+            status.unwrap().success(),
+            "cron regression child failed: {name}"
+        ),
+        Err(_) => {
+            child
+                .kill()
+                .await
+                .expect("kill stuck cron regression child");
+            panic!("cron regression hang guard expired: {name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn cron_handled_send_and_passthrough_commit_once() {
+    guarded_cron_test("cron_handled_send_and_passthrough_commit_once", async {
+        for handled in [false, true] {
+            let mut world = legacy_cron_world();
+            let mut request = world.write();
+            request.task_id = None;
+            let reply = if handled {
+                json!({"result":"handled","atm-action":[{"command":"send","request":request}]})
+            } else {
+                json!({"result":"pass-through"})
+            };
+            std::fs::write(
+                world.root.path().join("fixture_reply.json"),
+                reply.to_string(),
+            )
+            .unwrap();
+            std::fs::write(world.root.path().join("fixture_hooks.txt"), "cron.tick\n").unwrap();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let mut spec = world.spec();
+            spec.module_path =
+                registration(world.root.path(), TEST_TEAM, "task.assign").module_path;
+            spec.stop = StopCondition::Until {
+                at: (now() + chrono::Duration::hours(1)).into(),
+            };
+            let schedule = cron.start(spec).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+            let rows = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert!(rows[0].last_run_at.is_some());
+            assert_eq!(
+                rows[0].last_outcome.as_deref(),
+                Some(if handled { "actions:1" } else { "ok" })
+            );
+            let backend = atm_storage_rusqlite::SqliteStorageBackend::new(
+                world.root.path().join("runtime/mail.sqlite3"),
+            )
+            .unwrap();
+            let messages = backend
+                .message_store()
+                .list_messages(&atm_storage::MessageQuery {
+                    team: TEST_TEAM.parse().unwrap(),
+                    agent: TEST_RECIPIENT.parse().unwrap(),
+                    sender: None,
+                    task_id: None,
+                    limit: None,
+                })
+                .unwrap();
+            assert_eq!(messages.len(), usize::from(handled));
+            world.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn migrated_cron_stop_false_runs_tick() {
+    guarded_cron_test("migrated_cron_stop_false_runs_tick", async {
+        for distinct_instants in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let database_dir = root.path().join("runtime");
+            std::fs::create_dir(&database_dir).unwrap();
+            let path = database_dir.join("mail.sqlite3");
+            atm_storage_rusqlite::create_legacy_cron_table_for_test(&path).unwrap();
+            let assembly = open_isolated_sqlite_boundary(root.path())
+                .unwrap()
+                .for_daemon();
+            let mut world = World::assemble(root, assembly).unwrap();
+            let clock = Arc::new(ManualClock::new(now()));
+            let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+            runner
+                .stop_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(
+                    atm_core::hook::CronStopReply::new(false, None, vec![]).unwrap()
+                ));
+            runner
+                .tick_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(atm_core::hook::CronHookOutcome {
+                    reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+                    elapsed_ms: 0,
+                    stderr_tail: String::new(),
+                }));
+            if distinct_instants {
+                let tick_clock = clock.clone();
+                *runner.on_tick.lock().unwrap() = Some(Box::new(move || {
+                    tick_clock.advance(chrono::Duration::milliseconds(1))
+                }));
+            }
+            let mut composition = world.runtime_cron_composition();
+            composition.cron_runner = runner.clone();
+            let cron =
+                crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+            assert_eq!(
+                runner
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|call| call.3)
+                    .collect::<Vec<_>>(),
+                [true, false]
+            );
+            let schedules = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert!(schedules[0].last_run_at.is_some());
+            assert_eq!(schedules[0].last_outcome.as_deref(), Some("ok"));
+            world.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_module_stop_false_persists_continue_and_success() {
+    guarded_cron_test(
+        "legacy_module_stop_false_persists_continue_and_success",
+        async {
+            let mut world = legacy_cron_world();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+
+            let rows = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert_eq!(rows[0].last_run_at, Some(clock.now().into()));
+            assert_eq!(rows[0].last_outcome.as_deref(), Some("ok"));
+            assert_eq!(
+                atm_storage_rusqlite::cron_transition_kinds_for_test(
+                    &world.root.path().join("runtime/mail.sqlite3"),
+                    i64::try_from(schedule.id.get()).unwrap(),
+                )
+                .unwrap(),
+                ["continue", "success"]
+            );
+            let calls: Vec<Value> =
+                std::fs::read_to_string(world.root.path().join("cron_requests.jsonl"))
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0]["argv"][0], "cron.stop");
+            assert_eq!(calls[1]["argv"][0], "cron.tick");
+            world.shutdown().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_module_tick_failure_persists_and_notifies_creator() {
+    guarded_cron_test(
+        "legacy_module_tick_failure_persists_and_notifies_creator",
+        async {
+            let mut world = legacy_cron_world();
+            set_creator_pane(&world);
+            std::fs::write(world.root.path().join("cron.tick.refuse"), "refuse").unwrap();
+            let emitter =
+                Arc::new(atm_runtime_test_support::RecordingCronLifecycleNudgeEmitter::default());
+            emitter
+                .replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(atm_storage::DeliveryReceipt::Accepted {
+                    receipt_id: "cron-tick-failure-notice".into(),
+                }));
+            world.lifecycle_nudge_emitter = emitter.clone();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+
+            let rows = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert!(
+                rows[0]
+                    .last_outcome
+                    .as_deref()
+                    .is_some_and(|outcome| outcome.starts_with("failure:"))
+            );
+            let database = world.root.path().join("runtime/mail.sqlite3");
+            let calls =
+                std::fs::read_to_string(world.root.path().join("cron_requests.jsonl")).unwrap();
+            let transitions = atm_storage_rusqlite::cron_transition_kinds_for_test(
+                &database,
+                i64::try_from(schedule.id.get()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                transitions,
+                ["continue", "failure"],
+                "module calls: {calls}"
+            );
+            assert!(
+                atm_storage_rusqlite::cron_failure_code_for_test(
+                    &database,
+                    i64::try_from(schedule.id.get()).unwrap(),
+                )
+                .unwrap()
+                .is_some()
+            );
+            let emitted = emitter.emitted.lock().unwrap().clone();
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].0.recipient.as_str(), TEST_SENDER);
+            assert!(matches!(
+                emitted[0].1,
+                atm_core::boundary::CronLifecycleNudgeTarget::Tmux(_)
+            ));
+            world.shutdown().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cron_send_sender_precedence_is_durable() {
+    guarded_cron_test("cron_send_sender_precedence_is_durable", async {
+        for mode in ["from", "both", "as", "as_other", "default", "self"] {
+            let mut world = World::new();
+            world.seed_roster();
+            let mut request = world.write();
+            request.task_id = None;
+            let mut action = json!({"command":"send","request":request});
+            match mode {
+                "from" | "both" | "self" => {
+                    action["from"] = json!(format!("{TEST_SENDER}@{TEST_TEAM}"));
+                    if mode == "both" {
+                        action["as"] = json!(TEST_RECIPIENT);
+                    }
+                    let recipient = if mode == "self" {
+                        TEST_SENDER
+                    } else {
+                        TEST_RECIPIENT
+                    };
+                    action["request"]["to"] = json!(format!("{recipient}@{TEST_TEAM}"));
+                }
+                "as" => action["as"] = json!(TEST_SENDER),
+                "as_other" => {
+                    action["as"] = json!(TEST_RECIPIENT);
+                    action["request"]["to"] = json!(format!("{TEST_SENDER}@{TEST_TEAM}"));
+                }
+                _ => {}
+            }
+            let probe = json!({"result":"handled","atm-action":[action.clone()]});
+            let parsed =
+                atm_core::hook::parse_cron_tick_reply(probe.to_string().as_bytes()).unwrap();
+            if let atm_core::hook::CronTickReply::Handled { actions, .. } = parsed {
+                actions[0]
+                    .into_cron_api_request(
+                        &TEST_TEAM.parse().unwrap(),
+                        &TEST_SENDER.parse().unwrap(),
+                    )
+                    .unwrap();
+            } else {
+                panic!("handled reply expected");
+            }
+            std::fs::write(
+                world.root.path().join("fixture_reply.json"),
+                json!({"result":"handled","atm-action":[action]}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(world.root.path().join("fixture_hooks.txt"), "cron.tick\n").unwrap();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let mut spec = world.spec();
+            spec.module_path =
+                registration(world.root.path(), TEST_TEAM, "task.assign").module_path;
+            spec.stop = StopCondition::Until {
+                at: (now() + chrono::Duration::hours(1)).into(),
+            };
+            let schedule = cron.start(spec).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+            let backend = atm_storage_rusqlite::SqliteStorageBackend::new(
+                world.root.path().join("runtime/mail.sqlite3"),
+            )
+            .unwrap();
+            let messages = backend
+                .message_store()
+                .list_messages(&atm_storage::MessageQuery {
+                    team: TEST_TEAM.parse().unwrap(),
+                    agent: if mode == "as_other" {
+                        TEST_SENDER
+                    } else {
+                        TEST_RECIPIENT
+                    }
+                    .parse()
+                    .unwrap(),
+                    sender: None,
+                    task_id: None,
+                    limit: None,
+                })
+                .unwrap();
+            let schedules = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            if mode == "self" {
+                assert!(messages.is_empty());
+                let code = atm_storage_rusqlite::cron_failure_code_for_test(
+                    &world.root.path().join("runtime/mail.sqlite3"),
+                    i64::try_from(schedule.id.get()).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(code.as_deref(), Some("ATM_SELF_ADDRESSED_SEND_INVALID"));
+                world.shutdown().await;
+                continue;
+            }
+            assert_eq!(messages.len(), 1, "{mode}: {:?}", schedules[0].last_outcome);
+            let envelope = &messages[0].envelope;
+            assert_eq!(
+                envelope.from.as_str(),
+                if mode == "as_other" {
+                    TEST_RECIPIENT
+                } else if mode == "default" {
+                    "cron"
+                } else {
+                    TEST_SENDER
+                }
+            );
+            assert_eq!(
+                envelope.source_team.as_ref().map(|team| team.as_str()),
+                Some(if mode == "default" { "tool" } else { TEST_TEAM })
+            );
+            world.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transition_failure_reaches_retained_jsonl() {
+    guarded_cron_test("transition_failure_reaches_retained_jsonl", async {
+        tokio::task::spawn_blocking(transition_failure_reaches_retained_jsonl_inner)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+fn transition_failure_reaches_retained_jsonl_inner() {
+    use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+    use tracing_subscriber::prelude::*;
+    let directory = tempfile::tempdir().unwrap();
+    let logs = directory.path().join("logs");
+    let duration = Duration::from_secs(60);
+    let logger = Arc::new(
+        build_retained_logger(
+            "atm",
+            &logs,
+            RetainedLogPolicy {
+                rotation_max_bytes: 1024 * 1024,
+                rotation_max_files: 2,
+                retention_max_age: duration,
+                maintenance_cadence: duration,
+                writer_shutdown_timeout: duration,
+                maintenance_max_work_per_pass: Some(2),
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let subscriber = tracing_subscriber::registry().with(TracingBridgeLayer::new(logger.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let world = World::new();
+            let clock = Arc::new(ManualClock::new(now()));
+            let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+            runner
+                .stop_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(
+                    atm_core::hook::CronStopReply::new(false, None, vec![]).unwrap()
+                ));
+            runner
+                .tick_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(atm_core::hook::CronHookOutcome {
+                    reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+                    elapsed_ms: 0,
+                    stderr_tail: "controlled module diagnostic token=planted-secret".into(),
+                }));
+            let transitions =
+                Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+            transitions.commit_results.lock().unwrap().extend([
+                Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+                Err(AtmError::new(
+                    AtmErrorCode::StoreQueryFailed,
+                    "controlled transition failure",
+                )),
+            ]);
+            let cron = Arc::new(
+                AtmCron::new(world.deps(clock.clone())).with_typed_execution(
+                    atm_cron::CronEngineDeps {
+                        runner,
+                        transitions,
+                        lifecycle_delivery: Arc::new(
+                            atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+                        ),
+                        module_mail_delivery: Arc::new(
+                            atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+                        ),
+                    },
+                ),
+            );
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            let worker = cron.start_worker().await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            worker.shutdown(stop_deadline()).await;
+            world.shutdown().await;
+        });
+        runtime.shutdown_timeout(atm_core::test_support::HANG_GUARD);
+    });
+    logger.flush().unwrap();
+    let content = std::fs::read_to_string(logs.join("atm.log.jsonl")).unwrap();
+    let records: Vec<Value> = content
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let event = records
+        .iter()
+        .find(|event| event["fields"]["action"] == "transition_failed")
+        .expect("retained transition failure");
+    assert_eq!(event["fields"]["code"], "ATM_STORE_QUERY_FAILED");
+    let diagnostic = event["fields"]["cron_diagnostic"].as_str().unwrap();
+    assert!(diagnostic.contains("controlled transition failure"));
+    assert!(diagnostic.contains("controlled module diagnostic"));
+    assert!(diagnostic.contains("token=[REDACTED]"));
+    assert!(!content.contains("planted-secret"));
 }

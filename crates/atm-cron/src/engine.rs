@@ -5,6 +5,7 @@
 //! attempts lifecycle nudges and canonical module-mail delivery.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "test-utils")]
 use std::{collections::BTreeMap, sync::Mutex};
@@ -14,7 +15,7 @@ use atm_core::{
     boundary::{
         CronCommitResult, CronDeliveryIntent, CronDeliveryKey, CronDiagnosticDetail, CronFailure,
         CronFailureKind, CronHookRunner, CronLifecycleNudger, CronModuleMailDelivery,
-        CronRunPermit, CronRunTransition, CronSchedule, CronScheduleId, CronSuccess,
+        CronNoticeKey, CronRunPermit, CronRunTransition, CronSchedule, CronScheduleId, CronSuccess,
         CronTransitionStore, CronTransitionWrite, DeliveryReceipt, DispatchSpec, HookName,
         HookTarget, PendingCronDelivery, StopCondition,
     },
@@ -48,7 +49,10 @@ pub(crate) struct CronEngine {
 struct Execution {
     transition: CronRunTransition,
     outputs: Vec<atm_core::boundary::CronModuleOutput>,
+    stderr_tail: String,
 }
+
+static FALLBACK_NOTICE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 impl CronEngine {
     pub(crate) fn new(deps: CronEngineDeps) -> Self {
@@ -60,9 +64,8 @@ impl CronEngine {
     }
 
     /// Returns the original runner error observed while executing this schedule.
-    ///
-    /// This is test support only: durable cron state retains its stable generic
-    /// failure diagnostic and never stores adapter-provided child stderr.
+    /// This is test support only; durable diagnostics are carried by the typed
+    /// cron transition itself.
     #[cfg(feature = "test-utils")]
     pub(crate) fn runner_failure(&self, schedule: &CronSchedule) -> Option<AtmError> {
         self.runner_failures
@@ -162,7 +165,7 @@ impl CronEngine {
                 match self.deps.lifecycle_delivery.deliver(&intent).await {
                     Ok(receipt) => Some((key, receipt)),
                     Err(error) => {
-                        tracing::error!(subsystem = "atm_cron", action = "lifecycle_delivery_failed", schedule = %schedule.id, %error, "cron lifecycle delivery failed: {error}");
+                        tracing::error!(subsystem = "atm_cron", action = "lifecycle_delivery_failed", schedule = %schedule.id, error_code = %error.code(), error_message = %error.message(), "cron lifecycle delivery failed");
                         None
                     }
                 }
@@ -191,7 +194,7 @@ impl CronEngine {
                 {
                     Ok(receipt) => Some((intent.key, receipt)),
                     Err(error) => {
-                        tracing::error!(subsystem = "atm_cron", action = "module_mail_delivery_failed", schedule = %schedule.id, message_id = %intent.message_id, %error, "cron module mail delivery failed: {error}");
+                        tracing::error!(subsystem = "atm_cron", action = "module_mail_delivery_failed", schedule = %schedule.id, message_id = %intent.message_id, error_code = %error.code(), error_message = %error.message(), "cron module mail delivery failed");
                         None
                     }
                 }
@@ -232,13 +235,9 @@ impl CronEngine {
         schedule: &CronSchedule,
         transition: CronRunTransition,
     ) -> bool {
-        match self.commit(cron, schedule, transition, Vec::new()).await {
-            Ok(applied) => applied,
-            Err(error) => {
-                tracing::error!(subsystem = "atm_cron", action = "transition_failed", schedule = %schedule.id, %error, "cron transition commit failed: {error}");
-                false
-            }
-        }
+        self.commit_or_report(cron, schedule, Execution::new(transition, Vec::new()))
+            .await
+            .unwrap_or(false)
     }
 
     pub(crate) async fn run_one(
@@ -248,66 +247,187 @@ impl CronEngine {
     ) -> tick::CronRunOutcome {
         let started = cron.deps.clock.now();
         let target = HookTarget::from(schedule);
-        let execution = if tick::stop_due(&schedule.stop, started) {
-            Execution::new(
-                CronRunTransition::Stopped {
-                    reason: diagnostic("until reached"),
-                },
-                Vec::new(),
-            )
-        } else {
-            if schedule.stop == StopCondition::Hook {
-                match self.stop(cron, schedule, &target).await {
-                    Ok(stop) if stop.stop => {
-                        let transition = CronRunTransition::Stopped {
-                            reason: stop.reason.expect("CronStopReply invariant"),
-                        };
-                        let outcome = outcome_for(&transition);
-                        let _ = self.commit(cron, schedule, transition, stop.output).await;
-                        tick::log(schedule, "tick", &outcome, elapsed(cron, started));
-                        return outcome;
-                    }
-                    Ok(stop) => {
-                        if !self
-                            .commit(
-                                cron,
-                                schedule,
-                                CronRunTransition::StopCheckContinues,
-                                stop.output,
-                            )
-                            .await
-                            .unwrap_or(false)
-                        {
-                            return tick::CronRunOutcome::SkippedInFlight;
-                        }
-                    }
-                    Err(error) => {
-                        let transition = failure(
-                            CronFailureKind::StopCheckFailed,
-                            Some(error.code()),
-                            "cron stop check failed",
-                        );
-                        let outcome = outcome_for(&transition);
-                        let _ = self.commit(cron, schedule, transition, Vec::new()).await;
+        if let Some(outcome) = self.run_until_stop(cron, schedule, started).await {
+            return outcome;
+        }
+        if schedule.stop == StopCondition::Hook
+            && let Some(outcome) = self.run_stop_hook(cron, schedule, &target, started).await
+        {
+            return outcome;
+        }
+        let execution = self.tick(cron, schedule, &target).await;
+        self.commit_and_log(cron, schedule, execution, "tick", started)
+            .await
+    }
+
+    async fn commit_and_log(
+        &self,
+        cron: &AtmCron,
+        schedule: &CronSchedule,
+        execution: Execution,
+        action: &str,
+        started: chrono::DateTime<chrono::Utc>,
+    ) -> tick::CronRunOutcome {
+        let outcome = outcome_for(&execution.transition);
+        let result = self
+            .commit_or_report(cron, schedule, execution)
+            .await
+            .err()
+            .unwrap_or(outcome);
+        tick::log(schedule, action, &result, elapsed(cron, started));
+        result
+    }
+
+    async fn run_until_stop(
+        &self,
+        cron: &AtmCron,
+        schedule: &CronSchedule,
+        started: chrono::DateTime<chrono::Utc>,
+    ) -> Option<tick::CronRunOutcome> {
+        if !tick::stop_due(&schedule.stop, started) {
+            return None;
+        }
+        let execution = Execution::new(
+            CronRunTransition::Stopped {
+                reason: diagnostic("until reached"),
+            },
+            Vec::new(),
+        );
+        Some(
+            self.commit_and_log(cron, schedule, execution, "tick", started)
+                .await,
+        )
+    }
+
+    async fn run_stop_hook(
+        &self,
+        cron: &AtmCron,
+        schedule: &CronSchedule,
+        target: &HookTarget,
+        started: chrono::DateTime<chrono::Utc>,
+    ) -> Option<tick::CronRunOutcome> {
+        match self.stop(cron, schedule, target).await {
+            Ok(stop) if !stop.stop => {
+                let execution = Execution {
+                    transition: CronRunTransition::StopCheckContinues,
+                    outputs: stop.output,
+                    stderr_tail: stop.stderr_tail,
+                };
+                match self.commit_or_report(cron, schedule, execution).await {
+                    Ok(true) => None,
+                    Ok(false) => Some(tick::CronRunOutcome::SkippedInFlight),
+                    Err(outcome) => {
                         tick::log(schedule, "stop_check", &outcome, elapsed(cron, started));
-                        return outcome;
+                        Some(outcome)
                     }
                 }
             }
-            self.tick(cron, schedule, &target).await
+            result => {
+                let (execution, action) = match result {
+                    Ok(stop) => (
+                        Execution {
+                            transition: CronRunTransition::Stopped {
+                                reason: stop.reason.expect("CronStopReply invariant"),
+                            },
+                            outputs: stop.output,
+                            stderr_tail: stop.stderr_tail,
+                        },
+                        "tick",
+                    ),
+                    Err(error) => (
+                        Execution::new(
+                            runner_failure(error, CronFailureKind::StopCheckFailed),
+                            Vec::new(),
+                        ),
+                        "stop_check",
+                    ),
+                };
+                Some(
+                    self.commit_and_log(cron, schedule, execution, action, started)
+                        .await,
+                )
+            }
+        }
+    }
+
+    async fn commit_or_report(
+        &self,
+        cron: &AtmCron,
+        schedule: &CronSchedule,
+        execution: Execution,
+    ) -> Result<bool, tick::CronRunOutcome> {
+        if let CronRunTransition::Failure(failure) = &execution.transition {
+            log_failure(schedule, "failure", failure);
+        }
+        let prior_failure = match &execution.transition {
+            CronRunTransition::Failure(failure) => Some(failure.clone()),
+            _ => None,
         };
-        let outcome = outcome_for(&execution.transition);
         match self
             .commit(cron, schedule, execution.transition, execution.outputs)
             .await
         {
-            Ok(_) => {}
+            Ok(applied) => Ok(applied),
             Err(error) => {
-                tracing::error!(subsystem = "atm_cron", action = "transition_failed", schedule = %schedule.id, %error, "cron transition commit failed: {error}")
+                let mut transition_failure =
+                    error_failure(CronFailureKind::TransitionCommitFailed, &error);
+                if let Some(ref prior) = prior_failure {
+                    transition_failure.detail = diagnostic_bounded(&format!(
+                        "failed to persist cron failure {} ({}): {}",
+                        prior.code.unwrap_or(AtmErrorCode::InternalError),
+                        prior.detail.as_str(),
+                        transition_failure.detail.as_str(),
+                    ));
+                }
+                if !execution.stderr_tail.is_empty()
+                    && !transition_failure
+                        .detail
+                        .as_str()
+                        .contains(&execution.stderr_tail)
+                {
+                    transition_failure.detail = diagnostic_bounded(&format!(
+                        "{}; stderr tail: {}",
+                        transition_failure.detail.as_str(),
+                        execution.stderr_tail
+                    ));
+                }
+                log_failure(schedule, "transition_failed", &transition_failure);
+                let key = fallback_notice_key(schedule);
+                match self
+                    .deps
+                    .lifecycle_delivery
+                    .deliver_fallback_failure(key, schedule, &transition_failure)
+                    .await
+                {
+                    Ok(receipt) => tracing::warn!(
+                        subsystem = "atm_cron",
+                        action = "transition_fallback_notice",
+                        schedule = %schedule.id,
+                        failure_kind = ?transition_failure.kind,
+                        failure_code = %transition_failure.code.unwrap_or(AtmErrorCode::InternalError),
+                        failure_message = %transition_failure.detail.as_str(),
+                        receipt = ?receipt,
+                        "cron transition could not be persisted; fallback error notice attempted"
+                    ),
+                    Err(delivery_error) => tracing::error!(
+                        subsystem = "atm_cron",
+                        action = "transition_fallback_notice_failed",
+                        schedule = %schedule.id,
+                        failure_kind = ?transition_failure.kind,
+                        failure_code = %transition_failure.code.unwrap_or(AtmErrorCode::InternalError),
+                        failure_message = %transition_failure.detail.as_str(),
+                        error_code = %delivery_error.code(),
+                        error_message = %delivery_error.message(),
+                        "cron transition and fallback error notice failed"
+                    ),
+                }
+                Err(tick::CronRunOutcome::TransitionFailed(
+                    transition_failure
+                        .code
+                        .unwrap_or(AtmErrorCode::InternalError),
+                ))
             }
         }
-        tick::log(schedule, "tick", &outcome, elapsed(cron, started));
-        outcome
     }
 
     async fn stop(
@@ -340,9 +460,19 @@ impl CronEngine {
                 &request(cron, schedule, target, HookName::cron_tick()),
                 deadline(cron, schedule),
             )
-            .await
-            .map(|outcome| outcome.reply);
-        self.execution_for_reply(cron, schedule, reply).await
+            .await;
+        match reply {
+            Ok(outcome) => {
+                let mut execution = self
+                    .execution_for_reply(cron, schedule, Ok(outcome.reply))
+                    .await;
+                if !outcome.stderr_tail.is_empty() {
+                    execution.stderr_tail = outcome.stderr_tail;
+                }
+                execution
+            }
+            Err(error) => self.execution_for_reply(cron, schedule, Err(error)).await,
+        }
     }
 
     async fn execution_for_reply(
@@ -355,7 +485,10 @@ impl CronEngine {
             Err(error) => {
                 #[cfg(feature = "test-utils")]
                 self.observe_runner_failure(schedule, &error);
-                Execution::new(runner_failure(error), Vec::new())
+                Execution::new(
+                    runner_failure(error, CronFailureKind::RunnerExit),
+                    Vec::new(),
+                )
             }
             Ok(reply) => match reply {
                 CronTickReply::PassThrough { output } => Execution::new(
@@ -373,7 +506,7 @@ impl CronEngine {
                 CronTickReply::Refused { message } => Execution::new(
                     CronRunTransition::Failure(CronFailure {
                         kind: CronFailureKind::Refused,
-                        code: None,
+                        code: Some(AtmErrorCode::HookRefused),
                         detail: message,
                     }),
                     Vec::new(),
@@ -423,11 +556,9 @@ impl CronEngine {
             Ok(_) => CronRunTransition::Success {
                 outcome: CronSuccess::Actions { count },
             },
-            Err(error) => failure(
-                CronFailureKind::ActionFailed,
-                Some(error.code()),
-                "cron action admission failed",
-            ),
+            Err(error) => {
+                CronRunTransition::Failure(error_failure(CronFailureKind::ActionFailed, &error))
+            }
         };
         Execution::new(transition, output)
     }
@@ -441,29 +572,69 @@ impl Execution {
         Self {
             transition,
             outputs,
+            stderr_tail: String::new(),
         }
     }
-}
-
-fn failure(kind: CronFailureKind, code: Option<AtmErrorCode>, detail: &str) -> CronRunTransition {
-    CronRunTransition::Failure(CronFailure {
-        kind,
-        code,
-        detail: diagnostic(detail),
-    })
 }
 
 fn diagnostic(value: &str) -> CronDiagnosticDetail {
     CronDiagnosticDetail::parse(value.to_owned()).expect("static cron diagnostic is valid")
 }
 
-fn runner_failure(error: AtmError) -> CronRunTransition {
-    let kind = match error.code() {
-        AtmErrorCode::HookTimeout => CronFailureKind::Timeout,
-        AtmErrorCode::HookMalformed => CronFailureKind::MalformedReply,
-        _ => CronFailureKind::RunnerExit,
+fn runner_failure(error: AtmError, fallback_kind: CronFailureKind) -> CronRunTransition {
+    let kind = if fallback_kind == CronFailureKind::StopCheckFailed {
+        fallback_kind
+    } else {
+        match error.code() {
+            AtmErrorCode::HookTimeout => CronFailureKind::Timeout,
+            AtmErrorCode::HookMalformed => CronFailureKind::MalformedReply,
+            AtmErrorCode::HookExit => CronFailureKind::RunnerExit,
+            _ => fallback_kind,
+        }
     };
-    failure(kind, Some(error.code()), "cron hook runner failed")
+    CronRunTransition::Failure(error_failure(kind, &error))
+}
+
+fn error_failure(kind: CronFailureKind, error: &AtmError) -> CronFailure {
+    let detail = match error.cause() {
+        Some(cause) if !error.message().contains(cause) => format!("{}; {cause}", error.message()),
+        _ => error.message().to_owned(),
+    };
+    CronFailure {
+        kind,
+        code: Some(error.code()),
+        detail: diagnostic_bounded(&detail),
+    }
+}
+
+fn diagnostic_bounded(value: &str) -> CronDiagnosticDetail {
+    let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.len() <= 4_096 {
+        return CronDiagnosticDetail::parse(normalized)
+            .expect("non-empty cron failure detail is required");
+    }
+    let mut start = normalized.len() - 4_096;
+    while !normalized.is_char_boundary(start) {
+        start += 1;
+    }
+    CronDiagnosticDetail::parse(normalized[start..].to_owned())
+        .expect("bounded cron failure detail is non-empty")
+}
+
+fn log_failure(schedule: &CronSchedule, action: &'static str, failure: &CronFailure) {
+    tracing::error!(subsystem = "atm_cron", action, schedule = %schedule.id, failure_kind = ?failure.kind,
+        code = %failure.code.unwrap_or(AtmErrorCode::InternalError), cron_diagnostic = %failure.detail.as_str(), "cron run failed");
+}
+
+fn fallback_notice_key(schedule: &CronSchedule) -> CronNoticeKey {
+    // High-bit sequence numbers are reserved for non-durable fallback notices;
+    // SQLite transition sequences remain in the lower half of the u64 range.
+    let sequence = FALLBACK_NOTICE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    CronNoticeKey {
+        schedule_id: schedule.id,
+        generation: schedule.generation,
+        transition_seq: (1_u64 << 63) | sequence,
+    }
 }
 
 fn request(
@@ -511,6 +682,9 @@ fn outcome_for(transition: &CronRunTransition) -> tick::CronRunOutcome {
         CronRunTransition::Failure(failure) => match failure.kind {
             CronFailureKind::Timeout => tick::CronRunOutcome::Timeout,
             CronFailureKind::MalformedReply => tick::CronRunOutcome::Malformed,
+            CronFailureKind::TransitionCommitFailed => tick::CronRunOutcome::TransitionFailed(
+                failure.code.unwrap_or(AtmErrorCode::InternalError),
+            ),
             CronFailureKind::ActionFailed => {
                 tick::CronRunOutcome::ActionErr(failure.code.unwrap_or(AtmErrorCode::InternalError))
             }
@@ -557,9 +731,11 @@ mod tests {
         CronSchedule,
         Arc<RecordingHookActionDispatcher>,
         Arc<RecordingCronModuleMailDelivery>,
+        Arc<RecordingCronLifecycleNudger>,
     ) {
         let dispatcher = Arc::new(RecordingHookActionDispatcher::default());
         let module_mail = Arc::new(RecordingCronModuleMailDelivery::default());
+        let lifecycle = Arc::new(RecordingCronLifecycleNudger::default());
         module_mail
             .replies
             .lock()
@@ -580,7 +756,7 @@ mod tests {
         .with_typed_execution(CronEngineDeps {
             runner,
             transitions,
-            lifecycle_delivery: Arc::new(RecordingCronLifecycleNudger::default()),
+            lifecycle_delivery: lifecycle.clone(),
             module_mail_delivery: module_mail.clone(),
         });
         let schedule = cron
@@ -599,7 +775,7 @@ mod tests {
             })
             .await
             .expect("schedule");
-        (cron, schedule, dispatcher, module_mail)
+        (cron, schedule, dispatcher, module_mail, lifecycle)
     }
 
     #[tokio::test]
@@ -614,6 +790,7 @@ mod tests {
                     output: vec![output("ordered module output")],
                 },
                 elapsed_ms: 0,
+                stderr_tail: String::new(),
             }));
         runner
             .stop_replies
@@ -623,7 +800,7 @@ mod tests {
                 CronStopReply::new(false, None, vec![]).expect("stop reply")
             ));
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, _, module_mail) = typed_cron(runner, transitions.clone()).await;
+        let (cron, schedule, _, module_mail, _) = typed_cron(runner, transitions.clone()).await;
         transitions
             .commit_results
             .lock()
@@ -689,7 +866,7 @@ mod tests {
             .expect("tick queue")
             .push_back(Err(original.clone()));
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, _, _) = typed_cron(runner, transitions.clone()).await;
+        let (cron, schedule, _, _, _) = typed_cron(runner, transitions.clone()).await;
 
         assert_eq!(
             tick::run_one(&cron, &schedule).await,
@@ -703,7 +880,343 @@ mod tests {
         let writes = transitions.writes.lock().expect("writes");
         assert!(matches!(
             writes.last().expect("runner failure transition").transition,
-            CronRunTransition::Failure(CronFailure { ref detail, .. }) if detail.as_str() == "cron hook runner failed"
+            CronRunTransition::Failure(CronFailure {
+                kind: CronFailureKind::MalformedReply,
+                code: Some(AtmErrorCode::HookMalformed),
+                ref detail,
+            }) if detail.as_str().contains("controlled original failure")
+        ));
+    }
+
+    #[tokio::test]
+    async fn malformed_tick_failure_persists_typed_detail_and_delivers_notice() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .expect("stop queue")
+            .push_back(Ok(
+                CronStopReply::new(false, None, vec![]).expect("stop reply")
+            ));
+        runner
+            .tick_replies
+            .lock()
+            .expect("tick queue")
+            .push_back(Err(AtmError::hook_malformed(
+                "controlled invalid cron reply",
+            )
+            .with_cause("stderr tail: parser diagnostic marker")));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        lifecycle
+            .replies
+            .lock()
+            .expect("lifecycle reply queue")
+            .push_back(Ok(atm_storage::DeliveryReceipt::Accepted {
+                receipt_id: "typed-failure-notice".to_owned(),
+            }));
+        let failure = CronFailure {
+            kind: CronFailureKind::MalformedReply,
+            code: Some(AtmErrorCode::HookMalformed),
+            detail: CronDiagnosticDetail::parse(
+                "HOOK.MALFORMED: controlled invalid cron reply; stderr tail: parser diagnostic marker"
+                    .to_owned(),
+            )
+            .expect("failure detail"),
+        };
+        let notice_record = atm_storage::testing::InMemoryCommittedCronNoticeRecord::new(
+            CronNoticeKey {
+                schedule_id: schedule.id,
+                generation: schedule.generation,
+                transition_seq: 2,
+            },
+            schedule.team.clone(),
+            schedule.created_by.clone(),
+            atm_storage::CronName::parse(&schedule.name).expect("cron name"),
+            atm_storage::CronLifecycleEvent::Error {
+                failure: failure.clone(),
+            },
+        );
+        transitions
+            .commit_results
+            .lock()
+            .expect("commit results")
+            .extend([
+                Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+                Ok(atm_storage::CronCommitResult::Applied {
+                    intents: vec![atm_storage::CronDeliveryIntent::Lifecycle(
+                        atm_storage::CronNoticeIntent::from_committed(&notice_record),
+                    )],
+                }),
+            ]);
+
+        assert_eq!(
+            tick::run_one(&cron, &schedule).await,
+            tick::CronRunOutcome::Malformed
+        );
+        let writes = transitions.writes.lock().expect("writes");
+        assert!(matches!(
+            &writes[1].transition,
+            CronRunTransition::Failure(actual)
+                if actual.kind == CronFailureKind::MalformedReply
+                    && actual.code == Some(AtmErrorCode::HookMalformed)
+                    && actual.detail.as_str().contains("parser diagnostic marker")
+        ));
+        drop(writes);
+        let delivered = lifecycle.delivered.lock().expect("delivered notices");
+        assert_eq!(delivered.len(), 1);
+        assert!(matches!(
+            delivered[0].event(),
+            atm_storage::CronLifecycleEvent::Error { failure: actual }
+                if actual.kind == failure.kind && actual.code == failure.code
+                    && actual.detail == failure.detail
+        ));
+    }
+
+    #[tokio::test]
+    async fn timeout_and_exit_failures_persist_typed_diagnostics() {
+        let cases = [
+            (
+                AtmError::hook_timeout(
+                    &PhaseId::parse("bk").expect("phase"),
+                    "controlled cron timeout",
+                )
+                .with_cause("stderr tail: timeout diagnostic marker"),
+                CronFailureKind::Timeout,
+                AtmErrorCode::HookTimeout,
+                "timeout diagnostic marker",
+                tick::CronRunOutcome::Timeout,
+            ),
+            (
+                AtmError::hook_exit(atm_core::boundary::HookExitCause::Missing(
+                    "controlled cron runner exit".to_owned(),
+                ))
+                .with_cause("stderr tail: exit diagnostic marker"),
+                CronFailureKind::RunnerExit,
+                AtmErrorCode::HookExit,
+                "exit diagnostic marker",
+                tick::CronRunOutcome::Exit("controlled cron runner exit".to_owned()),
+            ),
+        ];
+
+        for (error, kind, code, detail, expected_outcome) in cases {
+            let runner = Arc::new(ScriptedCronHookRunner::default());
+            runner
+                .stop_replies
+                .lock()
+                .expect("stop queue")
+                .push_back(Ok(
+                    CronStopReply::new(false, None, vec![]).expect("stop reply")
+                ));
+            runner
+                .tick_replies
+                .lock()
+                .expect("tick queue")
+                .push_back(Err(error));
+            let transitions =
+                Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+            let (cron, schedule, _, _, _) = typed_cron(runner, transitions.clone()).await;
+
+            let outcome = tick::run_one(&cron, &schedule).await;
+            match expected_outcome {
+                tick::CronRunOutcome::Timeout => {
+                    assert_eq!(outcome, tick::CronRunOutcome::Timeout);
+                }
+                tick::CronRunOutcome::Exit(_) => assert!(matches!(
+                    outcome,
+                    tick::CronRunOutcome::Exit(ref message)
+                        if message.contains("controlled cron runner exit")
+                            && message.contains("exit diagnostic marker")
+                )),
+                _ => panic!("unexpected test outcome expectation: {expected_outcome:?}"),
+            }
+            let writes = transitions.writes.lock().expect("writes");
+            let persisted = &writes.last().expect("run failure transition").transition;
+            assert!(
+                matches!(
+                    persisted,
+                    CronRunTransition::Failure(actual)
+                        if actual.kind == kind
+                            && actual.code == Some(code)
+                            && actual.detail.as_str().contains(detail)
+                ),
+                "unexpected persisted failure for {expected_outcome:?}: {persisted:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn transition_commit_failure_logs_and_delivers_typed_fallback_notice() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .expect("stop queue")
+            .push_back(Ok(
+                CronStopReply::new(false, None, vec![]).expect("stop reply")
+            ));
+        runner
+            .tick_replies
+            .lock()
+            .expect("tick queue")
+            .push_back(Err(AtmError::hook_malformed(
+                "controlled invalid cron reply",
+            )
+            .with_cause("stderr tail: original module diagnostic")));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        lifecycle
+            .replies
+            .lock()
+            .expect("lifecycle reply queue")
+            .push_back(Ok(atm_storage::DeliveryReceipt::Accepted {
+                receipt_id: "fallback-error-notice".to_owned(),
+            }));
+        transitions
+            .commit_results
+            .lock()
+            .expect("commit results")
+            .extend([
+                Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+                Err(AtmError::new(
+                    AtmErrorCode::StoreQueryFailed,
+                    "controlled transition write failure",
+                )),
+            ]);
+
+        assert_eq!(
+            tick::run_one(&cron, &schedule).await,
+            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        );
+        let fallbacks = lifecycle
+            .fallback_delivered
+            .lock()
+            .expect("fallback notices");
+        assert_eq!(fallbacks.len(), 1);
+        let (key, notice_schedule, failure) = &fallbacks[0];
+        assert!(key.transition_seq >= (1_u64 << 63));
+        assert_eq!(notice_schedule.id, schedule.id);
+        assert_eq!(failure.kind, CronFailureKind::TransitionCommitFailed);
+        assert_eq!(failure.code, Some(AtmErrorCode::StoreQueryFailed));
+        assert!(
+            failure
+                .detail
+                .as_str()
+                .contains("controlled transition write failure")
+        );
+        assert!(failure.detail.as_str().contains("ATM_HOOK_MALFORMED"));
+        assert!(
+            failure
+                .detail
+                .as_str()
+                .contains("original module diagnostic")
+        );
+    }
+
+    fn assert_failure_notice(
+        lifecycle: &RecordingCronLifecycleNudger,
+        message: &str,
+        stderr: &str,
+    ) {
+        let notices = lifecycle.fallback_delivered.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        let failure = &notices[0].2;
+        assert_eq!(failure.kind, CronFailureKind::TransitionCommitFailed);
+        assert_eq!(failure.code, Some(AtmErrorCode::StoreQueryFailed));
+        assert!(failure.detail.as_str().contains(message));
+        assert!(failure.detail.as_str().contains(stderr));
+    }
+
+    #[tokio::test]
+    async fn successful_module_stderr_survives_transition_commit_failure() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .unwrap()
+            .push_back(Ok(CronStopReply::new(false, None, vec![]).unwrap()));
+        runner
+            .tick_replies
+            .lock()
+            .unwrap()
+            .push_back(Ok(CronHookOutcome {
+                reply: CronTickReply::PassThrough { output: vec![] },
+                elapsed_ms: 0,
+                stderr_tail: "successful module stderr marker".into(),
+            }));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        transitions.commit_results.lock().unwrap().extend([
+            Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+            Err(AtmError::new(
+                AtmErrorCode::StoreQueryFailed,
+                "controlled transition write failure",
+            )),
+        ]);
+        assert_eq!(
+            tick::run_one(&cron, &schedule).await,
+            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        );
+        assert_failure_notice(
+            &lifecycle,
+            "controlled transition write failure",
+            "successful module stderr marker",
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_stop_module_stderr_survives_commit_failure() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        let mut stop = CronStopReply::new(false, None, vec![]).unwrap();
+        stop.stderr_tail = "successful stop stderr marker".into();
+        runner.stop_replies.lock().unwrap().push_back(Ok(stop));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        transitions
+            .commit_results
+            .lock()
+            .unwrap()
+            .push_back(Err(AtmError::new(
+                AtmErrorCode::StoreQueryFailed,
+                "controlled stop write failure",
+            )));
+        assert_eq!(
+            tick::run_one(&cron, &schedule).await,
+            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        );
+        assert_failure_notice(
+            &lifecycle,
+            "controlled stop write failure",
+            "successful stop stderr marker",
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_check_timeout_is_typed_and_keeps_the_failure_detail() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .expect("stop queue")
+            .push_back(Err(AtmError::hook_timeout(
+                &PhaseId::parse("bk").expect("phase"),
+                "controlled stop timeout",
+            )
+            .with_cause("stderr tail: stop diagnostic marker")));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, _, _, _) = typed_cron(runner, transitions.clone()).await;
+
+        assert_eq!(
+            tick::run_one(&cron, &schedule).await,
+            tick::CronRunOutcome::StopCheckFailed(AtmErrorCode::HookTimeout)
+        );
+        let writes = transitions.writes.lock().expect("writes");
+        assert!(matches!(
+            &writes[0].transition,
+            CronRunTransition::Failure(actual)
+                if actual.kind == CronFailureKind::StopCheckFailed
+                    && actual.code == Some(AtmErrorCode::HookTimeout)
+                    && actual.detail.as_str().contains("stop diagnostic marker")
         ));
     }
 
@@ -711,7 +1224,7 @@ mod tests {
     async fn pending_module_mail_retries_with_same_id_but_unknown_is_not_resent() {
         let runner = Arc::new(ScriptedCronHookRunner::default());
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, _, module_mail) = typed_cron(runner, transitions.clone()).await;
+        let (cron, schedule, _, module_mail, _) = typed_cron(runner, transitions.clone()).await;
         let key = atm_storage::CronDeliveryKey::ModuleMail {
             schedule_id: schedule.id,
             generation: schedule.generation,
@@ -779,6 +1292,7 @@ mod tests {
                     actions: vec![atm_core::hook::HookAction {
                         command: atm_core::hook::HookActionCommand::Doctor,
                         run_as: None,
+                        from: None,
                         request: serde_json::json!({
                             "home_dir": "/home/test",
                             "current_dir": "/work/test"
@@ -787,6 +1301,7 @@ mod tests {
                     output: vec![output("retain output")],
                 },
                 elapsed_ms: 0,
+                stderr_tail: String::new(),
             }));
         runner
             .stop_replies
@@ -796,7 +1311,7 @@ mod tests {
                 CronStopReply::new(false, None, vec![]).expect("stop reply")
             ));
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, dispatcher, _) = typed_cron(runner, transitions.clone()).await;
+        let (cron, schedule, dispatcher, _, _) = typed_cron(runner, transitions.clone()).await;
 
         let outcome = tick::run_one(&cron, &schedule).await;
         assert_eq!(outcome, tick::CronRunOutcome::Actions(1));

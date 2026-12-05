@@ -401,7 +401,7 @@ ATM-owned `.atm.toml` semantics for the retained multi-agent model:
 - `[atm].team_members` is the baseline roster used for doctor and future
   orchestration-safety checks
 - `[atm].aliases` is an ATM-owned shorthand map for canonical agent names
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 - `[atm].identity` is obsolete and ignored by runtime identity resolution
 - launcher-owned sections such as `[rmux]` and future `[scmux]` are outside the
   `atm-core` runtime boundary and are intentionally ignored
@@ -444,7 +444,7 @@ Identity-specific policy:
   sends only when the destination has no host, before any message persistence
   or `dry-run` success outcome is built; host-qualified destinations proceed
   to ordinary host routing without DNS or local-interface inspection
-- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are a config error
+- `[[atm.post_send_hooks]]` and the flat post-send keys are retired (#2591) and are ignored with a warning to remove them
 - historical self-addressed pending-ack cleanup is handled in the shared ack
   path by suppressing reply emission while still completing the source
   acknowledgement state transition

@@ -973,11 +973,11 @@ Runtime caller-context rules:
   `atm` is the doctor pane-alias consistency warning
   (`REQ-ROSTER-NAME-008`).
 - external post-send hook configuration was retired by #2591. A config
-  containing `[[atm.post_send_hooks]]` must fail with a typed removal error;
+  containing `[[atm.post_send_hooks]]` must load with a typed warning and ignore the key;
   ATM does not execute external post-send hook commands
 - retired `[atm].post_send_hook`, `[atm].post_send_hook_senders`,
   `[atm].post_send_hook_recipients`, and `[atm].post_send_hook_members` keys
-  must also be rejected with guidance to remove them
+  must also be ignored with a warning naming them and guidance to remove them
 - config sections outside ATM-owned config, such as `[rmux]` or future
   `[scmux]`, are not ATM runtime config and must be ignored by `atm-core`,
   with one diagnostic-only exception: `atm doctor` may read
@@ -1374,9 +1374,9 @@ Post-send-hook rules:
 - ATM always has one shipped default post-send path in the installed binary:
   the built-in in-process delivery path
 - external `[[atm.post_send_hooks]]` commands were retired by #2591;
-  configurations containing the table fail with a typed removal error and no
+  configurations containing the table are ignored with a typed warning and no
   external post-send command is run
-- retired flat post-send hook keys also fail with guidance to remove them
+- retired flat post-send hook keys are also ignored with a warning and guidance to remove them
 - any retained built-in `atm internal-nudge` helper must not reuse
   `ATM_POST_SEND` as its control contract; it consumes a separate resolved
   `ATM_INTERNAL_NUDGE` envelope carrying the canonical event, sink target,
@@ -1481,11 +1481,8 @@ Retired from the current implementation:
 - support dry-run without mutation
 - support sender-controlled ack-required messages
 - support optional task metadata on sent messages
-- reject retired `post_send_hook_members` config with actionable migration
-  guidance before send execution proceeds
-- reject retired flat post-send-hook config keys with actionable migration
-  guidance before send execution proceeds
-- reject retired `[[atm.post_send_hooks]]` with a typed removal error;
+- warn about and ignore retired `post_send_hook_members`, flat post-send-hook
+  keys, and `[[atm.post_send_hooks]]`, with guidance to remove them;
   do not execute external post-send hook rules
 - use the built-in in-process post-send path for eligible notifications
 - if a configured recipient exposes post-send behavior and no emission occurs,
@@ -5496,9 +5493,10 @@ Product requirement IDs:
   not CLI authority.
 - A cron `send` action uses, in order: its explicit full-address ordinary
   `from`; its legacy same-team `as`; then daemon-owned `cron@tool`. `from`
-  plus `as`, a foreign team, a different roster member, or explicit `@tool`
-  is refused before dispatch. An explicit ordinary sender must equal the
-  persisted schedule creator and be eligible on the schedule's real team.
+  takes precedence over `as`; `from` on other actions is ignored. A foreign
+  team or explicit `@tool` is refused. Legacy `as` may name any same-team
+  roster member. An explicit ordinary sender must equal the persisted schedule
+  creator and be eligible on the schedule's real team.
   The child environment for cron alone is a cleared approved environment plus
   `ATM_IDENTITY=cron`, `ATM_TEAM=tool`, and `ATM_PHASE=<schedule.phase>`;
   these variables are not credentials. Task-hook behavior is unchanged.

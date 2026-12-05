@@ -533,9 +533,12 @@ pub async fn prepare_write_with_preflight_async_runtime(
         observability,
         runtime,
         source_preflight,
-        None,
-        None,
-        None,
+        AsyncAdmission {
+            tool_capability: None,
+            cron_run_fence: None,
+            stable_message_id: None,
+            cron_sender: false,
+        },
     )
     .await
 }
@@ -556,9 +559,12 @@ pub async fn prepare_write_with_tool_capability_async_runtime(
         observability,
         runtime,
         source_preflight,
-        Some(capability),
-        None,
-        None,
+        AsyncAdmission {
+            tool_capability: Some(capability),
+            cron_run_fence: None,
+            stable_message_id: None,
+            cron_sender: false,
+        },
     )
     .await
 }
@@ -580,18 +586,27 @@ pub fn cron_run_message_write_origin(
 pub async fn prepare_write_with_cron_run_permit_async_runtime(
     request: WriteRequest,
     permit: &crate::boundary::CronRunPermit,
+    cron_sender: bool,
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
 ) -> Result<WriteExecution, AtmError> {
+    let mut request = request;
+    if cron_sender {
+        request.tool_runtime_proof = None;
+        request.tool_sender_attestation = None;
+    }
     prepare_write_with_admission_async_runtime(
         request,
         observability,
         runtime,
         source_preflight,
-        None,
-        Some((permit.schedule_id(), permit.generation())),
-        None,
+        AsyncAdmission {
+            tool_capability: None,
+            cron_run_fence: Some((permit.schedule_id(), permit.generation())),
+            stable_message_id: None,
+            cron_sender,
+        },
     )
     .await
 }
@@ -621,9 +636,12 @@ pub async fn prepare_cron_module_mail_async_runtime(
         observability,
         runtime,
         source_preflight,
-        None,
-        Some((permit.schedule_id(), permit.generation())),
-        Some(message_id),
+        AsyncAdmission {
+            tool_capability: None,
+            cron_run_fence: Some((permit.schedule_id(), permit.generation())),
+            stable_message_id: Some(message_id),
+            cron_sender: false,
+        },
     )
     .await
 }
@@ -633,10 +651,14 @@ async fn prepare_write_with_admission_async_runtime(
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
-    tool_capability: Option<crate::boundary::ToolSenderCapability>,
-    cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-    stable_message_id: Option<AtmMessageId>,
+    admission: AsyncAdmission,
 ) -> Result<WriteExecution, AtmError> {
+    let AsyncAdmission {
+        tool_capability,
+        cron_run_fence,
+        stable_message_id,
+        cron_sender,
+    } = admission;
     validate_async_write_admission(
         &request,
         tool_capability.is_some(),
@@ -654,6 +676,7 @@ async fn prepare_write_with_admission_async_runtime(
                 tool_capability,
                 cron_run_fence,
                 stable_message_id,
+                cron_sender,
             },
         )
         .await;
@@ -974,6 +997,7 @@ struct PersistedWritePreparation {
     tool_capability: Option<crate::boundary::ToolSenderCapability>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<AtmMessageId>,
+    cron_sender: bool,
 }
 
 async fn prepare_persisted_write_async(
@@ -988,11 +1012,13 @@ async fn prepare_persisted_write_async(
         tool_capability,
         cron_run_fence,
         stable_message_id,
+        cron_sender,
     } = preparation;
     let mut context = crate::send::prepare_send_context_with_tool_capability(
         runtime,
         &mut request,
         tool_capability.as_ref(),
+        cron_sender,
     )?;
     crate::send::validate_task_request(&mut request)?;
     let task_id = request.task_id.clone();

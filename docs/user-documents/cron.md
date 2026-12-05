@@ -106,9 +106,9 @@ args and persisted creator under request; custom is the object supplied by
 module prints one JSON reply to stdout; send diagnostics to stderr.
 
 A pass-through reply can include normal output. A handled reply returns actions
-instead of pass-through. An action with no `from` uses daemon-owned `cron@tool`;
-a cron action may set an explicit ordinary `from` only when it equals the
-schedule's persisted creator and passes BK-9 authorization.
+instead of pass-through. A cron send may set `from` to the schedule creator
+or `as` to a same-team roster member; `from` takes precedence. With neither,
+the sender is daemon-owned `cron@tool`.
 The examples below are contract fixtures; BK-15 executes the same fixture IDs
 through the production cron-only parser and controlled runner.
 
@@ -294,6 +294,13 @@ logical notice intent. Delivery may be accepted, suppressed, or unavailable;
 a handoff with unknown status is retained for reconciliation. ATM guarantees
 the durable logical intent, not exactly-once delivery by an external nudge
 transport.
+
+Run failures keep their typed error code and bounded diagnostic in the
+transition record and structured logs. When the transition store is writable,
+`last_outcome` records the failed run. If the store cannot commit the failure,
+ATM logs `transition_commit_failed` and attempts an immediate error notice;
+that fallback cannot be retried after a process restart. Captured module stderr
+is retained as a bounded tail in the failure diagnostic.
 
 ## Recovery
 

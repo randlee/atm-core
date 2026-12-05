@@ -10,6 +10,7 @@
 //! threshold (RULE-003), mirroring `graft_receiver_endpoint_schema`.
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
+use crate::shared_db_support::ensure_column;
 use atm_storage::error::AtmError;
 
 const HOOK_REGISTRATION_DDL: &str = r#"
@@ -153,7 +154,25 @@ pub(crate) fn ensure_schema(
 ) -> Result<(), AtmError> {
     connection
         .execute_batch(&format!("{HOOK_REGISTRATION_DDL}{CRON_SCHEDULE_DDL}{TOOL_SENDER_REGISTRY_DDL}{CRON_DELIVERY_INTENT_DDL}"))
-        .map_err(|error| sqlite_error(target, "failed to initialize hook schema", error))
+        .map_err(|error| sqlite_error(target, "failed to initialize hook schema", error))?;
+    // CREATE TABLE IF NOT EXISTS does not upgrade databases created before
+    // retry causes were recorded. Keep unknown handoffs in reconciliation.
+    ensure_column(
+        connection,
+        target,
+        "cron_delivery_intent",
+        "retry_cause",
+        "SAVEPOINT cron_retry_cause_upgrade; \
+         ALTER TABLE cron_delivery_intent ADD COLUMN retry_cause TEXT NULL; \
+         UPDATE cron_delivery_intent SET retry_cause = 'Unknown delivery before schema upgrade' WHERE state = 'unknown'; \
+         RELEASE cron_retry_cause_upgrade;",
+    )?;
+    // A previous binary can still write an unknown handoff after rollback.
+    connection.execute(
+        "UPDATE cron_delivery_intent SET retry_cause = 'Unknown delivery before schema upgrade' WHERE state = 'unknown' AND retry_cause IS NULL",
+        [],
+    ).map_err(|error| sqlite_error(target, "failed to preserve legacy unknown cron handoffs", error))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -195,5 +214,30 @@ mod tests {
                 params![7_i64, 3_i64, 11_i64, 0_i64, "{}"],
             )
             .expect("module mail output is distinct from the lifecycle intent");
+    }
+
+    #[test]
+    fn legacy_unknown_handoff_remains_reconciliation_work() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(include_str!(
+                "../tests/fixtures/pre_retry_cause_cron_delivery.sql"
+            ))
+            .unwrap();
+        connection.execute("INSERT INTO cron_delivery_intent VALUES (1,1,1,NULL,'lifecycle','{}','unknown',NULL)", []).unwrap();
+        ensure_schema(&connection, &target()).unwrap();
+        connection
+            .execute("UPDATE cron_delivery_intent SET retry_cause = NULL", [])
+            .unwrap();
+        ensure_schema(&connection, &target()).unwrap();
+        let (state, cause): (String, String) = connection
+            .query_row(
+                "SELECT state, retry_cause FROM cron_delivery_intent",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "unknown");
+        assert_eq!(cause, "Unknown delivery before schema upgrade");
     }
 }

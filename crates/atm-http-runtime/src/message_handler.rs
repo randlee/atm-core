@@ -1320,8 +1320,12 @@ mod tests {
     #[tokio::test]
     async fn error_response_redacts_diagnostic_causes_at_the_http_boundary() {
         let diagnostic_secret = "Bearer test-only-http-error-secret";
+        let hook_diagnostic =
+            "module /modules/task.py stderr tail: parser failure token=[REDACTED]";
         let response = super::error_response(
-            AtmError::validation("HTTP error redaction fixture").with_cause(diagnostic_secret),
+            AtmError::validation("HTTP error redaction fixture")
+                .with_context(hook_diagnostic)
+                .with_cause(diagnostic_secret),
         );
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
@@ -1333,6 +1337,12 @@ mod tests {
                 .as_str()
                 .expect("stable error message")
                 .contains("HTTP error redaction fixture")
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .expect("stable error message")
+                .contains(hook_diagnostic)
         );
         assert!(body.get("cause").is_none(), "HTTP must not expose causes");
         assert!(

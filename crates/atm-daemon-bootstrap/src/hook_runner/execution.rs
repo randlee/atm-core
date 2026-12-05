@@ -58,6 +58,7 @@ impl DaemonHookRunner {
             &target.team,
             &target.phase,
             cfg!(windows),
+            hook.starts_with("cron."),
         )?;
         Ok(SpawnSpec {
             program: self.python.clone()?,
@@ -109,8 +110,9 @@ impl DaemonHookRunner {
                 spawn_until(spec, stdin, deadline.wait_for_process_advance())
                     .await
                     .map_err(|failure| match failure {
-                        SpawnFailure::TimedOut { .. } => SpawnFailure::TimedOut {
+                        SpawnFailure::TimedOut { stderr_tail, .. } => SpawnFailure::TimedOut {
                             after_ms: remaining.as_millis().min(u128::from(u64::MAX)) as u64,
+                            stderr_tail,
                         },
                         other => other,
                     })
