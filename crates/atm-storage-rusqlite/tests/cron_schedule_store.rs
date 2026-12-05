@@ -1,8 +1,8 @@
 //! SQLite cron schedule store: the bk-1 contract cases with fixed timestamps,
 //! generation fencing, the stop-condition encoding and reopen durability.
 
-#[path = "common/cron.rs"]
-mod cron;
+#[path = "common/transition_support.rs"]
+mod transition_support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -284,7 +284,7 @@ fn start_after_end_updates_in_place_and_bumps_generation() {
         .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
         .expect("start");
     assert!(matches!(
-        cron::commit(
+        transition_support::commit(
             &h.backend,
             first.id,
             first.generation,
@@ -391,12 +391,12 @@ fn committed_transitions_fence_old_and_stopped_generations() {
         outcome: CronSuccess::Ok,
     };
     assert_eq!(
-        cron::commit(&h.backend, first.id, first.generation, stamp(7), success()),
+        transition_support::commit(&h.backend, first.id, first.generation, stamp(7), success()),
         CronCommitResult::StaleGeneration
     );
     assert_eq!(store.list(None, None).expect("list")[0].last_outcome, None);
     assert!(matches!(
-        cron::commit(
+        transition_support::commit(
             &h.backend,
             current.id,
             current.generation,
@@ -409,7 +409,7 @@ fn committed_transitions_fence_old_and_stopped_generations() {
     assert_eq!(run.last_run_at, Some(stamp(8)));
     assert_eq!(run.last_outcome.as_deref(), Some("ok"));
     assert!(matches!(
-        cron::commit(
+        transition_support::commit(
             &h.backend,
             current.id,
             current.generation,
@@ -428,7 +428,7 @@ fn committed_transitions_fence_old_and_stopped_generations() {
         Some("stopped: phase bead closed")
     );
     assert_eq!(
-        cron::commit(
+        transition_support::commit(
             &h.backend,
             current.id,
             current.generation,

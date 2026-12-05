@@ -1,8 +1,8 @@
 //! Cron message admission rechecks the opaque run's generation fence in the
 //! same ordered SQLite transaction as insertion and duplicate classification.
 
-#[path = "common/cron.rs"]
-mod cron;
+#[path = "common/transition_support.rs"]
+mod transition_support;
 
 use std::path::PathBuf;
 
@@ -166,7 +166,7 @@ fn active_cron_generation_admits_once_and_rejects_duplicate_after_stop_or_restar
     assert!(duplicate.existing.is_some());
 
     assert!(matches!(
-        cron::commit(
+        transition_support::commit(
             h.backend(),
             first.id,
             first.generation,
@@ -306,7 +306,7 @@ fn task_move_generation_fence_is_checked_inside_writer_before_mutation() {
     assert_eq!(before[0].task_id.as_str(), "BK-MOVE-2");
 
     assert!(matches!(
-        cron::commit(
+        transition_support::commit(
             h.backend(),
             active.id,
             active.generation,
@@ -441,7 +441,7 @@ async fn cron_acknowledgement_stale_or_stopped_fence_has_no_partial_effects() {
         let source = pending_ack_source(&h);
         if restart {
             assert!(matches!(
-                cron::commit(
+                transition_support::commit(
                     h.backend(),
                     schedule.id,
                     schedule.generation,
@@ -471,7 +471,7 @@ async fn cron_acknowledgement_stale_or_stopped_fence_has_no_partial_effects() {
                 .expect("new active generation");
         } else {
             assert!(matches!(
-                cron::commit(
+                transition_support::commit(
                     h.backend(),
                     schedule.id,
                     schedule.generation,
@@ -533,7 +533,7 @@ async fn delayed_cron_read_and_clear_recheck_generation_before_any_mutation() {
         .save_message(&read_message)
         .expect("seed read target");
     assert!(matches!(
-        cron::commit(
+        transition_support::commit(
             h.backend(),
             schedule.id,
             schedule.generation,
