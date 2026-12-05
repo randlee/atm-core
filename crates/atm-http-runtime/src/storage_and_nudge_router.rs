@@ -1959,7 +1959,7 @@ pub(crate) mod tests {
             .dispatch(
                 ApiRequest::new(RequestEnvelope::Write(Box::new(request.clone()))),
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                RequestDeadline::after(atm_storage::HANG_GUARD),
             )
             .await
             .expect("roster tool sender delivers")
@@ -1988,7 +1988,7 @@ pub(crate) mod tests {
             .dispatch(
                 ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                RequestDeadline::after(atm_storage::HANG_GUARD),
             )
             .await
             .expect_err("cron sender is reserved");
