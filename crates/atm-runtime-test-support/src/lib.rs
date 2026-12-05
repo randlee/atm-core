@@ -659,6 +659,13 @@ pub struct RecordingCronLifecycleNudger {
         std::collections::VecDeque<Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError>>,
     >,
     pub delivered: std::sync::Mutex<Vec<atm_storage::CronNoticeIntent>>,
+    pub fallback_delivered: std::sync::Mutex<
+        Vec<(
+            atm_storage::CronNoticeKey,
+            atm_storage::CronSchedule,
+            atm_storage::CronFailure,
+        )>,
+    >,
 }
 
 impl atm_core::boundary::sealed::Sealed for RecordingCronLifecycleNudger {}
@@ -680,6 +687,27 @@ impl atm_core::boundary::CronLifecycleNudger for RecordingCronLifecycleNudger {
             .unwrap_or_else(|| {
                 Err(atm_core::error::AtmError::validation(
                     "RecordingCronLifecycleNudger reply queue is empty",
+                ))
+            })
+    }
+
+    async fn deliver_fallback_failure(
+        &self,
+        key: atm_storage::CronNoticeKey,
+        schedule: &atm_storage::CronSchedule,
+        failure: &atm_storage::CronFailure,
+    ) -> Result<atm_storage::DeliveryReceipt, atm_core::error::AtmError> {
+        self.fallback_delivered
+            .lock()
+            .expect("cron fallback lifecycle deliveries mutex")
+            .push((key, schedule.clone(), failure.clone()));
+        self.replies
+            .lock()
+            .expect("cron lifecycle replies mutex")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(atm_core::error::AtmError::validation(
+                    "RecordingCronLifecycleNudger fallback reply queue is empty",
                 ))
             })
     }

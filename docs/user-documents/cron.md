@@ -295,6 +295,13 @@ a handoff with unknown status is retained for reconciliation. ATM guarantees
 the durable logical intent, not exactly-once delivery by an external nudge
 transport.
 
+Run failures keep their typed error code and bounded diagnostic in the
+transition record and structured logs. When the transition store is writable,
+`last_outcome` records the failed run. If the store cannot commit the failure,
+ATM logs `transition_commit_failed` and attempts an immediate error notice;
+that fallback cannot be retried after a process restart. Captured module stderr
+is retained as a bounded tail in the failure diagnostic.
+
 ## Recovery
 
 - For ATM_CRON_EXPR_INVALID, use six or seven fields with seconds first, or a
