@@ -23,7 +23,39 @@ pub enum RosterHarness {
     PythonGraft,
 }
 
+impl RosterMemberKind {
+    /// Parse a stable roster member-kind spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "permanent" => Some(Self::Permanent),
+            "ephemeral" => Some(Self::Ephemeral),
+            _ => None,
+        }
+    }
+
+    /// Return the stable member-kind spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permanent => "permanent",
+            Self::Ephemeral => "ephemeral",
+        }
+    }
+}
+
 impl RosterHarness {
+    /// Parse a stable roster harness spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "claude-code" => Some(Self::ClaudeCode),
+            "codex-cli" => Some(Self::CodexCli),
+            "gemini-cli" => Some(Self::GeminiCli),
+            "opencode" => Some(Self::Opencode),
+            "hermes" => Some(Self::Hermes),
+            "python-graft" => Some(Self::PythonGraft),
+            _ => None,
+        }
+    }
+
     /// Return the stable CLI/JSON spelling for this roster harness.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -279,4 +311,33 @@ pub fn roster_unique_name_collision_error(collisions: &[RosterUniqueName]) -> At
     AtmError::validation(format!(
         "roster unique-name collision(s): {details}; choose a distinct --alias for one conflicting member"
     ))
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::{RosterHarness, RosterMemberKind};
+
+    #[test]
+    fn roster_spellings_round_trip_and_reject_unknown_values() {
+        for (value, spelling) in [
+            (RosterHarness::ClaudeCode, "claude-code"),
+            (RosterHarness::CodexCli, "codex-cli"),
+            (RosterHarness::GeminiCli, "gemini-cli"),
+            (RosterHarness::Opencode, "opencode"),
+            (RosterHarness::Hermes, "hermes"),
+            (RosterHarness::PythonGraft, "python-graft"),
+        ] {
+            assert_eq!(value.as_str(), spelling);
+            assert_eq!(RosterHarness::parse(spelling), Some(value));
+        }
+        for (value, spelling) in [
+            (RosterMemberKind::Permanent, "permanent"),
+            (RosterMemberKind::Ephemeral, "ephemeral"),
+        ] {
+            assert_eq!(value.as_str(), spelling);
+            assert_eq!(RosterMemberKind::parse(spelling), Some(value));
+        }
+        assert_eq!(RosterHarness::parse("unknown"), None);
+        assert_eq!(RosterMemberKind::parse("unknown"), None);
+    }
 }

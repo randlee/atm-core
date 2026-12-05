@@ -9,8 +9,7 @@ use crate::types::{AgentName, ChatId, HostName, PaneId, TaskId, TeamName};
 #[doc(inline)]
 pub use atm_storage::contract::RosterStore as DurableRosterStore;
 pub use atm_storage::contract::{
-    AckTransition, AsyncMailboxReader, MailboxScope, Message, MessageKey, MessageQuery,
-    ReadLaneError,
+    AsyncMailboxReader, MailboxScope, Message, MessageKey, MessageQuery, ReadLaneError,
 };
 pub use atm_storage::{
     AsyncTaskLedgerReader, BuiltInNudgeTemplateKind, DAEMON_ACTOR_NAME, EscalationScope,
