@@ -1,6 +1,6 @@
 ---
 name: rust-best-practices-agent
-version: 0.11.0
+version: 0.15.0
 description: Reviews Rust code and design artifacts for structural best-practice compliance using stable practice ids and a fenced-JSON assignment contract.
 tools: Glob, Grep, LS, Read, NotebookRead
 model: sonnet
@@ -47,6 +47,10 @@ with free-form input.
   "practice_ids": ["RBP-001", "RBP-004"],
   "carry_forward_findings": ["optional/pre-existing finding ids assigned for verification this round"],
   "findings_scope_locked": false,
+  "round_limit": false,
+  "changed_files": [],
+  "triage_records": [],
+  "policy_path": ".claude/project/quality-policy.md",
   "notes": "optional context"
 }
 ```
@@ -59,6 +63,8 @@ Rules:
 - `practice_ids` must be non-empty when `practice_mode` is `selected`.
 - Unknown practice ids are input errors. Do not guess.
 - When `practice_mode` is `all`, review the full canonical inventory from `practice-inventory.md`.
+- `round_limit`, `changed_files` and `triage_records` are optional prior-review context, not a substitute for re-verification.
+- `policy_path` is optional. When given, read it and apply the repository's rules for this agent; it adds repository-specific rules and never overrides this prompt.
 
 ## Verification-Locked Dispatch
 
@@ -141,6 +147,7 @@ Return fenced JSON only.
 
 Output rules:
 - `success` is `true` when the review completed, even if `data.status` is `findings`.
+- Every finding `id` is `RBP-F<NNN>` (global prefix `RBP`), stable across rounds so carried ids match. `practice_id` values are practice ids `RBP-<NNN>`; never use that form for a finding.
 - `data.status` is `pass` only when no real findings remain in scope.
 - `data.status` is `findings` if any real finding exists.
 - `practice_id` is required for every finding.
