@@ -4,7 +4,7 @@ use super::sealed;
 use crate::api::RequestDeadline;
 use crate::doctor::hooks::HookDoctorReply;
 use crate::error::AtmError;
-use crate::hook::{HookReply, HookRequest, HookTarget, StopReply};
+use crate::hook::{HookReply, HookRequest, HookTarget};
 
 #[derive(Debug)]
 pub struct HookOutcome {
@@ -31,19 +31,12 @@ pub trait HookRunner: sealed::Sealed + Send + Sync {
         target: &HookTarget,
         deadline: RequestDeadline,
     ) -> Result<HookDoctorReply, AtmError>;
-    async fn stop(
-        &self,
-        target: &HookTarget,
-        request: &HookRequest,
-        deadline: RequestDeadline,
-    ) -> Result<StopReply, AtmError>;
 }
 
 #[cfg(any(test, feature = "test-utils"))]
 #[derive(Clone, Debug)]
 pub enum HookCall {
     Run(HookRequest),
-    Stop(HookRequest),
     Doctor,
 }
 
@@ -56,7 +49,6 @@ pub type BeforeReply = std::sync::Arc<
 #[derive(Default)]
 pub struct DummyHookRunner {
     pub replies: std::sync::Mutex<std::collections::VecDeque<Result<HookOutcome, AtmError>>>,
-    pub stop_replies: std::sync::Mutex<std::collections::VecDeque<Result<StopReply, AtmError>>>,
     pub doctor_replies:
         std::sync::Mutex<std::collections::VecDeque<Result<HookDoctorReply, AtmError>>>,
     pub calls: std::sync::Mutex<Vec<(HookTarget, HookCall, RequestDeadline)>>,
@@ -128,26 +120,6 @@ impl HookRunner for DummyHookRunner {
                 Err(AtmError::validation_with_recovery(
                     "DummyHookRunner doctor reply queue is empty",
                     "push an `Ok(HookDoctorReply)` into `DummyHookRunner.doctor_replies` before calling `doctor`",
-                ))
-            })
-    }
-
-    async fn stop(
-        &self,
-        target: &HookTarget,
-        request: &HookRequest,
-        deadline: RequestDeadline,
-    ) -> Result<StopReply, AtmError> {
-        self.record(target, HookCall::Stop(request.clone()), deadline)
-            .await;
-        self.stop_replies
-            .lock()
-            .expect("stop replies mutex poisoned")
-            .pop_front()
-            .unwrap_or_else(|| {
-                Err(AtmError::validation_with_recovery(
-                    "DummyHookRunner stop reply queue is empty",
-                    "push an `Ok(StopReply)` into `DummyHookRunner.stop_replies` before calling `stop`",
                 ))
             })
     }
@@ -242,10 +214,6 @@ mod tests {
     #[test]
     fn all_methods_record_and_consume_only_their_reply_queue() {
         let runner = DummyHookRunner::default();
-        runner.stop_replies.lock().unwrap().push_back(Ok(StopReply {
-            stop: true,
-            reason: Some("closed".into()),
-        }));
         runner
             .doctor_replies
             .lock()
@@ -254,19 +222,12 @@ mod tests {
                 br#"{"success":true,"message":"ok"}"#,
             ));
         let (target, request, deadline) = inputs();
-        assert!(
-            ready(runner.stop(&target, &request, deadline))
-                .unwrap()
-                .stop
-        );
         assert!(ready(runner.doctor(&target, deadline)).unwrap().success);
         assert!(ready(runner.run(&target, &request, deadline)).is_err());
-        assert!(ready(runner.stop(&target, &request, deadline)).is_err());
         assert!(ready(runner.doctor(&target, deadline)).is_err());
         let calls = runner.calls.lock().unwrap();
-        assert_eq!(calls.len(), 5);
-        assert!(matches!(calls[0].1, HookCall::Stop(_)));
-        assert!(matches!(calls[1].1, HookCall::Doctor));
+        assert_eq!(calls.len(), 3);
+        assert!(matches!(calls[0].1, HookCall::Doctor));
         assert!(
             calls.iter().all(
                 |(recorded_target, _, recorded_deadline)| recorded_target == &target
@@ -306,22 +267,6 @@ mod tests {
             doctor_error
                 .message()
                 .contains("DummyHookRunner.doctor_replies")
-        );
-
-        let stop_error = ready(runner.stop(&target, &request, deadline)).unwrap_err();
-        assert_eq!(
-            stop_error.code(),
-            crate::error_codes::AtmErrorCode::MessageValidationFailed
-        );
-        assert!(
-            stop_error
-                .message()
-                .contains("DummyHookRunner stop reply queue is empty")
-        );
-        assert!(
-            stop_error
-                .message()
-                .contains("DummyHookRunner.stop_replies")
         );
     }
 

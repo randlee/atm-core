@@ -558,7 +558,6 @@ fn compose_replacement_handler_and_cron(
     let crate::replacement_handler::ReplacementHandler {
         handler,
         recovery_sweep,
-        runner,
         cron_runner,
         dispatcher,
         local_host,
@@ -568,7 +567,6 @@ fn compose_replacement_handler_and_cron(
     let cron = cron_composition::compose_system(cron_composition::RuntimeCronComposition {
         handler: &handler,
         runtime,
-        runner,
         dispatcher,
         host: local_host,
         cron_runner,

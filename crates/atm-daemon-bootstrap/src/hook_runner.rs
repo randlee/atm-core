@@ -23,7 +23,7 @@ use atm_core::boundary::{
 use atm_core::doctor::hooks::{HookDoctorReply, HookDoctorRequest};
 use atm_core::error::AtmError;
 use atm_core::hook::{
-    CronHookOutcome, CronStopReply, HookReply, HookRequest, StopReply, parse_cron_stop_reply,
+    CronHookOutcome, CronStopReply, HookReply, HookRequest, parse_cron_stop_reply,
     parse_cron_tick_reply,
 };
 use atm_core::types::TeamName;
@@ -362,20 +362,6 @@ impl HookRunner for DaemonHookRunner {
             .execute(target, "doctor", stdin, deadline, true)
             .await?;
         HookDoctorReply::parse(&output.stdout)
-    }
-
-    async fn stop(
-        &self,
-        target: &HookTarget,
-        request: &HookRequest,
-        deadline: RequestDeadline,
-    ) -> Result<StopReply, AtmError> {
-        let stdin = serde_json::to_vec(request)
-            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
-        let output = self
-            .execute(target, request.hook.as_str(), stdin, deadline, false)
-            .await?;
-        StopReply::parse(&output.stdout)
     }
 }
 
@@ -1374,49 +1360,6 @@ mod tests {
                 .unwrap()
                 .reply,
             HookReply::PassThrough
-        );
-    }
-
-    #[tokio::test]
-    async fn stop_parses_both_shapes_and_refuses_missing_reason() {
-        let fixture = Fixture::new();
-        for (value, stop, reason) in [
-            (json!({"stop":false}), false, None),
-            (json!({"stop":true,"reason":"done"}), true, Some("done")),
-        ] {
-            fixture.reply(value);
-            let reply = fixture
-                .runner()
-                .stop(
-                    &fixture.target,
-                    &fixture.request("cron.stop"),
-                    RequestDeadline::after(Duration::from_secs(60)),
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                reply,
-                StopReply {
-                    stop,
-                    reason: reason.map(str::to_owned)
-                }
-            );
-            assert_eq!(fixture.json("fixture_argv.json"), json!(["cron.stop"]));
-            assert_eq!(fixture.json("fixture_request.json")["hook"], "cron.stop");
-        }
-        fixture.reply(json!({"stop":true}));
-        assert_eq!(
-            fixture
-                .runner()
-                .stop(
-                    &fixture.target,
-                    &fixture.request("cron.stop"),
-                    RequestDeadline::after(Duration::from_secs(60))
-                )
-                .await
-                .unwrap_err()
-                .code(),
-            AtmErrorCode::HookMalformed
         );
     }
 }

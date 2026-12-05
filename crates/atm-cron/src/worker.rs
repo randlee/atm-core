@@ -148,8 +148,11 @@ pub(crate) fn plan_step(slots: &[SlotView<'_>], now: DateTime<Utc>) -> Step {
 }
 
 async fn stop_exhausted(cron: &AtmCron, schedule: &CronSchedule) {
-    let outcome = CronRunOutcome::Stopped("no future occurrence".into());
-    tick::record(cron, schedule, &outcome).await;
+    let transition = atm_core::boundary::CronRunTransition::Stopped {
+        reason: crate::engine::diagnostic_bounded("no future occurrence"),
+    };
+    let outcome = crate::engine::outcome_for(&transition);
+    tick::record(cron, schedule, transition).await;
     tick::log(schedule, "tick", &outcome, 0);
 }
 
@@ -239,9 +242,17 @@ async fn complete(cron: &AtmCron, slot: &Slot, result: Result<CronRunOutcome, Jo
                 .copied()
                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("non-string panic");
-            let outcome = CronRunOutcome::Exit(format!("hook runner panicked: {message}"));
+            let transition =
+                atm_core::boundary::CronRunTransition::Failure(atm_core::boundary::CronFailure {
+                    kind: atm_core::boundary::CronFailureKind::RunnerExit,
+                    code: None,
+                    detail: crate::engine::diagnostic_bounded(&format!(
+                        "hook runner panicked: {message}"
+                    )),
+                });
+            let outcome = crate::engine::outcome_for(&transition);
             tick::log(&slot.schedule, "tick", &outcome, 0);
-            tick::record(cron, &slot.schedule, &outcome).await;
+            tick::record(cron, &slot.schedule, transition).await;
             false
         }
         Err(error) => {
@@ -394,8 +405,11 @@ async fn apply_step(cron: &Arc<AtmCron>, slots: &mut Vec<Slot>, running: &watch:
                         %error, "cron run cancelled at until: {error}");
                 }
             }
-            let outcome = CronRunOutcome::Stopped("until reached".into());
-            tick::record(cron, &slot.schedule, &outcome).await;
+            let transition = atm_core::boundary::CronRunTransition::Stopped {
+                reason: crate::engine::diagnostic_bounded("until reached"),
+            };
+            let outcome = crate::engine::outcome_for(&transition);
+            tick::record(cron, &slot.schedule, transition).await;
             tick::log(&slot.schedule, "tick", &outcome, 0);
         }
     }
@@ -532,9 +546,7 @@ mod tests {
     use crate::{AtmCronDeps, SeqJitter, SystemClock};
     use atm_core::test_support::TEST_SENDER;
     #[cfg(feature = "test-utils")]
-    use atm_runtime_test_support::{
-        DummyHookRunner, InMemoryCronScheduleStore, RecordingHookActionDispatcher,
-    };
+    use atm_runtime_test_support::{InMemoryCronScheduleStore, RecordingHookActionDispatcher};
 
     #[test]
     fn reload_retry_doubles_per_failure_then_caps_at_one_minute() {
@@ -575,11 +587,60 @@ mod tests {
 
     #[cfg(feature = "test-utils")]
     #[tokio::test]
+    async fn panicking_hook_persists_the_original_panic_detail() {
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+        *runner.on_tick.lock().expect("callback") =
+            Some(Box::new(|| panic!("controlled cron panic detail")));
+        let cron = Arc::new(
+            AtmCron::new(AtmCronDeps {
+                store: Arc::new(InMemoryCronScheduleStore::new()),
+                dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
+                clock: Arc::new(SystemClock),
+                host: None,
+                jitter: Arc::new(SeqJitter::default()),
+            })
+            .with_typed_execution(crate::CronEngineDeps {
+                runner,
+                transitions: transitions.clone(),
+                lifecycle_delivery: Arc::new(
+                    atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+                ),
+                module_mail_delivery: Arc::new(
+                    atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+                ),
+            }),
+        );
+        let mut schedule = row();
+        schedule.stop = StopCondition::Until {
+            at: "2099-01-01T00:00:00Z".parse().expect("future"),
+        };
+        let slot = Slot {
+            schedule,
+            next: None,
+            trigger_at: None,
+            in_flight: None,
+            completion: None,
+        };
+        let task_cron = Arc::clone(&cron);
+        let task_schedule = slot.schedule.clone();
+        let panic = tokio::spawn(async move { tick::run_one(&task_cron, &task_schedule).await })
+            .await
+            .expect_err("hook panics");
+        assert!(!complete(&cron, &slot, Err(panic)).await);
+        let writes = transitions.writes.lock().expect("recorded transitions");
+        assert!(matches!(&writes[0].transition,
+            atm_storage::CronRunTransition::Failure(failure)
+                if failure.kind == atm_storage::CronFailureKind::RunnerExit
+                    && failure.detail.as_str() == "hook runner panicked: controlled cron panic detail"));
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[tokio::test]
     async fn shutdown_precedes_queue_and_cancelled_trigger_is_skipped() {
         let schedule = row();
         let cron = Arc::new(AtmCron::new(AtmCronDeps {
             store: Arc::new(InMemoryCronScheduleStore::new()),
-            runner: Arc::new(DummyHookRunner::default()),
             dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
             clock: Arc::new(crate::ManualClock::new(schedule.created_at.into_inner())),
             host: None,
@@ -650,7 +711,6 @@ mod tests {
     async fn merge_keeps_a_due_next_for_an_unchanged_slot() {
         let cron = AtmCron::new(AtmCronDeps {
             store: Arc::new(InMemoryCronScheduleStore::new()),
-            runner: Arc::new(DummyHookRunner::default()),
             dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
             clock: Arc::new(SystemClock),
             host: None,

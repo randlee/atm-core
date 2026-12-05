@@ -6,7 +6,7 @@ use std::sync::{
 use async_trait::async_trait;
 use atm_core::boundary::{
     CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, CronTriggerResult,
-    HookActionDispatcher, HookRunner, NewCronSchedule, PhaseId, TriggerDelay,
+    HookActionDispatcher, NewCronSchedule, PhaseId, TriggerDelay,
 };
 use atm_core::{
     error::{AtmError, AtmErrorCode},
@@ -23,7 +23,6 @@ use crate::{Clock, CronEngineDeps, JitterSource, engine::CronEngine, expr, jitte
 
 pub struct AtmCronDeps {
     pub store: Arc<dyn CronScheduleStore>,
-    pub runner: Arc<dyn HookRunner>,
     pub dispatcher: Arc<dyn HookActionDispatcher>,
     pub clock: Arc<dyn Clock>,
     pub host: Option<HostName>,
@@ -82,6 +81,11 @@ impl AtmCron {
     pub async fn start_worker(self: &Arc<Self>) -> Result<CronWorkerHandle, AtmError> {
         let _lock = self.start_lock.lock().await;
         self.check_running()?;
+        if self.typed_engine.is_none() {
+            return Err(AtmError::daemon_unavailable(
+                "cron typed execution was not configured",
+            ));
+        }
         if self.reload.receiver_count() != 0 {
             // This method is daemon wiring and must run once. A duplicate
             // bootstrap is a daemon lifecycle invariant failure, not a
@@ -125,7 +129,6 @@ impl AtmCron {
 
 #[cfg(feature = "test-utils")]
 pub trait AtmCronTestAccess {
-    fn hook_runner(&self) -> &Arc<dyn HookRunner>;
     fn action_dispatcher(&self) -> &Arc<dyn HookActionDispatcher>;
     fn register_run_completion(&self, schedule: &CronSchedule) -> CronRunCompletionWaiter;
     fn original_runner_failure(&self, schedule: &CronSchedule) -> Option<AtmError>;
@@ -133,10 +136,6 @@ pub trait AtmCronTestAccess {
 
 #[cfg(feature = "test-utils")]
 impl AtmCronTestAccess for AtmCron {
-    fn hook_runner(&self) -> &Arc<dyn HookRunner> {
-        &self.deps.runner
-    }
-
     fn action_dispatcher(&self) -> &Arc<dyn HookActionDispatcher> {
         &self.deps.dispatcher
     }
