@@ -36,7 +36,7 @@ pub trait HookRunner: sealed::Sealed + Send + Sync {
 #[cfg(any(test, feature = "test-utils"))]
 #[derive(Clone, Debug)]
 pub enum HookCall {
-    Run(HookRequest),
+    Run(Box<HookRequest>),
     Doctor,
 }
 
@@ -88,7 +88,7 @@ impl HookRunner for DummyHookRunner {
         request: &HookRequest,
         deadline: RequestDeadline,
     ) -> Result<HookOutcome, AtmError> {
-        self.record(target, HookCall::Run(request.clone()), deadline)
+        self.record(target, HookCall::Run(Box::new(request.clone())), deadline)
             .await;
         assert!(
             !self.panic_on_run.load(std::sync::atomic::Ordering::SeqCst),
@@ -199,7 +199,9 @@ mod tests {
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0].0, target);
             assert_eq!(calls[0].2, deadline);
-            assert!(matches!(&calls[0].1, HookCall::Run(recorded) if recorded == &request));
+            assert!(
+                matches!(&calls[0].1, HookCall::Run(recorded) if recorded.as_ref() == &request)
+            );
         }
         assert_eq!(runner.replies.lock().unwrap().len(), 1);
         released.store(true, Ordering::SeqCst);
