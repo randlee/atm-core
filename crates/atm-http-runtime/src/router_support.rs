@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use atm_core::LocalServiceRuntime;
-use atm_core::api::RequestDeadline;
+use atm_core::api::{AuthenticatedIngress, RequestDeadline};
 use atm_core::send::{
     SendMessageSource, WriteRequest, WriteSourcePreflight, preflight_write_source_request,
 };
@@ -522,13 +522,23 @@ pub(super) fn hook_warning(error: AtmError) -> WarningEntry {
     )
 }
 
-pub(super) fn validate_graft_receiver_member(
+pub(super) fn validate_roster_member(
     runtime: &LocalServiceRuntime,
     team: &TeamName,
     agent: &AgentName,
 ) -> Result<(), AtmError> {
     if runtime.load_roster_member(team, agent).is_none() {
         return Err(AtmError::agent_not_found(agent.as_str(), team.as_str()));
+    }
+    Ok(())
+}
+
+pub(super) fn require_local_ingress(
+    ingress: AuthenticatedIngress,
+    message: &str,
+) -> Result<(), AtmError> {
+    if ingress != AuthenticatedIngress::Local {
+        return Err(AtmError::validation(message));
     }
     Ok(())
 }

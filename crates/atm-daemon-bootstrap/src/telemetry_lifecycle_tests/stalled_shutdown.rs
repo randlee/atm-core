@@ -170,10 +170,16 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
         .await;
     daemon
         .handler
-        .write(
-            daemon.request("sender", "recipient", "BD6-F1-PEER", None),
+        .dispatch_with_request_id(
+            ApiRequest::new(RequestEnvelope::Write(Box::new(daemon.request(
+                "sender",
+                "recipient",
+                "BD6-F1-PEER",
+                None,
+            )))),
             AuthenticatedIngress::Peer,
             RequestDeadline::after(Duration::from_secs(10)),
+            atm_core::protocol::next_request_id(),
         )
         .await
         .expect("a peer write is acknowledged before its detached hook");

@@ -126,11 +126,10 @@ impl StorageAndNudgeRouter {
         &self,
         ingress: AuthenticatedIngress,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "runtime reload is available only through authenticated local HTTP adapters",
-            ));
-        }
+        crate::router_support::require_local_ingress(
+            ingress,
+            "runtime reload is available only through authenticated local HTTP adapters",
+        )?;
         // Write-through already keeps the RAM roster mirror synchronized
         // with every durable mutation; this re-hydration is not the
         // synchronization mechanism, it only re-derives RAM from durable

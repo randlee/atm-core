@@ -675,10 +675,11 @@ pub(crate) mod tests {
                                 });
                         }
                         router
-                            .dispatch(
+                            .dispatch_with_request_id(
                                 request,
                                 atm_core::AuthenticatedIngress::Local,
                                 atm_core::RequestDeadline::after(std::time::Duration::from_secs(2)),
+                                atm_core::protocol::next_request_id(),
                             )
                             .await
                     })

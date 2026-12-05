@@ -124,9 +124,7 @@ pub use hook_actions::UnhookedRouter;
 pub use hook_chains::ChainTracker;
 pub use hook_filter::{ActiveHookSnapshot, HookedTaskCommands};
 pub use loopback_tcp::LoopbackTcpConfig;
-pub use message_handler::{
-    AuthenticatedConnector, CanonicalWriteHandler, canonical_api_router, canonical_message_router,
-};
+pub use message_handler::{AuthenticatedConnector, CanonicalWriteHandler, canonical_api_router};
 pub use peer_connection_pool::{PeerConnectionPool, PeerPoolConfig};
 pub use peer_stream::{
     AcceptedPeerStream, AuthenticatedPeerStream, EstablishedPeerStream, PeerStreamAdapter,
@@ -1125,11 +1123,12 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for ImmediateCountingLoopbackRouter {}
 
     impl CanonicalWriteHandler for ImmediateCountingLoopbackRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1145,11 +1144,12 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for CountingLoopbackRouter {}
 
     impl CanonicalWriteHandler for CountingLoopbackRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1175,14 +1175,19 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for RecordingPeerRouter {}
 
     impl CanonicalWriteHandler for RecordingPeerRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            request: atm_core::send::WriteRequest,
+            request: atm_core::api::ApiRequest,
             ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
+            let atm_core::api::ApiRequest::Write(request) = request else {
+                panic!("expected write")
+            };
+            let request = *request;
             self.calls
                 .lock()
                 .expect("recorded peer calls")
@@ -1196,11 +1201,12 @@ mod tests {
     }
 
     impl CanonicalWriteHandler for TestRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1217,11 +1223,12 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for CanonicalUdsRouter {}
 
     impl CanonicalWriteHandler for CanonicalUdsRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1269,11 +1276,12 @@ mod tests {
 
     #[cfg(unix)]
     impl CanonicalWriteHandler for BlockingUdsRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1869,7 +1877,7 @@ mod tests {
             unreachable!("UDS fixture always builds a write request")
         };
         let body = serde_json::to_vec(&write).expect("encode canonical write body");
-        let expected = super::canonical_message_router(
+        let expected = super::canonical_api_router(
             handler.clone(),
             super::AuthenticatedConnector::local(),
             limits(1024, 8),
