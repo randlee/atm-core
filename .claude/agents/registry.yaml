@@ -45,25 +45,25 @@ agents:
     version: 1.0.0
     path: .claude/agents/qa-triage.md
   rust-architect:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-architect.md
   rust-code-reviewer:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-code-reviewer.md
   rust-code-explorer:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-code-explorer.md
   rust-developer:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-developer.md
   rust-qa-agent:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-qa-agent.md
   rust-best-practices-agent:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-best-practices-agent.md
   rust-service-hardening-agent:
-    version: 0.16.0
+    version: 0.16.1
     path: .claude/agents/rust-service-hardening-agent.md
   sc-git-worktree-create:
     version: 0.12.0
@@ -133,21 +133,21 @@ skills:
   sprint-report:
     version: 3.1.0
   rust-development:
-    version: 0.16.0
+    version: 0.16.1
     depends_on:
       rust-architect: 0.x
       rust-code-reviewer: 0.x
       rust-code-explorer: 0.x
       rust-developer: 0.x
   rust-best-practices:
-    version: 0.16.0
+    version: 0.16.1
     depends_on:
       rust-best-practices-agent: 0.x
       rust-architect: 0.x
       rust-code-reviewer: 0.x
       rust-code-explorer: 0.x
   rust-service-hardening:
-    version: 0.16.0
+    version: 0.16.1
     depends_on:
       rust-service-hardening-agent: 0.x
       rust-architect: 0.x
