@@ -1,0 +1,14 @@
+ATM TEST REPORT
+skill: atm-setup-environment
+fixture: hermes-testbed
+agent: hermes@testbed  tools: native+cli
+atm: client 1.6.5 daemon 1.6.5
+result: PASS   (6/6 steps)
+steps:
+  0 PASS Start line — 01M5GNHZ67GH9G339HNTW3YNB8
+  1 PASS Daemon answers — status: healthy, client: 1.6.5, daemon: 1.6.5
+  2 PASS Roster complete — 5/5 members present, 0 added
+  3 PASS Doctor passes — error_count: 0, warning_count: 0
+  4 PASS Self round trip — sent: 01M5GNJAYBWYJMJ1TCHZPVES4F, read: count 1 mutation_applied true, absent from unread
+  5 PASS Cross-host peer — localhost enabled, message: 01M5GNKAK37K6AFXFKFZYE71CR
+elapsed: 30s
