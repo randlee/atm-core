@@ -276,6 +276,8 @@ impl ReplacementReceivedHookSelector {
                 blocking_bridge: blocking_bridge.clone(),
                 #[cfg(test)]
                 forced_failure: false,
+                #[cfg(test)]
+                test_transport: None,
             },
             queue_pull: PullPendingReceivedHook {
                 service_runtime,
@@ -608,7 +610,13 @@ struct PublishedGraftReceivedHook {
     blocking_bridge: BoundedBlockingBridge,
     #[cfg(test)]
     forced_failure: bool,
+    #[cfg(test)]
+    test_transport: Option<TestGraftTransport>,
 }
+
+#[cfg(test)]
+type TestGraftTransport =
+    Arc<dyn Fn(&BuiltInPostSendDispatch) -> Result<PostSendEmissionPath, AtmError> + Send + Sync>;
 
 #[cfg(test)]
 impl PublishedGraftReceivedHook {
@@ -626,6 +634,7 @@ impl PublishedGraftReceivedHook {
             runtime_health,
             blocking_bridge,
             forced_failure: true,
+            test_transport: None,
         }
     }
 }
@@ -650,6 +659,8 @@ impl AsyncMessageReceivedHookEmitter for PublishedGraftReceivedHook {
         let runtime_health_for_clear = runtime_health.clone();
         #[cfg(test)]
         let forced_failure = self.forced_failure;
+        #[cfg(test)]
+        let test_transport = self.test_transport.clone();
         Box::pin(async move {
             #[cfg(test)]
             let result = if forced_failure {
@@ -664,6 +675,7 @@ impl AsyncMessageReceivedHookEmitter for PublishedGraftReceivedHook {
                     dispatch,
                     deadline,
                     runtime_health_for_clear,
+                    test_transport,
                 )
                 .await
             };
@@ -702,32 +714,56 @@ async fn deliver_published_graft_hook(
     dispatch: BuiltInPostSendDispatch,
     deadline: RequestDeadline,
     runtime_health: RuntimeHealth,
+    #[cfg(test)] test_transport: Option<TestGraftTransport>,
 ) -> Result<PostSendEmissionPath, AtmError> {
-    blocking_bridge
-        .run(deadline, move || {
-            let kind = dispatch.kind;
-            let member = atm_core::boundary::MemberKey::new(
-                dispatch.event.recipient_team.clone(),
-                dispatch.event.recipient.clone(),
-            );
-            let message_id = dispatch.event.message_id;
-            let result = atm_core::graft::deliver_published_receiver_hook_from_local_runtime(
+    #[cfg(test)]
+    let use_test_transport = test_transport.is_some();
+    let work = move || {
+        let kind = dispatch.kind;
+        let member = atm_core::boundary::MemberKey::new(
+            dispatch.event.recipient_team.clone(),
+            dispatch.event.recipient.clone(),
+        );
+        let message_id = dispatch.event.message_id;
+        #[cfg(test)]
+        let result = match &test_transport {
+            Some(transport) => transport(&dispatch),
+            None => atm_core::graft::deliver_published_receiver_hook_from_local_runtime(
                 &service_runtime,
                 &dispatch,
                 deadline,
+            ),
+        };
+        #[cfg(not(test))]
+        let result = atm_core::graft::deliver_published_receiver_hook_from_local_runtime(
+            &service_runtime,
+            &dispatch,
+            deadline,
+        );
+        if result.is_ok() && kind == NudgeKind::Queue {
+            #[cfg(test)]
+            let next_due = if use_test_transport {
+                "9999-01-01T00:00:00Z".parse().expect("fixed next due")
+            } else {
+                atm_storage::next_reminder_due(atm_core::types::IsoTimestamp::now())
+            };
+            #[cfg(not(test))]
+            let next_due = atm_storage::next_reminder_due(atm_core::types::IsoTimestamp::now());
+            atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
+                &service_runtime,
+                &member,
+                &message_id,
+                next_due,
+                || runtime_health.record_graft_queue_marker_clear_failure(),
             );
-            if result.is_ok() && kind == NudgeKind::Queue {
-                atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
-                    &service_runtime,
-                    &member,
-                    &message_id,
-                    atm_storage::next_reminder_due(atm_core::types::IsoTimestamp::now()),
-                    || runtime_health.record_graft_queue_marker_clear_failure(),
-                );
-            }
-            result
-        })
-        .await
+        }
+        result
+    };
+    #[cfg(test)]
+    if use_test_transport {
+        return work();
+    }
+    blocking_bridge.run(deadline, work).await
 }
 
 /// Hands a bare-CLI delivery to the daemon-lifetime FIFO and immediately
@@ -1296,10 +1332,11 @@ mod tests {
         assert_eq!(claim.msg, message_id);
     }
 
-    #[test]
-    fn queue_graft_dispatch_has_expected_target_and_payload() {
-        let root = tempfile::tempdir().expect("temporary runtime root");
-        let (runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+    fn register_test_graft(
+        endpoint_store: &Arc<dyn atm_core::GraftReceiverEndpointStore + Send + Sync>,
+        team: &TeamName,
+        recipient: &AgentName,
+    ) {
         endpoint_store
             .register(
                 &GraftReceiverRegistration {
@@ -1316,6 +1353,35 @@ mod tests {
                     .expect("fixed registration time"),
             )
             .expect("register receiver");
+    }
+
+    fn selector_with_test_graft(
+        runtime: atm_core::LocalServiceRuntime,
+        health: RuntimeHealth,
+        calls: Arc<std::sync::Mutex<Vec<BuiltInPostSendDispatch>>>,
+    ) -> ReplacementReceivedHookSelector {
+        let mut selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
+            runtime,
+            Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
+            health,
+            Default::default(),
+            Default::default(),
+        );
+        selector.graft.test_transport = Some(Arc::new(move |dispatch| {
+            calls
+                .lock()
+                .expect("transport capture")
+                .push(dispatch.clone());
+            Ok(PostSendEmissionPath::GraftPort)
+        }));
+        selector
+    }
+
+    #[test]
+    fn queue_graft_dispatch_has_expected_target_and_payload() {
+        let root = tempfile::tempdir().expect("temporary runtime root");
+        let (runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        register_test_graft(&endpoint_store, &team, &recipient);
         let message_id = queue_write(root.path(), &runtime, &team);
         let member = MemberKey::new(team.clone(), recipient.clone());
         let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
@@ -1340,21 +1406,38 @@ mod tests {
         assert!(target.rendered_nudge.contains("queued graft body"));
     }
 
-    #[test]
-    fn rearm_after_handoff_clears_only_the_handed_message_marker() {
+    #[tokio::test]
+    async fn successful_graft_emitter_rearms_only_the_handed_message() {
         let root = tempfile::tempdir().expect("temporary runtime root");
-        let (runtime, _endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        let (runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        register_test_graft(&endpoint_store, &team, &recipient);
         let message_id = queue_write(root.path(), &runtime, &team);
         let other_message_id = queue_write(root.path(), &runtime, &team);
-        let member = MemberKey::new(team, recipient);
+        let member = MemberKey::new(team.clone(), recipient.clone());
+        let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
         let health = RuntimeHealth::default();
-        atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
-            &runtime,
-            &member,
-            &message_id,
-            "9999-01-01T00:00:00Z".parse().expect("fixed next due"),
-            || health.record_graft_queue_marker_clear_failure(),
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let selector = selector_with_test_graft(runtime.clone(), health.clone(), calls.clone());
+        let result = selector
+            .select_emitter(&dispatch)
+            .expect("graft emitter")
+            .emit_received_message(dispatch, RequestDeadline::after(Duration::ZERO))
+            .await;
+        assert_eq!(
+            result.expect("successful delivery"),
+            PostSendEmissionPath::GraftPort
         );
+        let calls = calls.lock().expect("transport capture");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].event.message_id, message_id);
+        let PostSendBuiltInTarget::Graft(target) = &calls[0].target else {
+            panic!("expected graft target")
+        };
+        assert_eq!(target.recipient_team, team);
+        assert_eq!(target.recipient, recipient);
+        assert!(target.rendered_nudge.contains(&message_id.to_string()));
+        assert!(target.rendered_nudge.contains("queued graft body"));
+        assert_eq!(health.snapshot().graft_queue_handoff_failures_total, 0);
         assert_eq!(health.snapshot().graft_queue_marker_clear_failures_total, 0);
         let claim = runtime
             .pending_nudge_store()
@@ -1367,10 +1450,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rearm_after_handoff_retries_and_counts_marker_clear_failures() {
+    #[tokio::test]
+    async fn successful_graft_emitter_retries_marker_failure_without_failing_delivery() {
         let root = tempfile::tempdir().expect("temporary runtime root");
-        let (base_runtime, _endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        let (base_runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
+        register_test_graft(&endpoint_store, &team, &recipient);
         let base_pending_store = base_runtime.pending_nudge_store().expect("pending store");
         let failing_store = Arc::new(
             DummyPendingNudgeStore::delegating(base_pending_store)
@@ -1379,15 +1463,24 @@ mod tests {
         let runtime = base_runtime.with_pending_nudge_store(failing_store.clone());
         let message_id = queue_write(root.path(), &runtime, &team);
         let member = MemberKey::new(team, recipient);
+        let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
         let health = RuntimeHealth::default();
-        atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
-            &runtime,
-            &member,
-            &message_id,
-            "9999-01-01T00:00:00Z".parse().expect("fixed next due"),
-            || health.record_graft_queue_marker_clear_failure(),
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let selector = selector_with_test_graft(runtime.clone(), health.clone(), calls.clone());
+        let result = selector
+            .select_emitter(&dispatch)
+            .expect("graft emitter")
+            .emit_received_message(dispatch, RequestDeadline::after(Duration::ZERO))
+            .await;
+        assert_eq!(
+            result.expect("marker failure does not fail delivery"),
+            PostSendEmissionPath::GraftPort
         );
+        let calls = calls.lock().expect("transport capture");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].event.message_id, message_id);
         assert_eq!(failing_store.rearm_call_count(), 2);
+        assert_eq!(health.snapshot().graft_queue_handoff_failures_total, 0);
         assert_eq!(health.snapshot().graft_queue_marker_clear_failures_total, 2);
         let claim = runtime
             .pending_nudge_store()
