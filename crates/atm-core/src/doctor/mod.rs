@@ -6,11 +6,7 @@ pub mod report;
 mod roster_names;
 mod team_scope;
 
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::future::Future;
-#[cfg(test)]
-use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
 
@@ -21,10 +17,6 @@ use crate::error_codes::AtmErrorCode;
 use crate::observability::ObservabilityPort;
 use crate::peer_wire::PeerWireSecurity;
 use crate::protocol::HttpApiVersion;
-#[cfg(test)]
-use crate::roles::ROLE_TEAM_LEAD;
-#[cfg(test)]
-use crate::schema::AgentMember;
 use crate::service_runtime::{LocalServiceRuntime, RetainedServiceRuntime};
 use crate::service_runtime_store::default_runtime;
 use crate::team_admin::MembersList;
@@ -32,9 +24,7 @@ use crate::types::{AgentName, TeamName};
 use atm_storage::PeerConfigStore;
 use std::sync::Arc;
 
-use team_scope::{
-    graft_receivers_for_teams, load_scoped_rosters, push_doctor_error_for_team, teams_for_scope,
-};
+use team_scope::{graft_receivers_for_teams, load_scoped_rosters, teams_for_scope};
 
 pub use crate::boundary::{HerdrBreakerDoctor, HerdrEndpointDoctor};
 pub use herdr_state::{
@@ -146,26 +136,9 @@ impl std::fmt::Debug for RuntimeDoctorPorts {
     }
 }
 
-/// Flattens endpoint observations into the retained doctor-finding surface.
-/// Member order follows the nonserialized roster ordinal, and infrastructure
-/// trouble remains one global informational finding after member findings.
-#[must_use]
-pub fn presence_findings(observations: &[HerdrEndpointObservation]) -> Vec<DoctorFinding> {
-    presence_findings_with_team(observations, None)
-}
-
-/// Flattens Herdr observations while attributing every finding to its roster
-/// team. This is used by the all-team doctor projection, where otherwise a
-/// presence failure would be ambiguous in the combined report.
+/// Flattens endpoint observations, optionally attributing findings to a roster team.
 #[must_use]
 pub fn presence_findings_for_team(
-    observations: &[HerdrEndpointObservation],
-    team: &TeamName,
-) -> Vec<DoctorFinding> {
-    presence_findings_with_team(observations, Some(team))
-}
-
-fn presence_findings_with_team(
     observations: &[HerdrEndpointObservation],
     team: Option<&TeamName>,
 ) -> Vec<DoctorFinding> {
@@ -305,14 +278,12 @@ pub fn run_doctor_with_runtime_ports(
         &mut general_findings,
     );
     push_template_override_findings(runtime, &teams, &mut general_findings);
-    let escalation_recipients = ax6::task_and_roster_findings(
-        runtime,
-        match &doctor_context.team_scope {
-            DoctorTeamScope::Single(team) => Some(team),
-            DoctorTeamScope::AllTeams { .. } => None,
-        },
-        &mut general_findings,
-    );
+    let scoped_team = match &doctor_context.team_scope {
+        DoctorTeamScope::Single(team) => Some(team),
+        DoctorTeamScope::AllTeams { .. } => None,
+    };
+    let escalation_recipients =
+        ax6::task_and_roster_findings(runtime, scoped_team, &mut general_findings);
     let findings = collect_doctor_findings(
         &reports,
         &drift_findings,
@@ -324,10 +295,7 @@ pub fn run_doctor_with_runtime_ports(
         config.as_ref(),
         member_roster.as_ref(),
         runtime,
-        match &doctor_context.team_scope {
-            DoctorTeamScope::Single(team) => Some(team),
-            DoctorTeamScope::AllTeams { .. } => None,
-        },
+        scoped_team,
     );
 
     Ok(build_doctor_report(
@@ -380,7 +348,7 @@ fn push_template_override_findings(
                 }
             }
             Err(error) => {
-                push_doctor_error_for_team(findings, DoctorSeverity::Warning, error, Some(team))
+                push_doctor_error(findings, DoctorSeverity::Warning, error, Some(team), None)
             }
         }
 
@@ -414,7 +382,7 @@ fn push_template_override_findings(
                 }
             }
             Err(error) => {
-                push_doctor_error_for_team(findings, DoctorSeverity::Warning, error, Some(team))
+                push_doctor_error(findings, DoctorSeverity::Warning, error, Some(team), None)
             }
         }
     }
@@ -695,11 +663,12 @@ fn graft_receivers_doctor_report(
             ) {
                 Ok(lease) => lease?,
                 Err(error) => {
-                    push_doctor_error_for_team(
+                    push_doctor_error(
                         findings,
                         DoctorSeverity::Error,
                         error,
                         team_context.then_some(team),
+                        None,
                     );
                     return None;
                 }
@@ -829,14 +798,20 @@ fn inspect_runtime_doctor_sections(
     findings: &mut Vec<DoctorFinding>,
 ) -> DoctorSectionReports {
     DoctorSectionReports {
-        config: inspect_doctor_section(runtime_doctors.config_doctor.inspect_config(), findings),
+        config: inspect_doctor_section(
+            runtime_doctors.config_doctor.inspect_config(),
+            findings,
+            None,
+        ),
         mail_store: inspect_doctor_section(
             runtime_doctors.mail_store_doctor.inspect_mail_store(),
             findings,
+            None,
         ),
         roster_store: inspect_doctor_section(
             runtime_doctors.roster_store_doctor.inspect_roster_store(),
             findings,
+            None,
         ),
     }
 }
@@ -938,6 +913,7 @@ fn collect_recommendations(findings: &[DoctorFinding]) -> Vec<String> {
 fn inspect_doctor_section<T>(
     result: Result<T, crate::error::AtmError>,
     findings: &mut Vec<DoctorFinding>,
+    subject: Option<&str>,
 ) -> T
 where
     T: Default,
@@ -945,7 +921,7 @@ where
     match result {
         Ok(report) => report,
         Err(error) => {
-            push_doctor_error(findings, DoctorSeverity::Error, error);
+            push_doctor_error(findings, DoctorSeverity::Error, error, None, subject);
             T::default()
         }
     }
@@ -1006,86 +982,23 @@ fn push_doctor_error(
     findings: &mut Vec<DoctorFinding>,
     severity: DoctorSeverity,
     error: crate::error::AtmError,
+    team: Option<&TeamName>,
+    subject: Option<&str>,
 ) {
     let remediation = Some(error.remediation().to_owned());
-    let message = error.detail().to_owned();
+    let message = match subject {
+        Some(subject) => format!("{subject} failed: {}", error.detail()),
+        None => error.detail().to_owned(),
+    };
+    let message = team.map_or(message.clone(), |team| {
+        team_scope::team_message(team, message)
+    });
     findings.push(DoctorFinding {
         severity,
         code: error.code(),
         message,
         remediation,
     });
-}
-
-#[cfg(test)]
-fn ordered_member_summaries(
-    members: &[AgentMember],
-    baseline: &[TeamName],
-    caller_identity: Option<&AgentName>,
-    live_cwd: Option<&Path>,
-) -> Vec<crate::team_admin::MemberSummary> {
-    let mut ordered = Vec::new();
-    let mut included = BTreeSet::new();
-
-    if baseline
-        .iter()
-        .any(|member| member.as_str() == ROLE_TEAM_LEAD)
-        && let Some(team_lead) = members.iter().find(|member| member.name == ROLE_TEAM_LEAD)
-    {
-        ordered.push(member_summary(team_lead, caller_identity, live_cwd));
-        included.insert(team_lead.name.clone());
-    }
-
-    for baseline_member in baseline {
-        if baseline_member.as_str() == ROLE_TEAM_LEAD {
-            continue;
-        }
-        if let Some(member) = members
-            .iter()
-            .find(|member| member.name == baseline_member.as_str())
-        {
-            ordered.push(member_summary(member, caller_identity, live_cwd));
-            included.insert(member.name.clone());
-        }
-    }
-
-    for member in members {
-        if included.insert(member.name.clone()) {
-            ordered.push(member_summary(member, caller_identity, live_cwd));
-        }
-    }
-
-    ordered
-}
-
-#[cfg(test)]
-fn member_summary(
-    member: &AgentMember,
-    caller_identity: Option<&AgentName>,
-    live_cwd: Option<&Path>,
-) -> crate::team_admin::MemberSummary {
-    crate::team_admin::MemberSummary {
-        name: AgentName::from_validated(member.name.clone()),
-        agent_id: member.agent_id.to_string(),
-        agent_type: member.agent_type.to_string(),
-        harness: crate::boundary::RosterHarness::ClaudeCode,
-        model: member.model.clone(),
-        joined_at: member.joined_at,
-        tmux_pane_id: member.tmux_pane_id.clone(),
-        backend: None,
-        herdr_session: None,
-        alias: None,
-        local_backend: None,
-        home_dir: member.home_dir.clone(),
-        live_cwd: match (caller_identity, live_cwd) {
-            (Some(identity), Some(path)) if member.name == identity.as_str() => {
-                Some(path.display().to_string())
-            }
-            _ => None,
-        },
-        host: None,
-        extra: member.extra.clone(),
-    }
 }
 
 #[cfg(test)]
@@ -1098,8 +1011,7 @@ mod tests {
     };
 
     use super::{
-        legacy_literal_ip_peer_reports, ordered_member_summaries, peer_config_doctor_report,
-        presence_findings, presence_findings_for_team,
+        legacy_literal_ip_peer_reports, peer_config_doctor_report, presence_findings_for_team,
     };
     use crate::config::AtmConfig;
     use crate::doctor::{
@@ -1226,7 +1138,7 @@ mod tests {
             ]),
         ];
 
-        let findings = presence_findings(&observations);
+        let findings = presence_findings_for_team(&observations, None);
 
         assert_eq!(
             findings
@@ -1241,7 +1153,8 @@ mod tests {
         );
         assert_eq!(findings[2].severity, DoctorSeverity::Info);
         assert_eq!(findings[2].code, AtmErrorCode::HerdrUnavailable);
-        let scoped = presence_findings_for_team(&observations, &"team-a".parse().expect("team"));
+        let scoped =
+            presence_findings_for_team(&observations, Some(&"team-a".parse().expect("team")));
         assert!(
             scoped
                 .iter()
@@ -2715,14 +2628,13 @@ mod tests {
     #[test]
     fn ordered_member_summaries_overlay_live_cwd_for_calling_member_only() {
         let members = vec![
-            AgentMember::with_name(AgentName::from_validated(ROLE_TEAM_LEAD)),
-            AgentMember::with_name(AgentName::from_validated(TEST_SENDER)),
+            roster_member(TEST_TEAM, ROLE_TEAM_LEAD),
+            roster_member(TEST_TEAM, TEST_SENDER),
         ];
         let caller_identity = AgentName::from_validated(TEST_SENDER);
 
-        let summaries = ordered_member_summaries(
+        let summaries = crate::team_admin::ordered_roster_member_summaries(
             &members,
-            &[],
             Some(&caller_identity),
             Some(Path::new("/repo/live")),
         );
