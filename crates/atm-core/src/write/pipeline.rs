@@ -54,7 +54,6 @@ pub struct PreparedWrite {
     outbound_request: WriteRequest,
     persisted_timestamp: IsoTimestamp,
     post_write_needed: bool,
-    same_store_peer_receipt: bool,
     received_hook: Result<Option<PreparedReceivedHook>, AtmError>,
     acknowledgement: Option<ResolvedAcknowledgement>,
     task_rejection: Option<AtmError>,
@@ -75,20 +74,11 @@ impl PreparedWrite {
             outbound_request: request,
             persisted_timestamp: timestamp,
             post_write_needed: persistence.requires_post_write(),
-            // Same-host receipts reuse the origin ULID; duplicate storage and
-            // receiver-only hooks have already been skipped by admission.
-            same_store_peer_receipt: persistence.duplicate_disposition
-                == DuplicateWriteDisposition::SameStorePeerReceipt,
             received_hook,
             acknowledgement,
             task_rejection: persistence.task_rejection.clone(),
             task_events: Vec::new(),
         }
-    }
-
-    /// Takes the exact task-ledger rows committed by this successful write.
-    pub fn take_task_events(&mut self) -> Vec<atm_storage::TaskEventRow> {
-        std::mem::take(&mut self.task_events)
     }
 
     /// Returns the immutable identifier persisted by the canonical writer.
@@ -274,25 +264,6 @@ impl PreparedWrite {
         !self.outcome.dry_run && self.post_write_needed
     }
 
-    /// Whether this write reused an existing immutable record after an
-    /// authenticated receipt returned to the same store. This is an
-    /// idempotent receiver-side duplicate: the explicit disposition is
-    /// recorded but no second received-message hook is emitted.
-    #[must_use]
-    pub fn is_same_store_peer_receipt(&self) -> bool {
-        self.same_store_peer_receipt
-    }
-
-    /// Whether this canonical write arrived from a peer transport.
-    ///
-    /// The canonical address deliberately preserves its host qualifier.  The
-    /// post-write router therefore must use ingress provenance—not the
-    /// address—to choose the one local-vs-peer action.
-    #[must_use]
-    pub fn is_peer_receipt(&self) -> bool {
-        has_authenticated_peer_provenance(&self.outbound_request)
-    }
-
     /// Builds receiver-hook dispatches from the write's retained in-memory
     /// planning data. This is valid only after durable admission has returned
     /// successfully; it deliberately never reloads the committed record.
@@ -374,6 +345,7 @@ impl PreparedWrite {
 /// [`crate::error_codes::AtmErrorCode::MailboxWriteFailed`] when sender
 /// identity cannot be resolved, recipient or team validation fails,
 /// message/file-policy validation fails, or mailbox persistence fails.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn send_mail(
     request: SendRequest,
     observability: &dyn ObservabilityPort,
@@ -383,6 +355,7 @@ pub fn send_mail(
 }
 
 /// Execute one canonical write without daemon-owned post-write delivery.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn write_mail(
     request: WriteRequest,
     observability: &dyn ObservabilityPort,
@@ -475,6 +448,7 @@ pub fn write_current_herdr_terminal_escalation_with_runtime(
     )
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn send_mail_with_runtime(
     request: SendRequest,
     observability: &dyn ObservabilityPort,
@@ -785,7 +759,6 @@ fn prepare_atomic_acknowledgement_write<
         outbound_request: acknowledgement.canonical_request,
         persisted_timestamp: reply.envelope.timestamp,
         post_write_needed: true,
-        same_store_peer_receipt: false,
         received_hook,
         acknowledgement: Some(acknowledgement.acknowledgement),
         task_rejection: None,

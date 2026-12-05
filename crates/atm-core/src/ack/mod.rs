@@ -1,11 +1,16 @@
+#[cfg(any(test, feature = "test-utils"))]
 use crate::error::AtmError;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::observability::ObservabilityPort;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::service_runtime::LocalServiceRuntime;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::service_runtime_store::default_runtime;
 
 // The acknowledgement request/outcome types and admission pipeline live in the
 // canonical write module; `ack` re-exports the public API so external paths
 // (including serde/persisted shapes) are unchanged.
+#[cfg(any(test, feature = "test-utils"))]
 use crate::write::WriteOutcome;
 pub use crate::write::{AckOutcome, AckReplyDisposition, AckRequest, ReplyTarget};
 
@@ -31,6 +36,7 @@ pub(crate) use crate::write::{admit_acknowledgement_write, admit_acknowledgement
 /// team resolution fails, the message is missing or no longer pending
 /// acknowledgement, reply-target validation fails, or either the source or
 /// reply inbox cannot be persisted.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn ack_mail(
     request: AckRequest,
     observability: &dyn ObservabilityPort,
@@ -39,6 +45,7 @@ pub fn ack_mail(
     ack_mail_with_runtime(request, observability, &runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn ack_mail_with_runtime(
     request: AckRequest,
     observability: &dyn ObservabilityPort,
