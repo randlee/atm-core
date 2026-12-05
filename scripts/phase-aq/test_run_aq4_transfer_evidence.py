@@ -498,24 +498,28 @@ class Aq4TransferEvidenceTests(unittest.TestCase):
 
     def test_write_scratch_ssh_client_config_never_touches_the_real_home(self) -> None:
         module = load_module()
-        real_home_before = list(Path.home().glob("*"))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            identity = root / "id_ed25519"
+            fake_home = root / "home"
+            ssh_dir = fake_home / ".ssh"
+            ssh_dir.mkdir(parents=True)
+            home_config = ssh_dir / "config"
+            home_config.write_text("existing config\n", encoding="utf-8")
+            scratch = root / "scratch"
+            scratch.mkdir()
+            identity = scratch / "id_ed25519"
             identity.write_text("fake key material", encoding="utf-8")
-            config_path = module.write_scratch_ssh_client_config(root, 4242, identity)
+            with mock.patch.dict(os.environ, {"HOME": str(fake_home), "USERPROFILE": str(fake_home)}):
+                config_path = module.write_scratch_ssh_client_config(scratch, 4242, identity)
 
-            self.assertEqual(config_path, root / "ssh_client_config")
+            self.assertEqual(config_path, scratch / "ssh_client_config")
             self.assertTrue(config_path.is_file())
             content = config_path.read_text(encoding="utf-8")
             self.assertIn("Host localhost", content)
             self.assertIn("Port 4242", content)
             self.assertIn(str(identity), content)
-        # The scratch root (a TemporaryDirectory) is gone; the real
-        # ~/.ssh directory tree must be exactly as it was before this
-        # test ran -- proving the function never opened, backed up, or
-        # wrote through Path.home() at all.
-        self.assertEqual(list(Path.home().glob("*")), real_home_before)
+            self.assertEqual(home_config.read_text(encoding="utf-8"), "existing config\n")
+            self.assertEqual([path.name for path in ssh_dir.iterdir()], ["config"])
 
     @unittest.skipUnless(
         sys.platform != "win32",
