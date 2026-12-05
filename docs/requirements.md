@@ -5449,12 +5449,14 @@ ADR-065, ADR-067.
   writes `last_run_at`, `last_outcome` and one structured log entry
   (`subsystem = "atm_cron"`)
 
-## 25. Virtual tool senders and cron lifecycle contracts (BK-9)
+## 25. Tool senders and cron lifecycle contracts (BK-9)
 
 Product requirement IDs:
 
-- `REQ-P-TOOL-IDENTITY-001` permits a tool to send as `<name>@tool` using
-  ordinary roster membership. `cron@tool` remains reserved for the daemon.
+- `REQ-P-TOOL-IDENTITY-001` permits a tool-team caller to send as
+  `<name>@tool` under the same ordinary roster-membership rules as any other
+  caller. Only `cron@tool` is reserved for the daemon; there is no additional
+  tool-only membership gate.
 - `REQ-P-CRON-003` defines cron-only output and lifecycle replies.
 - `REQ-P-CRON-004` persists one logical delivery intent per cron transition.
 - `REQ-P-CRON-005` defines the cron lifecycle nudge template family.
@@ -5475,7 +5477,7 @@ Product requirement IDs:
 - A cron `send` action uses, in order: its explicit full-address ordinary
   `from`; its legacy same-team `as`; then daemon-owned `cron@tool`. `from`
   takes precedence over `as`; `from` on other actions is ignored. A foreign
-  team or explicit `@tool` is refused. Legacy `as` may name any same-team
+  team or explicit `cron@tool` is refused. Legacy `as` may name any same-team
   roster member. An explicit ordinary sender must equal the persisted schedule
   creator and be eligible on the schedule's real team.
   The child environment for cron alone is a cleared approved environment plus
