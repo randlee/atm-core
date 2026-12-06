@@ -1382,6 +1382,15 @@ pub(crate) mod tests {
                 .expect("test signal wait");
             assert!(*count >= expected, "test signal reached expected count");
         }
+
+        fn wait_for_with_timeout(&self, expected: usize, timeout: Duration) -> bool {
+            let count = self.count.lock().expect("test signal lock");
+            let (count, _) = self
+                .changed
+                .wait_timeout_while(count, timeout, |count| *count < expected)
+                .expect("test signal wait");
+            *count >= expected
+        }
     }
 
     struct BlockingTemplateComposer {
@@ -1980,7 +1989,7 @@ pub(crate) mod tests {
         finished: Option<tokio::sync::oneshot::Sender<()>>,
     ) {
         struct ClockRelease {
-            sender: Option<std::sync::mpsc::Sender<()>>,
+            signal: Option<Arc<TestSignal>>,
             body: Option<tokio::task::AbortHandle>,
         }
         impl Drop for ClockRelease {
@@ -1988,22 +1997,22 @@ pub(crate) mod tests {
                 if let Some(body) = self.body.take() {
                     body.abort();
                 }
-                self.sender.take();
+                if let Some(signal) = self.signal.take() {
+                    signal.signal();
+                }
             }
         }
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let signal = Arc::new(TestSignal::default());
+        let worker_signal = Arc::clone(&signal);
         let mut release = ClockRelease {
-            sender: Some(release_tx),
+            signal: Some(signal),
             body: None,
         };
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let mut guard = tokio::task::spawn_blocking(move || {
             started_tx.send(()).expect("clock guard started");
-            let result = if fail_guard {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            } else {
-                release_rx.recv_timeout(atm_storage::HANG_GUARD)
-            };
+            let result =
+                !fail_guard && worker_signal.wait_for_with_timeout(1, atm_storage::HANG_GUARD);
             if let Some(finished) = finished {
                 let _ = finished.send(());
             }
@@ -2023,12 +2032,11 @@ pub(crate) mod tests {
                 panic!("clock guard ended before release: {guard_result:?}; body: {body_result:?}");
             }
         };
-        let released = release.sender.take().expect("clock guard release").send(());
-        guard
-            .await
-            .expect("clock guard joined")
-            .expect("clock guard did not time out");
-        released.expect("clock guard accepted release");
+        release.signal.take().expect("clock guard release").signal();
+        assert!(
+            guard.await.expect("clock guard joined"),
+            "clock guard timed out"
+        );
         outcome.expect("router test body completed");
     }
 
