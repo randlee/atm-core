@@ -399,6 +399,11 @@ impl ControlPathSyncBridge {
         self.bridge.set_test_clock(clock);
     }
 
+    #[cfg(test)]
+    pub(crate) fn deadline_expired(&self, deadline: RequestDeadline) -> bool {
+        self.bridge.remaining(deadline).is_none()
+    }
+
     pub(crate) fn blocking_bridge(&self) -> &BoundedBlockingBridge {
         &self.bridge
     }

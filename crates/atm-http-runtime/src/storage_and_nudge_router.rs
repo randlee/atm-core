@@ -899,7 +899,11 @@ impl StorageAndNudgeRouter {
         cron_sender: bool,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + 'a>> {
         Box::pin(async move {
-            if deadline.expired() {
+            #[cfg(test)]
+            let expired = self.control_path_sync_bridge.deadline_expired(deadline);
+            #[cfg(not(test))]
+            let expired = deadline.expired();
+            if expired {
                 return Err(AtmError::daemon_unavailable(
                     "request deadline expired before replacement storage-writer ingress",
                 ));
@@ -1967,57 +1971,223 @@ pub(crate) mod tests {
         .expect("write request")
     }
 
-    #[tokio::test]
-    async fn roster_tool_sender_delivers_and_cron_identity_remains_reserved() {
-        let fixture = fixture(true, None, None);
-        let assembly = open_sqlite_boundary(&fixture.database_path).expect("open roster store");
-        seed_fixture_roster_with_members(
-            &assembly.shared_roster_store_arc(),
-            &"tool".parse().expect("tool team"),
-            &["tool-sender", "cron"],
-        );
-        let mut request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        request.caller_team = "tool".parse().expect("tool team");
-        request.caller_identity = "tool-sender".parse().expect("tool sender");
-        let response = fixture
-            .router
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::Write(Box::new(request.clone()))),
-                AuthenticatedIngress::Local,
-                RequestDeadline::after(atm_storage::HANG_GUARD),
-            )
-            .await
-            .expect("roster tool sender delivers")
-            .into_inner();
-        let ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) = response else {
-            panic!("expected sent outcome");
+    // A blocking task prevents paused Tokio time from auto-advancing while
+    // the real SQLite writer runs on its own thread. The owner releases it and
+    // aborts the body if this future is cancelled.
+    async fn with_paused_sqlite_clock(
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+        fail_guard: bool,
+        finished: Option<tokio::sync::oneshot::Sender<()>>,
+    ) {
+        struct ClockRelease {
+            sender: Option<std::sync::mpsc::Sender<()>>,
+            body: Option<tokio::task::AbortHandle>,
+        }
+        impl Drop for ClockRelease {
+            fn drop(&mut self) {
+                if let Some(body) = self.body.take() {
+                    body.abort();
+                }
+                self.sender.take();
+            }
+        }
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut release = ClockRelease {
+            sender: Some(release_tx),
+            body: None,
         };
-        assert_eq!(outcome.sender.as_str(), "tool-sender");
-        let stored = fixture
-            .message_store
-            .load_message(&MessageKey::from(outcome.message_id))
-            .expect("read delivered message")
-            .expect("message persisted");
-        assert_eq!(stored.envelope.from.as_str(), "tool-sender");
-        assert_eq!(
-            stored
-                .envelope
-                .source_team
-                .as_ref()
-                .map(|team| team.as_str()),
-            Some("tool")
-        );
-        request.caller_identity = "cron".parse().expect("cron identity");
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let mut guard = tokio::task::spawn_blocking(move || {
+            started_tx.send(()).expect("clock guard started");
+            let result = if fail_guard {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            } else {
+                release_rx.recv_timeout(atm_storage::HANG_GUARD)
+            };
+            if let Some(finished) = finished {
+                let _ = finished.send(());
+            }
+            result
+        });
+        tokio::time::timeout(atm_storage::HANG_GUARD, started_rx)
+            .await
+            .expect("clock guard startup hang bound")
+            .expect("clock guard entered");
+        let mut body = tokio::spawn(work);
+        release.body = Some(body.abort_handle());
+        let outcome = tokio::select! {
+            result = &mut body => result,
+            guard_result = &mut guard => {
+                body.abort();
+                let body_result = body.await;
+                panic!("clock guard ended before release: {guard_result:?}; body: {body_result:?}");
+            }
+        };
+        let released = release.sender.take().expect("clock guard release").send(());
+        guard
+            .await
+            .expect("clock guard joined")
+            .expect("clock guard did not time out");
+        released.expect("clock guard accepted release");
+        outcome.expect("router test body completed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn roster_tool_sender_delivers_and_cron_identity_remains_reserved() {
+        with_paused_sqlite_clock(
+            async move {
+                let mut fixture = fixture(true, None, None);
+                let origin = std::time::Instant::now();
+                fixture
+                    .router
+                    .control_path_sync_bridge
+                    .set_test_clock(Arc::new(move || origin));
+                let deadline = RequestDeadline::after_at(origin, Duration::from_secs(1));
+                let assembly =
+                    open_sqlite_boundary(&fixture.database_path).expect("open roster store");
+                seed_fixture_roster_with_members(
+                    &assembly.shared_roster_store_arc(),
+                    &"tool".parse().expect("tool team"),
+                    &["tool-sender", "cron"],
+                );
+                let mut request =
+                    write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
+                request.caller_team = "tool".parse().expect("tool team");
+                request.caller_identity = "tool-sender".parse().expect("tool sender");
+                let response = fixture
+                    .router
+                    .dispatch(
+                        ApiRequest::new(RequestEnvelope::Write(Box::new(request.clone()))),
+                        AuthenticatedIngress::Local,
+                        deadline,
+                    )
+                    .await
+                    .expect("roster tool sender delivers")
+                    .into_inner();
+                let ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) = response else {
+                    panic!("expected sent outcome");
+                };
+                assert_eq!(outcome.sender.as_str(), "tool-sender");
+                let stored = fixture
+                    .message_store
+                    .load_message(&MessageKey::from(outcome.message_id))
+                    .expect("read delivered message")
+                    .expect("message persisted");
+                assert_eq!(stored.envelope.from.as_str(), "tool-sender");
+                assert_eq!(
+                    stored
+                        .envelope
+                        .source_team
+                        .as_ref()
+                        .map(|team| team.as_str()),
+                    Some("tool")
+                );
+                request.caller_identity = "cron".parse().expect("cron identity");
+                let error = fixture
+                    .router
+                    .dispatch(
+                        ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+                        AuthenticatedIngress::Local,
+                        deadline,
+                    )
+                    .await
+                    .expect_err("cron sender is reserved");
+                assert!(error.message().contains("cron@tool"));
+            },
+            false,
+            None,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_sqlite_guard_releases_after_body_panic() {
+        tokio::time::timeout(atm_storage::HANG_GUARD, async {
+            let (finished, done) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(with_paused_sqlite_clock(
+                async { panic!("controlled body panic") },
+                false,
+                Some(finished),
+            ));
+            assert!(task.await.expect_err("panic propagates").is_panic());
+            done.await.expect("blocking guard finished");
+        })
+        .await
+        .expect("guard cleanup hang bound");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_sqlite_guard_failure_aborts_body_and_fails() {
+        tokio::time::timeout(atm_storage::HANG_GUARD, async {
+            let (finished, done) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(with_paused_sqlite_clock(
+                std::future::pending(),
+                true,
+                Some(finished),
+            ));
+            assert!(task.await.expect_err("guard failure propagates").is_panic());
+            done.await.expect("blocking guard finished");
+        })
+        .await
+        .expect("guard cleanup hang bound");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_sqlite_guard_cancellation_releases_worker_and_body() {
+        tokio::time::timeout(atm_storage::HANG_GUARD, async {
+            struct BodyDrop(Option<tokio::sync::oneshot::Sender<()>>);
+            impl Drop for BodyDrop {
+                fn drop(&mut self) {
+                    if let Some(done) = self.0.take() {
+                        let _ = done.send(());
+                    }
+                }
+            }
+            let (finished, guard_done) = tokio::sync::oneshot::channel();
+            let (started, body_started) = tokio::sync::oneshot::channel();
+            let (dropped, body_dropped) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(with_paused_sqlite_clock(
+                async move {
+                    let _body_drop = BodyDrop(Some(dropped));
+                    started.send(()).expect("body entered");
+                    std::future::pending::<()>().await;
+                },
+                false,
+                Some(finished),
+            ));
+            body_started.await.expect("body entered");
+            task.abort();
+            assert!(task.await.expect_err("outer task cancelled").is_cancelled());
+            guard_done.await.expect("blocking guard finished");
+            body_dropped.await.expect("body was aborted");
+        })
+        .await
+        .expect("guard cleanup hang bound");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_ingress_uses_controlled_expired_deadline() {
+        let mut fixture = fixture(true, None, None);
+        let origin = std::time::Instant::now();
+        fixture
+            .router
+            .control_path_sync_bridge
+            .set_test_clock(Arc::new(move || origin));
+        let request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
         let error = fixture
             .router
             .dispatch(
                 ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(atm_storage::HANG_GUARD),
+                RequestDeadline::after_at(origin, Duration::ZERO),
             )
             .await
-            .expect_err("cron sender is reserved");
-        assert!(error.message().contains("cron@tool"));
+            .expect_err("expired ingress must refuse");
+        assert!(
+            error
+                .message()
+                .contains("deadline expired before replacement storage-writer ingress")
+        );
     }
 
     pub(crate) fn task_write_request(fixture: &Fixture, task_id: &str) -> WriteRequest {

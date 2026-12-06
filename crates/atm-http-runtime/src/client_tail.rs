@@ -333,6 +333,8 @@ async fn decode_reqwest_response(
 pub(crate) struct HttpRuntimeClient<Connector> {
     connector: Arc<Connector>,
     pub(super) request_timeout: Duration,
+    #[cfg(test)]
+    pub(super) test_now: Option<std::time::Instant>,
 }
 
 impl<Connector> HttpRuntimeClient<Connector> {
@@ -341,6 +343,8 @@ impl<Connector> HttpRuntimeClient<Connector> {
         Self {
             connector,
             request_timeout,
+            #[cfg(test)]
+            test_now: None,
         }
     }
 
@@ -383,7 +387,17 @@ impl<Connector> HttpRuntimeClient<Connector> {
         let request_id = request_id.unwrap_or_else(next_request_id);
         let request_id_value = request_id.to_string();
         let encoded = encode_http_request(&request, &[(REQUEST_ID_HEADER, &request_id_value)])?;
-        let remaining = deadline.remaining().ok_or_else(|| {
+        #[cfg(test)]
+        let remaining = match self.test_now {
+            Some(now) => {
+                let millis = deadline.remaining_ms_at(now);
+                (millis != 0).then(|| Duration::from_millis(millis))
+            }
+            None => deadline.remaining(),
+        };
+        #[cfg(not(test))]
+        let remaining = deadline.remaining();
+        let remaining = remaining.ok_or_else(|| {
             AtmError::new(
                 AtmErrorCode::WaitTimeout,
                 "HTTP client request budget elapsed before connector dispatch",
