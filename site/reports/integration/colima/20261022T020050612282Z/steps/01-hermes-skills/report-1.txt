@@ -1,0 +1,14 @@
+ATM TEST REPORT
+skill: atm-setup-environment
+fixture: hermes-testbed
+agent: tester@testbed  tools: cli
+atm: client 1.6.5 daemon 1.6.5
+result: PASS   (5/5 steps)
+steps:
+  0 PASS Start line — message id 01M5GNGA8CACHXN8EQ2ER092SW
+  1 PASS Daemon answers — doctor exit 0, status healthy, client 1.6.5 = daemon 1.6.5, under 10 s
+  2 PASS Roster complete — expected members stub-alpha, stub-beta, tester, hermes, oversight all listed in team testbed; members added 0, still missing 0
+  3 PASS Doctor passes — error_count 0, warning_count 0; info codes only: ATM_OBSERVABILITY_HEALTH_OK x2, ATM_RETAINED_DIAGNOSTICS_HEALTH_OK x1
+  4 PASS Self round trip — message id 01M5GNGBKQF47GGBNFM1R7A9P0 (sent via localhost), read count 1, mutation_applied true, absent from unread afterwards
+  5 SKIP Cross-host peer — request names no peer host
+elapsed: 17s
