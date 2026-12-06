@@ -1280,35 +1280,73 @@ mod tests {
         let events = captured_events();
         let first_runner = Arc::new(ScriptedCronHookRunner::default());
         let second_runner = Arc::new(ScriptedCronHookRunner::default());
-        for (runner, marker) in [
-            (&first_runner, "first stop marker"),
-            (&second_runner, "second stop marker"),
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        for (index, runner, marker) in [
+            (0, &first_runner, "first tick marker"),
+            (1, &second_runner, "second tick marker"),
         ] {
-            let mut stop = CronStopReply::new(false, None, vec![]).unwrap();
-            stop.stderr_tail = marker.into();
-            runner.stop_replies.lock().unwrap().push_back(Ok(stop));
+            runner
+                .stop_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(CronStopReply::new(false, None, vec![]).unwrap()));
+            runner
+                .tick_replies
+                .lock()
+                .unwrap()
+                .push_back(Err(AtmError::hook_malformed(
+                    "controlled invalid cron reply",
+                )
+                .with_cause(marker)));
+            let entered = entered_tx.clone();
+            let release = release_rx.clone();
+            *runner.before_reply.lock().unwrap() = Some(Arc::new(move |_| {
+                let entered = entered.clone();
+                let mut release = release.clone();
+                Box::pin(async move {
+                    entered.send(index).expect("entry receiver");
+                    release
+                        .wait_for(|ready| *ready)
+                        .await
+                        .expect("release sender");
+                })
+            }));
         }
         let first_store = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         let second_store = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         for store in [&first_store, &second_store] {
-            store
-                .commit_results
-                .lock()
-                .unwrap()
-                .push_back(Err(AtmError::new(
+            store.commit_results.lock().unwrap().extend([
+                Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+                Err(AtmError::new(
                     AtmErrorCode::StoreQueryFailed,
-                    "controlled stop write failure",
-                )));
+                    "controlled write failure",
+                )),
+            ]);
         }
         let (first, mut first_schedule, _, _, _) = typed_cron(first_runner, first_store).await;
         let (second, mut second_schedule, _, _, _) = typed_cron(second_runner, second_store).await;
         first_schedule.id = atm_storage::CronScheduleId::new(904);
         second_schedule.id = atm_storage::CronScheduleId::new(905);
-        assert_ne!(first_schedule.id, second_schedule.id);
-        let (first_outcome, second_outcome) = tokio::join!(
-            tick::run_one(&first, &first_schedule),
-            tick::run_one(&second, &second_schedule),
-        );
+        let control = async {
+            let mut entries = [
+                entered_rx.recv().await.expect("first entry"),
+                entered_rx.recv().await.expect("second entry"),
+            ];
+            entries.sort_unstable();
+            assert_eq!(entries, [0, 1], "both operations entered before release");
+            release_tx.send_replace(true);
+        };
+        let (first_outcome, second_outcome, ()) =
+            tokio::time::timeout(atm_core::test_support::HANG_GUARD, async {
+                tokio::join!(
+                    tick::run_one(&first, &first_schedule),
+                    tick::run_one(&second, &second_schedule),
+                    control
+                )
+            })
+            .await
+            .expect("both controlled operations complete");
         assert_eq!(
             first_outcome,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
@@ -1319,8 +1357,8 @@ mod tests {
         );
         let captured = events.0.lock().unwrap();
         for (schedule, marker) in [
-            (&first_schedule, "first stop marker"),
-            (&second_schedule, "second stop marker"),
+            (&first_schedule, "first tick marker"),
+            (&second_schedule, "second tick marker"),
         ] {
             let event = captured
                 .iter()
