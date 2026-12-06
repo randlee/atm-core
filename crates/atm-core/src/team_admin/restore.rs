@@ -798,7 +798,7 @@ mod tests {
 
         super::super::filesystem::fail_entry_after_scans(tasks_dir.clone(), "9.json".into(), 0);
         let mut skipped = 0;
-        assert!(recompute_highwatermark(&tasks_dir, &mut skipped).is_err());
+        assert!(restore_task_bucket(&missing_source, &tasks_dir, &mut skipped).is_err());
         assert_eq!(skipped, 1);
         assert_eq!(
             fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
