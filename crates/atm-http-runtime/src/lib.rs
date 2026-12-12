@@ -34,9 +34,12 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
+#[cfg(unix)]
+use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroUsize};
 #[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,6 +142,7 @@ pub use storage_and_nudge_router::StorageAndNudgeRouter;
 #[derive(Clone)]
 pub struct HttpRuntimeConfig {
     loopback_tcp: LoopbackTcpConfig,
+    #[cfg(unix)]
     unix_socket: Option<UnixSocketConfig>,
     direct_peer_tcp: Option<DirectPeerTcpConfig>,
     peer_stream_adapter: Option<Arc<dyn PeerStreamAdapter>>,
@@ -149,10 +153,11 @@ pub struct HttpRuntimeConfig {
 
 impl std::fmt::Debug for HttpRuntimeConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HttpRuntimeConfig")
-            .field("loopback_tcp", &self.loopback_tcp)
-            .field("unix_socket", &self.unix_socket)
+        let mut debug = formatter.debug_struct("HttpRuntimeConfig");
+        debug.field("loopback_tcp", &self.loopback_tcp);
+        #[cfg(unix)]
+        debug.field("unix_socket", &self.unix_socket);
+        debug
             .field("direct_peer_tcp", &self.direct_peer_tcp)
             .field(
                 "peer_stream_adapter",
@@ -171,12 +176,13 @@ impl HttpRuntimeConfig {
     #[must_use]
     pub fn new(
         loopback_tcp: LoopbackTcpConfig,
-        unix_socket: Option<UnixSocketConfig>,
+        #[cfg(unix)] unix_socket: Option<UnixSocketConfig>,
         limits: RuntimeLimits,
         timeouts: RuntimeTimeouts,
     ) -> Self {
         Self {
             loopback_tcp,
+            #[cfg(unix)]
             unix_socket,
             direct_peer_tcp: None,
             peer_stream_adapter: None,
@@ -259,38 +265,17 @@ impl DirectPeerTcpConfig {
 
 /// Unix-domain socket preflight input.
 ///
-/// The data type remains available on every target so shared configuration can
-/// be decoded consistently, but a configured Unix socket is accepted only on
-/// Unix. AL.1 never binds it; later Unix adapter work owns binding, ownership,
-/// and permission application.
+/// This configuration is available on Unix, where the runtime binds and
+/// validates the socket alongside its loopback TCP listener.
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub struct UnixSocketConfig {
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "AL.5 owns Unix socket ownership application; AL.1 retains its validated configuration input"
-        )
-    )]
     path: PathBuf,
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "AL.5 owns Unix socket ownership application; AL.1 retains its validated configuration input"
-        )
-    )]
     owner_uid: UnixSocketOwnerUid,
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "AL.5 owns Unix socket ownership application; AL.1 retains its validated configuration input"
-        )
-    )]
     mode: UnixSocketMode,
 }
 
+#[cfg(unix)]
 impl UnixSocketConfig {
     #[must_use]
     pub fn new(path: PathBuf, owner_uid: UnixSocketOwnerUid, mode: UnixSocketMode) -> Self {
@@ -304,16 +289,11 @@ impl UnixSocketConfig {
 
 /// Validated Unix socket owner identity, kept distinct from its mode so
 /// composition cannot accidentally swap two numeric configuration values.
-#[cfg_attr(
-    not(unix),
-    expect(
-        dead_code,
-        reason = "AL.5 retains Unix socket configuration for cross-platform decoding; ownership application is Unix-only"
-    )
-)]
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub struct UnixSocketOwnerUid(NonZeroU32);
 
+#[cfg(unix)]
 impl UnixSocketOwnerUid {
     #[must_use]
     pub const fn new(value: NonZeroU32) -> Self {
@@ -329,16 +309,11 @@ impl UnixSocketOwnerUid {
 }
 
 /// Configured Unix socket permission bits, distinct from the owner identity.
-#[cfg_attr(
-    not(unix),
-    expect(
-        dead_code,
-        reason = "AL.5 retains Unix socket configuration for cross-platform decoding; permission application is Unix-only"
-    )
-)]
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub struct UnixSocketMode(NonZeroU32);
 
+#[cfg(unix)]
 impl UnixSocketMode {
     #[must_use]
     pub const fn new(value: NonZeroU32) -> Self {
@@ -923,10 +898,11 @@ mod tests {
     use super::{
         AcceptedPeerStream, AuthenticatedPeerStream, CanonicalWriteHandler, DirectPeerTcpConfig,
         HttpRuntimeBuilder, HttpRuntimeConfig, LoopbackTcpConfig, NonZeroDuration,
-        PeerStreamAdapter, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, UnixSocketConfig,
-        UnixSocketMode, UnixSocketOwnerUid, diagnostics_route, direct_peer_tcp_client,
-        health_route, with_auxiliary_admission,
+        PeerStreamAdapter, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, diagnostics_route,
+        direct_peer_tcp_client, health_route, with_auxiliary_admission,
     };
+    #[cfg(unix)]
+    use super::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
     use ulid::Ulid;
 
     struct TestRouter;
@@ -1237,6 +1213,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 endpoint_record_path,
             ),
+            #[cfg(unix)]
             Some(UnixSocketConfig::new(
                 socket_path,
                 UnixSocketOwnerUid::new(owner_uid),
@@ -1256,6 +1233,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
                 endpoint_record_path,
             ),
+            #[cfg(unix)]
             None,
             limits(1024, 8),
             timeouts(Duration::from_secs(1), Duration::from_secs(1)),
@@ -1290,11 +1268,12 @@ mod tests {
         bind_address: SocketAddr,
         record_path: std::path::PathBuf,
         daemon_instance_id: Ulid,
-        unix_socket: Option<UnixSocketConfig>,
+        #[cfg(unix)] unix_socket: Option<UnixSocketConfig>,
         max_body_bytes: usize,
     ) -> HttpRuntimeConfig {
         HttpRuntimeConfig::new(
             loopback_tcp_with_instance(bind_address, record_path, daemon_instance_id),
+            #[cfg(unix)]
             unix_socket,
             limits(max_body_bytes, 8),
             timeouts(Duration::from_secs(1), Duration::from_secs(1)),
@@ -1533,6 +1512,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
                     std::path::PathBuf::from("local-http.json"),
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1, 1),
                 timeouts(Duration::from_secs(1), Duration::from_secs(1)),
@@ -1573,6 +1553,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path,
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -1614,6 +1595,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 PathBuf::from("local-http.json"),
             ),
+            #[cfg(unix)]
             Some(UnixSocketConfig::new(
                 PathBuf::new(),
                 UnixSocketOwnerUid::new(NonZeroU32::new(1).expect("test uid is non-zero")),
@@ -1634,6 +1616,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 PathBuf::from("local-http.json"),
             ),
+            #[cfg(unix)]
             Some(UnixSocketConfig::new(
                 PathBuf::from("owner-only.sock"),
                 UnixSocketOwnerUid::new(NonZeroU32::new(1).expect("test uid is non-zero")),
@@ -1675,6 +1658,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     temporary_directory.path().join("local-http.json"),
                 ),
+                #[cfg(unix)]
                 Some(unix_socket.clone()),
                 limits(1, 1),
                 timeouts(Duration::from_secs(1), Duration::from_secs(1)),
@@ -1690,6 +1674,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     temporary_directory.path().join("local-http.json"),
                 ),
+                #[cfg(unix)]
                 Some(unix_socket),
                 limits(1, 1),
                 timeouts(Duration::from_secs(1), Duration::from_secs(1)),
@@ -2021,39 +2006,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(unix))]
-    #[test]
-    fn unix_socket_configuration_is_rejected_on_non_unix_targets() {
-        use std::path::PathBuf;
-
-        let error = match HttpRuntimeBuilder::new(
-            HttpRuntimeConfig::new(
-                loopback_tcp(
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-                    PathBuf::from("local-http.json"),
-                ),
-                Some(UnixSocketConfig::new(
-                    PathBuf::from("atm-http-runtime-test.sock"),
-                    UnixSocketOwnerUid::new(NonZeroU32::new(1).expect("test uid is non-zero")),
-                    UnixSocketMode::new(NonZeroU32::new(0o600).expect("test mode is non-zero")),
-                )),
-                limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
-            ),
-            Arc::new(TestRouter),
-        )
-        .build()
-        {
-            Ok(_) => panic!("non-Unix targets cannot configure a Unix socket"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert_eq!(
-            error.cause(),
-            Some("Unix-domain socket configuration is unsupported on this platform")
-        );
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_is_consuming_and_requires_validated_configuration() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
@@ -2203,6 +2155,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -2239,6 +2192,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     temporary_directory.path().join("local-http.json"),
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 8),
                 timeouts(Duration::from_millis(25), Duration::from_secs(1)),
@@ -2284,6 +2238,7 @@ mod tests {
                     record_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 1),
                 timeouts(Duration::from_secs(1), Duration::from_secs(1)),
@@ -2343,6 +2298,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     record_path.clone(),
                     instance_id,
+                    #[cfg(unix)]
                     None,
                     1024,
                 ),
@@ -2414,6 +2370,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     record_path.clone(),
                     first_instance_id,
+                    #[cfg(unix)]
                     None,
                     1024,
                 ),
@@ -2453,6 +2410,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     record_path.clone(),
                     second_instance_id,
+                    #[cfg(unix)]
                     None,
                     1024,
                 ),
@@ -2514,6 +2472,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -2711,6 +2670,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(owner_uid(temporary_directory.path())),
@@ -2759,6 +2719,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 8,
             ),
@@ -2813,6 +2774,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -2875,6 +2837,7 @@ mod tests {
                     record_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 8),
                 timeouts(Duration::from_secs(1), Duration::from_millis(1)),
@@ -2923,6 +2886,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -3164,6 +3128,7 @@ mod tests {
                     record_path.to_path_buf(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 8),
                 timeouts(Duration::from_secs(5), PROBE_SHUTDOWN),

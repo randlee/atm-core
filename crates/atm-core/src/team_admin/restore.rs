@@ -33,6 +33,12 @@ pub(super) fn restore_team_with_roster_store(
         return Ok(build_restore_dry_run(&request.team, &plan));
     }
 
+    fs::create_dir_all(&plan.team_dir).map_err(|error| {
+        AtmError::file_policy(format!(
+            "cannot create restore team directory {}: {error}",
+            plan.team_dir.display()
+        ))
+    })?;
     let lock_path = plan.team_dir.join(".restore.lock");
     let lock = fs::OpenOptions::new()
         .create(true)

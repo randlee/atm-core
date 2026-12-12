@@ -34,13 +34,6 @@ pub(super) fn validate_config(config: &HttpRuntimeConfig) -> Result<(), AtmError
             "requires an enabled direct peer listener",
         ));
     }
-    #[cfg(not(unix))]
-    if config.unix_socket.is_some() {
-        return Err(preflight(
-            "unix_socket",
-            "Unix-domain socket configuration is unsupported on this platform",
-        ));
-    }
     #[cfg(unix)]
     if let Some(socket) = &config.unix_socket {
         validate_unix_socket_path(&socket.path)?;

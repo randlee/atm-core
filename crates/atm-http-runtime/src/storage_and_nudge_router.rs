@@ -2284,6 +2284,7 @@ pub(crate) mod tests {
                 endpoint_record.clone(),
                 daemon_instance_id,
             ),
+            #[cfg(unix)]
             None,
             RuntimeLimits::new(
                 NonZeroUsize::new(4096).expect("body limit"),
@@ -2507,6 +2508,7 @@ pub(crate) mod tests {
                 fixture._temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             RuntimeLimits::new(
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
@@ -5671,6 +5673,7 @@ pub(crate) mod tests {
                     fixture._temporary_root.path().join("local-http.json"),
                     ulid::Ulid::new(),
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5782,6 +5785,7 @@ pub(crate) mod tests {
                     endpoint_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5875,6 +5879,7 @@ pub(crate) mod tests {
                         .join("template-local-http.json"),
                     ulid::Ulid::new(),
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),

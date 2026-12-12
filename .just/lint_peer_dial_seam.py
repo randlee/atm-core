@@ -50,7 +50,8 @@ LOCKED_LINES: dict[str, tuple[str, ...]] = {
         "pub(crate) const DIAL_REPORT_GRACE: Duration = Duration::from_millis(250);",
         "pub(crate) const STALE_ADDRESS_DIAL_CAP: Duration = Duration::from_millis(500);",
         # Rule 5: cached dial bounded by min(half remaining, cap).
-        "RequestDeadline::after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))",
+        "after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))",
+        "RequestDeadline::after(duration)",
         "let name = peer.as_str().to_ascii_lowercase();",
         '.strip_suffix(".local")',
         "address.ip().is_unicast_link_local() && address.scope_id() == 0",

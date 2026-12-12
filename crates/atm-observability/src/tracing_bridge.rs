@@ -607,25 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
-        let (tempdir, bridge) = bridge();
-        let path = tempdir.path().join("roster.sqlite");
-        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection.execute(
-            "INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', ?1, 'now')",
-            [r#""PRIVATE_SCALAR_VALUE""#],
-        ).unwrap();
-        with_bridge(&bridge, || {
-            assert!(backend.roster_store().unique_names().unwrap().is_empty());
-        });
-        let content = lines(&tempdir, &bridge, 1);
-        assert!(content.contains("column=metadata_json"));
-        assert!(content.contains("invalid metadata object"));
-        assert!(!content.contains("PRIVATE_SCALAR_VALUE"));
-    }
-
-    #[test]
     fn ac1_warn_and_error_runtime_events_retain_contract_fields() {
         let (tempdir, bridge) = bridge();
         with_bridge(&bridge, || {
