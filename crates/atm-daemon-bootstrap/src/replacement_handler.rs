@@ -353,12 +353,12 @@ fn compose_storage_router(
         observability,
         selector,
         daemon_home,
+        runtime_health,
     )
     .with_async_mailbox_runtime(Arc::new(async_mailbox_runtime))
     .with_peer_port_resolver(peer_port_resolver)
     .with_doctor_projection(Arc::new(doctor_projection))
     .with_maintenance(queue_wake_pump)
-    .with_runtime_health(runtime_health)
     .with_diagnostic_counters_option(diagnostic_counters)
     .with_member_state_transition_sink(transition_sink)
     .with_bare_cli_fifo(bare_cli.fifo(), bare_cli.queue_full_drops())

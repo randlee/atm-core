@@ -322,11 +322,6 @@ impl StorageAndNudgeRouter {
                 "received-message hook was skipped to reserve the durable write response handoff",
             ))];
         };
-        if deadline.expired() {
-            return vec![hook_warning(AtmError::daemon_unavailable(
-                "received-message hook was skipped because the request deadline was exhausted after persistence",
-            ))];
-        }
         let dispatches = match dispatches {
             Ok(dispatches) => dispatches,
             Err(error) => return vec![hook_warning(error)],
@@ -928,13 +923,13 @@ impl StorageAndNudgeRouter {
                 )
                 .await?;
         }
+        let mut outcome = committed.outcome.clone();
+        let task_rejection = committed.task_rejection.take();
         if committed.newly_persisted && !is_remote_recipient {
             // A host-qualified local admission has already been handed to
             // its peer above. Its receiver hook belongs to that peer's
             // ingress, not to this sender's local roster.
             let hook = self.clone();
-            let mut outcome = committed.outcome.clone();
-            let task_rejection = committed.task_rejection.take();
             let hook_task = async move {
                 hook.emit_received_hook(committed.received_hook_dispatches, deadline)
                     .await
@@ -949,14 +944,12 @@ impl StorageAndNudgeRouter {
                     request_id,
                     hook_task,
                 );
-                return Ok((outcome, task_rejection));
             } else {
                 let warnings = hook_task.await;
                 append_warnings(&mut outcome, warnings);
-                return Ok((outcome, task_rejection));
             }
         }
-        Ok((committed.outcome, committed.task_rejection))
+        Ok((outcome, task_rejection))
     }
 }
 
@@ -1744,8 +1737,8 @@ pub(crate) mod tests {
             Arc::new(NullObservability),
             select(received_hook.clone()),
             home_dir.clone(),
-        )
-        .with_runtime_health(health.clone());
+            health.clone(),
+        );
         Fixture {
             _temporary_root: temporary_root,
             router,
@@ -2269,6 +2262,7 @@ pub(crate) mod tests {
                 emitter: fixture.received_hook.clone(),
             }),
             fixture.home_dir.clone(),
+            RuntimeHealth::default(),
         )
         .with_async_mailbox_runtime(Arc::new(mailbox_runtime));
         let endpoint_record = fixture

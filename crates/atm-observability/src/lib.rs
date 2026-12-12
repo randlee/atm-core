@@ -41,7 +41,7 @@ fn safe_roster_diagnostic(
     let text = value.as_str()?;
     let redacted = atm_core::observability::redact_cron_diagnostic(text);
     let escaped = redacted.replace('\r', "\\r").replace('\n', "\\n");
-    Some(escaped.chars().take(512).collect())
+    Some(escaped)
 }
 
 /// Opaque shared retained logger handle. Its concrete backend is deliberately

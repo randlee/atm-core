@@ -562,7 +562,12 @@ mod tests {
     #[test]
     fn roster_diagnostic_is_retained_only_for_authorized_warning_sources() {
         let (tempdir, bridge) = bridge();
+        let long_name = "a".repeat(800);
+        let long_diagnostic = format!(
+            "table=team_roster team={long_name} agent=bad column=metadata_json error=invalid; next roster save removes skipped rows"
+        );
         with_bridge(&bridge, || {
+            tracing::warn!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = long_diagnostic.as_str());
             tracing::warn!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = "table=team_roster team=alpha agent=bad column=metadata_json error=token=secret\ninvalid; next roster save removes skipped rows");
             tracing::warn!(target: "atm_storage_rusqlite::pending_nudge_store", roster_diagnostic = "table=mail_message_states team=alpha agent=bad column=agent error=invalid");
             tracing::warn!(target: "unrelated", roster_diagnostic = "UNRELATED_SHOULD_DROP");
@@ -570,6 +575,7 @@ mod tests {
             tracing::info!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = "INFO_SHOULD_DROP");
         });
         let content = lines(&tempdir, &bridge, 4);
+        assert!(content.contains(&long_name));
         assert!(content.contains("table=team_roster team=alpha agent=bad column=metadata_json"));
         assert!(content.contains("table=mail_message_states"));
         assert!(content.contains("next roster save removes skipped rows"));
@@ -598,6 +604,25 @@ mod tests {
             !atm_core::observability::sanitize_retained_fields(direct)
                 .contains_key("roster_diagnostic")
         );
+    }
+
+    #[test]
+    fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
+        let (tempdir, bridge) = bridge();
+        let path = tempdir.path().join("roster.sqlite");
+        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection.execute(
+            "INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', ?1, 'now')",
+            [r#""PRIVATE_SCALAR_VALUE""#],
+        ).unwrap();
+        with_bridge(&bridge, || {
+            assert!(backend.roster_store().unique_names().unwrap().is_empty());
+        });
+        let content = lines(&tempdir, &bridge, 1);
+        assert!(content.contains("column=metadata_json"));
+        assert!(content.contains("invalid metadata object"));
+        assert!(!content.contains("PRIVATE_SCALAR_VALUE"));
     }
 
     #[test]

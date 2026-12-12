@@ -8,8 +8,8 @@ impl StorageAndNudgeRouter {
         observability: Arc<dyn ObservabilityPort + Send + Sync>,
         received_hook_selector: Arc<dyn MessageReceivedHookSelector>,
         daemon_home: PathBuf,
+        runtime_health: RuntimeHealth,
     ) -> Self {
-        let runtime_health = RuntimeHealth::default();
         Self {
             service_runtime,
             observability,
@@ -69,21 +69,6 @@ impl StorageAndNudgeRouter {
     #[must_use]
     pub fn with_peer_port_resolver(mut self, resolver: PeerPortResolver) -> Self {
         self.peer_port_resolver = Some(resolver);
-        self
-    }
-
-    /// Adds the existing core doctor ports and the process-owned lifecycle
-    /// projection. Both stay behind core interfaces; the HTTP runtime never
-    /// learns a concrete storage backend.
-    #[must_use]
-    pub fn with_runtime_health(mut self, runtime_health: RuntimeHealth) -> Self {
-        self.control_path_sync_bridge = ControlPathSyncBridge::new(
-            NonZeroUsize::new(1).expect("one non-storage core bridge operation"),
-            runtime_health.clone(),
-        );
-        self.write_source_preflight_bridge =
-            WriteSourcePreflightBridge::new(runtime_health.clone());
-        self.runtime_health = runtime_health;
         self
     }
 

@@ -244,7 +244,7 @@ fn load_unique_names(
                 .parse()
                 .map_err(|error: AtmError| ("agent_name", error.to_string()))?;
             serde_json::from_str::<Map<String, Value>>(&metadata)
-                .map_err(|error| ("metadata_json", error.to_string()))?;
+                .map_err(|_| ("metadata_json", "invalid metadata object".to_owned()))?;
             RosterMemberKind::parse(&kind)
                 .ok_or_else(|| ("member_kind", format!("invalid member kind `{kind}`")))?;
             RosterHarness::parse(&harness)

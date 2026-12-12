@@ -4,8 +4,6 @@ use std::fs::OpenOptions;
 use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
 
 use atm_core::ack::{AckRequest, ack_mail};
 use atm_core::clear::{ClearQuery, clear_mail};
@@ -29,10 +27,6 @@ use chrono::Utc;
 use fs4::fs_std::FileExt;
 use tempfile::TempDir;
 
-// Test-side ceiling guard only; production lock timeout defaults to 5s per
-// architecture §18.3.
-#[cfg(unix)]
-const TEST_LOCK_BUDGET_CEILING: Duration = Duration::from_secs(10);
 // The operation under test has a 100 ms SQLite busy timeout. This outer
 // channel deadline only detects a wedged worker; it must retain enough
 // scheduler headroom for heavily contended macOS CI runners.
@@ -47,6 +41,21 @@ const PRIMARY_TEAM: &str = TEST_TEAM;
 const PRIMARY_AGENT: &str = TEST_SENDER;
 const SECONDARY_AGENT: &str = TEST_QA;
 const TEAM_LEAD: &str = ROLE_TEAM_LEAD;
+
+#[cfg(unix)]
+fn complete_while_locked<T: Send + 'static>(
+    lock: std::fs::File,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    let result = rx.recv_timeout(TEST_RESULT_TIMEOUT);
+    drop(lock);
+    worker.join().expect("mailbox operation worker");
+    result.expect("mailbox operation must complete while file lock is held")
+}
 
 fn qualified(agent: &str) -> String {
     format!("{agent}@{PRIMARY_TEAM}")
@@ -617,7 +626,6 @@ fn send_times_out_under_bounded_lock_contention() {
 #[serial_test::serial(env)]
 fn clear_dry_run_does_not_wait_on_mailbox_lock() {
     let fixture = Fixture::new();
-    let observability = NullObservability;
     fixture.write_primary_inbox(
         PRIMARY_AGENT,
         &[unread_message(
@@ -636,25 +644,21 @@ fn clear_dry_run_does_not_wait_on_mailbox_lock() {
         .expect("open lock file");
     lock_file.lock_exclusive().expect("hold mailbox lock");
 
-    let started = Instant::now();
     let mut clear_query = fixture.clear_query(PRIMARY_AGENT);
     clear_query.dry_run = true;
-    let outcome = clear_mail(clear_query, &observability).expect("dry-run clear");
+    let outcome = complete_while_locked(lock_file, move || {
+        clear_mail(clear_query, &NullObservability)
+    })
+    .expect("dry-run clear");
 
     assert_eq!(outcome.removed_total, 0);
     assert_eq!(outcome.remaining_total, 1);
-    assert!(
-        started.elapsed() < TEST_LOCK_BUDGET_CEILING,
-        "retain only a coarse non-blocking budget here; recv_timeout-based tests above already cover deadlock detection"
-    );
 }
 
 #[test]
 #[cfg(unix)]
 #[serial_test::serial(env)]
 fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
-    let observability = NullObservability;
-
     let mutation_fixture = Fixture::new();
     mutation_fixture.write_primary_inbox(
         PRIMARY_AGENT,
@@ -676,7 +680,10 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
         .lock_exclusive()
         .expect("hold mutation lock");
     let mutation_query = mutation_fixture.read_query(PRIMARY_AGENT);
-    let mutation_outcome = read_mail(mutation_query, &observability).expect("read with mutation");
+    let mutation_outcome = complete_while_locked(mutation_lock_file, move || {
+        read_mail(mutation_query, &NullObservability)
+    })
+    .expect("read with mutation");
     assert_eq!(mutation_outcome.count, 1);
     assert!(mutation_outcome.mutation_applied);
     drop(mutation_fixture);
@@ -699,16 +706,14 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
         .expect("hold no-mutation lock");
     let no_mutation_query =
         no_mutation_fixture.read_query_with_selection(PRIMARY_AGENT, ReadSelection::All);
-    let started = Instant::now();
-    let outcome = read_mail(no_mutation_query, &observability).expect("read without mutation");
+    let outcome = complete_while_locked(no_mutation_lock_file, move || {
+        read_mail(no_mutation_query, &NullObservability)
+    })
+    .expect("read without mutation");
     assert_eq!(outcome.count, 1);
     assert_eq!(
         outcome.message.expect("selected message").envelope.text,
         "already read"
-    );
-    assert!(
-        started.elapsed() < TEST_LOCK_BUDGET_CEILING,
-        "retain only a coarse non-blocking budget here; recv_timeout-based tests above already cover deadlock detection"
     );
 }
 
@@ -1196,8 +1201,6 @@ fn send_ignores_retired_file_lock_faults_on_sqlite_path() {
     let fixture = Fixture::new();
     let _fault = EnvGuard::set_raw("ATM_TEST_FORCE_LOCK_NON_CONTENTION_ERROR", "1");
     let observability = NullObservability;
-    let started = Instant::now();
-
     let outcome = send_mail(
         fixture.send_request(TEAM_LEAD, &qualified(PRIMARY_AGENT), "lock failure"),
         &observability,
@@ -1205,10 +1208,6 @@ fn send_ignores_retired_file_lock_faults_on_sqlite_path() {
     .expect("SQLite send must not consult retired file locks");
 
     assert!(!outcome.message_id.to_string().is_empty());
-    assert!(
-        started.elapsed() < TEST_LOCK_BUDGET_CEILING,
-        "retain only a coarse non-blocking budget here; recv_timeout-based tests above already cover deadlock detection"
-    );
 }
 
 enum CommandOp {

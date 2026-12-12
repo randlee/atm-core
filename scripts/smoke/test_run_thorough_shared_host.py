@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import sys
 import os
 import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -59,8 +60,20 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
     def test_owned_exited_child_is_reaped(self):
         process = subprocess.Popen([sys.executable, "-c", "pass"])
+        completed = threading.Event()
+        def observe_exit():
+            try:
+                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            finally:
+                completed.set()
+        observer = threading.Thread(target=observe_exit)
+        observer.start()
         try:
-            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            if not completed.wait(timeout=30):
+                process.kill()
+                observer.join()
+                self.fail("child did not exit within failure guard")
+            observer.join()
             RUNNER.stop_owned_daemon(process)
             self.assertEqual(process.returncode, 0)
             with self.assertRaises(ChildProcessError):
