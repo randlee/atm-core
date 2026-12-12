@@ -1071,8 +1071,30 @@ mod tests {
             }
             let mut fields = Fields::default();
             event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
+            if fields
+                .0
+                .get("action")
+                .is_some_and(|value| value == "transition_failed")
+            {
+                self.0.lock().unwrap().push(fields.0);
+            }
         }
+    }
+
+    // A single process-wide subscriber keeps the tracing callsite interest
+    // stable while these tests run in parallel. Each assertion filters by the
+    // schedule ID so events from other tests cannot satisfy it.
+    fn captured_events() -> &'static CapturedEvents {
+        static EVENTS: std::sync::OnceLock<CapturedEvents> = std::sync::OnceLock::new();
+        EVENTS.get_or_init(|| {
+            use tracing_subscriber::prelude::*;
+            let events = CapturedEvents::default();
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::registry().with(events.clone()),
+            )
+            .expect("install cron test tracing subscriber");
+            events
+        })
     }
 
     #[tokio::test]
@@ -1094,7 +1116,8 @@ mod tests {
             )
             .with_cause("stderr tail: original module diagnostic")));
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        let (cron, mut schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        schedule.id = atm_storage::CronScheduleId::new(901);
         lifecycle
             .replies
             .lock()
@@ -1114,14 +1137,9 @@ mod tests {
                 )),
             ]);
 
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
-        let events = CapturedEvents::default();
-        let subscriber = tracing_subscriber::registry().with(events.clone());
+        let events = captured_events();
         assert_eq!(
-            tick::run_one(&cron, &schedule)
-                .with_subscriber(subscriber)
-                .await,
+            tick::run_one(&cron, &schedule).await,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
         );
         let captured = events.0.lock().unwrap();
@@ -1131,6 +1149,9 @@ mod tests {
                 fields
                     .get("action")
                     .is_some_and(|v| v == "transition_failed")
+                    && fields
+                        .get("schedule")
+                        .is_some_and(|v| v == &schedule.id.to_string())
             })
             .expect("transition failure trace");
         assert!(event["code"].contains("STORE_QUERY_FAILED"));
@@ -1164,8 +1185,6 @@ mod tests {
 
     #[tokio::test]
     async fn successful_module_stderr_survives_transition_commit_failure() {
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
         let runner = Arc::new(ScriptedCronHookRunner::default());
         runner
             .stop_replies
@@ -1182,7 +1201,8 @@ mod tests {
                 stderr_tail: "successful module stderr marker".into(),
             }));
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        let (cron, mut schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        schedule.id = atm_storage::CronScheduleId::new(902);
         transitions.commit_results.lock().unwrap().extend([
             Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
             Err(AtmError::new(
@@ -1190,12 +1210,9 @@ mod tests {
                 "controlled transition write failure",
             )),
         ]);
-        let events = CapturedEvents::default();
-        let subscriber = tracing_subscriber::registry().with(events.clone());
+        let events = captured_events();
         assert_eq!(
-            tick::run_one(&cron, &schedule)
-                .with_subscriber(subscriber)
-                .await,
+            tick::run_one(&cron, &schedule).await,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
         );
         let captured = events.0.lock().unwrap();
@@ -1205,6 +1222,9 @@ mod tests {
                 fields
                     .get("action")
                     .is_some_and(|v| v == "transition_failed")
+                    && fields
+                        .get("schedule")
+                        .is_some_and(|v| v == &schedule.id.to_string())
             })
             .expect("transition failure trace");
         assert!(event["code"].contains("STORE_QUERY_FAILED"));
@@ -1217,14 +1237,13 @@ mod tests {
 
     #[tokio::test]
     async fn successful_stop_module_stderr_survives_commit_failure() {
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
         let runner = Arc::new(ScriptedCronHookRunner::default());
         let mut stop = CronStopReply::new(false, None, vec![]).unwrap();
         stop.stderr_tail = "successful stop stderr marker".into();
         runner.stop_replies.lock().unwrap().push_back(Ok(stop));
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
-        let (cron, schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        let (cron, mut schedule, _, _, lifecycle) = typed_cron(runner, transitions.clone()).await;
+        schedule.id = atm_storage::CronScheduleId::new(903);
         transitions
             .commit_results
             .lock()
@@ -1233,12 +1252,9 @@ mod tests {
                 AtmErrorCode::StoreQueryFailed,
                 "controlled stop write failure",
             )));
-        let events = CapturedEvents::default();
-        let subscriber = tracing_subscriber::registry().with(events.clone());
+        let events = captured_events();
         assert_eq!(
-            tick::run_one(&cron, &schedule)
-                .with_subscriber(subscriber)
-                .await,
+            tick::run_one(&cron, &schedule).await,
             tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
         );
         let captured = events.0.lock().unwrap();
@@ -1248,12 +1264,115 @@ mod tests {
                 fields
                     .get("action")
                     .is_some_and(|v| v == "transition_failed")
+                    && fields
+                        .get("schedule")
+                        .is_some_and(|v| v == &schedule.id.to_string())
             })
             .expect("transition failure trace");
         assert!(event["code"].contains("STORE_QUERY_FAILED"));
         assert!(event["cron_diagnostic"].contains("controlled stop write failure"));
         assert!(event["cron_diagnostic"].contains("successful stop stderr marker"));
         assert_eq!(lifecycle.fallback_delivered.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_transition_failures_capture_each_schedule_diagnostic() {
+        let events = captured_events();
+        let first_runner = Arc::new(ScriptedCronHookRunner::default());
+        let second_runner = Arc::new(ScriptedCronHookRunner::default());
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        for (index, runner, marker) in [
+            (0, &first_runner, "first tick marker"),
+            (1, &second_runner, "second tick marker"),
+        ] {
+            runner
+                .stop_replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(CronStopReply::new(false, None, vec![]).unwrap()));
+            runner
+                .tick_replies
+                .lock()
+                .unwrap()
+                .push_back(Err(AtmError::hook_malformed(
+                    "controlled invalid cron reply",
+                )
+                .with_cause(marker)));
+            let entered = entered_tx.clone();
+            let release = release_rx.clone();
+            *runner.before_reply.lock().unwrap() = Some(Arc::new(move |_| {
+                let entered = entered.clone();
+                let mut release = release.clone();
+                Box::pin(async move {
+                    entered.send(index).expect("entry receiver");
+                    release
+                        .wait_for(|ready| *ready)
+                        .await
+                        .expect("release sender");
+                })
+            }));
+        }
+        let first_store = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let second_store = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        for store in [&first_store, &second_store] {
+            store.commit_results.lock().unwrap().extend([
+                Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
+                Err(AtmError::new(
+                    AtmErrorCode::StoreQueryFailed,
+                    "controlled write failure",
+                )),
+            ]);
+        }
+        let (first, mut first_schedule, _, _, _) = typed_cron(first_runner, first_store).await;
+        let (second, mut second_schedule, _, _, _) = typed_cron(second_runner, second_store).await;
+        first_schedule.id = atm_storage::CronScheduleId::new(904);
+        second_schedule.id = atm_storage::CronScheduleId::new(905);
+        let control = async {
+            let mut entries = [
+                entered_rx.recv().await.expect("first entry"),
+                entered_rx.recv().await.expect("second entry"),
+            ];
+            entries.sort_unstable();
+            assert_eq!(entries, [0, 1], "both operations entered before release");
+            release_tx.send_replace(true);
+        };
+        let (first_outcome, second_outcome, ()) =
+            tokio::time::timeout(atm_core::test_support::HANG_GUARD, async {
+                tokio::join!(
+                    tick::run_one(&first, &first_schedule),
+                    tick::run_one(&second, &second_schedule),
+                    control
+                )
+            })
+            .await
+            .expect("both controlled operations complete");
+        assert_eq!(
+            first_outcome,
+            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        );
+        assert_eq!(
+            second_outcome,
+            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        );
+        let captured = events.0.lock().unwrap();
+        for (schedule, marker) in [
+            (&first_schedule, "first tick marker"),
+            (&second_schedule, "second tick marker"),
+        ] {
+            let event = captured
+                .iter()
+                .find(|fields| {
+                    fields
+                        .get("action")
+                        .is_some_and(|v| v == "transition_failed")
+                        && fields
+                            .get("schedule")
+                            .is_some_and(|v| v == &schedule.id.to_string())
+                })
+                .expect("transition failure for schedule");
+            assert!(event["cron_diagnostic"].contains(marker));
+        }
     }
 
     #[tokio::test]
