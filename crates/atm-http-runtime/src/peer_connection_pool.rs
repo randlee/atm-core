@@ -55,33 +55,6 @@ impl Default for PeerPoolConfig {
     }
 }
 
-impl PeerPoolConfig {
-    /// Validates that every pool bound is usable before runtime startup.
-    pub fn validate(self) -> Result<Self, atm_core::error::AtmError> {
-        if self.max_per_peer == 0 {
-            return Err(atm_core::error::AtmError::config(
-                "peer pool max_per_peer must be greater than zero",
-            ));
-        }
-        if self.max_pooled_total == 0 {
-            return Err(atm_core::error::AtmError::config(
-                "peer pool max_pooled_total must be greater than zero",
-            ));
-        }
-        if self.idle_timeout.is_zero() {
-            return Err(atm_core::error::AtmError::config(
-                "peer pool idle_timeout must be greater than zero",
-            ));
-        }
-        if self.address_cache_ttl.is_zero() {
-            return Err(atm_core::error::AtmError::config(
-                "peer pool address_cache_ttl must be greater than zero",
-            ));
-        }
-        Ok(self)
-    }
-}
-
 /// Bounded pool keyed by configured peer authority, never a resolved IP.
 #[derive(Clone)]
 pub struct PeerConnectionPool {
@@ -141,9 +114,36 @@ pub(crate) struct PooledPeerConnection {
 impl PeerConnectionPool {
     #[must_use]
     pub fn new(config: PeerPoolConfig, adapter: Arc<dyn PeerStreamAdapter>) -> Self {
-        let config = config
-            .validate()
-            .expect("peer pool configuration must be validated before composition");
+        let mut config = config;
+        let defaults = PeerPoolConfig::default();
+        if config.max_per_peer == 0 {
+            tracing::warn!(
+                field = "max_per_peer",
+                "zero peer pool setting; using default"
+            );
+            config.max_per_peer = defaults.max_per_peer;
+        }
+        if config.max_pooled_total == 0 {
+            tracing::warn!(
+                field = "max_pooled_total",
+                "zero peer pool setting; using default"
+            );
+            config.max_pooled_total = defaults.max_pooled_total;
+        }
+        if config.idle_timeout.is_zero() {
+            tracing::warn!(
+                field = "idle_timeout",
+                "zero peer pool setting; using default"
+            );
+            config.idle_timeout = defaults.idle_timeout;
+        }
+        if config.address_cache_ttl.is_zero() {
+            tracing::warn!(
+                field = "address_cache_ttl",
+                "zero peer pool setting; using default"
+            );
+            config.address_cache_ttl = defaults.address_cache_ttl;
+        }
         let shared = Arc::new(PoolShared {
             config,
             adapter,
@@ -1314,27 +1314,18 @@ mod tests {
     }
 
     #[test]
-    fn pool_config_rejects_zero_capacity_and_zero_idle_timeout() {
-        for config in [
+    fn pool_config_replaces_zero_fields_with_defaults() {
+        let adapter = Arc::new(CountingPassthroughAdapter::default());
+        let pool = PeerConnectionPool::new(
             PeerPoolConfig {
                 max_per_peer: 0,
-                ..PeerPoolConfig::default()
-            },
-            PeerPoolConfig {
                 max_pooled_total: 0,
-                ..PeerPoolConfig::default()
-            },
-            PeerPoolConfig {
                 idle_timeout: std::time::Duration::ZERO,
-                ..PeerPoolConfig::default()
-            },
-            PeerPoolConfig {
                 address_cache_ttl: std::time::Duration::ZERO,
-                ..PeerPoolConfig::default()
             },
-        ] {
-            assert!(config.validate().is_err());
-        }
+            adapter,
+        );
+        assert_eq!(pool.shared.config, PeerPoolConfig::default());
     }
 
     /// ADR-060 §7: a stalled dial reports its address before the outer timeout.

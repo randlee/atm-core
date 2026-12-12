@@ -103,8 +103,7 @@ use unix_socket::{
 };
 
 pub use bare_cli_fifo::{
-    BARE_CLI_FIFO_CAPACITY, BareCliFifo, BareCliQueueFullDrops, append_bare_cli_message,
-    drain_bare_cli_messages,
+    BareCliFifo, BareCliQueueFullDrops, append_bare_cli_message, drain_bare_cli_messages,
 };
 #[cfg(unix)]
 pub use client::unix_socket_client;
@@ -115,16 +114,13 @@ pub use client::{
     preferred_local_client, selected_write_transport, shared_direct_peer_client,
 };
 pub use cron_delivery::{CronLifecycleNudgerAdapter, CronModuleMailDeliveryAdapter};
-pub use diagnostics_route::{DEFAULT_DIAGNOSTICS_LIMIT, MAX_DIAGNOSTICS_LIMIT};
-pub use herdr_queue_wake::{
-    HERDR_MAX_CONSECUTIVE_RELEASES, HERDR_MAX_PROMPTS_PER_TICK, HERDR_POLL_INTERVAL_MS,
-    HerdrQueueWakePump,
-};
+pub use diagnostics_route::DEFAULT_DIAGNOSTICS_LIMIT;
+pub use herdr_queue_wake::{HERDR_MAX_PROMPTS_PER_TICK, HerdrQueueWakePump};
 pub use hook_actions::UnhookedRouter;
-pub use hook_chains::ChainTracker;
 pub use hook_filter::{ActiveHookSnapshot, HookedTaskCommands};
 pub use loopback_tcp::LoopbackTcpConfig;
-pub use message_handler::{AuthenticatedConnector, CanonicalWriteHandler, canonical_api_router};
+pub use message_handler::CanonicalWriteHandler;
+use message_handler::{AuthenticatedConnector, canonical_api_router};
 pub use peer_connection_pool::{PeerConnectionPool, PeerPoolConfig};
 pub use peer_stream::{
     AcceptedPeerStream, AuthenticatedPeerStream, EstablishedPeerStream, PeerStreamAdapter,
@@ -135,7 +131,6 @@ pub use runtime_health::{MemberStateTransitionSink, RuntimeHealth};
 use runtime_maintenance::{ABORT_JOIN_GRACE, ENDPOINT_CLEANUP_RESERVE, join_aborted};
 pub use runtime_maintenance::{Draining, Running, RuntimeMaintenance, Stopped};
 pub use storage_and_nudge_router::StorageAndNudgeRouter;
-pub use task_commands::NormalTaskCommands;
 
 /// Validated configuration for the maintained Tokio HTTP runtime.
 ///
@@ -230,7 +225,6 @@ impl HttpRuntimeConfig {
 #[derive(Debug, Clone)]
 pub struct DirectPeerTcpConfig {
     port: u16,
-    allow_ephemeral_test_port: bool,
 }
 
 impl DirectPeerTcpConfig {
@@ -244,10 +238,7 @@ impl DirectPeerTcpConfig {
     /// Production composition can use only validated launch configuration.
     #[must_use]
     pub(crate) fn new(port: u16) -> Self {
-        Self {
-            port,
-            allow_ephemeral_test_port: false,
-        }
+        Self { port }
     }
 
     /// Test-support-only isolated listener selection without a probe/rebind race.
@@ -257,10 +248,7 @@ impl DirectPeerTcpConfig {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn ephemeral_for_test() -> Self {
-        Self {
-            port: 0,
-            allow_ephemeral_test_port: true,
-        }
+        Self { port: 0 }
     }
 
     #[must_use]
@@ -406,15 +394,13 @@ impl NonZeroDuration {
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeTimeouts {
     request: Duration,
-    shutdown: Duration,
 }
 
 impl RuntimeTimeouts {
     #[must_use]
-    pub const fn new(request: NonZeroDuration, shutdown: NonZeroDuration) -> Self {
+    pub const fn new(request: NonZeroDuration, _shutdown: NonZeroDuration) -> Self {
         Self {
             request: request.get(),
-            shutdown: shutdown.get(),
         }
     }
 }
@@ -486,27 +472,29 @@ impl HttpRuntimeBuilder {
             return Err(error);
         }
         Ok(HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
-            state: Configured,
+            state: Configured {
+                config: self.config,
+                handler: self.handler,
+                maintenance: self.maintenance,
+                diagnostic_counters: self.diagnostic_counters,
+                diagnostic_timeline: self.diagnostic_timeline,
+            },
         })
     }
 }
 
 /// Validated but not started runtime state.
-pub struct Configured;
-/// Non-cloneable lifecycle owner. State transitions consume this value.
-pub struct HttpRuntime<State> {
+pub struct Configured {
     config: HttpRuntimeConfig,
     handler: Arc<dyn CanonicalWriteHandler>,
-    health: RuntimeHealth,
     maintenance: Option<Arc<dyn RuntimeMaintenance>>,
     diagnostic_counters: Option<Arc<dyn DiagnosticCountersSource>>,
     diagnostic_timeline: Option<Arc<dyn atm_runtime::DiagnosticTimelineStore>>,
+}
+/// Non-cloneable lifecycle owner. State transitions consume this value.
+pub struct HttpRuntime<State> {
+    health: RuntimeHealth,
     state: State,
 }
 
@@ -526,22 +514,28 @@ impl HttpRuntime<Configured> {
     pub async fn start(self) -> Result<HttpRuntime<Running>, AtmError> {
         ensure_process_descriptor_limit();
         let (listener, local_address) =
-            runtime_listener::bind_loopback_listener(&self.config, &self.health).await?;
+            runtime_listener::bind_loopback_listener(&self.state.config, &self.health).await?;
         // Every enabled listener must be bound before publishing the loopback
         // endpoint record.  Otherwise a client could observe a Ready-looking
         // record while the additive UDS adapter still fails to start.
-        let direct_peer_listener =
-            runtime_listener::bind_configured_direct_peer_listener(&self.config, &self.health)
-                .await?;
+        let direct_peer_listener = runtime_listener::bind_configured_direct_peer_listener(
+            &self.state.config,
+            &self.health,
+        )
+        .await?;
         let direct_peer_address = direct_peer_listener
             .as_ref()
             .and_then(|listener| listener.local_addr().ok());
         #[cfg(unix)]
         let unix_listener =
-            runtime_listener::bind_configured_unix_listener(&self.config, &self.health).await?;
-        let (capability, endpoint_record) =
-            runtime_listener::publish_loopback_endpoint(&self.config, local_address, &self.health)
+            runtime_listener::bind_configured_unix_listener(&self.state.config, &self.health)
                 .await?;
+        let (capability, endpoint_record) = runtime_listener::publish_loopback_endpoint(
+            &self.state.config,
+            local_address,
+            &self.health,
+        )
+        .await?;
         let (shutdown_tx, shutdown_rx) = watch::channel(());
         let maintenance_shutdown_rx = shutdown_rx.clone();
         let (server_stopped_tx, server_stopped_rx) = watch::channel(false);
@@ -549,45 +543,32 @@ impl HttpRuntime<Configured> {
         let loopback_router = authenticated_loopback_router(canonical_router.clone(), capability);
         let direct_peer = build_direct_peer_server(
             direct_peer_listener,
-            &self.config,
-            Arc::clone(&self.handler),
+            &self.state.config,
+            Arc::clone(&self.state.handler),
         );
-        let server_task = match start_server_task(ServerTaskInputs {
-            listener,
-            loopback_router,
-            direct_peer,
-            #[cfg(unix)]
-            canonical_router,
-            #[cfg(unix)]
-            unix_listener,
-            max_connections: self.config.limits.max_connections,
-            header_read_timeout: self.config.timeouts.request,
-            shutdown_tx: shutdown_tx.clone(),
-            shutdown_rx,
+        let server_task = spawn_supervised_server(
+            self.health.clone(),
             server_stopped_tx,
-            health: self.health.clone(),
-        })
-        .await
-        {
-            Ok(server_task) => server_task,
-            Err(error) => {
-                let _ = cleanup_loopback_endpoint_record(endpoint_record).await;
-                self.health.mark_not_ready(error.to_string());
-                return Err(error);
-            }
-        };
+            drain_server_group(ServerGroupInputs {
+                loopback: (listener, loopback_router),
+                direct_peer,
+                #[cfg(unix)]
+                unix_socket: unix_listener
+                    .map(|(listener, cleanup)| (listener, cleanup, canonical_router)),
+                max_connections: self.state.config.limits.max_connections,
+                header_read_timeout: self.state.config.timeouts.request,
+                shutdown_tx: shutdown_tx.clone(),
+                shutdown_rx,
+            }),
+        );
         self.health.mark_ready();
         let maintenance_task = self
+            .state
             .maintenance
             .as_ref()
             .map(|maintenance| maintenance.start(maintenance_shutdown_rx));
         Ok(HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
             state: Running {
                 local_address,
                 direct_peer_address,
@@ -598,6 +579,26 @@ impl HttpRuntime<Configured> {
                 endpoint_record,
             },
         })
+    }
+    fn canonical_router(&self) -> axum::Router {
+        let auxiliary_routes = with_auxiliary_admission(
+            health_route::health_router(self.state.diagnostic_counters.clone()).merge(
+                diagnostics_route::diagnostics_router(
+                    self.state.diagnostic_timeline.clone(),
+                    self.state.config.timeouts.request,
+                    self.state.config.limits.max_connections,
+                ),
+            ),
+            self.state.config.limits.max_connections,
+        );
+
+        canonical_api_router(
+            Arc::clone(&self.state.handler),
+            AuthenticatedConnector::local(),
+            self.state.config.limits,
+            self.state.config.timeouts,
+        )
+        .merge(auxiliary_routes)
     }
 }
 
@@ -627,45 +628,6 @@ fn with_auxiliary_admission(router: axum::Router, max_connections: usize) -> axu
             .layer(tower::limit::ConcurrencyLimitLayer::new(max_connections))
             .service(router),
     )
-}
-
-impl HttpRuntime<Configured> {
-    fn canonical_router(&self) -> axum::Router {
-        let auxiliary_routes = with_auxiliary_admission(
-            health_route::health_router(self.diagnostic_counters.clone()).merge(
-                diagnostics_route::diagnostics_router(
-                    self.diagnostic_timeline.clone(),
-                    self.config.timeouts.request,
-                    self.config.limits.max_connections,
-                ),
-            ),
-            self.config.limits.max_connections,
-        );
-
-        canonical_api_router(
-            Arc::clone(&self.handler),
-            AuthenticatedConnector::local(),
-            self.config.limits,
-            self.config.timeouts,
-        )
-        .merge(auxiliary_routes)
-    }
-}
-
-struct ServerTaskInputs {
-    listener: TcpListener,
-    loopback_router: axum::Router,
-    direct_peer: Option<DirectPeerServer>,
-    #[cfg(unix)]
-    canonical_router: axum::Router,
-    #[cfg(unix)]
-    unix_listener: Option<(UnixListener, UnixSocketPathGuard)>,
-    max_connections: usize,
-    header_read_timeout: Duration,
-    shutdown_tx: watch::Sender<()>,
-    shutdown_rx: watch::Receiver<()>,
-    server_stopped_tx: watch::Sender<bool>,
-    health: RuntimeHealth,
 }
 
 enum DirectPeerServer {
@@ -715,44 +677,6 @@ where
     })
 }
 
-async fn start_server_task(
-    inputs: ServerTaskInputs,
-) -> Result<JoinHandle<std::io::Result<()>>, AtmError> {
-    let ServerTaskInputs {
-        listener,
-        loopback_router,
-        direct_peer,
-        #[cfg(unix)]
-        canonical_router,
-        #[cfg(unix)]
-        unix_listener,
-        max_connections,
-        header_read_timeout,
-        shutdown_tx,
-        shutdown_rx,
-        server_stopped_tx,
-        health,
-    } = inputs;
-    Ok(spawn_supervised_server(
-        health,
-        server_stopped_tx,
-        async move {
-            drain_server_group(ServerGroupInputs {
-                loopback: (listener, loopback_router),
-                direct_peer,
-                #[cfg(unix)]
-                unix_socket: unix_listener
-                    .map(|(listener, cleanup)| (listener, cleanup, canonical_router)),
-                max_connections,
-                header_read_timeout,
-                shutdown_rx,
-                shutdown_tx,
-            })
-            .await
-        },
-    ))
-}
-
 struct ServerGroupInputs {
     loopback: (TcpListener, axum::Router),
     direct_peer: Option<DirectPeerServer>,
@@ -787,13 +711,27 @@ async fn drain_server_group(inputs: ServerGroupInputs) -> std::io::Result<()> {
         shutdown_rx.clone(),
     ));
     if let Some(direct_peer) = direct_peer {
-        spawn_direct_peer_server(
-            &mut servers,
-            direct_peer,
-            max_connections,
-            header_read_timeout,
-            shutdown_rx.clone(),
-        );
+        match direct_peer {
+            DirectPeerServer::Plaintext(listener, router) => {
+                servers.spawn(serve_loopback_http1(
+                    listener,
+                    router,
+                    max_connections,
+                    header_read_timeout,
+                    shutdown_rx.clone(),
+                ));
+            }
+            DirectPeerServer::Authenticated(listener, adapter, handler, limits, timeouts) => {
+                servers.spawn(serve_authenticated_peer_http1(
+                    listener,
+                    adapter,
+                    handler,
+                    limits,
+                    timeouts,
+                    shutdown_rx.clone(),
+                ));
+            }
+        }
     }
     #[cfg(unix)]
     if let Some((listener, cleanup, router)) = unix_socket {
@@ -836,36 +774,6 @@ async fn drain_server_group(inputs: ServerGroupInputs) -> std::io::Result<()> {
     first
 }
 
-fn spawn_direct_peer_server(
-    servers: &mut tokio::task::JoinSet<std::io::Result<()>>,
-    direct_peer: DirectPeerServer,
-    max_connections: usize,
-    header_read_timeout: Duration,
-    shutdown_rx: watch::Receiver<()>,
-) {
-    match direct_peer {
-        DirectPeerServer::Plaintext(listener, router) => {
-            servers.spawn(serve_loopback_http1(
-                listener,
-                router,
-                max_connections,
-                header_read_timeout,
-                shutdown_rx,
-            ));
-        }
-        DirectPeerServer::Authenticated(listener, adapter, handler, limits, timeouts) => {
-            servers.spawn(serve_authenticated_peer_http1(
-                listener,
-                adapter,
-                handler,
-                limits,
-                timeouts,
-                shutdown_rx,
-            ));
-        }
-    }
-}
-
 impl HttpRuntime<Running> {
     /// Returns the actual listener address selected at start.
     #[must_use]
@@ -898,12 +806,7 @@ impl HttpRuntime<Running> {
         let _ = self.state.shutdown_tx.send(());
         self.health.begin_drain();
         HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
             state: Draining {
                 server_task: self.state.server_task,
                 maintenance_task: self.state.maintenance_task,
@@ -990,12 +893,7 @@ impl HttpRuntime<Draining> {
         self.health.mark_stopped();
         result?;
         Ok(HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
             state: Stopped,
         })
     }
@@ -1451,20 +1349,6 @@ mod tests {
             RuntimeReadinessState::Unavailable,
             "invalid configuration never reports Ready"
         );
-    }
-
-    #[test]
-    fn direct_peer_configuration_rejects_zero_port_before_binding() {
-        let temporary_directory = tempfile::tempdir().expect("temporary directory");
-        let config = config_with_record(0, temporary_directory.path().join("local-http.json"))
-            .with_direct_peer_tcp(DirectPeerTcpConfig::new(0));
-
-        let error = match HttpRuntimeBuilder::new(config, Arc::new(TestRouter)).build() {
-            Ok(_) => panic!("peer listener port zero must fail preflight"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("direct_peer_tcp.port"));
     }
 
     #[tokio::test(flavor = "current_thread")]

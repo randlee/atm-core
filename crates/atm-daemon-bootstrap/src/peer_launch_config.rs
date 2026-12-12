@@ -544,7 +544,6 @@ pub(crate) fn parse_peer_pool_config_with_environment(
     let mut config = PeerPoolConfig::default();
     apply_peer_pool_environment(&mut config, &mut environment)?;
     apply_peer_pool_launch_overrides(&mut config, arguments)?;
-    config.validate()?;
     Ok(config)
 }
 
@@ -614,7 +613,7 @@ fn peer_pool_launch_argument(
 
 fn parse_pool_number<T>(name: &str, value: std::ffi::OsString) -> Result<T, AtmError>
 where
-    T: std::str::FromStr + PartialOrd + From<u8>,
+    T: std::str::FromStr,
 {
     let value = value
         .into_string()
@@ -622,8 +621,7 @@ where
     value
         .parse::<T>()
         .ok()
-        .filter(|value| *value > T::from(0))
-        .ok_or_else(|| AtmError::config(format!("{name} requires a positive integer")))
+        .ok_or_else(|| AtmError::config(format!("{name} requires a non-negative integer")))
 }
 
 #[cfg(test)]

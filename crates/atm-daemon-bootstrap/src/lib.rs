@@ -1192,8 +1192,16 @@ mod replacement_runtime_tests {
         assert_eq!(explicit.max_pooled_total, 19);
         assert_eq!(explicit.idle_timeout, Duration::from_millis(250));
 
+        let zero = parse_peer_pool_config_with_environment(
+            [
+                OsString::from("atm-daemon"),
+                OsString::from("--peer-pool-max-per-peer=0"),
+            ],
+            |name| empty.get(name).cloned(),
+        )
+        .expect("zero is normalized by the pool");
+        assert_eq!(zero.max_per_peer, 0);
         for argument in [
-            "--peer-pool-max-per-peer=0",
             "--peer-pool-max-pooled-total=-1",
             "--peer-pool-idle-timeout-ms=garbage",
         ] {
