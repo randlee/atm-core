@@ -800,18 +800,9 @@ fn parse_roster_harness(value: String) -> Result<RosterHarness, AtmError> {
             "harness must be at most {MAX_MEMBER_METADATA_FIELD_LEN} bytes"
         )));
     }
-    match value.as_str() {
-        "claude-code" => Ok(RosterHarness::ClaudeCode),
-        "codex-cli" => Ok(RosterHarness::CodexCli),
-        "gemini-cli" => Ok(RosterHarness::GeminiCli),
-        "opencode" => Ok(RosterHarness::Opencode),
-        "hermes" => Ok(RosterHarness::Hermes),
-        "python-graft" => Ok(RosterHarness::PythonGraft),
-        _ => Err(AtmError::validation(
-            "harness must be one of: claude-code, codex-cli, gemini-cli, opencode, hermes, python-graft"
-                .to_string(),
-        )),
-    }
+    RosterHarness::parse(&value).ok_or_else(|| AtmError::validation(
+        "harness must be one of: claude-code, codex-cli, gemini-cli, opencode, hermes, python-graft".to_string(),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
