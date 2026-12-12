@@ -23,6 +23,15 @@ def load_runner():
     return module
 
 
+def cleanup_child(process):
+    if process.poll() is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+
+
 def observe_unreaped_exit(process, timeout):
     deadline = time.monotonic() + timeout
     while True:
@@ -81,9 +90,7 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
             with self.assertRaises(ChildProcessError):
                 os.waitpid(process.pid, os.WNOHANG)
         finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
+            cleanup_child(process)
 
     @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
     def test_observer_timeout_kills_and_reaps_child(self):
@@ -95,7 +102,21 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
             with self.assertRaises(ChildProcessError):
                 os.waitpid(process.pid, os.WNOHANG)
         finally:
+            cleanup_child(process)
             process.stdin.close()
+
+    @unittest.skipUnless(hasattr(os, "waitid"), "POSIX waitpid required")
+    def test_early_exception_cleanup_kills_and_reaps_child(self):
+        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        with self.assertRaisesRegex(RuntimeError, "fixture exception"):
+            try:
+                raise RuntimeError("fixture exception")
+            finally:
+                cleanup_child(process)
+                process.stdin.close()
+        self.assertIsNotNone(process.returncode)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(process.pid, os.WNOHANG)
 
     def test_owned_child_timeout_kills_reaps_and_reports(self):
         class ControlledProcess:
