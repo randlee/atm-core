@@ -49,21 +49,20 @@ impl LogSink for OtelLogSink {
         // Use the same ATM allowlist for direct logger/macros and tracing input.
         // The logger has already applied its redaction policy before fan-out.
         let mut fields = crate::sanitize_retained_fields(event.fields.clone());
-        if event.target.as_str() == "atm.tracing" {
-            if let (Some(component), Some(value)) = (
+        if event.target.as_str() == "atm.tracing"
+            && let (Some(component), Some(value)) = (
                 event
                     .fields
                     .get("component")
                     .and_then(serde_json::Value::as_str),
                 event.fields.get("roster_diagnostic"),
-            ) {
-                if let Some(safe) = crate::safe_roster_diagnostic(component, event.level, value) {
-                    fields.insert(
-                        "roster_diagnostic".to_owned(),
-                        serde_json::Value::String(safe),
-                    );
-                }
-            }
+            )
+            && let Some(safe) = crate::safe_roster_diagnostic(component, event.level, value)
+        {
+            fields.insert(
+                "roster_diagnostic".to_owned(),
+                serde_json::Value::String(safe),
+            );
         }
         for (key, value) in fields {
             let value = match value {

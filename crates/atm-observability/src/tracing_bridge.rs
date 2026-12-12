@@ -442,10 +442,10 @@ impl RetainedVisitor {
         origin: &str,
         level: Level,
     ) -> Vec<(&'static str, FieldValue)> {
-        if let Some(value) = self.fields.remove("roster_diagnostic") {
-            if let Some(safe) = crate::safe_roster_diagnostic(component, level, &value) {
-                self.fields.insert("roster_diagnostic", Value::String(safe));
-            }
+        if let Some(value) = self.fields.remove("roster_diagnostic")
+            && let Some(safe) = crate::safe_roster_diagnostic(component, level, &value)
+        {
+            self.fields.insert("roster_diagnostic", Value::String(safe));
         }
         if component == "atm_cron::engine" {
             if let Some(value) = self.fields.get_mut("cron_diagnostic") {
