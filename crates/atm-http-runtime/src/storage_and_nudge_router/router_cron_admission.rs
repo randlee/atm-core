@@ -38,25 +38,22 @@ impl StorageAndNudgeRouter {
                 let origin = atm_core::send::cron_run_message_write_origin(permit_context.permit);
                 self.clear_messages(query, deadline, origin).await
             }
-            ApiRequest::Messages(request) => match *request {
-                atm_core::api::MessageCollectionRequest::Receive(query) => {
-                    self.receive_messages_with_origin(
-                        query,
-                        deadline,
-                        atm_core::send::cron_run_message_write_origin(permit_context.permit),
-                    )
-                    .await
-                }
-                request => {
-                    self.dispatch_with_request_id(
-                        ApiRequest::Messages(Box::new(request)),
-                        ingress,
-                        deadline,
-                        request_id,
-                    )
-                    .await
-                }
-            },
+            ApiRequest::Messages(request)
+                if matches!(
+                    &*request,
+                    atm_core::api::MessageCollectionRequest::Receive(_)
+                ) =>
+            {
+                let atm_core::api::MessageCollectionRequest::Receive(query) = *request else {
+                    unreachable!("guard selected a receive request")
+                };
+                self.receive_messages_with_origin(
+                    query,
+                    deadline,
+                    atm_core::send::cron_run_message_write_origin(permit_context.permit),
+                )
+                .await
+            }
             request => {
                 self.dispatch_with_request_id(request, ingress, deadline, request_id)
                     .await
@@ -69,23 +66,8 @@ impl StorageAndNudgeRouter {
         intent: &atm_core::boundary::CronModuleMailIntent,
         permit: &atm_core::boundary::CronRunPermit,
     ) -> Result<atm_core::boundary::DeliveryReceipt, AtmError> {
-        use atm_core::boundary::{CronDeliveryKey, CronModuleOutput};
+        use atm_core::boundary::CronModuleOutput;
 
-        let CronDeliveryKey::ModuleMail {
-            schedule_id,
-            generation,
-            ..
-        } = intent.key
-        else {
-            return Err(AtmError::validation(
-                "cron module mail intent has a lifecycle key",
-            ));
-        };
-        if schedule_id != permit.schedule_id() || generation != permit.generation() {
-            return Err(AtmError::validation(
-                "cron module mail intent does not match its run permit",
-            ));
-        }
         if let Err(error) =
             validate_roster_member(&self.service_runtime, &intent.team, &intent.recipient)
         {

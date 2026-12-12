@@ -65,7 +65,8 @@ impl StorageAndNudgeRouter {
     }
 
     #[must_use]
-    pub fn with_task_commands(mut self, commands: Arc<dyn TaskCommands>) -> Self {
+    #[cfg(test)]
+    pub(super) fn with_task_commands(mut self, commands: Arc<dyn TaskCommands>) -> Self {
         self.hooks.task_commands = Some(commands);
         self
     }

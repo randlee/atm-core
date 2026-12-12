@@ -23,7 +23,6 @@ impl StorageAndNudgeRouter {
             doctor_projection: None,
             daemon_home,
             runtime_health,
-            doctor_ports: None,
             daemon_context: None,
             diagnostic_counters: None,
             peer_port_resolver: None,
@@ -77,11 +76,7 @@ impl StorageAndNudgeRouter {
     /// projection. Both stay behind core interfaces; the HTTP runtime never
     /// learns a concrete storage backend.
     #[must_use]
-    pub fn with_runtime_health(
-        mut self,
-        runtime_health: RuntimeHealth,
-        doctor_ports: atm_core::doctor::RuntimeDoctorPorts,
-    ) -> Self {
+    pub fn with_runtime_health(mut self, runtime_health: RuntimeHealth) -> Self {
         self.control_path_sync_bridge = ControlPathSyncBridge::new(
             NonZeroUsize::new(1).expect("one non-storage core bridge operation"),
             runtime_health.clone(),
@@ -89,15 +84,6 @@ impl StorageAndNudgeRouter {
         self.write_source_preflight_bridge =
             WriteSourcePreflightBridge::new(runtime_health.clone());
         self.runtime_health = runtime_health;
-        self.doctor_ports = Some(doctor_ports);
-        self
-    }
-
-    /// Installs the process-owned retained-diagnostic counter projection for
-    /// the doctor report. The runtime sees only the core snapshot contract.
-    #[must_use]
-    pub fn with_diagnostic_counters(mut self, counters: Arc<dyn DiagnosticCountersSource>) -> Self {
-        self.diagnostic_counters = Some(counters);
         self
     }
 

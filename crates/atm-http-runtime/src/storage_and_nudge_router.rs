@@ -20,14 +20,12 @@ use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
 use atm_core::error::AtmError;
 use atm_core::graft_store_error;
-use atm_core::list::ListQuery;
 use atm_core::observability::ObservabilityPort;
 use atm_core::observability_counters::{DiagnosticCounters, DiagnosticCountersSource};
 use atm_core::protocol::{
     CompatibilityVerdict, GraftReceiverRegistration, GraftReceiverUnregistration, ReleaseVersion,
     RequestEnvelope, RequestId, ResponseEnvelope, SendResponseEnvelope, TaskMoveOutcome,
 };
-use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
@@ -71,7 +69,6 @@ pub struct StorageAndNudgeRouter {
     doctor_projection: Option<Arc<dyn DoctorProjection>>,
     daemon_home: PathBuf,
     runtime_health: RuntimeHealth,
-    doctor_ports: Option<atm_core::doctor::RuntimeDoctorPorts>,
     daemon_context: Option<atm_core::doctor::DoctorExecutionContext>,
     diagnostic_counters: Option<Arc<dyn DiagnosticCountersSource>>,
     peer_port_resolver: Option<PeerPortResolver>,
@@ -104,30 +101,6 @@ impl StorageAndNudgeRouter {
             deadline,
             atm_core::protocol::next_request_id(),
         )
-    }
-
-    pub(super) async fn peek_messages(
-        &self,
-        query: PeekQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.peek_messages_impl(query, deadline).await
-    }
-
-    pub(super) async fn receive_messages(
-        &self,
-        query: ReadQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.receive_messages_impl(query, deadline).await
-    }
-
-    pub(crate) async fn list_messages(
-        &self,
-        query: ListQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.list_messages_impl(query, deadline).await
     }
 
     async fn prepare_and_commit_write(
@@ -248,7 +221,6 @@ impl StorageAndNudgeRouter {
         message_id: atm_core::schema::AtmMessageId,
         timestamp: atm_core::types::IsoTimestamp,
         deadline: RequestDeadline,
-        _request_id: RequestId,
     ) -> Result<WriteOutcome, AtmError> {
         let Some(host) = request.to.as_ref().and_then(|recipient| recipient.host()) else {
             return Err(AtmError::validation(
@@ -324,7 +296,6 @@ impl StorageAndNudgeRouter {
         request: &atm_core::send::WriteRequest,
         ingress: &AuthenticatedIngress,
         deadline: RequestDeadline,
-        request_id: RequestId,
     ) -> Result<Option<WriteOutcome>, AtmError> {
         if *ingress != AuthenticatedIngress::Local
             || request
@@ -336,7 +307,7 @@ impl StorageAndNudgeRouter {
             return Ok(None);
         }
         let (message_id, timestamp) = atm_core::schema::AtmMessageId::new_with_timestamp();
-        self.dispatch_resolved_peer_write(request, message_id, timestamp, deadline, request_id)
+        self.dispatch_resolved_peer_write(request, message_id, timestamp, deadline)
             .await
             .map(Some)
     }
@@ -792,10 +763,6 @@ impl StorageAndNudgeRouter {
             lease,
         )))
     }
-
-    fn reload_runtime_view(&self, ingress: AuthenticatedIngress) -> Result<ApiResponse, AtmError> {
-        self.reload_runtime_view_impl(ingress)
-    }
 }
 
 pub(crate) struct CronPermitContext<'a> {
@@ -915,9 +882,7 @@ impl StorageAndNudgeRouter {
             request.current_dir = self.daemon_home.clone();
             if cron_permit.is_none()
                 && let Some(outcome) = self
-                    .dispatch_raw_host_qualified_local_write(
-                        &request, &ingress, deadline, request_id,
-                    )
+                    .dispatch_raw_host_qualified_local_write(&request, &ingress, deadline)
                     .await?
             {
                 return Ok(ApiResponse::new(write_response(outcome)));
@@ -960,7 +925,6 @@ impl StorageAndNudgeRouter {
                     committed.message_id,
                     committed.persisted_timestamp,
                     deadline,
-                    request_id,
                 )
                 .await?;
         }
@@ -1781,7 +1745,7 @@ pub(crate) mod tests {
             select(received_hook.clone()),
             home_dir.clone(),
         )
-        .with_runtime_health(health.clone(), assembly.doctor_ports);
+        .with_runtime_health(health.clone());
         Fixture {
             _temporary_root: temporary_root,
             router,
@@ -3493,7 +3457,7 @@ pub(crate) mod tests {
             .clone()
             .with_doctor_projection(Arc::new(doctor_projection))
             .with_daemon_context(daemon_context.clone())
-            .with_diagnostic_counters(Arc::new(CounterFixture(counters)))
+            .with_diagnostic_counters_option(Some(Arc::new(CounterFixture(counters))))
             .dispatch(
                 ApiRequest::new(atm_core::protocol::RequestEnvelope::Doctor(
                     atm_core::doctor::DoctorQuery::default(),
