@@ -50,6 +50,8 @@ pub enum AgentType {
     Lead,
     Qa,
     Worker,
+    Architect,
+    Dev,
     Unknown(String),
 }
 
@@ -67,6 +69,8 @@ impl From<String> for AgentType {
             "lead" => Self::Lead,
             "qa" => Self::Qa,
             "worker" => Self::Worker,
+            "architect" => Self::Architect,
+            "dev" => Self::Dev,
             _ => Self::Unknown(value),
         }
     }
@@ -80,6 +84,8 @@ impl AgentType {
             Self::Lead => "lead",
             Self::Qa => "qa",
             Self::Worker => "worker",
+            Self::Architect => "architect",
+            Self::Dev => "dev",
             Self::Unknown(value) => value,
         }
     }
@@ -279,4 +285,21 @@ pub fn roster_unique_name_collision_error(collisions: &[RosterUniqueName]) -> At
     AtmError::validation(format!(
         "roster unique-name collision(s): {details}; choose a distinct --alias for one conflicting member"
     ))
+}
+
+#[cfg(test)]
+mod agent_type_builtin_tests {
+    use super::AgentType;
+
+    #[test]
+    fn architect_and_dev_round_trip_as_builtins() {
+        for (name, expected) in [("architect", AgentType::Architect), ("dev", AgentType::Dev)] {
+            let parsed: AgentType = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                format!("\"{name}\"")
+            );
+        }
+    }
 }

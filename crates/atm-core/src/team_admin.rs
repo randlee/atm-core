@@ -937,6 +937,7 @@ mod tests {
                 alias: None,
                 backend_warning: None,
                 host: None,
+                harness: RosterHarness::ClaudeCode,
             },
         )
         .expect("add member");
@@ -978,6 +979,7 @@ mod tests {
                 alias: None,
                 backend_warning: None,
                 host: None,
+                harness: RosterHarness::ClaudeCode,
             },
         )
         .expect("add member");
@@ -1107,6 +1109,7 @@ mod tests {
                 alias: None,
                 backend_warning: None,
                 host: None,
+                harness: RosterHarness::ClaudeCode,
             },
         )
         .expect("add member");
