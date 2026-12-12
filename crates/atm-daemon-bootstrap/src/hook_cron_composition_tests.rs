@@ -250,6 +250,33 @@ impl World {
     }
 }
 
+fn legacy_cron_world() -> World {
+    let root = tempfile::tempdir().unwrap();
+    let database_dir = root.path().join("runtime");
+    std::fs::create_dir(&database_dir).unwrap();
+    atm_storage_rusqlite::create_legacy_cron_table_for_test(&database_dir.join("mail.sqlite3"))
+        .unwrap();
+    let assembly = open_isolated_sqlite_boundary(root.path())
+        .unwrap()
+        .for_daemon();
+    let world = World::assemble(root, assembly).unwrap();
+    world.seed_roster();
+    world
+}
+
+fn set_creator_pane(world: &World) {
+    let team = TEST_TEAM.parse::<atm_core::types::TeamName>().unwrap();
+    let store = world.runtime.shared_roster_store_arc();
+    let mut roster = store.load_roster(&team).unwrap();
+    let creator = roster
+        .members
+        .iter_mut()
+        .find(|entry| entry.agent_name.as_str() == TEST_SENDER)
+        .unwrap();
+    creator.recipient_pane_id = Some(atm_core::types::PaneId::from_cli("%1").unwrap());
+    store.save_roster(&roster).unwrap();
+}
+
 fn registration(root: &std::path::Path, phase: &str, hook: &str) -> HookRegistration {
     HookRegistration {
         team: TEST_TEAM.parse().unwrap(),
@@ -1201,18 +1228,7 @@ async fn guarded_cron_test(name: &str, run: impl std::future::Future<Output = ()
 async fn cron_handled_send_and_passthrough_commit_once() {
     guarded_cron_test("cron_handled_send_and_passthrough_commit_once", async {
         for handled in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let database_dir = root.path().join("runtime");
-            std::fs::create_dir(&database_dir).unwrap();
-            atm_storage_rusqlite::create_legacy_cron_table_for_test(
-                &database_dir.join("mail.sqlite3"),
-            )
-            .unwrap();
-            let assembly = open_isolated_sqlite_boundary(root.path())
-                .unwrap()
-                .for_daemon();
-            let mut world = World::assemble(root, assembly).unwrap();
-            world.seed_roster();
+            let mut world = legacy_cron_world();
             let mut request = world.write();
             request.task_id = None;
             let reply = if handled {
@@ -1358,6 +1374,147 @@ async fn migrated_cron_stop_false_runs_tick() {
             world.shutdown().await;
         }
     })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_module_stop_false_persists_continue_and_success() {
+    guarded_cron_test(
+        "legacy_module_stop_false_persists_continue_and_success",
+        async {
+            let mut world = legacy_cron_world();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+
+            let rows = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert_eq!(rows[0].last_run_at, Some(clock.now().into()));
+            assert_eq!(rows[0].last_outcome.as_deref(), Some("ok"));
+            assert_eq!(
+                atm_storage_rusqlite::cron_transition_kinds_for_test(
+                    &world.root.path().join("runtime/mail.sqlite3"),
+                    i64::try_from(schedule.id.get()).unwrap(),
+                )
+                .unwrap(),
+                ["continue", "success"]
+            );
+            let calls: Vec<Value> =
+                std::fs::read_to_string(world.root.path().join("cron_requests.jsonl"))
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0]["argv"][0], "cron.stop");
+            assert_eq!(calls[1]["argv"][0], "cron.tick");
+            world.shutdown().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_module_tick_failure_persists_and_notifies_creator() {
+    guarded_cron_test(
+        "legacy_module_tick_failure_persists_and_notifies_creator",
+        async {
+            let mut world = legacy_cron_world();
+            set_creator_pane(&world);
+            std::fs::write(world.root.path().join("cron.tick.refuse"), "refuse").unwrap();
+            let emitter =
+                Arc::new(atm_runtime_test_support::RecordingCronLifecycleNudgeEmitter::default());
+            emitter
+                .replies
+                .lock()
+                .unwrap()
+                .push_back(Ok(atm_storage::DeliveryReceipt::Accepted {
+                    receipt_id: "cron-tick-failure-notice".into(),
+                }));
+            world.lifecycle_nudge_emitter = emitter.clone();
+            let clock = Arc::new(ManualClock::new(now()));
+            let cron = crate::cron_composition::compose_controlled(
+                world.runtime_cron_composition(),
+                clock.clone(),
+            )
+            .unwrap();
+            let schedule = cron.start(world.spec()).await.unwrap();
+            let completion = cron.register_run_completion(&schedule);
+            start_cron_worker(&cron, &mut world.workers).await.unwrap();
+            clock.wait_parks_above(0).await;
+            clock.advance(chrono::Duration::minutes(1));
+            completion.wait().await.unwrap();
+            world
+                .workers
+                .cron
+                .take()
+                .unwrap()
+                .shutdown(stop_deadline())
+                .await;
+
+            let rows = world
+                .runtime
+                .cron_schedule_store()
+                .unwrap()
+                .list(None, None)
+                .unwrap();
+            assert!(
+                rows[0]
+                    .last_outcome
+                    .as_deref()
+                    .is_some_and(|outcome| outcome.starts_with("failure:"))
+            );
+            let database = world.root.path().join("runtime/mail.sqlite3");
+            let calls =
+                std::fs::read_to_string(world.root.path().join("cron_requests.jsonl")).unwrap();
+            let transitions = atm_storage_rusqlite::cron_transition_kinds_for_test(
+                &database,
+                i64::try_from(schedule.id.get()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                transitions,
+                ["continue", "failure"],
+                "module calls: {calls}"
+            );
+            assert!(
+                atm_storage_rusqlite::cron_failure_code_for_test(
+                    &database,
+                    i64::try_from(schedule.id.get()).unwrap(),
+                )
+                .unwrap()
+                .is_some()
+            );
+            let emitted = emitter.emitted.lock().unwrap().clone();
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].0.recipient.as_str(), TEST_SENDER);
+            assert!(matches!(
+                emitted[0].1,
+                atm_core::boundary::CronLifecycleNudgeTarget::Tmux(_)
+            ));
+            world.shutdown().await;
+        },
+    )
     .await;
 }
 

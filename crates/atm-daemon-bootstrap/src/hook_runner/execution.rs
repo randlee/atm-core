@@ -58,6 +58,7 @@ impl DaemonHookRunner {
             &target.team,
             &target.phase,
             cfg!(windows),
+            hook.starts_with("cron."),
         )?;
         Ok(SpawnSpec {
             program: self.python.clone()?,

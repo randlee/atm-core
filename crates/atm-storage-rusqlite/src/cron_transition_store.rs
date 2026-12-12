@@ -272,7 +272,7 @@ impl CronTransitionStore for SqliteCronTransitionStore {
             let Some((team, name, creator)) = schedule else { return Ok(CronCommitResult::StaleGeneration); };
             let (kind, failure) = failure_columns(&write.transition);
             let prior_failure: Option<(String, Option<String>, String)> = if kind == "failure" {
-                transaction.query_row("SELECT failure_kind, failure_code, failure_detail FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to read prior cron failure: {error}")))?
+                transaction.query_row("SELECT failure_kind, failure_code, failure_detail FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| { let code: Option<String> = row.get(1)?; Ok(row.get::<_, Option<String>>(0)?.zip(row.get::<_, Option<String>>(2)?).map(|(kind, detail)| (kind, code, detail))) }).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to read prior cron failure: {error}")))?.flatten()
             } else { None };
             let next: i64 = transaction.query_row("SELECT COALESCE(MAX(transition_seq), 0) + 1 FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2", params![id, i64::from(write.generation.get())], |row| row.get(0)).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to select cron transition sequence: {error}")))?;
             // A stop check and its tick can complete at the same clock instant.
@@ -477,10 +477,31 @@ mod tests {
             transition: CronRunTransition::Failure(failure.clone()),
             outputs: vec![],
         };
+        // First run of an until-hook schedule: its stop check is recorded before
+        // the tick, so the first failure follows a row with NULL failure columns.
+        store
+            .commit(CronTransitionWrite {
+                transition: CronRunTransition::StopCheckContinues,
+                ..write(1)
+            })
+            .expect("stop check continues");
         let first = store.commit(write(2)).expect("first failure");
         let second = store.commit(write(3)).expect("repeat failure");
         assert!(matches!(first, CronCommitResult::Applied { intents } if intents.len() == 1));
         assert!(matches!(second, CronCommitResult::Applied { intents } if intents.is_empty()));
+        // A success row has NULL failure columns; a failure after it is a new failure.
+        store
+            .commit(CronTransitionWrite {
+                transition: CronRunTransition::Success {
+                    outcome: CronSuccess::Ok,
+                },
+                ..write(4)
+            })
+            .expect("success");
+        let after_success = store.commit(write(5)).expect("failure after success");
+        assert!(
+            matches!(after_success, CronCommitResult::Applied { intents } if intents.len() == 1)
+        );
     }
 
     #[test]

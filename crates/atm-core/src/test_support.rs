@@ -13,14 +13,12 @@ use parking_lot::{RwLock, RwLockReadGuard, RwLockUpgradableReadGuard, RwLockWrit
 #[cfg(any(test, feature = "test-utils"))]
 use crate::atm_temp::EnvSource;
 
+pub use atm_storage::testing::HANG_GUARD;
 /// Test-only access to the canonical storage vocabulary for downstream
 /// adapter tests. Production adapters import storage contracts through the
 /// `atm_core::boundary` facade instead.
 #[doc(hidden)]
 pub use atm_storage::*;
-
-/// Diagnostic backstop for a hung test, never a behavioral timing assertion.
-pub const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(1800);
 
 pub const TEST_TEAM: &str = "test-team";
 pub const TEST_SENDER: &str = "sender-a";
