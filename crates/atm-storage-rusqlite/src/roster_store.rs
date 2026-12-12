@@ -152,33 +152,36 @@ impl RosterStore for SqliteRosterStore {
         self.db.with_connection(|connection| {
             let mut statement = connection
                 .prepare(
-                    "SELECT DISTINCT team_name
+                    "SELECT team_name, agent_name
                      FROM team_roster
-                     ORDER BY team_name ASC;",
+                     ORDER BY team_name ASC, agent_name ASC;",
                 )
                 .map_err(|error| {
                     self.db
                         .error("failed to prepare canonical roster team enumeration", error)
                 })?;
             let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
                 .map_err(|error| {
                     self.db
                         .error("failed to execute canonical roster team enumeration", error)
                 })?;
             let mut teams = Vec::new();
             for row in rows {
-                let raw = row.map_err(|error| {
+                let (raw, agent) = row.map_err(|error| {
                     self.db
                         .error("failed to decode canonical roster team row", error)
                 })?;
                 if let Some(team) = skip_invalid(
                     "team_roster",
                     &raw,
-                    "",
+                    &agent,
                     raw.parse::<TeamName>()
                         .map_err(|error| ("team_name", error.to_string())),
-                ) {
+                ) && teams.last() != Some(&team)
+                {
                     teams.push(team);
                 }
             }
@@ -576,6 +579,21 @@ mod tests {
         assert!(
             store.load_roster(&team).is_err(),
             "SQLite column decoding failures must propagate"
+        );
+    }
+
+    #[test]
+    fn list_teams_propagates_agent_column_decode_failure() {
+        let backend = SqliteStorageBackend::in_memory_for_test().unwrap();
+        let store = &backend.roster_store;
+        store.db.with_connection(|connection| {
+            connection.execute_batch("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', x'ff', 'permanent', 'codex-cli', 'worker', '', '{}', 'now');")
+                .map_err(|error| AtmError::validation(error.to_string()))?;
+            Ok(())
+        }).unwrap();
+        assert!(
+            store.list_teams().is_err(),
+            "SQLite column errors must propagate"
         );
     }
 
