@@ -179,10 +179,7 @@ impl PeerConnectionPool {
             let ready = if idle.sender.is_closed() {
                 false
             } else {
-                #[cfg(not(test))]
-                let remaining = deadline.remaining();
-                #[cfg(test)]
-                let remaining = crate::peer_dial::test_remaining(deadline);
+                let remaining = crate::peer_dial::remaining(deadline);
                 let remaining = remaining.ok_or_else(|| {
                     self.shared.release_reservation(peer);
                     peer_connect_deadline_failure(&authority, &connection_target)
@@ -215,7 +212,7 @@ impl PeerConnectionPool {
             // A stale entry keeps its reservation while being replaced. A
             // failed replacement releases it before surfacing the error.
             return self
-                .acquire_replacement(peer, port, deadline, authority)
+                .acquire_fresh(peer, port, deadline, authority, ConnectionOrigin::Pooled)
                 .await;
         }
 
@@ -223,30 +220,6 @@ impl PeerConnectionPool {
         tracing::debug!(%peer, %authority, ?origin, "opening opaque peer connection");
         self.acquire_fresh(peer, port, deadline, authority, origin)
             .await
-    }
-
-    async fn acquire_replacement(
-        &self,
-        peer: &HostName,
-        port: NonZeroU16,
-        deadline: RequestDeadline,
-        authority: String,
-    ) -> Result<PooledPeerConnection, HttpRuntimeClientFailure> {
-        match self.open(peer, port, deadline, &authority).await {
-            Ok((sender, driver)) => Ok(PooledPeerConnection {
-                peer: peer.clone(),
-                authority,
-                origin: ConnectionOrigin::Pooled,
-                sender: Some(sender),
-                driver: Some(driver),
-                health: GuardHealth::Unused,
-                pool: Arc::downgrade(&self.shared),
-            }),
-            Err(error) => {
-                self.shared.release_reservation(peer);
-                Err(error)
-            }
-        }
     }
 
     async fn acquire_fresh(
@@ -288,10 +261,7 @@ impl PeerConnectionPool {
         let stream = self
             .dial_transport(peer, port, deadline, authority, &connect_timeout)
             .await?;
-        #[cfg(not(test))]
-        let remaining = deadline.remaining();
-        #[cfg(test)]
-        let remaining = crate::peer_dial::test_remaining(deadline);
+        let remaining = crate::peer_dial::remaining(deadline);
         let remaining = remaining.ok_or_else(connect_timeout)?;
         let stream = tokio::time::timeout(remaining, self.shared.adapter.connect(stream, peer))
             .await
@@ -309,10 +279,7 @@ impl PeerConnectionPool {
                     cause,
                 }
             })?;
-        #[cfg(not(test))]
-        let remaining = deadline.remaining();
-        #[cfg(test)]
-        let remaining = crate::peer_dial::test_remaining(deadline);
+        let remaining = crate::peer_dial::remaining(deadline);
         let remaining = remaining.ok_or_else(connect_timeout)?;
         let (sender, connection) = tokio::time::timeout(
             remaining,
@@ -351,10 +318,7 @@ impl PeerConnectionPool {
         authority: &str,
         connect_timeout: &(dyn Fn() -> HttpRuntimeClientFailure + Sync),
     ) -> Result<TcpStream, HttpRuntimeClientFailure> {
-        #[cfg(not(test))]
-        let remaining = deadline.remaining();
-        #[cfg(test)]
-        let remaining = crate::peer_dial::test_remaining(deadline);
+        let remaining = crate::peer_dial::remaining(deadline);
         let remaining = remaining.ok_or_else(connect_timeout)?;
         // The caller's own request timeout fires exactly at `deadline`, so the
         // dial loop is bounded slightly *inside* the budget: it finishes, and
@@ -364,18 +328,17 @@ impl PeerConnectionPool {
             .checked_sub(DIAL_REPORT_GRACE)
             .filter(|reserved| !reserved.is_zero())
             .unwrap_or(remaining);
-        #[cfg(not(test))]
-        let dial_deadline = RequestDeadline::after(dial_budget);
-        #[cfg(test)]
-        let dial_deadline = crate::peer_dial::test_after(dial_budget);
-        #[cfg(test)]
-        let result = if crate::peer_dial::SCRIPTED_PEER_DIAL
-            .try_with(|()| ())
-            .is_ok()
-        {
-            self.scripted_stalled_dial(peer, port, dial_deadline, remaining)
-                .await
-        } else {
+        let dial_deadline = crate::peer_dial::after(dial_budget);
+        let result = async {
+            #[cfg(test)]
+            if crate::peer_dial::SCRIPTED_PEER_DIAL
+                .try_with(|()| ())
+                .is_ok()
+            {
+                return self
+                    .scripted_stalled_dial(peer, port, dial_deadline, remaining)
+                    .await;
+            }
             tokio::time::timeout(
                 remaining,
                 self.shared.addresses.connect(
@@ -387,18 +350,7 @@ impl PeerConnectionPool {
                 ),
             )
             .await
-        };
-        #[cfg(not(test))]
-        let result = tokio::time::timeout(
-            remaining,
-            self.shared.addresses.connect(
-                peer,
-                port,
-                dial_deadline,
-                resolve_peer_addresses,
-                TcpStream::connect,
-            ),
-        )
+        }
         .await;
         result
             .map_err(|_| {
@@ -569,15 +521,7 @@ impl PoolShared {
 
     fn release_reservation(&self, peer: &HostName) {
         let mut state = self.state.lock().expect("peer pool state");
-        let per_peer = state
-            .reservations_by_peer
-            .get_mut(peer)
-            .expect("pooled reservation exists before release");
-        *per_peer -= 1;
-        if *per_peer == 0 {
-            state.reservations_by_peer.remove(peer);
-        }
-        state.pooled_total -= 1;
+        release_reservations(&mut state, peer, 1);
     }
 
     fn evict_expired(&self) {
@@ -595,6 +539,18 @@ impl PoolShared {
         }
         drop(expired);
     }
+}
+
+fn release_reservations(state: &mut PoolState, peer: &HostName, count: usize) {
+    let per_peer = state
+        .reservations_by_peer
+        .get_mut(peer)
+        .expect("pooled reservation exists before release");
+    *per_peer -= count;
+    if *per_peer == 0 {
+        state.reservations_by_peer.remove(peer);
+    }
+    state.pooled_total -= count;
 }
 
 fn take_expired_idle(
@@ -619,15 +575,7 @@ fn take_expired_idle(
         state.idle.remove(peer);
     }
     if !expired.is_empty() {
-        let per_peer = state
-            .reservations_by_peer
-            .get_mut(peer)
-            .expect("idle connection owns pooled reservation");
-        *per_peer -= expired.len();
-        if *per_peer == 0 {
-            state.reservations_by_peer.remove(peer);
-        }
-        state.pooled_total -= expired.len();
+        release_reservations(state, peer, expired.len());
     }
     expired
 }
@@ -655,12 +603,11 @@ fn spawn_idle_eviction_task(shared: &Arc<PoolShared>) {
 }
 
 async fn drain_driver(mut driver: JoinHandle<()>, shutdown_deadline: Instant) {
-    let Some(remaining) = shutdown_deadline.checked_duration_since(Instant::now()) else {
-        driver.abort();
-        let _ = tokio::time::timeout(DRIVER_ABORT_GRACE, &mut driver).await;
-        return;
+    let completed = match shutdown_deadline.checked_duration_since(Instant::now()) {
+        Some(remaining) => tokio::time::timeout(remaining, &mut driver).await.is_ok(),
+        None => false,
     };
-    if tokio::time::timeout(remaining, &mut driver).await.is_err() {
+    if !completed {
         driver.abort();
         let _ = tokio::time::timeout(DRIVER_ABORT_GRACE, &mut driver).await;
     }
