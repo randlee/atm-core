@@ -652,35 +652,6 @@ impl HookAction {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StopReply {
-    pub stop: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-impl StopReply {
-    pub fn parse(stdout: &[u8]) -> Result<Self, AtmError> {
-        let value: Value = serde_json::from_slice(stdout)
-            .map_err(|error| AtmError::hook_malformed(&format!("stop reply JSON: {error}")))?;
-        let reply: Self = serde_json::from_value(value.clone())
-            .map_err(|error| AtmError::hook_malformed(&format!("stop reply: {error}")))?;
-        if (reply.stop
-            && reply
-                .reason
-                .as_ref()
-                .is_some_and(|reason| !reason.is_empty()))
-            || (!reply.stop && value.as_object().is_some_and(|object| object.len() == 1))
-        {
-            return Ok(reply);
-        }
-        Err(AtmError::hook_malformed(
-            "stop reply must be exactly {stop:true,reason:<non-empty string>} or {stop:false}",
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1186,42 +1157,6 @@ mod tests {
                 Ok(HookReply::PassThrough | HookReply::NotApplicable)
             ));
             malformed(reply);
-        }
-    }
-
-    #[test]
-    fn stop_reply_shapes() {
-        assert_eq!(
-            StopReply::parse(br#"{"stop":true,"reason":"r"}"#).unwrap(),
-            StopReply {
-                stop: true,
-                reason: Some("r".to_owned())
-            }
-        );
-        assert_eq!(
-            StopReply::parse(br#"{"stop":false}"#).unwrap(),
-            StopReply {
-                stop: false,
-                reason: None
-            }
-        );
-        for stdout in [
-            r#"{"stop":true}"#,
-            r#"{"stop":true,"reason":""}"#,
-            r#"{"stop":false,"reason":"x"}"#,
-            r#"{"stop":false,"reason":null}"#,
-            r#"{"stop":"yes"}"#,
-            r#"{"stop":1}"#,
-            r#"{"stop":true,"reason":"r","extra":1}"#,
-            r#"{"stop":false,"extra":1}"#,
-            r#"{"stop":true,"reason":null}"#,
-            "null",
-            "[]",
-            "",
-            "{} {}",
-            r#"{"stop":"#,
-        ] {
-            malformed(StopReply::parse(stdout.as_bytes()));
         }
     }
 
