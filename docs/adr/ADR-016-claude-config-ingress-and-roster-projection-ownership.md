@@ -44,6 +44,11 @@ The implementation still needs a single accepted ownership decision for:
 
 ATM roster state in SQLite is the only canonical team roster truth.
 
+Member creation accepts `--harness` (default `claude-code`) and `--role`;
+member updates accept the same harness values and `--role`. The latter is a
+public alias for `--agent-type`. Built-in types are `general-purpose`, `plan`,
+`lead`, `qa`, `worker`, `architect`, and `dev`; other names remain valid.
+
 `config.json` is:
 
 - a watcher-owned ingress document for externally created or externally edited
