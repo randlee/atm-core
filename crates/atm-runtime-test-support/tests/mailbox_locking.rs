@@ -42,9 +42,10 @@ const PRIMARY_AGENT: &str = TEST_SENDER;
 const SECONDARY_AGENT: &str = TEST_QA;
 const TEAM_LEAD: &str = ROLE_TEAM_LEAD;
 
+/// Run a real-lock test in an isolated, bounded child process; returns true in the parent.
 #[cfg(unix)]
-fn supervise_lock_test(name: &str) -> bool {
-    const CHILD: &str = "ATM_MAILBOX_LOCK_TEST_CHILD";
+pub fn supervise_current_test(name: &str, timeout: std::time::Duration) -> bool {
+    const CHILD: &str = "BW_MAILBOX_LOCK_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return false;
     }
@@ -53,7 +54,7 @@ fn supervise_lock_test(name: &str) -> bool {
         .env(CHILD, "1")
         .spawn()
         .expect("spawn supervised lock test");
-    let until = std::time::Instant::now() + TEST_RESULT_TIMEOUT;
+    let until = std::time::Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait().expect("wait for lock test") {
             assert!(status.success(), "supervised lock test failed: {status}");
@@ -61,17 +62,17 @@ fn supervise_lock_test(name: &str) -> bool {
         }
         if std::time::Instant::now() >= until {
             child.kill().expect("kill stuck lock test");
-            let cleanup_until = std::time::Instant::now() + TEST_RESULT_TIMEOUT;
+            let cleanup_until = std::time::Instant::now() + timeout;
             while child.try_wait().expect("reap lock test").is_none() {
                 assert!(
                     std::time::Instant::now() < cleanup_until,
                     "killed lock test did not reap"
                 );
-                thread::yield_now();
+                std::thread::yield_now();
             }
             panic!("supervised lock test exceeded failure guard: {name}");
         }
-        thread::yield_now();
+        std::thread::yield_now();
     }
 }
 
@@ -658,7 +659,10 @@ fn send_times_out_under_bounded_lock_contention() {
 #[cfg(unix)]
 #[serial_test::serial(env)]
 fn clear_dry_run_does_not_wait_on_mailbox_lock() {
-    if supervise_lock_test("clear_dry_run_does_not_wait_on_mailbox_lock") {
+    if supervise_current_test(
+        "clear_dry_run_does_not_wait_on_mailbox_lock",
+        TEST_RESULT_TIMEOUT,
+    ) {
         return;
     }
     let fixture = Fixture::new();
@@ -695,7 +699,10 @@ fn clear_dry_run_does_not_wait_on_mailbox_lock() {
 #[cfg(unix)]
 #[serial_test::serial(env)]
 fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
-    if supervise_lock_test("read_store_backed_display_mutation_ignores_mailbox_file_lock") {
+    if supervise_current_test(
+        "read_store_backed_display_mutation_ignores_mailbox_file_lock",
+        TEST_RESULT_TIMEOUT,
+    ) {
         return;
     }
     let mutation_fixture = Fixture::new();

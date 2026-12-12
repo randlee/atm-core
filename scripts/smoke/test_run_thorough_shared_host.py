@@ -61,9 +61,10 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
     def test_owned_exited_child_is_reaped(self):
         process = subprocess.Popen([sys.executable, "-c", "pass"])
         completed = threading.Event()
+        observations = []
         def observe_exit():
             try:
-                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+                observations.append(os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT))
             finally:
                 completed.set()
         observer = threading.Thread(target=observe_exit, daemon=True)
@@ -74,6 +75,8 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
                 self.fail("child did not exit within failure guard")
             observer.join(timeout=5)
             self.assertFalse(observer.is_alive(), "exit observer did not finish")
+            self.assertEqual(len(observations), 1, "waitid did not observe the child")
+            self.assertEqual(observations[0].si_pid, process.pid)
             RUNNER.stop_owned_daemon(process)
             self.assertEqual(process.returncode, 0)
             with self.assertRaises(ChildProcessError):
