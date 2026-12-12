@@ -24,6 +24,26 @@ use sc_observability_types::{
 };
 use serde_json::Map;
 
+fn safe_roster_diagnostic(
+    component: &str,
+    level: sc_observability_types::Level,
+    value: &serde_json::Value,
+) -> Option<String> {
+    if !matches!(
+        component,
+        "atm_storage_rusqlite::roster_store" | "atm_storage_rusqlite::pending_nudge_store"
+    ) || !matches!(
+        level,
+        sc_observability_types::Level::Warn | sc_observability_types::Level::Error
+    ) {
+        return None;
+    }
+    let text = value.as_str()?;
+    let redacted = atm_core::observability::redact_cron_diagnostic(text);
+    let escaped = redacted.replace('\r', "\\r").replace('\n', "\\n");
+    Some(escaped.chars().take(512).collect())
+}
+
 /// Opaque shared retained logger handle. Its concrete backend is deliberately
 /// confined to this facade.
 pub struct RetainedLogger(std::sync::Arc<sc_observability::v2::Logger>);
@@ -118,7 +138,12 @@ impl RetainedLogger {
         self.0.health()
     }
 
-    pub(crate) fn try_log(&self, event: LogEvent) -> RetainedLogOffer {
+    pub(crate) fn try_log(&self, mut event: LogEvent) -> RetainedLogOffer {
+        event.fields.remove("roster_diagnostic");
+        self.try_log_tracing(event)
+    }
+
+    pub(crate) fn try_log_tracing(&self, event: LogEvent) -> RetainedLogOffer {
         #[cfg(test)]
         if queue_full_for_test() {
             return RetainedLogOffer::QueueFull;

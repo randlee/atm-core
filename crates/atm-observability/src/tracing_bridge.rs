@@ -269,7 +269,7 @@ impl TracingBridgeLayer {
                 }
             });
         let log_event = retained.log_event(correlation_id.clone());
-        match self.logger.try_log(log_event) {
+        match self.logger.try_log_tracing(log_event) {
             RetainedLogOffer::Accepted => {
                 self.stats.forwarded_total.fetch_add(1, Ordering::Relaxed)
             }
@@ -326,7 +326,11 @@ impl RetainedTracingEvent {
         let component = event.metadata().target().to_string();
         let origin = EventOrigin::from_field(visitor.take_string("origin"));
         let message = String::new();
-        let fields = visitor.into_fields(&component, origin.as_str());
+        let fields = visitor.into_fields(
+            &component,
+            origin.as_str(),
+            map_level(event.metadata().level()),
+        );
         Self {
             timestamp: Timestamp::now_utc(),
             level: map_level(event.metadata().level()),
@@ -415,6 +419,10 @@ struct RetainedVisitor {
 }
 impl RetainedVisitor {
     fn keep(&mut self, field: &Field, value: FieldValue) {
+        if field.name() == "roster_diagnostic" {
+            self.fields.insert("roster_diagnostic", value);
+            return;
+        }
         if let Some(key) = RETAINED_FIELD_ALLOWLIST
             .iter()
             .copied()
@@ -428,7 +436,17 @@ impl RetainedVisitor {
             .remove(key)
             .and_then(|value| value.as_str().map(ToOwned::to_owned))
     }
-    fn into_fields(mut self, component: &str, origin: &str) -> Vec<(&'static str, FieldValue)> {
+    fn into_fields(
+        mut self,
+        component: &str,
+        origin: &str,
+        level: Level,
+    ) -> Vec<(&'static str, FieldValue)> {
+        if let Some(value) = self.fields.remove("roster_diagnostic") {
+            if let Some(safe) = crate::safe_roster_diagnostic(component, level, &value) {
+                self.fields.insert("roster_diagnostic", Value::String(safe));
+            }
+        }
         if component == "atm_cron::engine" {
             if let Some(value) = self.fields.get_mut("cron_diagnostic") {
                 *value = value.as_str().map_or(Value::Null, |text| {
@@ -462,6 +480,9 @@ impl Visit for RetainedVisitor {
         self.keep(field, Value::String(value.to_owned()));
     }
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "roster_diagnostic" {
+            return;
+        }
         self.keep(field, Value::String(format!("{value:?}")));
     }
 }
@@ -536,6 +557,47 @@ mod tests {
             "expected >= {expected} lines after synchronous flush, got: {content}"
         );
         content
+    }
+
+    #[test]
+    fn roster_diagnostic_is_retained_only_for_authorized_warning_sources() {
+        let (tempdir, bridge) = bridge();
+        with_bridge(&bridge, || {
+            tracing::warn!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = "table=team_roster team=alpha agent=bad column=metadata_json error=token=secret\ninvalid; next roster save removes skipped rows");
+            tracing::warn!(target: "atm_storage_rusqlite::pending_nudge_store", roster_diagnostic = "table=mail_message_states team=alpha agent=bad column=agent error=invalid");
+            tracing::warn!(target: "unrelated", roster_diagnostic = "UNRELATED_SHOULD_DROP");
+            tracing::warn!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = 42_u64);
+            tracing::info!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = "INFO_SHOULD_DROP");
+        });
+        let content = lines(&tempdir, &bridge, 4);
+        assert!(content.contains("table=team_roster team=alpha agent=bad column=metadata_json"));
+        assert!(content.contains("table=mail_message_states"));
+        assert!(content.contains("next roster save removes skipped rows"));
+        assert!(!content.contains("secret"));
+        assert!(!content.contains("UNRELATED_SHOULD_DROP"));
+        assert!(!content.contains("INFO_SHOULD_DROP"));
+        let rows: Vec<Value> = content
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|row| row["fields"]["roster_diagnostic"].as_str().is_some())
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row["fields"]["component"] == "unrelated"
+                    && row["fields"].get("roster_diagnostic").is_none())
+        );
+        assert!(rows.iter().any(|row| row["fields"]["component"]
+            == "atm_storage_rusqlite::roster_store"
+            && row["fields"].get("roster_diagnostic").is_none()));
+        let mut direct = serde_json::Map::new();
+        direct.insert("roster_diagnostic".into(), Value::String("direct".into()));
+        assert!(
+            !atm_core::observability::sanitize_retained_fields(direct)
+                .contains_key("roster_diagnostic")
+        );
     }
 
     #[test]

@@ -65,16 +65,17 @@ impl RosterStore for SqliteRosterStore {
                 )
                 .map_err(|error| self.db.error("failed to load canonical team-roster rows", error))?;
             let mut members = Vec::new();
-            for row in rows {
+            for (index, row) in rows.enumerate() {
                 let row = row.map_err(|error| self.db.error("failed to decode canonical team-roster row", error))?;
-                members.push(build_roster_member(team, row)?);
-            }
-            if members.len() > MAX_CANONICAL_ROSTER_MEMBERS {
-                return Err(AtmError::validation(format!(
-                    "roster-store load rejected team {} because persisted roster rows exceeded the canonical cap of {}",
-                    team, MAX_CANONICAL_ROSTER_MEMBERS
-                ))
-                );
+                if index == MAX_CANONICAL_ROSTER_MEMBERS {
+                    let roster_diagnostic = format!("table=team_roster team={team} agent= column=roster_cap error=exceeds_{MAX_CANONICAL_ROSTER_MEMBERS}; roster truncated; next roster save removes omitted rows");
+                    tracing::warn!(roster_diagnostic = roster_diagnostic.as_str(), "roster truncated to canonical cap");
+                    break;
+                }
+                let agent = row.agent_name.clone();
+                if let Some(member) = skip_invalid("team_roster", team.as_str(), &agent, build_roster_member(team, row)) {
+                    members.push(member);
+                }
             }
             Ok(members)
         })?;
@@ -171,11 +172,15 @@ impl RosterStore for SqliteRosterStore {
                     self.db
                         .error("failed to decode canonical roster team row", error)
                 })?;
-                teams.push(raw.parse::<TeamName>().map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse canonical roster team_name `{raw}`: {error}"
-                    ))
-                })?);
+                if let Some(team) = skip_invalid(
+                    "team_roster",
+                    &raw,
+                    "",
+                    raw.parse::<TeamName>()
+                        .map_err(|error| ("team_name", error.to_string())),
+                ) {
+                    teams.push(team);
+                }
             }
             Ok(teams)
         })
@@ -183,18 +188,20 @@ impl RosterStore for SqliteRosterStore {
 
     fn unique_names(&self) -> Result<Vec<RosterUniqueName>, AtmError> {
         self.db
-            .with_connection(|connection| load_unique_names(&self.db, connection))
+            .with_connection(|connection| load_unique_names(&self.db, connection, None))
     }
 }
 
 fn load_unique_names(
     db: &SharedDb,
     connection: &Connection,
+    replacing_team: Option<&TeamName>,
 ) -> Result<Vec<RosterUniqueName>, AtmError> {
     let mut statement = connection
         .prepare(
             "SELECT team_name, agent_name,
-                    COALESCE(NULLIF(TRIM(json_extract(metadata_json, '$.alias')), ''), agent_name)
+                    CASE WHEN json_valid(metadata_json) THEN COALESCE(NULLIF(TRIM(json_extract(metadata_json, '$.alias')), ''), agent_name) ELSE agent_name END,
+                    metadata_json, member_kind, harness
              FROM team_roster
              ORDER BY team_name ASC, agent_name ASC;",
         )
@@ -210,6 +217,9 @@ fn load_unique_names(
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })
         .map_err(|error| {
@@ -218,28 +228,44 @@ fn load_unique_names(
                 error,
             )
         })?;
-    rows.map(|row| {
-        let (team_name, agent_name, unique_name) = row.map_err(|error| {
+    let mut names = Vec::new();
+    for row in rows {
+        let (team, agent, unique_name, metadata, kind, harness) = row.map_err(|error| {
             db.error(
                 "failed to decode database-wide roster unique-name row",
                 error,
             )
         })?;
-        Ok(RosterUniqueName {
-            team_name: team_name.parse().map_err(|error| {
+        let parsed = (|| {
+            let team_name = team
+                .parse()
+                .map_err(|error: AtmError| ("team_name", error.to_string()))?;
+            let agent_name = agent
+                .parse()
+                .map_err(|error: AtmError| ("agent_name", error.to_string()))?;
+            serde_json::from_str::<Map<String, Value>>(&metadata)
+                .map_err(|error| ("metadata_json", error.to_string()))?;
+            RosterMemberKind::parse(&kind)
+                .ok_or_else(|| ("member_kind", format!("invalid member kind `{kind}`")))?;
+            RosterHarness::parse(&harness)
+                .ok_or_else(|| ("harness", format!("invalid harness `{harness}`")))?;
+            Ok(RosterUniqueName {
+                team_name,
+                agent_name,
+                unique_name,
+            })
+        })();
+        if replacing_team.is_some_and(|current| current.as_str() != team) {
+            names.push(parsed.map_err(|(column, error)| {
                 AtmError::validation(format!(
-                    "failed to parse roster unique-name team `{team_name}`: {error}"
+                    "invalid roster {column} for {team}/{agent}: {error}"
                 ))
-            })?,
-            agent_name: agent_name.parse().map_err(|error| {
-                AtmError::validation(format!(
-                    "failed to parse roster unique-name member `{agent_name}`: {error}"
-                ))
-            })?,
-            unique_name,
-        })
-    })
-    .collect()
+            })?);
+        } else if let Some(name) = skip_invalid("team_roster", &team, &agent, parsed) {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// Enforces write-delta effective roster-name uniqueness in the same immediate
@@ -251,7 +277,7 @@ fn enforce_roster_unique_names(
     transaction: &rusqlite::Transaction<'_>,
     roster: &RosterSnapshot,
 ) -> Result<(), AtmError> {
-    let mut names = load_unique_names(db, transaction)?;
+    let mut names = load_unique_names(db, transaction, Some(&roster.team_name))?;
     let proposed_names = roster
         .members
         .iter()
@@ -295,53 +321,62 @@ fn enforce_roster_unique_names(
     }
 }
 
+pub(crate) fn skip_invalid<T>(
+    table: &str,
+    team: &str,
+    agent: &str,
+    parsed: Result<T, (&'static str, String)>,
+) -> Option<T> {
+    match parsed {
+        Ok(value) => Some(value),
+        Err((column, error)) => {
+            let roster_diagnostic = format!(
+                "table={table} team={team} agent={agent} column={column} error={error}; skipped roster rows are removed by the next roster save"
+            );
+            if table == "mail_message_states" {
+                tracing::warn!(target: "atm_storage_rusqlite::pending_nudge_store", roster_diagnostic = roster_diagnostic.as_str(), "skipping invalid stored row");
+            } else {
+                tracing::warn!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = roster_diagnostic.as_str(), "skipping invalid stored row");
+            }
+            None
+        }
+    }
+}
+
 fn build_roster_member(
     team: &TeamName,
     row: StoredRosterMemberRow,
-) -> Result<RosterMember, AtmError> {
-    let agent_name = row.agent_name.parse::<AgentName>().map_err(|error| {
-        AtmError::validation(format!(
-            "failed to parse canonical team-roster agent_name `{}`: {error}",
-            row.agent_name
-        ))
-    })?;
+) -> Result<RosterMember, (&'static str, String)> {
+    let agent_name = row
+        .agent_name
+        .parse::<AgentName>()
+        .map_err(|error| ("agent_name", error.to_string()))?;
     let metadata_json =
-        deserialize_json::<Map<String, Value>>(&row.metadata_json, "team-roster metadata")?;
+        deserialize_json::<Map<String, Value>>(&row.metadata_json, "team-roster metadata")
+            .map_err(|error| ("metadata_json", error.to_string()))?;
     let model = if row.model.is_empty() {
         ModelName::default()
     } else {
-        ModelName::new(row.model).map_err(|error| {
-            AtmError::validation(format!(
-                "failed to parse canonical team-roster model: {error}"
-            ))
-        })?
+        ModelName::new(row.model).map_err(|error| ("model", error.to_string()))?
     };
     let recipient_pane_id = row
         .recipient_pane_id
-        .map(|pane| {
-            PaneId::new(pane.clone()).map_err(|error| {
-                AtmError::validation(format!(
-                    "failed to parse canonical team-roster recipient_pane_id `{pane}`: {error}"
-                ))
-            })
-        })
-        .transpose()?;
-
+        .map(PaneId::new)
+        .transpose()
+        .map_err(|error| ("recipient_pane_id", error.to_string()))?;
+    let member_kind = RosterMemberKind::parse(&row.member_kind).ok_or_else(|| {
+        (
+            "member_kind",
+            format!("invalid member kind `{}`", row.member_kind),
+        )
+    })?;
+    let harness = RosterHarness::parse(&row.harness)
+        .ok_or_else(|| ("harness", format!("invalid harness `{}`", row.harness)))?;
     Ok(RosterMember {
         team_name: team.clone(),
         agent_name,
-        member_kind: RosterMemberKind::parse(&row.member_kind).ok_or_else(|| {
-            AtmError::validation(format!(
-                "failed to parse canonical team-roster member_kind `{}`",
-                row.member_kind
-            ))
-        })?,
-        harness: RosterHarness::parse(&row.harness).ok_or_else(|| {
-            AtmError::validation(format!(
-                "failed to parse canonical team-roster harness `{}`",
-                row.harness
-            ))
-        })?,
+        member_kind,
+        harness,
         agent_type: AgentType::from(row.agent_type),
         model,
         recipient_pane_id,
@@ -432,6 +467,116 @@ mod tests {
                 Ok(())
             })
             .expect("seed legacy collisions");
+    }
+
+    #[test]
+    fn malformed_rows_are_skipped_in_roster_team_and_unique_name_reads() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let store = &backend.roster_store;
+        store.db.with_connection(|connection| {
+            connection.execute_batch("PRAGMA ignore_check_constraints = ON;
+              INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES
+              ('good-team','good','permanent','codex-cli','worker','','{}','now'),
+              ('good-team','bad-json','permanent','codex-cli','worker','','{','now'),
+              ('good-team','bad-harness','permanent','invalid','worker','','{}','now'),
+              ('good-team','bad-kind','invalid','codex-cli','worker','','{}','now'),
+              ('good-team','../bad','permanent','codex-cli','worker','','{}','now'),
+              ('../bad','valid','permanent','codex-cli','worker','','{}','now');")
+                .map_err(|e| AtmError::validation(e.to_string()))?;
+            Ok(())
+        }).unwrap();
+        let team: TeamName = "good-team".parse().unwrap();
+        let roster = store.load_roster(&team).unwrap();
+        assert_eq!(
+            roster
+                .members
+                .iter()
+                .map(|m| m.agent_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["good"]
+        );
+        assert_eq!(store.list_teams().unwrap(), vec![team.clone()]);
+        let names = store.unique_names().unwrap();
+        assert!(names.iter().any(|name| name.agent_name.as_str() == "good"));
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.agent_name.as_str() == "bad-json"
+                    || name.agent_name.as_str() == "../bad")
+        );
+        assert!(
+            store.save_roster(&roster).is_err(),
+            "write-time uniqueness scan rejects corrupt rows in other teams"
+        );
+        let hydrated = crate::roster_runtime::build_write_through_roster(backend.roster_store())
+            .expect("other teams hydrate");
+        assert_eq!(
+            hydrated.store().load_roster(&team).unwrap().members.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn roster_replacement_removes_skipped_rows_of_that_team() {
+        let backend = SqliteStorageBackend::in_memory_for_test().unwrap();
+        let store = &backend.roster_store;
+        store.db.with_connection(|connection| {
+            connection.execute_batch("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES
+                ('test-team','good','permanent','codex-cli','worker','','{}','now'),
+                ('test-team','bad','permanent','codex-cli','worker','','{','now');")
+                .map_err(|e| AtmError::validation(e.to_string()))?;
+            Ok(())
+        }).unwrap();
+        let team: TeamName = "test-team".parse().unwrap();
+        let snapshot = store.load_roster(&team).unwrap();
+        assert_eq!(snapshot.members.len(), 1);
+        store
+            .save_roster(&snapshot)
+            .expect("repair replaces malformed row");
+        let count = store
+            .db
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM team_roster WHERE team_name='test-team'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|e| AtmError::validation(e.to_string()))
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn roster_cap_truncates_and_sqlite_column_errors_remain_errors() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let store = &backend.roster_store;
+        store.db.with_connection(|connection| {
+            let transaction = connection.transaction().map_err(|e| AtmError::validation(e.to_string()))?;
+            for i in 0..=MAX_CANONICAL_ROSTER_MEMBERS {
+                transaction.execute(
+                    "INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES (?1, ?2, 'permanent', 'codex-cli', 'worker', '', '{}', 'now')",
+                    params!["cap-team", format!("member-{i:04}")],
+                ).map_err(|e| AtmError::validation(e.to_string()))?;
+            }
+            transaction.commit().map_err(|e| AtmError::validation(e.to_string()))?;
+            Ok(())
+        }).unwrap();
+        let team: TeamName = "cap-team".parse().unwrap();
+        assert_eq!(
+            store.load_roster(&team).unwrap().members.len(),
+            MAX_CANONICAL_ROSTER_MEMBERS
+        );
+        store.db.with_connection(|connection| {
+            connection.execute("UPDATE team_roster SET metadata_json = x'ff' WHERE team_name = 'cap-team' AND agent_name = 'member-0000'", [])
+                .map_err(|e| AtmError::validation(e.to_string()))?;
+            Ok(())
+        }).unwrap();
+        assert!(
+            store.load_roster(&team).is_err(),
+            "SQLite column decoding failures must propagate"
+        );
     }
 
     #[test]

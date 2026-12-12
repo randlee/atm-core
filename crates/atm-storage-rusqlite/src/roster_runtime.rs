@@ -230,8 +230,9 @@ fn apply_runtime_observation(
 
 /// Hydrates the RAM roster mirror from the durable roster store.
 ///
-/// Fail-closed: a durable read failure aborts hydration and returns an
-/// error to the caller instead of leaving RAM silently short of a team for
+/// Malformed stored rows are skipped with warnings by the durable store.
+/// SQLite read failures abort hydration and return an error instead of leaving
+/// RAM silently short of a team for
 /// the process lifetime. A partially populated `state` on error is
 /// discarded by the caller (startup construction fails outright; an
 /// explicit reload clears RAM before retrying hydration, see
