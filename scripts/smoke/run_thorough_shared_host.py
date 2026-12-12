@@ -418,6 +418,24 @@ def main() -> int:
                 )
             )
 
+        tool_member = f"z21-tool-{unique}"
+        tool_dir = shared_a.atm_home / ".claude" / "teams" / "tool"
+        (tool_dir / "inboxes").mkdir(parents=True, exist_ok=True)
+        (tool_dir / "config.json").write_text('{"members":[]}\n', encoding="utf-8")
+        run_atm(root, shared_env_a, shared_a.workspace_dir, "teams", "add-member", "tool", tool_member, "--json")
+        tool_env = shared_env_a.copy()
+        tool_env["ATM_TEAM"] = "tool"
+        tool_env["ATM_IDENTITY"] = tool_member
+        tool_body = "tool-team-sender-proof"
+        tool_send = parse_json_output(run_atm(root, tool_env, shared_a.workspace_dir, "send", f"{shared_a.recipient}@{shared_a.team_name}", tool_body, "--json"))
+        tool_recipient_env = shared_env_a.copy()
+        tool_recipient_env["ATM_IDENTITY"] = shared_a.recipient
+        tool_read = parse_json_output(run_atm(root, tool_recipient_env, shared_a.workspace_dir, "read", "--team", shared_a.team_name, "--all", "--message-id", str(tool_send["message_id"]), "--json"))
+        tool_message = tool_read.get("message", {})
+        tool_sender_ok = (tool_send.get("outcome") == "sent" and isinstance(tool_message, dict)
+            and tool_message.get("from") == tool_member and tool_message.get("source_team") == "tool"
+            and tool_message.get("text") == tool_body)
+
         shared_send_a = run_send(shared_a, shared_env_a, "shared-host message from workspace A")
         shared_send_b = run_send(shared_b, shared_env_b, "shared-host message from workspace B")
 
@@ -577,6 +595,7 @@ def main() -> int:
             and shared_inline_send.get("outcome") == "sent"
             and shared_file_send.get("outcome") == "sent"
             and invalid_stdin_invariant_ok
+            and tool_sender_ok
             and all(input_bodies_ok)
             and shared_read_ack_a["read"].get("selected_message_id") == shared_message_id_a
             and shared_read_ack_b["read"].get("selected_message_id") == shared_message_id_b
@@ -593,6 +612,7 @@ def main() -> int:
                     {
                         "status": "passed",
                         "note": "two workspaces with one shared ATM_HOME daemon/database/log root handled raw CLI send/read/ack traffic without cross-workspace leakage; invalid stdin failed locally without changing daemon PID set",
+                        "tool_sender_ok": tool_sender_ok,
                         "daemon_pids_before": daemon_pids_before,
                         "daemon_pids_during": daemon_pids_during,
                     }
@@ -606,6 +626,9 @@ def main() -> int:
                     "status": "failed",
                     "doctor_a": shared_doctor_a,
                     "doctor_b": shared_doctor_b,
+                    "tool_send": tool_send,
+                    "tool_read": tool_read,
+                    "tool_sender_ok": tool_sender_ok,
                     "send_a": shared_send_a,
                     "send_b": shared_send_b,
                     "invalid_stdin_send": invalid_stdin_send,
