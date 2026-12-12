@@ -603,14 +603,6 @@ impl LogFieldMap {
             .find_map(|(entry_key, entry_value)| (entry_key.as_str() == key).then_some(entry_value))
     }
 
-    pub fn with_entry(mut self, key: impl Into<String>, value: LogFieldValue) -> Self {
-        self.entries.push((
-            LogFieldKey::new(key).expect("ATM log field keys must be non-empty"),
-            value,
-        ));
-        self
-    }
-
     /// Convert a serde_json object into the ATM-owned field-map wrapper.
     ///
     /// # Errors

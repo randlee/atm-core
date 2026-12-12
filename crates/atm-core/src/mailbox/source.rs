@@ -43,6 +43,27 @@ pub(crate) fn resolve_target(
     })
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) fn validate_target_member_in_roster<
+    R: crate::service_runtime::RetainedServiceRuntime,
+>(
+    runtime: &R,
+    target: &crate::mailbox::source::ResolvedTarget,
+) -> Result<(), AtmError> {
+    if !target.explicit {
+        return Ok(());
+    }
+
+    if runtime
+        .load_roster_member(&target.team, &target.agent)
+        .is_none()
+    {
+        return Err(AtmError::agent_not_found(&target.agent, &target.team));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::resolve_target;
