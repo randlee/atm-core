@@ -47,6 +47,9 @@ pub struct AddMemberRequest {
     /// This member's registered host (ADR-055 decision (e)), or `None` when
     /// unset. Set via [`AddMemberRequest::with_host`].
     pub host: Option<HostName>,
+    /// Runtime harness for the new member. Defaults to `claude-code`; set
+    /// via [`AddMemberRequest::with_harness`].
+    pub harness: RosterHarness,
 }
 
 impl AddMemberRequest {
@@ -73,6 +76,7 @@ impl AddMemberRequest {
             alias: None,
             backend_warning: None,
             host: None,
+            harness: RosterHarness::ClaudeCode,
         })
     }
 
@@ -113,6 +117,7 @@ impl AddMemberRequest {
             alias,
             backend_warning,
             host: None,
+            harness: RosterHarness::ClaudeCode,
         })
     }
 
@@ -123,6 +128,14 @@ impl AddMemberRequest {
     /// Returns [`AtmError`] when `host` is not a valid [`HostName`].
     pub fn with_host(mut self, host: Option<&str>) -> Result<Self, AtmError> {
         self.host = host.map(str::parse).transpose()?;
+        Ok(self)
+    }
+
+    /// Sets the member's harness; `None` keeps the `claude-code` default.
+    pub fn with_harness(mut self, harness: Option<String>) -> Result<Self, AtmError> {
+        if let Some(harness) = harness {
+            self.harness = parse_roster_harness(harness)?;
+        }
         Ok(self)
     }
 }
@@ -676,7 +689,7 @@ fn build_member_add_roster_record(request: &AddMemberRequest) -> RosterEntry {
         team_name: request.team.clone(),
         agent_name: request.member.clone(),
         member_kind: RosterMemberKind::Permanent,
-        harness: RosterHarness::ClaudeCode,
+        harness: request.harness,
         agent_type: request.agent_type.clone(),
         model: request.model.clone(),
         recipient_pane_id: normalized_tmux_pane_id,

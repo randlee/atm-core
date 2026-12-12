@@ -58,9 +58,15 @@ struct AddMemberCommand {
     /// Name of the member to add.
     member: String,
 
-    /// Agent-type metadata to store for the member.
-    #[arg(long, default_value = "general-purpose")]
+    /// Agent type (role) to store for the member: general-purpose, plan,
+    /// lead, qa, worker, architect, or any other name.
+    #[arg(long, visible_alias = "role", default_value = "general-purpose")]
     agent_type: String,
+
+    /// Harness running the member: claude-code, codex-cli, gemini-cli,
+    /// opencode, hermes, or python-graft.
+    #[arg(long, default_value = "claude-code")]
+    harness: String,
 
     /// Model metadata to store for the member.
     #[arg(long, default_value = "unknown")]
@@ -122,8 +128,8 @@ struct UpdateMemberCommand {
     #[arg(long)]
     harness: Option<String>,
 
-    /// Replace the member's agent-type metadata.
-    #[arg(long)]
+    /// Replace the member's agent type (role).
+    #[arg(long, visible_alias = "role")]
     agent_type: Option<String>,
 
     /// Replace the member's model metadata.
@@ -402,6 +408,7 @@ impl AddMemberCommand {
         member_home_dir: PathBuf,
     ) -> Result<AddMemberRequest> {
         let host = self.host.clone();
+        let harness = self.harness.clone();
         let request = if self.backend.is_some()
             || self.target.is_some()
             || self.session.is_some()
@@ -438,7 +445,10 @@ impl AddMemberCommand {
                 self.pane_id,
             )
         }?;
-        request.with_host(host.as_deref()).map_err(Into::into)
+        request
+            .with_host(host.as_deref())?
+            .with_harness(Some(harness))
+            .map_err(Into::into)
     }
 }
 

@@ -50,6 +50,7 @@ pub enum AgentType {
     Lead,
     Qa,
     Worker,
+    Architect,
     Unknown(String),
 }
 
@@ -67,6 +68,7 @@ impl From<String> for AgentType {
             "lead" => Self::Lead,
             "qa" => Self::Qa,
             "worker" => Self::Worker,
+            "architect" => Self::Architect,
             _ => Self::Unknown(value),
         }
     }
@@ -80,6 +82,7 @@ impl AgentType {
             Self::Lead => "lead",
             Self::Qa => "qa",
             Self::Worker => "worker",
+            Self::Architect => "architect",
             Self::Unknown(value) => value,
         }
     }
