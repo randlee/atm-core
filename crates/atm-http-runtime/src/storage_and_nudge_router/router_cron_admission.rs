@@ -38,15 +38,7 @@ impl StorageAndNudgeRouter {
                 let origin = atm_core::send::cron_run_message_write_origin(permit_context.permit);
                 self.clear_messages(query, deadline, origin).await
             }
-            ApiRequest::Messages(request)
-                if matches!(
-                    &*request,
-                    atm_core::api::MessageCollectionRequest::Receive(_)
-                ) =>
-            {
-                let atm_core::api::MessageCollectionRequest::Receive(query) = *request else {
-                    unreachable!("guard selected a receive request")
-                };
+            ApiRequest::Receive(query) => {
                 self.receive_messages_with_origin(
                     query,
                     deadline,

@@ -8,21 +8,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 
-use crate::clear::ClearQuery;
-use crate::doctor::DoctorQuery;
 use crate::error::AtmError;
-use crate::hook::{
-    CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, HookActionsResponse,
-    HookDisableRequest, HookListQuery, HookRegisterRequest,
-};
-use crate::list::ListQuery;
-use crate::protocol::{
-    CompatibilityPreflight, QueueGetNextRequest, RequestEnvelope, ResponseEnvelope,
-    TaskMoveRequest, TeamMemberHeartbeatRequest,
-};
-use crate::read::{PeekQuery, ReadQuery};
-use crate::search::SearchRequest;
-use crate::send::WriteRequest;
+use crate::hook::HookActionsResponse;
+use crate::protocol::{RequestEnvelope, ResponseEnvelope};
 use crate::types::HostName;
 use base64::Engine as _;
 
@@ -672,122 +660,15 @@ fn http_header<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
     })
 }
 
-#[derive(Debug, Clone)]
-pub enum ApiRequest {
-    Messages(Box<MessageCollectionRequest>),
-    Write(Box<WriteRequest>),
-    TaskMove(TaskMoveRequest),
-    Clear(ClearQuery),
-    Doctor(DoctorQuery),
-    Search(Box<SearchRequest>),
-    CompatibilityPreflight(CompatibilityPreflight),
-    Heartbeat(TeamMemberHeartbeatRequest),
-    QueueGetNext(QueueGetNextRequest),
-    GraftReceiverRegister(atm_storage::GraftReceiverRegistration),
-    GraftReceiverRefresh(crate::protocol::GraftReceiverRefreshRequest),
-    GraftReceiverUnregister(crate::protocol::GraftReceiverUnregistration),
-    GraftReceiverLookup {
-        team: crate::types::TeamName,
-        agent: crate::types::AgentName,
-    },
-    ReloadRuntimeView,
-    HookRegister(HookRegisterRequest),
-    HookDisable(HookDisableRequest),
-    HookList(HookListQuery),
-    CronStart(CronStartRequest),
-    CronTrigger(CronTriggerRequest),
-    CronEnd(CronEndRequest),
-    CronList(CronListQuery),
-}
+/// The router uses the same typed request envelope as transport.
+pub type ApiRequest = RequestEnvelope;
 
-#[derive(Debug, Clone)]
-pub enum MessageCollectionRequest {
-    List(ListQuery),
-    Peek(PeekQuery),
-    Receive(ReadQuery),
-}
-
-impl ApiRequest {
-    pub fn new(request: RequestEnvelope) -> Self {
-        Self::from(request)
+impl RequestEnvelope {
+    pub fn new(request: Self) -> Self {
+        request
     }
-
-    pub fn into_inner(self) -> RequestEnvelope {
-        match self {
-            Self::Messages(request) => match *request {
-                MessageCollectionRequest::List(query) => RequestEnvelope::List(query),
-                MessageCollectionRequest::Peek(query) => RequestEnvelope::Peek(query),
-                MessageCollectionRequest::Receive(query) => RequestEnvelope::Receive(query),
-            },
-            Self::Write(request) => RequestEnvelope::Write(request),
-            Self::TaskMove(request) => RequestEnvelope::TaskMove(request),
-            Self::Clear(query) => RequestEnvelope::Clear(query),
-            Self::Doctor(query) => RequestEnvelope::Doctor(query),
-            Self::Search(query) => RequestEnvelope::Search(query),
-            Self::CompatibilityPreflight(preflight) => {
-                RequestEnvelope::CompatibilityPreflight(preflight)
-            }
-            Self::Heartbeat(request) => RequestEnvelope::Heartbeat(request),
-            Self::QueueGetNext(request) => RequestEnvelope::QueueGetNext(request),
-            Self::GraftReceiverRegister(request) => RequestEnvelope::GraftReceiverRegister(request),
-            Self::GraftReceiverRefresh(request) => RequestEnvelope::GraftReceiverRefresh(request),
-            Self::GraftReceiverUnregister(request) => {
-                RequestEnvelope::GraftReceiverUnregister(request)
-            }
-            Self::GraftReceiverLookup { team, agent } => {
-                RequestEnvelope::GraftReceiverLookup { team, agent }
-            }
-            Self::ReloadRuntimeView => RequestEnvelope::ReloadRuntimeView,
-            Self::HookRegister(request) => RequestEnvelope::HookRegister(request),
-            Self::HookDisable(request) => RequestEnvelope::HookDisable(request),
-            Self::HookList(query) => RequestEnvelope::HookList(query),
-            Self::CronStart(request) => RequestEnvelope::CronStart(request),
-            Self::CronTrigger(request) => RequestEnvelope::CronTrigger(request),
-            Self::CronEnd(request) => RequestEnvelope::CronEnd(request),
-            Self::CronList(query) => RequestEnvelope::CronList(query),
-        }
-    }
-}
-
-impl From<RequestEnvelope> for ApiRequest {
-    fn from(request: RequestEnvelope) -> Self {
-        match request {
-            RequestEnvelope::Write(request) => Self::Write(request),
-            RequestEnvelope::TaskMove(request) => Self::TaskMove(request),
-            RequestEnvelope::List(query) => {
-                Self::Messages(Box::new(MessageCollectionRequest::List(query)))
-            }
-            RequestEnvelope::Peek(query) => {
-                Self::Messages(Box::new(MessageCollectionRequest::Peek(query)))
-            }
-            RequestEnvelope::Receive(query) => {
-                Self::Messages(Box::new(MessageCollectionRequest::Receive(query)))
-            }
-            RequestEnvelope::Clear(query) => Self::Clear(query),
-            RequestEnvelope::Doctor(query) => Self::Doctor(query),
-            RequestEnvelope::Search(query) => Self::Search(query),
-            RequestEnvelope::CompatibilityPreflight(preflight) => {
-                Self::CompatibilityPreflight(preflight)
-            }
-            RequestEnvelope::Heartbeat(request) => Self::Heartbeat(request),
-            RequestEnvelope::QueueGetNext(request) => Self::QueueGetNext(request),
-            RequestEnvelope::GraftReceiverRegister(request) => Self::GraftReceiverRegister(request),
-            RequestEnvelope::GraftReceiverRefresh(request) => Self::GraftReceiverRefresh(request),
-            RequestEnvelope::GraftReceiverUnregister(request) => {
-                Self::GraftReceiverUnregister(request)
-            }
-            RequestEnvelope::GraftReceiverLookup { team, agent } => {
-                Self::GraftReceiverLookup { team, agent }
-            }
-            RequestEnvelope::ReloadRuntimeView => Self::ReloadRuntimeView,
-            RequestEnvelope::HookRegister(request) => Self::HookRegister(request),
-            RequestEnvelope::HookDisable(request) => Self::HookDisable(request),
-            RequestEnvelope::HookList(query) => Self::HookList(query),
-            RequestEnvelope::CronStart(request) => Self::CronStart(request),
-            RequestEnvelope::CronTrigger(request) => Self::CronTrigger(request),
-            RequestEnvelope::CronEnd(request) => Self::CronEnd(request),
-            RequestEnvelope::CronList(query) => Self::CronList(query),
-        }
+    pub fn into_inner(self) -> Self {
+        self
     }
 }
 

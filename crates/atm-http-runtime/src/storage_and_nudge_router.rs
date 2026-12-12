@@ -2371,16 +2371,8 @@ pub(crate) mod tests {
                 member: None,
             },
         );
-        serde_json::to_value(
-            daemon_request(
-                client,
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
-            )
-            .await,
-        )
-        .expect("serialize task events")
+        serde_json::to_value(daemon_request(client, ApiRequest::List(query)).await)
+            .expect("serialize task events")
     }
 
     async fn mailbox_via_daemon(
@@ -2389,16 +2381,8 @@ pub(crate) mod tests {
         member: &str,
     ) -> serde_json::Value {
         let query = lifecycle_list_query(fixture, member, Some(member));
-        serde_json::to_value(
-            daemon_request(
-                client,
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
-            )
-            .await,
-        )
-        .expect("serialize mailbox")
+        serde_json::to_value(daemon_request(client, ApiRequest::List(query)).await)
+            .expect("serialize mailbox")
     }
 
     async fn non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon_body(
@@ -3683,9 +3667,7 @@ pub(crate) mod tests {
         let listed = fixture
             .router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
+                ApiRequest::List(query),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3746,9 +3728,7 @@ pub(crate) mod tests {
         .expect("list query");
         let listed = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list,
-                ))),
+                ApiRequest::List(list),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3775,9 +3755,7 @@ pub(crate) mod tests {
         .expect("peek query");
         let peeked = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                    peek,
-                ))),
+                ApiRequest::Peek(peek),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3805,9 +3783,7 @@ pub(crate) mod tests {
         .expect("read query");
         let read = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read,
-                ))),
+                ApiRequest::Receive(read),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3910,12 +3886,8 @@ pub(crate) mod tests {
         .expect("read query");
 
         for request in [
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                list,
-            ))),
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                peek,
-            ))),
+            ApiRequest::List(list),
+            ApiRequest::Peek(peek),
             ApiRequest::Doctor(atm_core::doctor::DoctorQuery::default()),
         ] {
             router
@@ -3934,9 +3906,7 @@ pub(crate) mod tests {
 
         router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read.clone(),
-                ))),
+                ApiRequest::Receive(read.clone()),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3954,9 +3924,7 @@ pub(crate) mod tests {
         ingress.set_rejecting(true);
         router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read,
-                ))),
+                ApiRequest::Receive(read),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -4071,15 +4039,9 @@ pub(crate) mod tests {
         for index in 0..12 {
             let router = router.clone();
             let request = match index % 4 {
-                0 => ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list.clone(),
-                ))),
-                1 => ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                    peek.clone(),
-                ))),
-                2 => ApiRequest::Messages(Box::new(
-                    atm_core::api::MessageCollectionRequest::Receive(read.clone()),
-                )),
+                0 => ApiRequest::List(list.clone()),
+                1 => ApiRequest::Peek(peek.clone()),
+                2 => ApiRequest::Receive(read.clone()),
                 _ => ApiRequest::Doctor(atm_core::doctor::DoctorQuery::default()),
             };
             calls.push(tokio::spawn(async move {
@@ -4192,9 +4154,7 @@ pub(crate) mod tests {
         let listed = fixture
             .router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list,
-                ))),
+                ApiRequest::List(list),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(deadline),
             )

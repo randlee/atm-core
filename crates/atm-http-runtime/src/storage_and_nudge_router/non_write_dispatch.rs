@@ -45,22 +45,16 @@ impl StorageAndNudgeRouter {
     ) -> Result<ApiResponse, AtmError> {
         match request {
             ApiRequest::Write(_) => unreachable!("writes use the canonical write path"),
-            ApiRequest::Messages(request) => match *request {
-                atm_core::api::MessageCollectionRequest::List(query) => {
-                    self.list_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Peek(query) => {
-                    self.peek_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Receive(query) => {
-                    self.receive_messages_with_origin(
-                        query,
-                        deadline,
-                        atm_core::send::MessageWriteOrigin::Local,
-                    )
-                    .await
-                }
-            },
+            ApiRequest::List(query) => self.list_messages(query, deadline).await,
+            ApiRequest::Peek(query) => self.peek_messages(query, deadline).await,
+            ApiRequest::Receive(query) => {
+                self.receive_messages_with_origin(
+                    query,
+                    deadline,
+                    atm_core::send::MessageWriteOrigin::Local,
+                )
+                .await
+            }
             ApiRequest::Clear(query) => {
                 self.clear_messages(query, deadline, atm_core::send::MessageWriteOrigin::Local)
                     .await
