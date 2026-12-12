@@ -43,6 +43,39 @@ const SECONDARY_AGENT: &str = TEST_QA;
 const TEAM_LEAD: &str = ROLE_TEAM_LEAD;
 
 #[cfg(unix)]
+fn supervise_lock_test(name: &str) -> bool {
+    const CHILD: &str = "ATM_MAILBOX_LOCK_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .spawn()
+        .expect("spawn supervised lock test");
+    let until = std::time::Instant::now() + TEST_RESULT_TIMEOUT;
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for lock test") {
+            assert!(status.success(), "supervised lock test failed: {status}");
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            child.kill().expect("kill stuck lock test");
+            let cleanup_until = std::time::Instant::now() + TEST_RESULT_TIMEOUT;
+            while child.try_wait().expect("reap lock test").is_none() {
+                assert!(
+                    std::time::Instant::now() < cleanup_until,
+                    "killed lock test did not reap"
+                );
+                thread::yield_now();
+            }
+            panic!("supervised lock test exceeded failure guard: {name}");
+        }
+        thread::yield_now();
+    }
+}
+
+#[cfg(unix)]
 fn complete_while_locked<T: Send + 'static>(
     lock: std::fs::File,
     work: impl FnOnce() -> T + Send + 'static,
@@ -625,6 +658,9 @@ fn send_times_out_under_bounded_lock_contention() {
 #[cfg(unix)]
 #[serial_test::serial(env)]
 fn clear_dry_run_does_not_wait_on_mailbox_lock() {
+    if supervise_lock_test("clear_dry_run_does_not_wait_on_mailbox_lock") {
+        return;
+    }
     let fixture = Fixture::new();
     fixture.write_primary_inbox(
         PRIMARY_AGENT,
@@ -659,6 +695,9 @@ fn clear_dry_run_does_not_wait_on_mailbox_lock() {
 #[cfg(unix)]
 #[serial_test::serial(env)]
 fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
+    if supervise_lock_test("read_store_backed_display_mutation_ignores_mailbox_file_lock") {
+        return;
+    }
     let mutation_fixture = Fixture::new();
     mutation_fixture.write_primary_inbox(
         PRIMARY_AGENT,

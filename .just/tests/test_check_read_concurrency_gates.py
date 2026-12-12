@@ -92,12 +92,14 @@ async fn doctor() {}
             ingress = router.parent / "storage_and_nudge_router/roster_ingress.rs"
             ingress.parent.mkdir()
             ingress.write_text(
+                "fn mailbox() { BlockingCoreBridge::run(); }\n"
                 "async fn list_messages() {}\n"
                 "async fn peek_messages() { ControlPathSyncBridge::run(); }\n"
                 "async fn receive_messages_with_origin() {}\n", encoding="utf-8"
             )
             moved_findings = check(root)
             self.assertTrue(any("peek_messages" in finding and "ControlPathSyncBridge" in finding for finding in moved_findings))
+            self.assertTrue(any("mailbox" in finding and "BlockingCoreBridge" in finding for finding in moved_findings))
 
     def test_post_cutover_requires_unignored_liveness_tests(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

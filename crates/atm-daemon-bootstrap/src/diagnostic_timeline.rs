@@ -580,11 +580,30 @@ mod tests {
         let path = directory.path().join("roster.sqlite");
         let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let status = std::process::Command::new(python).arg("-c").arg(r#"
+        let mut child = std::process::Command::new(python).arg("-c").arg(r#"
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', ?, 'now')", ('"PRIVATE_SCALAR_VALUE"',))
-"#).arg(&path).status().expect("run Python SQLite fixture");
+"#).arg(&path).spawn().expect("run Python SQLite fixture");
+        let guard = std::time::Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("check SQLite fixture") {
+                break status;
+            }
+            if std::time::Instant::now() >= guard {
+                child.kill().expect("kill stuck SQLite fixture");
+                let reap_guard = std::time::Instant::now() + Duration::from_secs(30);
+                while child.try_wait().expect("reap SQLite fixture").is_none() {
+                    assert!(
+                        std::time::Instant::now() < reap_guard,
+                        "SQLite fixture did not reap"
+                    );
+                    std::thread::yield_now();
+                }
+                panic!("SQLite fixture exceeded failure guard");
+            }
+            std::thread::yield_now();
+        };
         assert!(status.success());
         let logger = Arc::new(
             build_retained_logger(

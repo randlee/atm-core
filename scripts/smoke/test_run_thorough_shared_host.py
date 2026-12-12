@@ -66,14 +66,14 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
                 os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
             finally:
                 completed.set()
-        observer = threading.Thread(target=observe_exit)
+        observer = threading.Thread(target=observe_exit, daemon=True)
         observer.start()
         try:
             if not completed.wait(timeout=30):
                 process.kill()
-                observer.join()
                 self.fail("child did not exit within failure guard")
-            observer.join()
+            observer.join(timeout=5)
+            self.assertFalse(observer.is_alive(), "exit observer did not finish")
             RUNNER.stop_owned_daemon(process)
             self.assertEqual(process.returncode, 0)
             with self.assertRaises(ChildProcessError):
@@ -81,7 +81,7 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
         finally:
             if process.poll() is None:
                 process.kill()
-                process.wait()
+                process.wait(timeout=5)
 
     def test_owned_child_timeout_kills_reaps_and_reports(self):
         class ControlledProcess:

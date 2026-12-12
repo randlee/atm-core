@@ -3456,6 +3456,18 @@ async fn heartbeat() { ControlPathSyncBridge::run(); }
     for (handler, body) in regions {
         av3_assert_allowlisted_types(&body, &[], &format!("handler `{handler}`"));
     }
+    let bad_helper = av3_handler_region(
+        "fn mailbox() { ControlPathSyncBridge::run(); }",
+        &["mailbox"],
+    );
+    assert!(
+        std::panic::catch_unwind(|| av3_assert_allowlisted_types(
+            &bad_helper,
+            &[],
+            "mailbox helper"
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -3524,6 +3536,7 @@ fn av3_post_cutover_read_handlers_reject_legacy_blocking_dependencies() {
         };
         read_regions.extend(av3_handler_regions(source, &[actual]));
     }
+    read_regions.extend(av3_handler_regions(&ingress, &["mailbox"]));
     let allowed = av3_read_handler_allowed_types();
     let allowed = allowed.iter().map(String::as_str).collect::<Vec<_>>();
     for (handler, region) in &read_regions {
