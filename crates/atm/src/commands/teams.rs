@@ -932,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn set_nudge_template_rejects_retired_task_kind_with_hint() {
+    fn set_nudge_template_rejects_retired_task_kind_as_unsupported() {
         for kind in [
             "task",
             "acknowledge_task",
@@ -958,7 +958,9 @@ mod tests {
             let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
             assert_eq!(atm_error.code(), AtmErrorCode::MessageValidationFailed);
             assert!(
-                atm_error.message().contains("use one of task_queued"),
+                atm_error.message().contains(&format!(
+                    "unsupported built-in nudge template kind `{kind}`"
+                )),
                 "{atm_error}"
             );
             assert_eq!(crate::exit_code_for_atm_error(atm_error), 3);

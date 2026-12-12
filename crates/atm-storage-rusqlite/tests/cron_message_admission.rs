@@ -1,12 +1,16 @@
 //! Cron message admission rechecks the opaque run's generation fence in the
 //! same ordered SQLite transaction as insertion and duplicate classification.
 
+#[path = "common/transition_support.rs"]
+mod transition_support;
+
 use std::path::PathBuf;
 
 use atm_storage::schema::{AtmMessageId, MessageEnvelope};
 use atm_storage::{
-    AgentName, CronGeneration, CronScheduleId, IsoTimestamp, Message, MessageKey,
-    MessageWriteOrigin, MoveTarget, NewCronSchedule, PhaseId, StopCondition, TaskId, TeamName,
+    AgentName, CronCommitResult, CronDiagnosticDetail, CronGeneration, CronRunTransition,
+    CronScheduleId, IsoTimestamp, Message, MessageKey, MessageWriteOrigin, MoveTarget,
+    NewCronSchedule, PhaseId, StopCondition, TaskId, TeamName,
 };
 use atm_storage_rusqlite::SqliteStorageBackend;
 use chrono::{TimeZone, Utc};
@@ -161,11 +165,18 @@ fn active_cron_generation_admits_once_and_rejects_duplicate_after_stop_or_restar
         .expect("duplicate admission");
     assert!(duplicate.existing.is_some());
 
-    assert!(
-        schedules
-            .record_stop(first.id, first.generation, stamp(3), "test stop")
-            .expect("stop current run")
-    );
+    assert!(matches!(
+        transition_support::commit(
+            h.backend(),
+            first.id,
+            first.generation,
+            stamp(3),
+            CronRunTransition::Stopped {
+                reason: CronDiagnosticDetail::parse("test stop".into()).unwrap()
+            }
+        ),
+        CronCommitResult::Applied { .. }
+    ));
     let stopped = h
         .backend
         .message_store()
@@ -269,7 +280,6 @@ fn task_move_generation_fence_is_checked_inside_writer_before_mutation() {
             .operation
             .expect("task assigned");
     }
-    let schedules = h.backend().cron_schedule_store();
     let active = h.start_schedule();
     let origin = Harness::cron_origin(active.id, active.generation);
     h.backend()
@@ -295,11 +305,18 @@ fn task_move_generation_fence_is_checked_inside_writer_before_mutation() {
         .expect("tasks before stale attempt");
     assert_eq!(before[0].task_id.as_str(), "BK-MOVE-2");
 
-    assert!(
-        schedules
-            .record_stop(active.id, active.generation, stamp(3), "test stop")
-            .expect("stop active schedule")
-    );
+    assert!(matches!(
+        transition_support::commit(
+            h.backend(),
+            active.id,
+            active.generation,
+            stamp(3),
+            CronRunTransition::Stopped {
+                reason: CronDiagnosticDetail::parse("test stop".into()).unwrap()
+            }
+        ),
+        CronCommitResult::Applied { .. }
+    ));
     let stale = h
         .backend
         .task_store()
@@ -423,9 +440,18 @@ async fn cron_acknowledgement_stale_or_stopped_fence_has_no_partial_effects() {
         let schedule = h.start_schedule();
         let source = pending_ack_source(&h);
         if restart {
-            schedules
-                .record_stop(schedule.id, schedule.generation, stamp(3), "restart")
-                .expect("end before restart");
+            assert!(matches!(
+                transition_support::commit(
+                    h.backend(),
+                    schedule.id,
+                    schedule.generation,
+                    stamp(3),
+                    CronRunTransition::Stopped {
+                        reason: CronDiagnosticDetail::parse("restart".into()).unwrap()
+                    }
+                ),
+                CronCommitResult::Applied { .. }
+            ));
             schedules
                 .start(NewCronSchedule {
                     team: h.team.clone(),
@@ -444,9 +470,18 @@ async fn cron_acknowledgement_stale_or_stopped_fence_has_no_partial_effects() {
                 })
                 .expect("new active generation");
         } else {
-            schedules
-                .record_stop(schedule.id, schedule.generation, stamp(3), "stop")
-                .expect("stop schedule");
+            assert!(matches!(
+                transition_support::commit(
+                    h.backend(),
+                    schedule.id,
+                    schedule.generation,
+                    stamp(3),
+                    CronRunTransition::Stopped {
+                        reason: CronDiagnosticDetail::parse("stop".into()).unwrap()
+                    }
+                ),
+                CronCommitResult::Applied { .. }
+            ));
         }
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let error = h
@@ -497,14 +532,18 @@ async fn delayed_cron_read_and_clear_recheck_generation_before_any_mutation() {
         .message_store()
         .save_message(&read_message)
         .expect("seed read target");
-    schedules
-        .record_stop(
+    assert!(matches!(
+        transition_support::commit(
+            h.backend(),
             schedule.id,
             schedule.generation,
             stamp(3),
-            "controlled stop",
-        )
-        .expect("stop before delayed read transition applies");
+            CronRunTransition::Stopped {
+                reason: CronDiagnosticDetail::parse("controlled stop".into()).unwrap()
+            }
+        ),
+        CronCommitResult::Applied { .. }
+    ));
 
     let read_error = store
         .apply_read_display_state_with_origin_async(

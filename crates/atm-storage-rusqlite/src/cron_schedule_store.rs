@@ -13,7 +13,7 @@ use atm_storage::contract::sealed;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
     AtmError, CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule,
-    PhaseId, StopCondition, stopped_outcome,
+    PhaseId, StopCondition,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
@@ -209,10 +209,6 @@ fn stop_columns(stop: &StopCondition) -> (Option<String>, i64) {
 
 /// Converts a schedule id to the stored integer. Ids above `i64::MAX` cannot
 /// be stored, so no row can carry them.
-fn stored_id(id: CronScheduleId) -> Option<i64> {
-    i64::try_from(id.get()).ok()
-}
-
 /// One schedule's column values, prepared before the writer transaction.
 struct ScheduleColumns {
     team: String,
@@ -410,53 +406,5 @@ impl CronScheduleStore for SqliteCronScheduleStore {
         let db = Arc::clone(&self.db);
         self.db
             .read(move |connection| read_rows(&db, connection, &sql, &values))
-    }
-
-    fn record_run(
-        &self,
-        id: CronScheduleId,
-        generation: CronGeneration,
-        at: IsoTimestamp,
-        outcome: &str,
-    ) -> Result<bool, AtmError> {
-        let Some(id) = stored_id(id) else {
-            return Ok(false);
-        };
-        let at_text = stamp(at);
-        let outcome = outcome.to_owned();
-        self.db.with_transaction(|transaction| {
-            let changed = transaction
-                .execute(
-                    "UPDATE cron_schedule SET last_run_at = ?3, last_outcome = ?4
-                     WHERE id = ?1 AND generation = ?2 AND active = 1;",
-                    params![id, i64::from(generation.get()), at_text, outcome],
-                )
-                .map_err(|error| write_error(&self.db, TABLE, error))?;
-            Ok(changed == 1)
-        })
-    }
-
-    fn record_stop(
-        &self,
-        id: CronScheduleId,
-        generation: CronGeneration,
-        at: IsoTimestamp,
-        reason: &str,
-    ) -> Result<bool, AtmError> {
-        let Some(id) = stored_id(id) else {
-            return Ok(false);
-        };
-        let at_text = stamp(at);
-        let outcome = stopped_outcome(reason);
-        self.db.with_transaction(|transaction| {
-            let changed = transaction
-                .execute(
-                    "UPDATE cron_schedule SET active = 0, ended_at = ?3, last_outcome = ?4
-                     WHERE id = ?1 AND generation = ?2 AND active = 1;",
-                    params![id, i64::from(generation.get()), at_text, outcome],
-                )
-                .map_err(|error| write_error(&self.db, TABLE, error))?;
-            Ok(changed == 1)
-        })
     }
 }
