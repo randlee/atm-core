@@ -14,7 +14,7 @@ use fs4::fs_std::FileExt;
 use ulid::Ulid;
 
 #[derive(Debug)]
-pub struct DaemonOwnerGuard {
+pub(crate) struct DaemonOwnerGuard {
     lock_file: File,
     lock_path: PathBuf,
     instance_id: Ulid,
@@ -23,7 +23,7 @@ pub struct DaemonOwnerGuard {
 
 impl DaemonOwnerGuard {
     /// Acquires the OS-user-scoped owner lock before a listener can bind.
-    pub fn acquire_at(lock_path: PathBuf) -> Result<Self, AtmError> {
+    pub(crate) fn acquire_at(lock_path: PathBuf) -> Result<Self, AtmError> {
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent).map_err(|source| {
                 AtmError::daemon_unavailable("failed to create daemon owner-lock directory")
@@ -75,14 +75,14 @@ impl DaemonOwnerGuard {
     }
 
     #[must_use]
-    pub const fn instance_id(&self) -> Ulid {
+    pub(crate) const fn instance_id(&self) -> Ulid {
         self.instance_id
     }
 
     /// Fails closed when the lock path or its owner record no longer names
     /// this process. The running daemon calls this continuously: retaining an
     /// open file descriptor alone is not sufficient after unlink/replace.
-    pub fn verify_ownership(&self) -> Result<(), AtmError> {
+    pub(crate) fn verify_ownership(&self) -> Result<(), AtmError> {
         let record = read_owner_record(&self.lock_path)?;
         if record != self.record {
             return Err(AtmError::daemon_serving_state_rejected(format!(
