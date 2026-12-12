@@ -12,6 +12,7 @@ if str(JUST_DIR) not in sys.path:
 
 from lint_peer_dial_seam import LOCKED_LINES
 from lint_peer_dial_seam import SEAM
+from lint_peer_dial_seam import collect_deadline_relationship_findings
 from lint_peer_dial_seam import collect_findings
 from lint_peer_dial_seam import collect_lock_findings
 from lint_peer_dial_seam import collect_seam_findings
@@ -160,6 +161,19 @@ class LintPeerDialSeamTests(unittest.TestCase):
             )
             seam.write_text(text, encoding="utf-8")
             self.assertTrue(any("after helper" in finding for finding in collect_findings(repo_root)))
+
+    def test_commented_original_deadline_expressions_do_not_hide_drift(self) -> None:
+        actual = (REPO_ROOT / SEAM).read_text(encoding="utf-8")
+        for original, changed in (
+            ("RequestDeadline::after(duration)", "RequestDeadline::after(Duration::ZERO)"),
+            ("after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))", "after(Duration::ZERO)"),
+        ):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as tempdir:
+                root = Path(tempdir)
+                target = root / SEAM
+                target.parent.mkdir(parents=True)
+                target.write_text(actual.replace(original, changed + " /* " + original + " */", 1), encoding="utf-8")
+                self.assertTrue(collect_deadline_relationship_findings(root))
 
     def test_missing_locked_file_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:

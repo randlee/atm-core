@@ -585,14 +585,14 @@ import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', ?, 'now')", ('"PRIVATE_SCALAR_VALUE"',))
 "#).arg(&path).spawn().expect("run Python SQLite fixture");
-        let guard = std::time::Instant::now() + Duration::from_secs(30);
+        let guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
         let status = loop {
             if let Some(status) = child.try_wait().expect("check SQLite fixture") {
                 break status;
             }
             if std::time::Instant::now() >= guard {
                 child.kill().expect("kill stuck SQLite fixture");
-                let reap_guard = std::time::Instant::now() + Duration::from_secs(30);
+                let reap_guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
                 while child.try_wait().expect("reap SQLite fixture").is_none() {
                     assert!(
                         std::time::Instant::now() < reap_guard,

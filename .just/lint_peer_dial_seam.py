@@ -30,7 +30,7 @@ from sc_lint.lint_common import iter_workspace_rust_files
 from sc_lint.lint_common import monotonic_now
 from sc_lint.lint_common import print_report
 from atm_lint_test_scope import rust_file_test_scope
-from rust_source import extract_fn_body
+from rust_source import code_mask, extract_fn_body
 from sc_lint.lint_common import workspace_crate_section_lines
 
 LINT_NAME = "peer-dial-seam"
@@ -113,8 +113,8 @@ def collect_lock_findings(repo_root: Path) -> list[str]:
 def collect_deadline_relationship_findings(repo_root: Path) -> list[str]:
     text = (repo_root / SEAM).read_text(encoding="utf-8")
     try:
-        helper = extract_fn_body(text, "after")
-        caller = extract_fn_body(text, "connect")
+        helper = code_mask(extract_fn_body(text, "after"))
+        caller = code_mask(extract_fn_body(text, "connect"))
     except ValueError as error:
         return [f"{SEAM}: ADR-060 deadline function missing: {error}"]
     findings = []

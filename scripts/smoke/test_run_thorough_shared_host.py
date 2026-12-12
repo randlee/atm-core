@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import sys
 import os
 import subprocess
-import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +21,20 @@ def load_runner():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def observe_unreaped_exit(process, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        observation = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        if observation is not None:
+            if observation.si_pid != process.pid:
+                raise RuntimeError("waitid observed an unexpected child")
+            return observation
+        if time.monotonic() >= deadline:
+            process.kill()
+            process.wait(timeout=5)
+            raise TimeoutError("child did not exit within failure guard")
 
 
 RUNNER = load_runner()
@@ -60,23 +74,8 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
     def test_owned_exited_child_is_reaped(self):
         process = subprocess.Popen([sys.executable, "-c", "pass"])
-        completed = threading.Event()
-        observations = []
-        def observe_exit():
-            try:
-                observations.append(os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT))
-            finally:
-                completed.set()
-        observer = threading.Thread(target=observe_exit, daemon=True)
-        observer.start()
         try:
-            if not completed.wait(timeout=30):
-                process.kill()
-                self.fail("child did not exit within failure guard")
-            observer.join(timeout=5)
-            self.assertFalse(observer.is_alive(), "exit observer did not finish")
-            self.assertEqual(len(observations), 1, "waitid did not observe the child")
-            self.assertEqual(observations[0].si_pid, process.pid)
+            observe_unreaped_exit(process, timeout=30)
             RUNNER.stop_owned_daemon(process)
             self.assertEqual(process.returncode, 0)
             with self.assertRaises(ChildProcessError):
@@ -85,6 +84,18 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
+
+    @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
+    def test_observer_timeout_kills_and_reaps_child(self):
+        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        try:
+            with self.assertRaisesRegex(TimeoutError, "failure guard"):
+                observe_unreaped_exit(process, timeout=0)
+            self.assertIsNotNone(process.returncode)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(process.pid, os.WNOHANG)
+        finally:
+            process.stdin.close()
 
     def test_owned_child_timeout_kills_reaps_and_reports(self):
         class ControlledProcess:
