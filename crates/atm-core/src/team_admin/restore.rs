@@ -140,7 +140,6 @@ fn apply_restore_execution_plan(
         &tasks_dir,
         &mut skipped_entries,
     )?;
-    recompute_highwatermark(&tasks_dir, &mut skipped_entries)?;
 
     Ok(RestoreOutcome {
         action: "restore",
@@ -267,6 +266,7 @@ fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<us
                 dst.display()
             ))
         })?;
+        recompute_highwatermark(dst, skipped)?;
         return Ok(0);
     }
 
@@ -292,10 +292,16 @@ fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<us
         skipped,
     )?;
 
-    let copied_count = copied
+    let copied_task_ids = copied
         .iter()
-        .filter(|path| numeric_task_id(path).is_some())
-        .count();
+        .filter_map(|path| numeric_task_id(path))
+        .collect::<Vec<_>>();
+    let copied_count = copied_task_ids.len();
+    let max_id = copied_task_ids
+        .into_iter()
+        .filter_map(|id| usize::try_from(id).ok())
+        .max()
+        .unwrap_or(0);
     if dst.exists() {
         fs::remove_dir_all(dst).map_err(|error| {
             AtmError::file_policy(format!(
@@ -318,6 +324,7 @@ fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<us
             dst.display()
         ))
     })?;
+    write_highwatermark(dst, max_id)?;
     Ok(copied_count)
 }
 
@@ -329,12 +336,23 @@ fn recompute_highwatermark(tasks_dir: &Path, skipped: &mut usize) -> Result<usiz
         ))
     })?;
 
+    let skipped_before = *skipped;
     let max_id = numeric_task_ids(tasks_dir, skipped)?
         .into_iter()
         .filter_map(|id| usize::try_from(id).ok())
         .max()
         .unwrap_or(0);
+    if *skipped > skipped_before {
+        return Err(AtmError::file_policy(format!(
+            "skipped unreadable task entries in {}; refusing to recompute the highwatermark",
+            tasks_dir.display()
+        )));
+    }
 
+    write_highwatermark(tasks_dir, max_id)
+}
+
+fn write_highwatermark(tasks_dir: &Path, max_id: usize) -> Result<usize, AtmError> {
     persistence::atomic_write_string(
         &tasks_dir.join(".highwatermark"),
         &format!("{max_id}\n"),
@@ -683,6 +701,10 @@ mod tests {
         assert!(!restored.join("9.json").exists());
         assert_eq!(outcome.skipped_entries, 1);
         assert_eq!(outcome.tasks_restored, 1);
+        assert_eq!(
+            fs::read_to_string(restored.join(".highwatermark")).expect("highwatermark"),
+            "2\n"
+        );
     }
 
     #[test]
@@ -718,13 +740,113 @@ mod tests {
         );
         write_text(&tasks_dir.join(".highwatermark"), "1\n");
 
-        restore_task_bucket(&backup_tasks_dir, &tasks_dir, &mut 0).expect("restore tasks");
-        let highwatermark = recompute_highwatermark(&tasks_dir, &mut 0).expect("highwatermark");
+        let restored_count =
+            restore_task_bucket(&backup_tasks_dir, &tasks_dir, &mut 0).expect("restore tasks");
 
-        assert_eq!(highwatermark, 9);
+        assert_eq!(restored_count, 2);
         assert!(!tasks_dir.join("1.json").exists());
         assert!(tasks_dir.join("2.json").is_file());
         assert!(tasks_dir.join("9.json").is_file());
+        assert_eq!(
+            fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
+            "9\n"
+        );
+    }
+
+    #[test]
+    fn restored_paths_preserve_highwatermark_when_a_post_copy_scan_skips_an_entry() {
+        let tempdir = tempdir().expect("tempdir");
+        let backup_tasks_dir = tempdir.path().join("backup").join("tasks");
+        let tasks_dir = tempdir.path().join(".claude").join("tasks").join(TEST_TEAM);
+        write_json(&backup_tasks_dir.join("2.json"), &json!({"id": 2}));
+        write_json(&backup_tasks_dir.join("9.json"), &json!({"id": 9}));
+
+        assert_eq!(
+            restore_task_bucket(&backup_tasks_dir, &tasks_dir, &mut 0).expect("restore tasks"),
+            2
+        );
+        super::super::filesystem::fail_entry_after_scans(tasks_dir.clone(), "9.json".into(), 0);
+        let mut skipped = 0;
+        assert!(recompute_highwatermark(&tasks_dir, &mut skipped).is_err());
+
+        assert_eq!(skipped, 1);
+        assert!(tasks_dir.join("2.json").is_file());
+        assert!(tasks_dir.join("9.json").is_file());
+        assert_eq!(
+            fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
+            "9\n"
+        );
+    }
+
+    #[test]
+    fn missing_task_source_preserves_destination_and_rejects_an_incomplete_max_scan() {
+        let tempdir = tempdir().expect("tempdir");
+        let missing_source = tempdir.path().join("backup").join("tasks");
+        let tasks_dir = tempdir.path().join(".claude").join("tasks").join(TEST_TEAM);
+        write_json(&tasks_dir.join("9.json"), &json!({"id": 9}));
+        write_text(&tasks_dir.join(".highwatermark"), "1\n");
+
+        assert_eq!(
+            restore_task_bucket(&missing_source, &tasks_dir, &mut 0).expect("missing source"),
+            0
+        );
+        assert!(tasks_dir.join("9.json").is_file());
+        assert_eq!(
+            fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
+            "9\n"
+        );
+
+        super::super::filesystem::fail_entry_after_scans(tasks_dir.clone(), "9.json".into(), 0);
+        let mut skipped = 0;
+        assert!(restore_task_bucket(&missing_source, &tasks_dir, &mut skipped).is_err());
+        assert_eq!(skipped, 1);
+        assert_eq!(
+            fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
+            "9\n"
+        );
+    }
+
+    #[test]
+    fn empty_task_source_replaces_destination_and_writes_zero_highwatermark() {
+        let tempdir = tempdir().expect("tempdir");
+        let empty_source = tempdir.path().join("backup").join("tasks");
+        fs::create_dir_all(&empty_source).expect("empty source");
+        let tasks_dir = tempdir.path().join(".claude").join("tasks").join(TEST_TEAM);
+        write_json(&tasks_dir.join("9.json"), &json!({"id": 9}));
+        write_text(&tasks_dir.join(".highwatermark"), "9\n");
+
+        assert_eq!(
+            restore_task_bucket(&empty_source, &tasks_dir, &mut 0).expect("restore empty source"),
+            0
+        );
+
+        assert!(!tasks_dir.join("9.json").exists());
+        assert_eq!(
+            fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
+            "0\n"
+        );
+    }
+
+    #[test]
+    fn restore_ignores_nonnumeric_and_u64_overflow_task_names() {
+        let tempdir = tempdir().expect("tempdir");
+        let backup_tasks_dir = tempdir.path().join("backup").join("tasks");
+        let tasks_dir = tempdir.path().join(".claude").join("tasks").join(TEST_TEAM);
+        write_json(&backup_tasks_dir.join("2.json"), &json!({"id": 2}));
+        write_json(&backup_tasks_dir.join("9.json"), &json!({"id": 9}));
+        write_json(&backup_tasks_dir.join("not-a-number.json"), &json!({}));
+        write_json(
+            &backup_tasks_dir.join("18446744073709551616.json"),
+            &json!({}),
+        );
+
+        assert_eq!(
+            restore_task_bucket(&backup_tasks_dir, &tasks_dir, &mut 0).expect("restore tasks"),
+            2
+        );
+
+        assert!(tasks_dir.join("not-a-number.json").is_file());
+        assert!(tasks_dir.join("18446744073709551616.json").is_file());
         assert_eq!(
             fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
             "9\n"
