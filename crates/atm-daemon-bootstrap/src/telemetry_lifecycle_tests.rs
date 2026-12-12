@@ -218,6 +218,7 @@ impl Daemon {
                 root.path().join("local-http.json"),
                 instance,
             ),
+            #[cfg(unix)]
             None,
             DirectPeerTcpConfig::ephemeral_for_test(),
             &None,

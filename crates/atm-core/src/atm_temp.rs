@@ -196,14 +196,6 @@ pub fn is_atm_temp_unset(env: &dyn EnvSource) -> bool {
     env.var("ATM_TEMP").is_none()
 }
 
-/// The scratch root `resolve_atm_temp` uses today's process would resolve to
-/// when `ATM_TEMP` is unset, formatted for the startup warning without
-/// performing the (possibly filesystem-mutating) resolution itself.
-#[must_use]
-pub fn default_atm_temp_display() -> PathBuf {
-    default_scratch_root()
-}
-
 /// `$ATM_TEMP/send-to/<transfer-id>/`: the shared staging-directory
 /// convention every Send-To feature must use, so there is exactly one
 /// construction site for this path shape.
@@ -536,13 +528,6 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o700);
-        }
-
-        #[test]
-        fn default_atm_temp_display_matches_the_naming_convention() {
-            let temp_dir = std::env::temp_dir();
-            let expected = unix_default_scratch_root(&temp_dir, current_uid());
-            assert_eq!(default_atm_temp_display(), expected);
         }
 
         #[test]

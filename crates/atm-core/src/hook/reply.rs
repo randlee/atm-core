@@ -2,7 +2,7 @@ use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::api::{ApiRequest, MessageCollectionRequest};
+use crate::api::ApiRequest;
 use crate::boundary::{HookName, TaskCommand};
 use crate::clear::ClearQuery;
 use crate::doctor::DoctorQuery;
@@ -531,7 +531,7 @@ impl HookAction {
         let is_history = self.command == HookActionCommand::TaskHistory
             && matches!(request.task_ledger, Some(TaskLedgerQuery::History { .. }));
         request.caller_identity = identity.clone();
-        let api_request = ApiRequest::Messages(Box::new(MessageCollectionRequest::List(request)));
+        let api_request = ApiRequest::List(request);
         if !is_history
             && !TaskCommand::classify(api_request.clone())
                 .is_ok_and(|classified| Some(classified.hook_name()) == self.command.task_hook())
@@ -609,17 +609,13 @@ impl HookAction {
                 let mut request: ReadQuery = self.body()?;
                 self.check_team(&request.caller_team, team)?;
                 request.caller_identity = identity.clone();
-                Ok(ApiRequest::Messages(Box::new(
-                    MessageCollectionRequest::Receive(request),
-                )))
+                Ok(ApiRequest::Receive(request))
             }
             HookActionCommand::Peek => {
                 let mut request: PeekQuery = self.body()?;
                 self.check_team(&request.caller_team, team)?;
                 request.caller_identity = identity.clone();
-                Ok(ApiRequest::Messages(Box::new(
-                    MessageCollectionRequest::Peek(request),
-                )))
+                Ok(ApiRequest::Peek(request))
             }
             HookActionCommand::Clear => {
                 let mut request: ClearQuery = self.body()?;
@@ -649,35 +645,6 @@ impl HookAction {
                 Ok(ApiRequest::Doctor(request))
             }
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StopReply {
-    pub stop: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-impl StopReply {
-    pub fn parse(stdout: &[u8]) -> Result<Self, AtmError> {
-        let value: Value = serde_json::from_slice(stdout)
-            .map_err(|error| AtmError::hook_malformed(&format!("stop reply JSON: {error}")))?;
-        let reply: Self = serde_json::from_value(value.clone())
-            .map_err(|error| AtmError::hook_malformed(&format!("stop reply: {error}")))?;
-        if (reply.stop
-            && reply
-                .reason
-                .as_ref()
-                .is_some_and(|reason| !reason.is_empty()))
-            || (!reply.stop && value.as_object().is_some_and(|object| object.len() == 1))
-        {
-            return Ok(reply);
-        }
-        Err(AtmError::hook_malformed(
-            "stop reply must be exactly {stop:true,reason:<non-empty string>} or {stop:false}",
-        ))
     }
 }
 
@@ -762,17 +729,9 @@ mod tests {
         match request {
             ApiRequest::Write(body) => ("write", serde_json::to_value(body).unwrap()),
             ApiRequest::TaskMove(body) => ("move", serde_json::to_value(body).unwrap()),
-            ApiRequest::Messages(body) => match *body {
-                MessageCollectionRequest::List(body) => {
-                    ("list", serde_json::to_value(body).unwrap())
-                }
-                MessageCollectionRequest::Peek(body) => {
-                    ("peek", serde_json::to_value(body).unwrap())
-                }
-                MessageCollectionRequest::Receive(body) => {
-                    ("read", serde_json::to_value(body).unwrap())
-                }
-            },
+            ApiRequest::List(body) => ("list", serde_json::to_value(body).unwrap()),
+            ApiRequest::Peek(body) => ("peek", serde_json::to_value(body).unwrap()),
+            ApiRequest::Receive(body) => ("read", serde_json::to_value(body).unwrap()),
             ApiRequest::Clear(body) => ("clear", serde_json::to_value(body).unwrap()),
             ApiRequest::Search(body) => ("search", serde_json::to_value(body).unwrap()),
             ApiRequest::Doctor(body) => ("doctor", serde_json::to_value(body).unwrap()),
@@ -1186,42 +1145,6 @@ mod tests {
                 Ok(HookReply::PassThrough | HookReply::NotApplicable)
             ));
             malformed(reply);
-        }
-    }
-
-    #[test]
-    fn stop_reply_shapes() {
-        assert_eq!(
-            StopReply::parse(br#"{"stop":true,"reason":"r"}"#).unwrap(),
-            StopReply {
-                stop: true,
-                reason: Some("r".to_owned())
-            }
-        );
-        assert_eq!(
-            StopReply::parse(br#"{"stop":false}"#).unwrap(),
-            StopReply {
-                stop: false,
-                reason: None
-            }
-        );
-        for stdout in [
-            r#"{"stop":true}"#,
-            r#"{"stop":true,"reason":""}"#,
-            r#"{"stop":false,"reason":"x"}"#,
-            r#"{"stop":false,"reason":null}"#,
-            r#"{"stop":"yes"}"#,
-            r#"{"stop":1}"#,
-            r#"{"stop":true,"reason":"r","extra":1}"#,
-            r#"{"stop":false,"extra":1}"#,
-            r#"{"stop":true,"reason":null}"#,
-            "null",
-            "[]",
-            "",
-            "{} {}",
-            r#"{"stop":"#,
-        ] {
-            malformed(StopReply::parse(stdout.as_bytes()));
         }
     }
 

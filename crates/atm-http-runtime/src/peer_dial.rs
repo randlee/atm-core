@@ -31,21 +31,20 @@ pub(crate) fn set_test_virtual_time(enabled: bool) {
     TEST_PEER_VIRTUAL_TIME.with(|flag| flag.set(enabled));
 }
 
-#[cfg(test)]
-pub(crate) fn test_after(duration: Duration) -> RequestDeadline {
+pub(crate) fn after(duration: Duration) -> RequestDeadline {
+    #[cfg(test)]
     if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        RequestDeadline::after_at(Instant::now().into_std(), duration)
-    } else {
-        RequestDeadline::after(duration)
+        return RequestDeadline::after_at(Instant::now().into_std(), duration);
     }
+    RequestDeadline::after(duration)
 }
 
-#[cfg(test)]
-pub(crate) fn test_remaining(deadline: RequestDeadline) -> Option<Duration> {
-    if !TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        return deadline.remaining();
+pub(crate) fn remaining(deadline: RequestDeadline) -> Option<Duration> {
+    #[cfg(test)]
+    if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
+        return deadline.remaining_at(Instant::now().into_std());
     }
-    deadline.remaining_at(Instant::now().into_std())
+    deadline.remaining()
 }
 
 /// Upper bound on addresses dialled for one peer. A resolver answer larger
@@ -163,15 +162,7 @@ where
     let total = usable.len();
     let mut failures = Vec::with_capacity(total);
     for (index, address) in usable.into_iter().enumerate() {
-        #[cfg(not(test))]
-        let Some(remaining) = deadline.remaining() else {
-            failures.push(format!(
-                "{address}: request budget elapsed before the attempt"
-            ));
-            break;
-        };
-        #[cfg(test)]
-        let Some(remaining) = test_remaining(deadline) else {
+        let Some(remaining) = remaining(deadline) else {
             failures.push(format!(
                 "{address}: request budget elapsed before the attempt"
             ));
@@ -310,13 +301,8 @@ impl PeerAddressCache {
             // the remaining budget and `STALE_ADDRESS_DIAL_CAP`; the rest is
             // reserved for the fresh lookup and dial that follow when they no
             // longer answer.
-            #[cfg(not(test))]
-            let cached_deadline = deadline.remaining().map_or(deadline, |remaining| {
-                RequestDeadline::after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))
-            });
-            #[cfg(test)]
-            let cached_deadline = test_remaining(deadline).map_or(deadline, |remaining| {
-                test_after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))
+            let cached_deadline = remaining(deadline).map_or(deadline, |remaining| {
+                after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))
             });
             match dial_candidates(cached, cached_deadline, connect).await {
                 Ok(stream) => return Ok(stream),
@@ -331,12 +317,7 @@ impl PeerAddressCache {
             }
         }
 
-        #[cfg(not(test))]
-        let remaining = deadline
-            .remaining()
-            .ok_or_else(|| "request budget elapsed before the peer name was resolved".to_owned())?;
-        #[cfg(test)]
-        let remaining = test_remaining(deadline)
+        let remaining = remaining(deadline)
             .ok_or_else(|| "request budget elapsed before the peer name was resolved".to_owned())?;
         let resolved = tokio::time::timeout(remaining, resolve(peer.clone(), port))
             .await

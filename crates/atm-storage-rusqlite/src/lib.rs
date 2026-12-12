@@ -4669,7 +4669,7 @@ mod tests {
     }
 
     #[test]
-    fn load_roster_rejects_invalid_model() {
+    fn load_roster_skips_invalid_model_and_save_removes_it() {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
         let team = team();
         let invalid_model = "m".repeat(257);
@@ -4695,14 +4695,28 @@ mod tests {
             })
             .expect("seed roster");
 
-        let error = backend
+        let roster = backend
             .roster_store()
             .load_roster(&team)
-            .expect_err("invalid model should fail");
-        assert!(
-            error
-                .message()
-                .contains("failed to parse canonical team-roster model")
-        );
+            .expect("skip invalid model");
+        assert!(roster.members.is_empty());
+        backend
+            .roster_store()
+            .save_roster(&roster)
+            .expect("save cleaned roster");
+        let remaining = backend
+            .roster_store
+            .db
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM team_roster WHERE team_name = ?1",
+                        [team.as_str()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|error| AtmError::validation(error.to_string()))
+            })
+            .expect("count remaining rows");
+        assert_eq!(remaining, 0);
     }
 }

@@ -52,7 +52,7 @@ async fn self_addressed_task_assignment_is_tracked_without_delivery() {
         .with_async_mailbox_runtime(Arc::new(mailbox_runtime));
     let listed = reader
         .dispatch(
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
+            ApiRequest::List(
                 atm_core::list::ListQuery::new(
                     fixture.home_dir.clone(),
                     fixture.current_dir.clone(),
@@ -68,7 +68,7 @@ async fn self_addressed_task_assignment_is_tracked_without_delivery() {
                     None,
                 )
                 .expect("list query"),
-            ))),
+            ),
             AuthenticatedIngress::Local,
             RequestDeadline::after(Duration::from_secs(10)),
         )

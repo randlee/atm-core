@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use fs4::fs_std::FileExt;
 use tracing::warn;
 
 use crate::error::{AtmError, AtmErrorCode};
@@ -32,6 +33,41 @@ pub(super) fn restore_team_with_roster_store(
         return Ok(build_restore_dry_run(&request.team, &plan));
     }
 
+    fs::create_dir_all(&plan.team_dir).map_err(|error| {
+        AtmError::file_policy(format!(
+            "cannot create restore team directory {}: {error}",
+            plan.team_dir.display()
+        ))
+    })?;
+    let lock_path = plan.team_dir.join(".restore.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| {
+            AtmError::file_policy(format!(
+                "cannot open restore ownership lock {}: {error}; check team directory permissions",
+                lock_path.display()
+            ))
+        })?;
+    match lock.try_lock_exclusive() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(AtmError::file_policy(format!(
+                "restore already active for {}; retry after it finishes",
+                request.team
+            )));
+        }
+        Err(error) => {
+            return Err(AtmError::file_policy(format!(
+                "cannot acquire restore ownership lock {}: {error}; check filesystem locking",
+                lock_path.display()
+            )));
+        }
+    }
+    let _ownership = lock;
     prepare_restore_workspace(&plan.team_dir, &plan.backup_dir)?;
     let outcome = match apply_restore_execution_plan(&request, &plan) {
         Ok(outcome) => outcome,
@@ -850,6 +886,88 @@ mod tests {
         assert_eq!(
             fs::read_to_string(tasks_dir.join(".highwatermark")).expect("highwatermark"),
             "9\n"
+        );
+    }
+
+    #[test]
+    fn concurrent_restore_preserves_staging_and_recovers_after_release() {
+        use fs4::fs_std::FileExt;
+        let root = tempdir().expect("tempdir");
+        let store = RecordingRosterStore::default();
+        store.seed_team(
+            TEST_TEAM,
+            vec![
+                roster_member(TEST_TEAM, ROLE_TEAM_LEAD),
+                roster_member(TEST_TEAM, TEST_SENDER),
+            ],
+        );
+        write_team_config(
+            root.path(),
+            TEST_TEAM,
+            json!({"members": [{"name": ROLE_TEAM_LEAD}]}),
+        );
+        let team_dir = root.path().join(".claude/teams").join(TEST_TEAM);
+        let backup = root.path().join("backup");
+        write_inbox(
+            &backup.join("inboxes").join(format!("{TEST_SENDER}.json")),
+            "restored",
+        );
+        let staging = restore_staging_dir(&team_dir);
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("sentinel"), b"owned").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(team_dir.join(".restore.lock"))
+            .unwrap();
+        assert!(lock.try_lock_exclusive().unwrap());
+        let request = || RestoreRequest {
+            home_dir: root.path().to_path_buf(),
+            team: TEST_TEAM.parse().unwrap(),
+            from: Some(backup.clone()),
+            dry_run: false,
+        };
+        let other_team = "other-team";
+        store.seed_team(other_team, vec![roster_member(other_team, ROLE_TEAM_LEAD)]);
+        write_team_config(
+            root.path(),
+            other_team,
+            json!({"members": [{"name": ROLE_TEAM_LEAD}]}),
+        );
+        let other_backup = root.path().join("other-backup");
+        std::fs::create_dir_all(&other_backup).unwrap();
+        assert!(matches!(
+            restore_team_with_roster_store(
+                &store,
+                RestoreRequest {
+                    home_dir: root.path().to_path_buf(),
+                    team: other_team.parse().unwrap(),
+                    from: Some(other_backup),
+                    dry_run: false,
+                }
+            )
+            .unwrap(),
+            RestoreResult::Applied(_)
+        ));
+        let error = restore_team_with_roster_store(&store, request())
+            .expect_err("active restore is rejected");
+        assert!(error.message().contains("restore already active"));
+        assert_eq!(std::fs::read(staging.join("sentinel")).unwrap(), b"owned");
+        lock.unlock().unwrap();
+        assert!(matches!(
+            restore_team_with_roster_store(&store, request()).unwrap(),
+            RestoreResult::Applied(_)
+        ));
+        assert!(!staging.exists());
+        assert!(team_dir.join(".restore.lock").exists());
+        std::fs::write(&staging, b"not a directory").unwrap();
+        assert!(restore_team_with_roster_store(&store, request()).is_err());
+        std::fs::remove_file(&staging).unwrap();
+        assert!(
+            restore_team_with_roster_store(&store, request()).is_ok(),
+            "error releases ownership"
         );
     }
 

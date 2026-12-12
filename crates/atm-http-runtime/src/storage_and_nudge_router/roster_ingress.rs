@@ -7,7 +7,15 @@ use atm_core::read::{PeekQuery, ReadQuery};
 use super::StorageAndNudgeRouter;
 
 impl StorageAndNudgeRouter {
-    pub(super) async fn list_messages_impl(
+    fn mailbox(&self) -> Result<&std::sync::Arc<dyn atm_runtime::AsyncMailboxRuntime>, AtmError> {
+        self.async_mailbox_runtime.as_ref().ok_or_else(|| {
+            AtmError::daemon_unavailable(
+                "async mailbox runtime was not installed at daemon startup",
+            )
+        })
+    }
+
+    pub(crate) async fn list_messages(
         &self,
         mut query: ListQuery,
         deadline: RequestDeadline,
@@ -38,11 +46,7 @@ impl StorageAndNudgeRouter {
             .map(ResponseEnvelope::List)
             .map(ApiResponse::new);
         }
-        let runtime = self.async_mailbox_runtime.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "async mailbox runtime was not installed at daemon startup",
-            )
-        })?;
+        let runtime = self.mailbox()?;
         let command = atm_core::list::prepare_async_list(&query)?;
         runtime
             .list_command(command, deadline)
@@ -51,16 +55,12 @@ impl StorageAndNudgeRouter {
             .map(ApiResponse::new)
     }
 
-    pub(super) async fn peek_messages_impl(
+    pub(super) async fn peek_messages(
         &self,
         mut query: PeekQuery,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        let runtime = self.async_mailbox_runtime.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "async mailbox runtime was not installed at daemon startup",
-            )
-        })?;
+        let runtime = self.mailbox()?;
         atm_core::read::canonicalize_peek_roster_aliases(
             &mut query,
             |team, member, allow_database_wide_alias| {
@@ -80,30 +80,13 @@ impl StorageAndNudgeRouter {
             .map(ApiResponse::new)
     }
 
-    pub(super) async fn receive_messages_impl(
-        &self,
-        query: ReadQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.receive_messages_with_origin(
-            query,
-            deadline,
-            atm_core::send::MessageWriteOrigin::Local,
-        )
-        .await
-    }
-
     pub(super) async fn receive_messages_with_origin(
         &self,
         mut query: ReadQuery,
         deadline: RequestDeadline,
         origin: atm_core::send::MessageWriteOrigin,
     ) -> Result<ApiResponse, AtmError> {
-        let runtime = self.async_mailbox_runtime.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "async mailbox runtime was not installed at daemon startup",
-            )
-        })?;
+        let runtime = self.mailbox()?;
         atm_core::read::canonicalize_roster_aliases(
             &mut query,
             |team, member, allow_database_wide_alias| {

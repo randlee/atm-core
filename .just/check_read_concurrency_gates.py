@@ -80,11 +80,21 @@ def check(root: Path) -> list[str]:
             f"unexpected={unexpected}, missing={missing}"
         )
 
+    ingress_path = root / "crates/atm-http-runtime/src/storage_and_nudge_router/roster_ingress.rs"
+    ingress = ingress_path.read_text(encoding="utf-8") if ingress_path.exists() else ""
     for handler in READ_HANDLERS:
-        body = extract_fn_body(router, handler)
+        # Read handlers moved into roster_ingress; doctor remains on the router.
+        actual = "receive_messages_with_origin" if handler == "receive_messages" and ingress else handler
+        source = ingress if handler != "doctor" and ingress else router
+        body = extract_fn_body(source, actual)
         for term in PROHIBITED_READ_HANDLER_TERMS:
             if term in body:
                 findings.append(f"read handler `{handler}` references prohibited `{term}`")
+    if ingress:
+        body = extract_fn_body(ingress, "mailbox")
+        for term in PROHIBITED_READ_HANDLER_TERMS:
+            if term in body:
+                findings.append(f"read helper `mailbox` references prohibited `{term}`")
     projection = (root / DOCTOR_PROJECTION).read_text(encoding="utf-8")
     for test_name in REQUIRED_LIVENESS_TESTS:
         source = projection if test_name == "doctor_projection_rejects_control_lane_overload_explicitly" else router

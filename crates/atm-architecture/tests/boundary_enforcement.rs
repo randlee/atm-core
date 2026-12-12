@@ -2071,10 +2071,9 @@ fn aw_ram_per_tick_roster_consumers_use_only_the_shared_store_construction_seam(
 fn aw_pool_graft_receiver_lookup_uses_the_deadline_bounded_reader_lane() {
     let root = workspace_root();
     let source = read_source(&root.join("crates/atm-http-runtime/src/storage_and_nudge_router.rs"));
-    let lookup = source
-        .split("    async fn graft_receiver_lookup(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    fn reload_runtime_view").next())
+    let functions = av3_production_functions(&source);
+    let lookup = functions
+        .get("graft_receiver_lookup")
         .expect("graft receiver lookup route must remain present");
 
     assert!(
@@ -3457,6 +3456,18 @@ async fn heartbeat() { ControlPathSyncBridge::run(); }
     for (handler, body) in regions {
         av3_assert_allowlisted_types(&body, &[], &format!("handler `{handler}`"));
     }
+    let bad_helper = av3_handler_region(
+        "fn mailbox() { ControlPathSyncBridge::run(); }",
+        &["mailbox"],
+    );
+    assert!(
+        std::panic::catch_unwind(|| av3_assert_allowlisted_types(
+            &bad_helper,
+            &[],
+            "mailbox helper"
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -3512,11 +3523,20 @@ fn av3_post_cutover_read_handlers_reject_legacy_blocking_dependencies() {
     if !router.contains("AsyncMailboxRuntime") {
         return;
     }
-    let handlers = read_handler_names();
-    let read_regions = av3_handler_regions(
-        &router,
-        &handlers.iter().map(String::as_str).collect::<Vec<_>>(),
+    let ingress = read_source(
+        &workspace_root()
+            .join("crates/atm-http-runtime/src/storage_and_nudge_router/roster_ingress.rs"),
     );
+    let mut read_regions = BTreeMap::new();
+    for handler in read_handler_names() {
+        let (source, actual) = match handler.as_str() {
+            "doctor" => (&router, "doctor"),
+            "receive_messages" => (&ingress, "receive_messages_with_origin"),
+            _ => (&ingress, handler.as_str()),
+        };
+        read_regions.extend(av3_handler_regions(source, &[actual]));
+    }
+    read_regions.extend(av3_handler_regions(&ingress, &["mailbox"]));
     let allowed = av3_read_handler_allowed_types();
     let allowed = allowed.iter().map(String::as_str).collect::<Vec<_>>();
     for (handler, region) in &read_regions {

@@ -354,16 +354,12 @@ jobs:
           wyvern --version
 
 
-      # Historical reference only while Phase AL constructs the replacement
-      # executable. This must not be cited as AL acceptance evidence.
-      - name: Build historical legacy-daemon smoke binaries (reference only)
+      - name: Build Tokio daemon smoke binaries
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        continue-on-error: true
         run: cargo build --release -p agent-team-mail -p atm-daemon --verbose
 
-      - name: Prepare historical legacy-daemon smoke binaries (reference only)
+      - name: Prepare Tokio daemon smoke binaries
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
-        continue-on-error: true
         shell: pwsh
         run: |
           $installRoot = Join-Path $env:RUNNER_TEMP "atm-smoke-install"
@@ -497,9 +493,7 @@ jobs:
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         run: python scripts/graft_receiver_reclaim.py
 
-      # Historical reference only; replacement-runtime proof owns AL acceptance.
-      - name: Run historical shared-host singleton smoke (reference only)
-        continue-on-error: true
+      - name: Run Tokio shared-host singleton smoke
         if: ${{ always() && needs.ci-scope.outputs.runtime == 'true' }}
         run: python scripts/smoke/run_thorough_shared_host.py
 
