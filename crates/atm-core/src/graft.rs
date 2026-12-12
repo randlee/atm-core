@@ -30,10 +30,10 @@ use crate::protocol::OwnerGeneration;
 use crate::read::{ReadOutcome, ReadQuery};
 use crate::send::{SendOutcome, SendRequest};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
-use crate::types::{AgentName, ChatId, TeamName};
+use crate::types::{AgentName, TeamName};
 use atm_storage::DeliveryRetryCause;
 
-pub const MAX_GRAFT_POST_SEND_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_GRAFT_POST_SEND_FRAME_BYTES: usize = 1024 * 1024;
 
 /// Interval between non-blocking accept polls in the receiver loop.
 pub const GRAFT_RECEIVER_ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -65,7 +65,7 @@ pub struct CronLifecycleGraftRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GraftCronLifecycleWireRequest {
+struct GraftCronLifecycleWireRequest {
     pub capability_base64url: String,
     pub request: CronLifecycleGraftRequest,
 }
@@ -219,23 +219,14 @@ where
         &request,
         deadline,
     );
-    if let Err(error) = &response
-        && error.code() == AtmErrorCode::PostSendGraftUnavailable
-        && let Err(mark_error) = runtime.mark_graft_receiver_unreachable(
-            &target.recipient_team,
-            &target.recipient,
-            &lease.owner_generation,
-            chrono::Utc::now(),
-        )
-    {
-        tracing::warn!(
-            recipient = %target.recipient,
-            recipient_team = %target.recipient_team,
-            error_code = %mark_error.code(),
-            error_message = %mark_error.message(),
-            "failed to record unreachable graft receiver for cron lifecycle delivery"
-        );
-    }
+    mark_unreachable(
+        runtime,
+        &response,
+        &target.recipient_team,
+        &target.recipient,
+        &lease.owner_generation,
+        "failed to record unreachable graft receiver for cron lifecycle delivery",
+    );
     response.unwrap_or_else(|_| {
         unknown_cron_lifecycle_receipt("graft lifecycle receiver handoff result is unknown")
     })
@@ -325,26 +316,34 @@ where
         },
         deadline,
     );
-    if let Err(error) = &response
-        && error.code() == AtmErrorCode::PostSendGraftUnavailable
-        && let Err(mark_error) = runtime.mark_graft_receiver_unreachable(
-            recipient_team,
-            recipient,
-            &lease.owner_generation,
-            chrono::Utc::now(),
-        )
-    {
-        tracing::warn!(
-            recipient = %recipient,
-            recipient_team = %recipient_team,
-            error_code = %mark_error.code(),
-            error_message = %mark_error.message(),
-            "failed to record unreachable graft receiver"
-        );
-    }
+    mark_unreachable(
+        runtime,
+        &response,
+        recipient_team,
+        recipient,
+        &lease.owner_generation,
+        "failed to record unreachable graft receiver",
+    );
     match response? {
         GraftPostSendResponse::Delivered => Ok(PostSendEmissionPath::GraftPort),
         GraftPostSendResponse::Error(error) => Err(error),
+    }
+}
+
+fn mark_unreachable<R: RetainedServiceRuntime + ?Sized, T>(
+    runtime: &R,
+    response: &Result<T, AtmError>,
+    team: &TeamName,
+    recipient: &AgentName,
+    generation: &OwnerGeneration,
+    message: &'static str,
+) {
+    if let Err(error) = response
+        && error.code() == AtmErrorCode::PostSendGraftUnavailable
+        && let Err(mark_error) =
+            runtime.mark_graft_receiver_unreachable(team, recipient, generation, chrono::Utc::now())
+    {
+        tracing::warn!(recipient = %recipient, recipient_team = %team, error_code = %mark_error.code(), error_message = %mark_error.message(), "{}", message);
     }
 }
 
@@ -359,8 +358,14 @@ fn remaining_hook_budget(
     deadline: RequestDeadline,
     safety_cap: Duration,
 ) -> Result<Duration, AtmError> {
-    deadline
-        .remaining()
+    hook_budget_from_remaining(deadline.remaining(), safety_cap)
+}
+
+fn hook_budget_from_remaining(
+    remaining: Option<Duration>,
+    safety_cap: Duration,
+) -> Result<Duration, AtmError> {
+    remaining
         .and_then(|remaining| remaining.checked_sub(RECEIVER_HOOK_RESULT_HANDOFF_GRACE))
         .filter(|remaining| !remaining.is_zero())
         .map(|remaining| remaining.min(safety_cap))
@@ -395,20 +400,7 @@ fn deliver_graft_post_send_with_deadline(
         capability_base64url: capability.to_base64url(),
         request: request.clone(),
     };
-    write_graft_post_send_message(
-        &mut stream,
-        &wire,
-        "failed to write graft post-send request",
-        "graft post-send request exceeded the bounded payload cap",
-    )?;
-    stream.flush().map_err(|source| {
-        AtmError::daemon_unavailable("failed to flush graft post-send request").with_cause(source)
-    })?;
-    read_graft_post_send_message(
-        &mut stream,
-        "failed to read graft post-send response",
-        "graft post-send response exceeded the bounded payload cap",
-    )
+    exchange(&mut stream, &wire, false)
 }
 
 fn deliver_graft_cron_lifecycle_with_deadline(
@@ -431,22 +423,37 @@ fn deliver_graft_cron_lifecycle_with_deadline(
         capability_base64url: capability.to_base64url(),
         request: request.clone(),
     };
-    write_graft_post_send_message(
-        &mut stream,
-        &wire,
-        "failed to write graft cron lifecycle request",
-        "graft cron lifecycle request exceeded the bounded payload cap",
-    )?;
-    stream.flush().map_err(|source| {
-        AtmError::daemon_unavailable("failed to flush graft cron lifecycle request")
-            .with_cause(source)
-    })?;
-    let response: GraftCronLifecycleWireResponse = read_graft_post_send_message(
-        &mut stream,
-        "failed to read graft cron lifecycle receipt",
-        "graft cron lifecycle receipt exceeded the bounded payload cap",
-    )?;
+    let response: GraftCronLifecycleWireResponse = exchange(&mut stream, &wire, true)?;
     response.receipt.try_into()
+}
+
+fn exchange<Req: Serialize, Resp: DeserializeOwned>(
+    stream: &mut TcpStream,
+    wire: &Req,
+    cron: bool,
+) -> Result<Resp, AtmError> {
+    let (write, write_cap, flush, read, read_cap) = if cron {
+        (
+            "failed to write graft cron lifecycle request",
+            "graft cron lifecycle request exceeded the bounded payload cap",
+            "failed to flush graft cron lifecycle request",
+            "failed to read graft cron lifecycle receipt",
+            "graft cron lifecycle receipt exceeded the bounded payload cap",
+        )
+    } else {
+        (
+            "failed to write graft post-send request",
+            "graft post-send request exceeded the bounded payload cap",
+            "failed to flush graft post-send request",
+            "failed to read graft post-send response",
+            "graft post-send response exceeded the bounded payload cap",
+        )
+    };
+    write_graft_post_send_message(stream, wire, write, write_cap)?;
+    stream
+        .flush()
+        .map_err(|source| AtmError::daemon_unavailable(flush).with_cause(source))?;
+    read_graft_post_send_message(stream, read, read_cap)
 }
 
 /// Length-prefixed wire request carrying the caller's loopback capability.
@@ -465,7 +472,7 @@ pub struct GraftPostSendWireRequest {
 /// The lock retains the historical `.atm/graft/<team>/<agent>.lock` location
 /// so existing same-host ownership files remain valid after endpoint
 /// publication moved entirely into the daemon registry.
-pub fn graft_receiver_lock_path_from_root(
+fn graft_receiver_lock_path_from_root(
     graft_root: &Path,
     team: &TeamName,
     agent: &AgentName,
@@ -589,12 +596,7 @@ impl GraftReceiverListener {
     ///
     /// Returns [`AtmError`] when the loopback socket cannot be bound or the
     /// ownership lock or the loopback socket cannot be acquired.
-    pub fn bind(
-        graft_root: &Path,
-        team: &TeamName,
-        agent: &AgentName,
-        _owner_chat_id: Option<ChatId>,
-    ) -> Result<Self, AtmError> {
+    pub fn bind(graft_root: &Path, team: &TeamName, agent: &AgentName) -> Result<Self, AtmError> {
         let lock_path = graft_receiver_lock_path_from_root(graft_root, team, agent);
         prepare_receiver_lock_parent(&lock_path)?;
         let ownership = ReceiverOwnershipGuard::acquire(&lock_path, team, agent)?;
@@ -661,25 +663,6 @@ impl GraftReceiverListener {
         }
     }
 
-    /// Read one capability-authenticated request from an accepted connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AtmError`] when the deadline cannot be applied, the frame
-    /// cannot be read, or the presented capability is invalid.
-    pub fn read_request(
-        &self,
-        stream: &mut TcpStream,
-        io_deadline: Duration,
-    ) -> Result<GraftPostSendRequest, AtmError> {
-        match self.read_receiver_request(stream, io_deadline)? {
-            GraftReceiverRequest::PostSend(request) => Ok(request),
-            GraftReceiverRequest::CronLifecycle(_) => Err(AtmError::validation(
-                "graft post-send receiver received a cron lifecycle request",
-            )),
-        }
-    }
-
     /// Read one authenticated request of either supported Graft delivery
     /// family. The untagged payload keeps the historical post-send JSON shape
     /// byte-for-byte compatible while allowing keyed cron lifecycle frames.
@@ -694,28 +677,6 @@ impl GraftReceiverListener {
         }
         #[cfg(not(test))]
         apply_stream_deadlines(stream, io_deadline)?;
-        let wire: GraftReceiverWireRequest = read_graft_post_send_message(
-            stream,
-            "failed to read graft receiver request",
-            "graft receiver request exceeded the bounded payload cap",
-        )?;
-        if !self.capability.matches_header(&wire.capability_base64url) {
-            return Err(AtmError::validation(
-                "graft receiver request presented an invalid local capability",
-            ));
-        }
-        Ok(wire.request)
-    }
-
-    #[cfg(test)]
-    fn read_receiver_request_with_limit(
-        &self,
-        stream: &mut TcpStream,
-        io_deadline: Option<Duration>,
-    ) -> Result<GraftReceiverRequest, AtmError> {
-        if let Some(timeout) = io_deadline {
-            apply_stream_deadlines(stream, timeout)?;
-        }
         let wire: GraftReceiverWireRequest = read_graft_post_send_message(
             stream,
             "failed to read graft receiver request",
@@ -804,23 +765,6 @@ const PRODUCTION_HOOK_TRANSPORT_LIMITS: HookTransportLimits = HookTransportLimit
     io: Some(RECEIVER_HOOK_IO_DEADLINE),
 };
 #[cfg(test)]
-fn hook_budget_from_remaining(
-    remaining: Option<Duration>,
-    safety_cap: Duration,
-) -> Result<Duration, AtmError> {
-    remaining
-        .and_then(|remaining| remaining.checked_sub(RECEIVER_HOOK_RESULT_HANDOFF_GRACE))
-        .filter(|remaining| !remaining.is_zero())
-        .map(|remaining| remaining.min(safety_cap))
-        .ok_or_else(|| {
-            AtmError::new(
-                AtmErrorCode::PostSendGraftUnavailable,
-                "received-message hook does not retain enough request budget for endpoint delivery and result handoff",
-            )
-        })
-}
-
-#[cfg(test)]
 fn deliver_graft_post_send_with_limits(
     endpoint: SocketAddr,
     capability: &LocalCapability,
@@ -853,20 +797,7 @@ fn deliver_graft_post_send_with_limits(
         capability_base64url: capability.to_base64url(),
         request: request.clone(),
     };
-    write_graft_post_send_message(
-        &mut stream,
-        &wire,
-        "failed to write graft post-send request",
-        "graft post-send request exceeded the bounded payload cap",
-    )?;
-    stream.flush().map_err(|source| {
-        AtmError::daemon_unavailable("failed to flush graft post-send request").with_cause(source)
-    })?;
-    read_graft_post_send_message(
-        &mut stream,
-        "failed to read graft post-send response",
-        "graft post-send response exceeded the bounded payload cap",
-    )
+    exchange(&mut stream, &wire, false)
 }
 
 #[cfg(test)]
@@ -936,20 +867,7 @@ pub fn deliver_graft_post_send(
         capability_base64url: capability.to_base64url(),
         request: request.clone(),
     };
-    write_graft_post_send_message(
-        &mut stream,
-        &wire,
-        "failed to write graft post-send request",
-        "graft post-send request exceeded the bounded payload cap",
-    )?;
-    stream.flush().map_err(|source| {
-        AtmError::daemon_unavailable("failed to flush graft post-send request").with_cause(source)
-    })?;
-    read_graft_post_send_message(
-        &mut stream,
-        "failed to read graft post-send response",
-        "graft post-send response exceeded the bounded payload cap",
-    )
+    exchange(&mut stream, &wire, false)
 }
 
 fn apply_stream_deadlines(stream: &TcpStream, io_deadline: Duration) -> Result<(), AtmError> {
@@ -1063,7 +981,7 @@ mod tests {
     use crate::send::{SendOutcome, SendRequest};
     use crate::service_runtime::RetainedServiceRuntime;
     use crate::test_support::{TEST_LEAD, TEST_QA, TEST_TEAM};
-    use crate::types::{AgentName, ChatId, IsoTimestamp, ModelName, TeamName};
+    use crate::types::{AgentName, IsoTimestamp, ModelName, TeamName};
     use atm_storage::AgentType;
     use atm_storage::DeliveryRetryCause;
     use std::fs;
@@ -1156,9 +1074,8 @@ mod tests {
         graft_root: &Path,
         team: &TeamName,
         agent: &AgentName,
-        owner_chat_id: Option<ChatId>,
     ) -> Result<Arc<GraftReceiverListener>, AtmError> {
-        GraftReceiverListener::bind(graft_root, team, agent, owner_chat_id).map(Arc::new)
+        GraftReceiverListener::bind(graft_root, team, agent).map(Arc::new)
     }
 
     #[test]
@@ -1168,7 +1085,6 @@ mod tests {
             tempdir.path(),
             &TeamName::from_validated(TEST_TEAM),
             &AgentName::from_validated(TEST_QA),
-            None,
         )
         .expect("bind listener");
         let request = GraftPostSendRequest {
@@ -1332,7 +1248,6 @@ mod tests {
             tempdir.path(),
             &TeamName::from_validated(TEST_TEAM),
             &AgentName::from_validated(TEST_QA),
-            None,
         )
         .expect("bind listener");
         let endpoint = listener.local_addr().expect("local addr");
@@ -1365,7 +1280,7 @@ mod tests {
             .expect("accept")
             .expect("connected loopback peer");
         super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(true));
-        let result = listener.read_request(&mut stream, Duration::ZERO);
+        let result = listener.read_receiver_request(&mut stream, Duration::ZERO);
         super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(false));
         let error = result.expect_err("forged capability must be rejected");
         assert!(
@@ -1386,9 +1301,9 @@ mod tests {
             .join(format!("{TEST_QA}.json"));
         fs::create_dir_all(endpoint_path.parent().expect("endpoint parent")).expect("parent");
         fs::write(&endpoint_path, b"stale endpoint").expect("stale endpoint");
-        let first = bind_listener(tempdir.path(), &team, &agent, None).expect("first");
+        let first = bind_listener(tempdir.path(), &team, &agent).expect("first");
         assert!(!endpoint_path.exists());
-        let error = match bind_listener(tempdir.path(), &team, &agent, None) {
+        let error = match bind_listener(tempdir.path(), &team, &agent) {
             Ok(_) => panic!("second live owner must fail"),
             Err(error) => error,
         };
@@ -1405,20 +1320,10 @@ mod tests {
     fn distinct_receiver_identities_can_listen_concurrently() {
         let tempdir = TempDir::new().expect("tempdir");
         let team = TeamName::from_validated(TEST_TEAM);
-        let first = bind_listener(
-            tempdir.path(),
-            &team,
-            &AgentName::from_validated(TEST_QA),
-            None,
-        )
-        .expect("first");
-        let second = bind_listener(
-            tempdir.path(),
-            &team,
-            &AgentName::from_validated(TEST_LEAD),
-            None,
-        )
-        .expect("second");
+        let first = bind_listener(tempdir.path(), &team, &AgentName::from_validated(TEST_QA))
+            .expect("first");
+        let second = bind_listener(tempdir.path(), &team, &AgentName::from_validated(TEST_LEAD))
+            .expect("second");
         assert_ne!(
             first.local_addr().expect("first addr"),
             second.local_addr().expect("second addr")
@@ -1741,9 +1646,12 @@ mod tests {
             if matches!(failure, ReceiverFailure::AfterAccept) {
                 return Err(AtmError::daemon_unavailable("injected exchange failure"));
             }
-            let GraftReceiverRequest::PostSend(request) =
-                listener.read_receiver_request_with_limit(&mut stream, None)?
-            else {
+            let GraftReceiverRequest::PostSend(request) = ({
+                super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(true));
+                let result = listener.read_receiver_request(&mut stream, Duration::ZERO);
+                super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(false));
+                result?
+            }) else {
                 return Err(AtmError::validation("expected post-send request"));
             };
             listener.write_response(&mut stream, &GraftPostSendResponse::Delivered)?;
@@ -1835,7 +1743,6 @@ mod tests {
             tempdir.path(),
             &TeamName::from_validated(TEST_TEAM),
             &AgentName::from_validated(TEST_QA),
-            None,
         )
         .expect("bind listener");
         let endpoint = listener.local_addr().expect("endpoint");
@@ -1881,7 +1788,6 @@ mod tests {
                 tempdir.path(),
                 &TeamName::from_validated(TEST_TEAM),
                 &AgentName::from_validated(TEST_QA),
-                None,
             )
             .expect("bind listener");
             let (receiver, control, accepted) =
@@ -1925,7 +1831,6 @@ mod tests {
             tempdir.path(),
             &TeamName::from_validated(TEST_TEAM),
             &AgentName::from_validated(TEST_QA),
-            None,
         )
         .expect("bind listener");
         let (outcome, received) =
@@ -1958,7 +1863,6 @@ mod tests {
                 tempdir.path(),
                 &TeamName::from_validated(TEST_TEAM),
                 &AgentName::from_validated(TEST_QA),
-                None,
             )
             .expect("bind listener");
             let (receiver, control, accepted) = spawn_test_receiver(&listener);
@@ -1996,7 +1900,6 @@ mod tests {
             tempdir.path(),
             &TeamName::from_validated(TEST_TEAM),
             &AgentName::from_validated(TEST_QA),
-            None,
         )
         .expect("bind listener");
         let (receiver, control, accepted) = spawn_test_receiver(&listener);
@@ -2044,7 +1947,7 @@ mod tests {
         let tempdir = TempDir::new().expect("tempdir");
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_QA);
-        let listener = bind_listener(tempdir.path(), &team, &agent, None).expect("bind listener");
+        let listener = bind_listener(tempdir.path(), &team, &agent).expect("bind listener");
         let runtime = GraftLeaseTestRuntime::with_lease(Some(lease_for(&listener)));
 
         let (outcome, request) = deliver_through_listener_capturing_request(&runtime, &listener);
@@ -2068,7 +1971,7 @@ mod tests {
         let tempdir = TempDir::new().expect("tempdir");
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_QA);
-        let listener = bind_listener(tempdir.path(), &team, &agent, None).expect("bind listener");
+        let listener = bind_listener(tempdir.path(), &team, &agent).expect("bind listener");
 
         let runtime = GraftLeaseTestRuntime::with_lease(Some(lease_for(&listener)));
         let outcome = deliver_through_listener(&runtime, &listener)
@@ -2182,7 +2085,7 @@ mod tests {
         let tempdir = TempDir::new().expect("tempdir");
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_QA);
-        let listener = bind_listener(tempdir.path(), &team, &agent, None).expect("bind listener");
+        let listener = bind_listener(tempdir.path(), &team, &agent).expect("bind listener");
 
         // Far beyond ACTIVE_LEASE_WINDOW (15s); the receiver is actually
         // alive (simulated clock skew), so delivery must still succeed.
@@ -2219,7 +2122,7 @@ mod tests {
         let agent = AgentName::from_validated(TEST_QA);
         // One listener stays bound for the whole test: only the daemon-side
         // runtime object "restarts" below, never the receiver.
-        let listener = bind_listener(tempdir.path(), &team, &agent, None).expect("bind listener");
+        let listener = bind_listener(tempdir.path(), &team, &agent).expect("bind listener");
 
         let shared = SharedGraftLease::default();
         shared.set(lease_for(&listener));
@@ -2251,14 +2154,14 @@ mod tests {
         let agent = AgentName::from_validated(TEST_QA);
         let runtime = GraftLeaseTestRuntime::with_lease(None);
 
-        let first = bind_listener(tempdir.path(), &team, &agent, None).expect("bind first");
+        let first = bind_listener(tempdir.path(), &team, &agent).expect("bind first");
         let first_lease = lease_for(&first);
         runtime.lease.set(first_lease.clone());
         // No unregister call follows: this models a SIGKILL, which leaves
         // the store's row exactly as `register` last wrote it.
         drop(first);
 
-        let second = bind_listener(tempdir.path(), &team, &agent, None).expect(
+        let second = bind_listener(tempdir.path(), &team, &agent).expect(
             "the successor must be able to bind immediately: the OS released the flock \
              when the first process's file handle disappeared, exactly as it would after SIGKILL",
         );
