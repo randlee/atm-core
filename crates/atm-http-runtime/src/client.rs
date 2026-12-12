@@ -1095,6 +1095,35 @@ mod tests {
         assert_eq!(second.origin_timestamp, Some(original_timestamp));
     }
 
+    #[test]
+    fn client_controlled_deadline_preserves_submillisecond_precision() {
+        let origin = std::time::Instant::now();
+        let connector = Arc::new(RecordingConnector::default());
+        let mut client = HttpRuntimeClient::new(connector, Duration::from_secs(1));
+        client.test_now = Some(origin);
+        for duration in [
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            Duration::from_millis(1),
+        ] {
+            assert_eq!(
+                client.test_remaining(RequestDeadline::after_at(origin, duration)),
+                Some(duration)
+            );
+        }
+        assert_eq!(
+            client.test_remaining(RequestDeadline::after_at(origin, Duration::ZERO)),
+            None
+        );
+        assert_eq!(
+            client.test_remaining(RequestDeadline::after_at(
+                origin - Duration::from_nanos(1),
+                Duration::ZERO
+            )),
+            None
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn peer_client_controlled_expired_deadline_never_dispatches() {
         let connector = Arc::new(RecordingConnector::default());

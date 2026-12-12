@@ -348,6 +348,12 @@ impl<Connector> HttpRuntimeClient<Connector> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn test_remaining(&self, deadline: RequestDeadline) -> Option<Duration> {
+        self.test_now
+            .map_or_else(|| deadline.remaining(), |now| deadline.remaining_at(now))
+    }
+
     #[tracing::instrument(
         name = "atm_http_runtime.client.execute",
         skip(self, request),
@@ -388,13 +394,7 @@ impl<Connector> HttpRuntimeClient<Connector> {
         let request_id_value = request_id.to_string();
         let encoded = encode_http_request(&request, &[(REQUEST_ID_HEADER, &request_id_value)])?;
         #[cfg(test)]
-        let remaining = match self.test_now {
-            Some(now) => {
-                let millis = deadline.remaining_ms_at(now);
-                (millis != 0).then(|| Duration::from_millis(millis))
-            }
-            None => deadline.remaining(),
-        };
+        let remaining = self.test_remaining(deadline);
         #[cfg(not(test))]
         let remaining = deadline.remaining();
         let remaining = remaining.ok_or_else(|| {

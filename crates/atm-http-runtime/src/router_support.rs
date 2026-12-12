@@ -140,10 +140,7 @@ impl BoundedBlockingBridge {
     #[cfg(test)]
     fn remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
         match &self.clock {
-            Some(clock) => {
-                let millis = deadline.remaining_ms_at(clock());
-                (millis != 0).then(|| std::time::Duration::from_millis(millis))
-            }
+            Some(clock) => deadline.remaining_at(clock()),
             None => deadline.remaining(),
         }
     }
@@ -546,4 +543,43 @@ pub(super) fn require_local_ingress(
         return Err(AtmError::validation(message));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod deadline_precision_tests {
+    use super::{BoundedBlockingBridge, RequestDeadline, RuntimeHealth};
+    use std::{
+        num::NonZeroUsize,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn controlled_deadline_preserves_submillisecond_precision() {
+        let now = Instant::now();
+        let mut bridge =
+            BoundedBlockingBridge::new(NonZeroUsize::new(1).unwrap(), RuntimeHealth::default());
+        bridge.set_test_clock(Arc::new(move || now));
+        for duration in [
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            Duration::from_millis(1),
+        ] {
+            assert_eq!(
+                bridge.remaining(RequestDeadline::after_at(now, duration)),
+                Some(duration)
+            );
+        }
+        assert_eq!(
+            bridge.remaining(RequestDeadline::after_at(now, Duration::ZERO)),
+            None
+        );
+        assert_eq!(
+            bridge.remaining(RequestDeadline::after_at(
+                now - Duration::from_nanos(1),
+                Duration::ZERO
+            )),
+            None
+        );
+    }
 }
