@@ -571,20 +571,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
-        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
-        use std::{sync::Arc, time::Duration};
-        use tracing_subscriber::prelude::*;
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("roster.sqlite");
-        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
+    fn seed_roster_sql(path: &std::path::Path, sql: &str) {
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let mut child = std::process::Command::new(python).arg("-c").arg(r#"
-import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', ?, 'now')", ('"PRIVATE_SCALAR_VALUE"',))
-"#).arg(&path).spawn().expect("run Python SQLite fixture");
+        let mut child = std::process::Command::new(python)
+            .arg("-c")
+            .arg("import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.executescript(sys.argv[2]); db.commit()")
+            .arg(path).arg(sql).spawn().expect("run Python SQLite fixture");
         let guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
         let status = loop {
             if let Some(status) = child.try_wait().expect("check SQLite fixture") {
@@ -605,6 +597,109 @@ with sqlite3.connect(sys.argv[1]) as db:
             std::thread::yield_now();
         };
         assert!(status.success());
+    }
+
+    #[test]
+    fn bootstrap_hydrates_other_teams_and_retains_each_invalid_row_warning() {
+        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+        use std::{sync::Arc, time::Duration};
+        use tracing_subscriber::prelude::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roster.sqlite");
+        drop(atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap());
+        seed_roster_sql(
+            &path,
+            r#"
+            PRAGMA ignore_check_constraints = ON;
+            INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES
+            ('alpha', 'valid-a', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
+            ('alpha', 'invalid-a', 'permanent', 'invalid-harness', 'worker', '', '{}', 'now'),
+            ('beta', 'valid-b', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
+            ('bad/team', 'bad-one', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
+            ('bad/team', 'bad-two', 'permanent', 'codex-cli', 'worker', '', '{}', 'now');
+        "#,
+        );
+        let logger = Arc::new(
+            build_retained_logger(
+                "atm",
+                &directory.path().join("logs"),
+                RetainedLogPolicy {
+                    rotation_max_bytes: 1024 * 1024,
+                    rotation_max_files: 2,
+                    retention_max_age: Duration::from_secs(60),
+                    maintenance_cadence: Duration::from_secs(60),
+                    writer_shutdown_timeout: Duration::from_secs(1),
+                    maintenance_max_work_per_pass: Some(2),
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        let subscriber =
+            tracing_subscriber::Registry::default().with(TracingBridgeLayer::new(logger.clone()));
+        let assembly = tracing::subscriber::with_default(subscriber, || {
+            crate::assemble_host_runtime_with_storage_factory(
+                directory.path().to_path_buf(),
+                Arc::new(atm_core::LocalFileNonClaudeOutbound::new()),
+                None,
+                atm_storage_rusqlite::SqliteStorageFactory::at_path(&path),
+                None,
+            )
+            .expect("real bootstrap must hydrate healthy teams")
+        });
+        let roster = assembly.shared_roster_store_arc();
+        for (team, expected) in [("alpha", "valid-a"), ("beta", "valid-b")] {
+            let loaded = roster.load_roster(&team.parse().unwrap()).unwrap();
+            assert_eq!(loaded.members.len(), 1);
+            assert_eq!(loaded.members[0].agent_name.as_str(), expected);
+        }
+        assert_eq!(roster.list_teams().unwrap().len(), 2);
+        logger.flush().unwrap();
+        let content = std::fs::read_to_string(directory.path().join("logs/atm.log.jsonl")).unwrap();
+        let rows: Vec<serde_json::Value> = content
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let diagnostics: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row["fields"]["roster_diagnostic"].as_str())
+            .collect();
+        for agent in ["bad-one", "bad-two"] {
+            let matching: Vec<_> = diagnostics
+                .iter()
+                .filter(|message| {
+                    message.contains(&format!("team=bad/team agent={agent} column=team_name"))
+                })
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "one retained warning per corrupt team row"
+            );
+            assert!(matching[0].contains("table=team_roster"));
+            assert!(matching[0].contains("error="));
+            assert!(matching[0].contains("next roster save"));
+        }
+        assert!(
+            diagnostics
+                .iter()
+                .any(|message| message.contains("team=alpha agent=invalid-a column=harness"))
+        );
+    }
+
+    #[test]
+    fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
+        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+        use std::{sync::Arc, time::Duration};
+        use tracing_subscriber::prelude::*;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roster.sqlite");
+        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
+        seed_roster_sql(
+            &path,
+            r#"INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', '"PRIVATE_SCALAR_VALUE"', 'now');"#,
+        );
         let logger = Arc::new(
             build_retained_logger(
                 "atm",
