@@ -5,6 +5,8 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -53,6 +55,46 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
                         "import sys; print('fixture daemon failure', file=sys.stderr); sys.exit(1)",
                     ),
                 )
+
+    @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
+    def test_owned_exited_child_is_reaped(self):
+        process = subprocess.Popen([sys.executable, "-c", "pass"])
+        try:
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            RUNNER.stop_owned_daemon(process)
+            self.assertEqual(process.returncode, 0)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(process.pid, os.WNOHANG)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    def test_owned_child_timeout_kills_reaps_and_reports(self):
+        class ControlledProcess:
+            pid = 123
+            def __init__(self):
+                self.calls = []
+            def poll(self):
+                return None
+            def terminate(self):
+                self.calls.append("terminate")
+            def kill(self):
+                self.calls.append("kill")
+            def wait(self, timeout):
+                self.calls.append(("wait", timeout))
+                if timeout == 10.0:
+                    raise subprocess.TimeoutExpired("daemon", timeout)
+                return -9
+        process = ControlledProcess()
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            RUNNER.stop_owned_daemon(process)
+        self.assertEqual(process.calls, ["terminate", ("wait", 10.0), "kill", ("wait", 5.0)])
+
+    def test_unexpected_daemon_exit_is_reported(self):
+        process = SimpleNamespace(pid=123, poll=lambda: 7, wait=lambda timeout: 7)
+        with self.assertRaisesRegex(RuntimeError, "status 7"):
+            RUNNER.stop_owned_daemon(process)
 
     def test_shared_host_rosters_have_a_lead_per_team(self):
         first = SimpleNamespace(workspace_dir=Path("a"), team_name="team-a", operator="operator-a", recipient="recipient-a")
