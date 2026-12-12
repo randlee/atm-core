@@ -1069,7 +1069,8 @@ Usage: atm teams add-member [OPTIONS] <TEAM> <MEMBER>
 |------|-------|-------|----------|---------|----------------|-------------|
 | `<team>` | `` | `TEAM` | yes | `` |  | Team that will contain the new member |
 | `<member>` | `` | `MEMBER` | yes | `` |  | Name of the member to add |
-| `--agent-type` | `` | `AGENT_TYPE` | no | `general-purpose` |  | Agent-type metadata to store for the member |
+| `--agent-type` | `` | `AGENT_TYPE` | no | `general-purpose` |  | Agent type (role) to store for the member: general-purpose, plan, lead, qa, worker, architect, dev, or any other name |
+| `--harness` | `` | `HARNESS` | no | `claude-code` |  | Harness running the member: claude-code, codex-cli, gemini-cli, opencode, hermes, or python-graft |
 | `--model` | `` | `MODEL` | no | `unknown` |  | Model metadata to store for the member |
 | `--home-dir` | `` | `HOME_DIR` | no | `` |  | ATM home directory to store for the member |
 | `--backend` | `` | `BACKEND` | no | `` |  | local receiver backend: tmux or herdr |
@@ -1187,7 +1188,7 @@ Usage: atm teams update-member [OPTIONS] <TEAM> <MEMBER>
 | `--home-dir` | `` | `HOME_DIR` | no | `` |  | Replace the member's stored ATM home directory |
 | `--workspace-root` | `` | `WORKSPACE_ROOT` | no | `` |  | Replace the member's stored workspace root |
 | `--harness` | `` | `HARNESS` | no | `` |  | Replace the member's harness metadata |
-| `--agent-type` | `` | `AGENT_TYPE` | no | `` |  | Replace the member's agent-type metadata |
+| `--agent-type` | `` | `AGENT_TYPE` | no | `` |  | Replace the member's agent type (role) |
 | `--model` | `` | `MODEL` | no | `` |  | Replace the member's model metadata |
 | `--backend` | `` | `BACKEND` | no | `` |  | local receiver backend: tmux or herdr |
 | `--target` | `` | `TARGET` | no | `` |  | tmux pane target; required for --backend tmux |
