@@ -1494,9 +1494,8 @@ mod tests {
         let message_id = AtmMessageId::new();
         let caller_chat_id = "recipient-session".parse::<ChatId>().expect("chat id");
         let message = message("fresh unread", message_id, None, None, false);
-        let query = base_read_query()
-            .with_selection_mode(ReadSelection::Unread)
-            .with_caller_chat_id(Some(caller_chat_id));
+        let mut query = base_read_query().with_caller_chat_id(Some(caller_chat_id));
+        query.mailbox.selection_mode = ReadSelection::Unread;
 
         let selected = selected_after_filters(
             &[SourcedMessage {

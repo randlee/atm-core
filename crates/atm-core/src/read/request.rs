@@ -370,10 +370,6 @@ impl ReadQuery {
         self.activity_observation = activity_observation;
         self
     }
-    pub fn with_selection_mode(mut self, selection_mode: ReadSelection) -> Self {
-        self.mailbox.selection_mode = selection_mode;
-        self
-    }
 }
 pub(crate) fn normalize_contains_filter(
     contains_filter: Option<&str>,

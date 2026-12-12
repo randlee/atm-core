@@ -697,9 +697,8 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
     no_mutation_lock_file
         .lock_exclusive()
         .expect("hold no-mutation lock");
-    let no_mutation_query = no_mutation_fixture
-        .read_query(PRIMARY_AGENT)
-        .with_selection_mode(ReadSelection::All);
+    let no_mutation_query =
+        no_mutation_fixture.read_query_with_selection(PRIMARY_AGENT, ReadSelection::All);
     let started = Instant::now();
     let outcome = read_mail(no_mutation_query, &observability).expect("read without mutation");
     assert_eq!(outcome.count, 1);
@@ -734,9 +733,7 @@ fn read_unread_output_stays_consistent_with_the_mutated_message() {
         ],
     );
 
-    let unread_query = fixture
-        .read_query(PRIMARY_AGENT)
-        .with_selection_mode(ReadSelection::Unread);
+    let unread_query = fixture.read_query_with_selection(PRIMARY_AGENT, ReadSelection::Unread);
 
     let first = read_mail(unread_query.clone(), &observability).expect("first unread read");
     assert!(first.mutation_applied);
@@ -1280,13 +1277,17 @@ impl Fixture {
     }
 
     fn read_query(&self, actor: &str) -> ReadQuery {
+        self.read_query_with_selection(actor, ReadSelection::Actionable)
+    }
+
+    fn read_query_with_selection(&self, actor: &str, selection: ReadSelection) -> ReadQuery {
         ReadQuery::new(
             self.tempdir.path().to_path_buf(),
             self.tempdir.path().to_path_buf(),
             actor.parse().expect("caller"),
             None,
             PRIMARY_TEAM.parse().expect("team"),
-            ReadSelection::Actionable,
+            selection,
             false,
             false,
             None,
