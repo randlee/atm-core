@@ -822,49 +822,54 @@ mod tests {
 
     #[test]
     fn request_deadline_uses_injected_instants() {
-        let now = std::time::Instant::now();
-        let deadline =
-            super::RequestDeadline::after_at(now, std::time::Duration::from_millis(20500));
-        assert_eq!(deadline.remaining_ms_at(now), 20500);
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        for duration in [
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            Duration::from_millis(1),
+        ] {
+            let deadline = super::RequestDeadline::after_at(now, duration);
+            assert_eq!(deadline.remaining_at(now), Some(duration));
+            assert_eq!(deadline.remaining_at(now + duration), None);
+            assert_eq!(
+                deadline.remaining_at(now + duration + Duration::from_nanos(1)),
+                None
+            );
+        }
         assert_eq!(
-            deadline.remaining_ms_at(now + std::time::Duration::from_millis(500)),
-            20000
-        );
-        assert_eq!(
-            deadline.remaining_ms_at(now + std::time::Duration::from_millis(20500)),
-            0
-        );
-        assert_eq!(
-            deadline.remaining_ms_at(now + std::time::Duration::from_secs(30)),
-            0
+            super::RequestDeadline::after_at(now, Duration::ZERO).remaining_at(now),
+            None
         );
     }
 
     #[test]
-    fn request_deadline_equality_minus_and_remaining_ms() {
-        let deadline = super::RequestDeadline::after(std::time::Duration::from_secs(10));
+    fn request_deadline_equality_and_minus() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let deadline = super::RequestDeadline::after_at(now, Duration::from_secs(10));
         assert_eq!(
-            deadline.minus(std::time::Duration::from_secs(4)),
+            deadline.minus(Duration::from_secs(4)),
             deadline
-                .minus(std::time::Duration::from_secs(1))
-                .minus(std::time::Duration::from_secs(3))
+                .minus(Duration::from_secs(1))
+                .minus(Duration::from_secs(3))
         );
-        assert_ne!(
-            deadline,
-            deadline.minus(std::time::Duration::from_millis(1))
-        );
+        assert_ne!(deadline, deadline.minus(Duration::from_millis(1)));
         assert_eq!(
-            super::RequestDeadline::after(std::time::Duration::ZERO).remaining_ms(),
-            0
+            deadline.minus(Duration::from_secs(20)).remaining_at(now),
+            None
         );
-        assert!(deadline.remaining_ms() <= 10_000);
-        assert_eq!(
+        assert!(deadline.minus(Duration::MAX).expired());
+        assert!(
+            super::RequestDeadline::after(Duration::ZERO)
+                .remaining()
+                .is_none()
+        );
+        assert!(
             deadline
-                .minus(std::time::Duration::from_secs(20))
-                .remaining_ms(),
-            0
+                .remaining()
+                .is_none_or(|remaining| remaining <= Duration::from_secs(10))
         );
-        assert_eq!(deadline.minus(std::time::Duration::MAX).remaining_ms(), 0);
     }
 
     #[test]
@@ -1234,20 +1239,13 @@ impl RequestDeadline {
     }
 
     pub fn remaining(self) -> Option<Duration> {
-        self.0
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
+        self.remaining_at(Instant::now())
     }
 
-    pub fn remaining_ms(self) -> u64 {
-        self.remaining_ms_at(Instant::now())
-    }
-
-    pub fn remaining_ms_at(self, now: Instant) -> u64 {
+    pub fn remaining_at(self, now: Instant) -> Option<Duration> {
         self.0
             .checked_duration_since(now)
-            .map(|remaining| remaining.as_millis().min(u128::from(u64::MAX)) as u64)
-            .unwrap_or(0)
+            .filter(|remaining| !remaining.is_zero())
     }
 
     pub fn minus(self, duration: Duration) -> Self {
