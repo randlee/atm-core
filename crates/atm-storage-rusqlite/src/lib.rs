@@ -91,9 +91,9 @@ pub use crate::observability::{
 };
 use atm_storage::contract::{
     AsyncGraftReceiverEndpointStore, AsyncMailboxReader, AsyncMessageStore, AsyncTaskLedgerReader,
-    Message, MessageKey, MessageStore, PeerConfigStore, RosterStore,
+    MessageStore, PeerConfigStore, RosterStore,
 };
-use atm_storage::schema::MessageEnvelope;
+#[cfg(test)]
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{
     AsyncMessageSearchStore, CronScheduleStore, CronTransitionStore, HookRegistrationStore,
@@ -462,17 +462,11 @@ impl StorageFactory for SqliteStorageFactory {
 }
 
 impl SqliteStorageBackend {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(path: impl AsRef<Path>) -> Result<Self, AtmError> {
-        Self::new_with_observability(path, Arc::new(observability::PassiveSqliteObservability))
-    }
-
-    pub fn new_with_observability(
-        path: impl AsRef<Path>,
-        observability: Arc<dyn SqliteObservability>,
-    ) -> Result<Self, AtmError> {
         Self::new_with_observability_and_read_pool_config(
             path,
-            observability,
+            Arc::new(observability::PassiveSqliteObservability),
             reader_pool::SharedReadPoolConfig::default(),
         )
     }
@@ -559,21 +553,6 @@ impl SqliteStorageBackend {
         Arc::clone(&self.diagnostic_timeline)
     }
 
-    pub fn save_message_record(
-        &self,
-        team: TeamName,
-        agent: AgentName,
-        message_key: MessageKey,
-        envelope: MessageEnvelope,
-    ) -> Result<(), AtmError> {
-        self.message_store().save_message(&Message {
-            team,
-            agent,
-            message_key,
-            envelope,
-        })
-    }
-
     pub fn roster_store(&self) -> Arc<dyn RosterStore + Send + Sync> {
         self.roster_store.clone()
     }
@@ -632,31 +611,11 @@ impl SqliteStorageBackend {
         Arc::clone(&self.nudge_template_override_store.db)
     }
 
-    pub fn replace_roster(
-        &self,
-        team: TeamName,
-        members: Vec<atm_storage::contract::RosterMember>,
-    ) -> Result<(), AtmError> {
-        self.roster_store()
-            .save_roster(&atm_storage::contract::RosterSnapshot {
-                team_name: team,
-                members,
-                refreshed_at: None,
-            })
-    }
-
     /// Samples mailbox/search reader-lane diagnostics without scheduling a
     /// reader operation. AV.4 records these values with benchmark campaigns.
     #[must_use]
     pub fn reader_lane_metrics(&self) -> ReaderLanesMetricsSnapshot {
         self.message_store.db.reader_lane_metrics()
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        match self.message_store.db.target_path() {
-            Some(path) => Some(path.as_path()),
-            None => None,
-        }
     }
 
     #[cfg(test)]
@@ -667,14 +626,6 @@ impl SqliteStorageBackend {
         limit: Option<usize>,
     ) -> Result<Vec<SqliteMailboxMetadataRow>, AtmError> {
         query_mailbox_metadata_rows(&self.message_store.db, team, agent, limit)
-    }
-
-    pub fn inspect_mail_store(&self) -> Result<(), AtmError> {
-        self.message_store.db.with_connection(|_| Ok(()))
-    }
-
-    pub fn inspect_roster_store(&self) -> Result<(), AtmError> {
-        self.roster_store.db.with_connection(|_| Ok(()))
     }
 }
 
