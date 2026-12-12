@@ -628,6 +628,13 @@ Required service rules:
 - `atm members` and `atm teams` must report ATM roster truth; Claude file drift
   is reported by `atm doctor`, not by treating `config.json` as the primary
   team/member surface
+- Both `atm teams add-member` and `atm teams update-member` accept `--role`
+  as the public alias for `--agent-type`. Built-in agent types are
+  `general-purpose`, `plan`, `lead`, `qa`, `worker`, `architect`, and `dev`;
+  other names remain valid. `add-member --harness` accepts the same values
+  as `update-member --harness`, rejects invalid values before adding a member,
+  and defaults to `claude-code`.
+
 - `add-member` must validate team existence and reject duplicate member names
   before mutating canonical ATM roster truth
 - `add-member` must project the resulting approved member set into

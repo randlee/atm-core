@@ -59,7 +59,7 @@ struct AddMemberCommand {
     member: String,
 
     /// Agent type (role) to store for the member: general-purpose, plan,
-    /// lead, qa, worker, architect, or any other name.
+    /// lead, qa, worker, architect, dev, or any other name.
     #[arg(long, visible_alias = "role", default_value = "general-purpose")]
     agent_type: String,
 
@@ -664,6 +664,70 @@ mod tests {
     use crate::commands::caller_context::CallerContext;
     use crate::observability::CliObservability;
 
+    #[test]
+    fn member_options_parse_and_validate() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            teams: TeamsCommand,
+        }
+        for (args, expected) in [
+            (
+                vec![
+                    "atm",
+                    "add-member",
+                    "team",
+                    "alice",
+                    "--harness",
+                    "codex-cli",
+                    "--role",
+                    "architect",
+                ],
+                "architect",
+            ),
+            (
+                vec!["atm", "update-member", "team", "alice", "--role", "dev"],
+                "dev",
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).expect("parse options");
+            match cli.teams.command.expect("command") {
+                TeamsSubcommand::AddMember(cmd) => {
+                    assert_eq!(cmd.agent_type, expected);
+                    let request = cmd
+                        .build_request(".".into(), ".".into())
+                        .expect("valid harness");
+                    assert_eq!(request.harness, RosterHarness::CodexCli);
+                }
+                TeamsSubcommand::UpdateMember(cmd) => {
+                    assert_eq!(cmd.agent_type.as_deref(), Some(expected))
+                }
+                _ => panic!("unexpected command"),
+            }
+        }
+        let cli = Cli::try_parse_from(["atm", "add-member", "team", "alice"]).unwrap();
+        let TeamsSubcommand::AddMember(cmd) = cli.teams.command.unwrap() else {
+            panic!("add")
+        };
+        assert_eq!(
+            cmd.build_request(".".into(), ".".into()).unwrap().harness,
+            RosterHarness::ClaudeCode
+        );
+        let cli =
+            Cli::try_parse_from(["atm", "add-member", "team", "alice", "--harness", "invalid"])
+                .unwrap();
+        let TeamsSubcommand::AddMember(cmd) = cli.teams.command.unwrap() else {
+            panic!("add")
+        };
+        assert!(
+            cmd.build_request(".".into(), ".".into())
+                .unwrap_err()
+                .to_string()
+                .contains("harness must be one of")
+        );
+    }
+
     fn test_runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -875,6 +939,7 @@ mod tests {
             team: "../evil".to_string(),
             member: TEST_SENDER.to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: None,
             backend: None,
@@ -900,6 +965,7 @@ mod tests {
             team: TEST_TEAM.to_string(),
             member: "../evil".to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: None,
             backend: None,
@@ -1027,6 +1093,7 @@ mod tests {
             team: TEST_TEAM.to_string(),
             member: TEST_SENDER.to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: None,
             backend: None,
@@ -1055,6 +1122,7 @@ mod tests {
             team: TEST_TEAM.to_string(),
             member: TEST_SENDER.to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: None,
             backend: None,
@@ -1084,6 +1152,7 @@ mod tests {
             team: TEST_TEAM.to_string(),
             member: TEST_SENDER.to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: None,
             backend: None,
@@ -1110,6 +1179,7 @@ mod tests {
             team: TEST_TEAM.to_string(),
             member: "new-member".to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: None,
             backend: None,
@@ -1463,6 +1533,7 @@ mod tests {
             team: TEST_TEAM.to_string(),
             member: "new-member".to_string(),
             agent_type: "worker".to_string(),
+            harness: "claude-code".to_string(),
             model: "gpt-5".to_string(),
             home_dir: Some(fixture.current_dir.clone()),
             pane_id: Some("21".to_string()),

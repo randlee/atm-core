@@ -1055,6 +1055,34 @@ mod tests {
     }
 
     #[test]
+    fn add_member_persists_requested_harness_and_role() {
+        let store = TestRosterStore::default();
+        let team: TeamName = TEST_TEAM.parse().expect("team");
+        store.seed(&team, vec![lead_member(TEST_TEAM, ROLE_TEAM_LEAD)]);
+        let root = tempfile::tempdir().expect("tempdir");
+        let request = AddMemberRequest::new(
+            root.path().to_path_buf(),
+            TEST_TEAM,
+            "architect-one",
+            "architect".to_owned(),
+            "model".to_owned(),
+            root.path().join("home"),
+            None,
+        )
+        .unwrap()
+        .with_harness(Some("codex-cli".to_owned()))
+        .unwrap();
+        add_member_with_roster_store(&store, request).expect("add member");
+        let members = store.members(&team);
+        let member = members
+            .iter()
+            .find(|m| m.agent_name.as_str() == "architect-one")
+            .unwrap();
+        assert_eq!(member.harness, RosterHarness::CodexCli);
+        assert_eq!(member.agent_type.as_str(), "architect");
+    }
+
+    #[test]
     fn add_member_rejects_reserved_daemon_name_without_changing_roster() {
         let store = TestRosterStore::default();
         let team: TeamName = TEST_TEAM.parse().expect("team");
