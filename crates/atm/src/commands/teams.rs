@@ -1822,4 +1822,162 @@ mod tests {
         let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
         assert_eq!(atm_error.code(), AtmErrorCode::TeamInvalid);
     }
+
+    #[derive(clap::Parser)]
+    struct AcceptanceCli {
+        #[command(flatten)]
+        teams: TeamsCommand,
+    }
+
+    fn parse_add(args: &[&str]) -> AddMemberCommand {
+        use clap::Parser;
+        let mut argv = vec!["atm", "add-member", TEST_TEAM];
+        argv.extend_from_slice(args);
+        match AcceptanceCli::try_parse_from(argv)
+            .expect("parse add-member")
+            .teams
+            .command
+            .expect("command")
+        {
+            TeamsSubcommand::AddMember(mut cmd) => {
+                cmd.json = true;
+                cmd
+            }
+            _ => panic!("expected add-member"),
+        }
+    }
+
+    fn parse_update(args: &[&str]) -> UpdateMemberCommand {
+        use clap::Parser;
+        let mut argv = vec!["atm", "update-member", TEST_TEAM];
+        argv.extend_from_slice(args);
+        match AcceptanceCli::try_parse_from(argv)
+            .expect("parse update-member")
+            .teams
+            .command
+            .expect("command")
+        {
+            TeamsSubcommand::UpdateMember(mut cmd) => {
+                cmd.json = true;
+                cmd
+            }
+            _ => panic!("expected update-member"),
+        }
+    }
+
+    fn caller() -> CallerContext {
+        CallerContext {
+            caller_identity: TEST_SENDER.parse().expect("caller"),
+            caller_chat_id: None,
+            caller_team: TEST_TEAM.parse().expect("team"),
+            activity_observation: None,
+        }
+    }
+
+    fn roster_members() -> Vec<atm_core::team_admin::MemberSummary> {
+        super::with_retained_roster_store(|roster_store| {
+            atm_core::team_admin::list_members_with_roster_store(
+                roster_store,
+                atm_core::team_admin::MembersQuery {
+                    team: TEST_TEAM.parse().expect("team"),
+                    caller_identity: None,
+                    live_cwd: None,
+                },
+            )
+        })
+        .expect("list members")
+        .members
+    }
+
+    fn roster_member(name: &str) -> atm_core::team_admin::MemberSummary {
+        roster_members()
+            .into_iter()
+            .find(|member| member.name.as_str() == name)
+            .unwrap_or_else(|| panic!("member {name} in roster"))
+    }
+
+    #[test]
+    #[serial(env)]
+    fn add_member_harness_and_role_reach_the_members_projection() {
+        let fixture = Fixture::new();
+        fixture.with_env_and_cwd(|| {
+            let runtime = test_runtime();
+            runtime
+                .block_on(
+                    parse_add(&["arch", "--harness", "codex-cli", "--role", "architect"])
+                        .run(fixture.home_dir.clone()),
+                )
+                .expect("add-member with harness and role");
+            let added = roster_member("arch");
+            assert_eq!(added.harness, RosterHarness::CodexCli);
+            assert_eq!(added.agent_type, "architect");
+
+            runtime
+                .block_on(parse_add(&["plain"]).run(fixture.home_dir.clone()))
+                .expect("add-member without harness");
+            assert_eq!(roster_member("plain").harness, RosterHarness::ClaudeCode);
+        });
+    }
+
+    #[test]
+    #[serial(env)]
+    fn add_member_invalid_harness_matches_update_error_and_adds_nothing() {
+        let fixture = Fixture::new();
+        fixture.with_env_and_cwd(|| {
+            let runtime = test_runtime();
+            let before = roster_members();
+            let add_error = runtime
+                .block_on(
+                    parse_add(&["bogus-member", "--harness", "bogus"])
+                        .run(fixture.home_dir.clone()),
+                )
+                .expect_err("invalid harness is refused");
+            let update_error = runtime
+                .block_on(
+                    parse_update(&[TEST_SENDER, "--harness", "bogus"])
+                        .run(fixture.home_dir.clone(), caller()),
+                )
+                .expect_err("update-member refuses the same harness");
+            assert_eq!(add_error.to_string(), update_error.to_string());
+            assert_eq!(roster_members(), before, "roster unchanged");
+        });
+    }
+
+    #[test]
+    #[serial(env)]
+    fn role_and_agent_type_store_the_same_value_on_both_commands() {
+        let fixture = Fixture::new();
+        fixture.with_env_and_cwd(|| {
+            let runtime = test_runtime();
+            for (member, flag) in [("by-role", "--role"), ("by-type", "--agent-type")] {
+                runtime
+                    .block_on(parse_add(&[member, flag, "dev"]).run(fixture.home_dir.clone()))
+                    .expect("add-member");
+                assert_eq!(roster_member(member).agent_type, "dev");
+            }
+            for (flag, value) in [("--role", "architect"), ("--agent-type", "qa")] {
+                runtime
+                    .block_on(
+                        parse_update(&[TEST_SENDER, flag, value])
+                            .run(fixture.home_dir.clone(), caller()),
+                    )
+                    .expect("update-member");
+                assert_eq!(roster_member(TEST_SENDER).agent_type, value);
+            }
+        });
+    }
+
+    #[test]
+    fn role_is_shown_in_help_for_add_and_update_member() {
+        use clap::CommandFactory;
+        let mut command = AcceptanceCli::command();
+        for name in ["add-member", "update-member"] {
+            let help = command
+                .find_subcommand_mut(name)
+                .unwrap_or_else(|| panic!("{name} subcommand"))
+                .render_long_help()
+                .to_string();
+            assert!(help.contains("--role"), "{name} help lists --role:\n{help}");
+        }
+    }
 }
