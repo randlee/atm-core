@@ -163,40 +163,11 @@ pub fn loopback_tcp_client(
     endpoint_record_path: impl AsRef<Path>,
     request_timeout: Duration,
 ) -> Result<Arc<dyn DaemonApiClient>, AtmError> {
-    if request_timeout.is_zero() {
-        return Err(AtmError::config(
-            "loopback HTTP client request timeout must be greater than zero",
-        ));
-    }
-    if endpoint_record_path.as_ref().as_os_str().is_empty() {
-        return Err(AtmError::config(
-            "loopback HTTP client endpoint record path must not be empty",
-        ));
-    }
     let connector = LoopbackTcpConnector::new(endpoint_record_path.as_ref())?;
     Ok(Arc::new(HttpRuntimeClient::new(
         Arc::new(connector),
         request_timeout,
     )))
-}
-
-/// Fetch and decode the bounded diagnostic-timeline projection from the
-/// capability-authenticated loopback daemon.
-async fn loopback_tcp_get_diagnostics(
-    endpoint_record_path: impl AsRef<Path>,
-    path: &str,
-    request_timeout: Duration,
-) -> Result<atm_core::observability_counters::DiagnosticTimelineResponse, AtmError> {
-    let body = crate::loopback_read::get_json(
-        endpoint_record_path.as_ref(),
-        path.to_owned(),
-        request_timeout,
-    )
-    .await?;
-    serde_json::from_slice(&body).map_err(|error| {
-        AtmError::daemon_unavailable("daemon returned an invalid diagnostic timeline response")
-            .with_cause(error)
-    })
 }
 
 /// Typed client for the bounded, read-only `/v1/diagnostics` route.
@@ -242,7 +213,12 @@ pub async fn diagnostics_query(
         url.path(),
         url.query().expect("limit is always present")
     );
-    loopback_tcp_get_diagnostics(endpoint_record_path, &path, request_timeout).await
+    let body = crate::loopback_read::get_json(endpoint_record_path.as_ref(), path, request_timeout)
+        .await?;
+    serde_json::from_slice(&body).map_err(|error| {
+        AtmError::daemon_unavailable("daemon returned an invalid diagnostic timeline response")
+            .with_cause(error)
+    })
 }
 
 /// Builds the shared typed client for one explicitly configured direct peer.
@@ -256,12 +232,8 @@ pub fn direct_peer_tcp_client(
     port: NonZeroU16,
     request_timeout: Duration,
 ) -> Result<Arc<dyn DaemonApiClient + Send + Sync>, AtmError> {
-    direct_peer_tcp_client_with_shared_client(
-        host,
-        port,
-        request_timeout,
-        shared_direct_peer_client()?,
-    )
+    let connector = DirectPeerTcpConnector::new(shared_direct_peer_client()?, host, port);
+    Ok(peer_write_client(connector, request_timeout))
 }
 
 /// Builds the process-owned plaintext peer client. Cloning this handle is
@@ -278,21 +250,6 @@ pub fn shared_direct_peer_client() -> Result<reqwest::Client, AtmError> {
         })
 }
 
-/// Builds one typed peer-write facade using the daemon-owned plaintext client.
-pub(crate) fn direct_peer_tcp_client_with_shared_client(
-    host: HostName,
-    port: NonZeroU16,
-    request_timeout: Duration,
-    client: reqwest::Client,
-) -> Result<Arc<dyn DaemonApiClient + Send + Sync>, AtmError> {
-    Ok(Arc::new(direct_peer_write_client(
-        host,
-        port,
-        request_timeout,
-        client,
-    )?))
-}
-
 /// Builds the typed peer-write client over the daemon-owned opaque-stream
 /// pool. The pool key is the configured host authority; TLS remains outside
 /// this crate behind the established-stream adapter seam.
@@ -301,31 +258,21 @@ pub(crate) fn pooled_peer_stream_write_client(
     port: NonZeroU16,
     request_timeout: Duration,
     pool: PeerConnectionPool,
-) -> Result<Arc<dyn DaemonApiClient + Send + Sync>, AtmError> {
-    if request_timeout.is_zero() {
-        return Err(AtmError::config(
-            "direct peer HTTP client request timeout must be greater than zero",
-        ));
-    }
+) -> Arc<dyn DaemonApiClient + Send + Sync> {
     let connector = PooledPeerStreamConnector::new(host, port, pool);
-    let client = Arc::new(HttpRuntimeClient::new(Arc::new(connector), request_timeout));
-    Ok(Arc::new(PeerStreamWriteClient { client }))
+    peer_write_client(connector, request_timeout)
 }
 
-pub(crate) fn direct_peer_write_client(
-    host: HostName,
-    port: NonZeroU16,
+pub(crate) fn peer_write_client<Connector>(
+    connector: Connector,
     request_timeout: Duration,
-    client: reqwest::Client,
-) -> Result<DirectPeerWriteClient, AtmError> {
-    if request_timeout.is_zero() {
-        return Err(AtmError::config(
-            "direct peer HTTP client request timeout must be greater than zero",
-        ));
-    }
-    let connector = DirectPeerTcpConnector::new(client, host, port);
-    let client = Arc::new(HttpRuntimeClient::new(Arc::new(connector), request_timeout));
-    Ok(DirectPeerWriteClient { client })
+) -> Arc<dyn DaemonApiClient + Send + Sync>
+where
+    Connector: HttpRuntimeConnector + 'static,
+{
+    Arc::new(PeerWriteClient {
+        client: Arc::new(HttpRuntimeClient::new(Arc::new(connector), request_timeout)),
+    })
 }
 
 /// Selects the owner-authorized local daemon for every canonical write.
@@ -481,7 +428,7 @@ fn build_loopback_reqwest_client() -> Result<reqwest::Client, HttpRuntimeClientF
 /// Reqwest owns DNS, connection and HTTP. This adapter owns only the
 /// configured peer authority; it does not duplicate ATM request processing.
 #[derive(Debug)]
-struct DirectPeerTcpConnector {
+pub(crate) struct DirectPeerTcpConnector {
     client: reqwest::Client,
     authority: String,
 }
@@ -503,54 +450,28 @@ struct PooledPeerStreamConnector {
 /// write.  Supplying a caller-originated provenance pair is supported for
 /// handoff from an origin writer; otherwise the first peer boundary creates
 /// the immutable pair once.
-pub(crate) struct DirectPeerWriteClient {
-    client: Arc<HttpRuntimeClient<DirectPeerTcpConnector>>,
-}
-
-/// Mirrors the direct peer's one-write provenance completion while replacing
-/// only connection establishment with the selected opaque stream adapter.
-struct PeerStreamWriteClient<Connector> {
+/// Completes one-write provenance and leaves request encoding, deadlines,
+/// response decoding, and errors to the shared HTTP client for either peer
+/// connector.
+struct PeerWriteClient<Connector> {
     client: Arc<HttpRuntimeClient<Connector>>,
 }
 
-impl<Connector> boundary::sealed::Sealed for PeerStreamWriteClient<Connector> where
-    Connector: Send + Sync
-{
-}
+impl<Connector> boundary::sealed::Sealed for PeerWriteClient<Connector> where Connector: Send + Sync {}
 
 #[async_trait]
-impl<Connector> DaemonApiClient for PeerStreamWriteClient<Connector>
+impl<Connector> DaemonApiClient for PeerWriteClient<Connector>
 where
     Connector: HttpRuntimeConnector + 'static,
 {
     async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
-        execute_peer_write(&self.client, request, None).await
-    }
-}
-
-impl boundary::sealed::Sealed for DirectPeerWriteClient {}
-
-#[async_trait]
-impl DaemonApiClient for DirectPeerWriteClient {
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
-        self.execute_with_optional_request_id(request, None).await
-    }
-}
-
-impl DirectPeerWriteClient {
-    async fn execute_with_optional_request_id(
-        &self,
-        request: ApiRequest,
-        request_id: Option<RequestId>,
-    ) -> Result<ApiResponse, AtmError> {
-        execute_peer_write(&self.client, request, request_id).await
+        execute_peer_write(&self.client, request).await
     }
 }
 
 async fn execute_peer_write<Connector: HttpRuntimeConnector>(
     client: &HttpRuntimeClient<Connector>,
     request: ApiRequest,
-    request_id: Option<RequestId>,
 ) -> Result<ApiResponse, AtmError> {
     let RequestEnvelope::Write(write) = request.into_inner() else {
         return Err(AtmError::validation(
@@ -558,17 +479,12 @@ async fn execute_peer_write<Connector: HttpRuntimeConnector>(
         ));
     };
     let write = *write;
-    let has_id = write.origin_message_id.is_some();
-    let has_timestamp = write.origin_timestamp.is_some();
-    if has_id != has_timestamp {
-        return Err(AtmError::validation(
-            "direct peer write origin metadata must contain both message ID and timestamp",
-        ));
-    }
-    let write = if has_id {
-        write
-    } else {
-        write.with_origin_metadata(AtmMessageId::new(), IsoTimestamp::now())
+    let write = match (write.origin_message_id, write.origin_timestamp) {
+        (Some(_), Some(_)) => write,
+        (message_id, timestamp) => write.with_origin_metadata(
+            message_id.unwrap_or_else(AtmMessageId::new),
+            timestamp.unwrap_or_else(IsoTimestamp::now),
+        ),
     };
     // A direct peer accepts this as an ordinary inbound write even when it
     // carries an ACK's causal link. Decode the remote response as `Sent`;
@@ -581,13 +497,13 @@ async fn execute_peer_write<Connector: HttpRuntimeConnector>(
             RequestEnvelope::Write(Box::new(write)),
             RequestEnvelope::Write(Box::new(peer_response_shape)),
             RequestDeadline::after(client.request_timeout),
-            request_id,
+            None,
         )
         .await
 }
 
 impl DirectPeerTcpConnector {
-    fn new(client: reqwest::Client, host: HostName, port: NonZeroU16) -> Self {
+    pub(crate) fn new(client: reqwest::Client, host: HostName, port: NonZeroU16) -> Self {
         Self {
             authority: direct_peer_authority(&host, port),
             client,
@@ -614,13 +530,7 @@ impl HttpRuntimeConnector for DirectPeerTcpConnector {
     }
 
     fn deadline_elapsed(&self) -> HttpRuntimeClientFailure {
-        HttpRuntimeClientFailure::PeerConnectTimeout {
-            target: self.authority.clone(),
-            cause: format!(
-                "{} did not resolve or establish a connection before the configured request deadline",
-                self.connection_target()
-            ),
-        }
+        peer_connect_deadline_failure(&self.authority, &self.connection_target())
     }
 
     async fn exchange(
@@ -1004,7 +914,7 @@ mod tests {
     use super::{
         DirectPeerTcpConnector, HttpRuntimeClient, HttpRuntimeClientFailure, HttpRuntimeConnector,
         LoopbackTcpConnector, TransportGeneration, direct_peer_connection_failure,
-        direct_peer_tcp_client, execute_reqwest_request, load_active_loopback_endpoint_blocking,
+        execute_peer_write, execute_reqwest_request, load_active_loopback_endpoint_blocking,
         local_request_timeout_failure, selected_write_transport, shared_direct_peer_client,
     };
 
@@ -1128,16 +1038,54 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn direct_peer_client_rejects_a_zero_request_budget_before_connecting() {
-        let error = direct_peer_tcp_client(
-            "peer.example.test".parse().expect("host"),
-            std::num::NonZeroU16::new(43101).expect("port"),
-            Duration::ZERO,
+    #[tokio::test]
+    async fn peer_write_fills_missing_origin_metadata_without_replacing_present_values() {
+        let connector = Arc::new(RecordingConnector::default());
+        connector
+            .responses
+            .lock()
+            .expect("responses")
+            .extend([Ok(sent_response()), Ok(sent_response())]);
+        let client =
+            HttpRuntimeClient::new(Arc::clone(&connector), atm_core::test_support::HANG_GUARD);
+
+        let original_id = atm_core::schema::AtmMessageId::new();
+        let mut request = match write_request() {
+            RequestEnvelope::Write(request) => *request,
+            _ => unreachable!("fixture is a write"),
+        };
+        request.origin_message_id = Some(original_id);
+        request.origin_timestamp = None;
+        execute_peer_write(
+            &client,
+            ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
         )
-        .err()
-        .expect("zero budget must fail before a peer request is attempted");
-        assert!(error.message().contains("timeout"));
+        .await
+        .expect("peer write completes missing timestamp");
+
+        let original_timestamp = atm_core::types::IsoTimestamp::now();
+        let mut request = match write_request() {
+            RequestEnvelope::Write(request) => *request,
+            _ => unreachable!("fixture is a write"),
+        };
+        request.origin_message_id = None;
+        request.origin_timestamp = Some(original_timestamp);
+        execute_peer_write(
+            &client,
+            ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+        )
+        .await
+        .expect("peer write completes missing message ID");
+
+        let requests = connector.requests.lock().expect("requests");
+        let first: atm_core::send::WriteRequest =
+            serde_json::from_slice(&requests[0].body).expect("first peer request");
+        assert_eq!(first.origin_message_id, Some(original_id));
+        assert!(first.origin_timestamp.is_some());
+        let second: atm_core::send::WriteRequest =
+            serde_json::from_slice(&requests[1].body).expect("second peer request");
+        assert!(second.origin_message_id.is_some());
+        assert_eq!(second.origin_timestamp, Some(original_timestamp));
     }
 
     #[test]
