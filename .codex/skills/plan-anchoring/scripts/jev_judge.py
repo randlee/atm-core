@@ -15,13 +15,14 @@ required for ANC anchors and defaults to the statement for REQ/ADR anchors
 (register text). A record whose anchor lacks `quote` is read as quote =
 statement; `validate` reports it.
 
-Standard library only. Python 3.9+. One exception: a live Jev call reads the
-committed ``allow_remote_judge`` answer through ``plan_anchor_settings.py``
-(PyYAML when the settings file exists), imported lazily inside that check, so
---dry-run, --answers-file and every offline subcommand stay stdlib-only.
+Python 3.11+. Offline paths use the standard library (plus lazy PyYAML settings
+lookup where needed). A live Jev call checks the committed
+``allow_remote_judge`` answer, then uses the optional sc-decidr wheel for
+credentials and provider transport; dry runs and fixture answers do not import
+the wheel.
 
 Expected failures travel as values: a function that can fail returns
-``Ok(value)`` or ``Err(JudgeError)`` (see ``result.py``) and its caller
+``Ok(value)`` or ``Err(ClientError)`` (see ``result.py``) and its caller
 propagates the ``Err`` explicitly. ``main`` is the only place an error becomes
 JSON on stdout and an exit code; anything unexpected that still raises is
 reported there as SCRIPT.INTERNAL.
@@ -50,6 +51,10 @@ Subcommands
                   repeat) on stdout as each answer arrives, teed to anchor-runs/tournament-<run>.jsonl; never writes beads
   bead-batch      high layer: item beads x an anchor's question bead (and its open candidate children) as batch
                   request lines (--emit prints them), then the low layer; reads beads only
+  trace           records (REQ/ADR/NFR, read only through Raptor; DEPENDENCY.RAPTOR without it) x locked anchors:
+                  four Jev questions per cell, classified here as serves, related, exceeds, conflicts or none; then
+                  (--overlap, default on) which statements of records sharing an anchor column another already states;
+                  writes trace-<UTC>.json (render: change_report.py --trace)
   tournament      run one anchor's question tournament through the low layer (oracle x candidate bundles x repeats) and
                   score it; writes result_vars.json for the anchor-tuning agent; data.accepted; never writes beads
 
@@ -76,8 +81,7 @@ Exit codes
      arguments as VALIDATION.INPUT, a missing or unreadable file, a malformed
      record or override, bad credentials, remote judging not allowed by
      allow_remote_judge in .sc/plan-anchor/settings.yaml as
-     POLICY.REMOTE_JUDGE_DISABLED, a plan bead that does not fit one Jev
-     request as PLAN.TOO_LARGE, a missing dependency, an internal error as
+     POLICY.REMOTE_JUDGE_DISABLED, a missing dependency, an internal error as
      SCRIPT.INTERNAL, and any Jev call that produced no answer: a Jev HTTP
      error, a network or transport failure, an invalid response, or a missing
      or malformed answers-file entry, in `judge`, `check-fixtures`,
@@ -90,64 +94,32 @@ Exit codes
   line has an answer (or --dry-run / --emit); exit 2 with the error envelope on
   stderr when any line has none (each such line has ok false and its error);
   an error before the first line prints the envelope on stdout as usual.
-
-Plan-gate size handling
-  The plan gate never shortens prose. A bead that fits (--max-item-chars, and
-  --max-request-bytes for every anchor) is sent whole. Otherwise fenced code
-  blocks longer than --max-code-lines are reduced to their signature lines plus
-  a redaction marker, longest first and one at a time, until it fits; a bead
-  that does not fit with all of them reduced is refused before anything is
-  sent (PLAN.TOO_LARGE), and
-  a context overflow from Jev fails the run as PLAN.TOO_LARGE (exit 2; the
-  partial run file is kept). The
-  development gate keeps the truncate-and-halve behaviour.
 """
 from __future__ import annotations
 
 import argparse
-import asyncio
-import collections
-import concurrent.futures
 import datetime as _dt
 import hashlib
-import http.client
 import json
-import math
 import os
 import pathlib
 import re
 import subprocess
 import sys
-import threading
 import time
-import urllib.error
-import urllib.request
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from result import Err, Ok, Result, utf8_stdio  # noqa: E402
+import decidr_client  # noqa: E402
+from decidr_client import (ClientError, from_tool_error, typed_answer, NoulAnswer, ChoiceAnswer, ScoreAnswer, BoxAnswer)  # noqa: E402
 
 
-JEV_URL = "https://api.typesafe.ai/v1/systemone"  # tests redirect by patching this constant in-process
-TYPESAFE_KEY_ENV = "TYPESAFE_API_KEY"
-CREDENTIAL_SERVICE = "plan-anchor"
-CREDENTIAL_ACCOUNT = "typesafe-api-key"
-WINDOWS_CREDENTIAL_TARGET = f"{CREDENTIAL_SERVICE}:{CREDENTIAL_ACCOUNT}"
-DEFAULT_MODEL = "jev-latest"
+DEFAULT_MODEL = "jev"
 DEFAULT_THRESHOLD = 0.6
-DEFAULT_MAX_ITEM_CHARS = 24000
-DEFAULT_MAX_CODE_LINES = 8  # plan gate: shortest fenced block that may go to Jev as signatures when a bead does not fit
+DEFAULT_MAX_CODE_LINES = 8  # shape: fenced blocks longer than this count toward chars_after_reduction
 CODE_REDACTION_MARKER = "<redacted: {dropped} of {total} code lines are in the plan but were not sent to Jev>"
-DEFAULT_MAX_REQUEST_BYTES = 24000  # plan gate: what Jev reads reliably (a planted contradiction 28k deep scored 0.46 vs 0.79 near the top)
-DEFAULT_MAX_REQUEST_BYTES_DEV = 64000  # dev gate: evidence is long; Jev accepted 107k bytes in one attempt, halving never fired in 245 requests
 NEAR_THRESHOLD_BAND = 0.10         # a confidence this close to the threshold triggers one confirming re-judge (15/50 identical cells moved > 0.10)
-DEFAULT_MIN_ITEM_CHARS = 2000      # below this the item is not shortened further on a context overflow
-MAX_RESPONSE_BYTES = 1048576
-MAX_ATTEMPTS = 3                   # per anchor, for transport-level failures (429, 529, 5xx, network, bad response)
-RETRY_DELAYS = (1.0, 2.0)          # seconds before the second and third attempt; Retry-After overrides the first
-MAX_RETRY_AFTER = 30.0
-PROBABILITY_ROUNDING = 0.01        # Jev rounds each probability; the sum may be off by this per option
-TRUNCATION_MARKER = "\n[... truncated by jev_judge; keep the state small ...]"
 HERE = pathlib.Path(__file__).resolve().parent
 QUESTIONS_DIR = HERE.parent / "assets" / "questions"
 TRIAGE_ASSETS = HERE.parent / "assets" / "triage"
@@ -174,7 +146,6 @@ EXCLUSION_KEYS = ("item", "reason")
 SEVERITY = {v: i for i, v in enumerate(VERDICTS)}
 REQUIRED_ROLES = ("relevance", "compliance", "conflict")
 ABORT_CODES = ("AUTH.CREDENTIALS", "POLICY.REMOTE_JUDGE_DISABLED")
-TRANSIENT_CODES = ("JEV.RATE_LIMITED", "JEV.OVERLOADED", "JEV.NETWORK", "JEV.RESPONSE_INVALID")
 FIXTURE_EXPECTED = {"pass": ("satisfied",), "fail": ("not_addressed", "contradicted")}
 ITEM_SECTIONS = (("description", "Description"), ("design", "Design"), ("acceptance_criteria", "Acceptance criteria"), ("notes", "Notes"))
 
@@ -200,8 +171,6 @@ REQUIREMENT_FORM_WARNINGS = (
     "not phrased as a testable requirement",
 )
 
-_sleep = time.sleep  # replaced in tests
-
 SAFE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 BEARER_RE = re.compile(r"(?i)(bearer\s+)[^\s\"']+")
 
@@ -209,57 +178,24 @@ BEARER_RE = re.compile(r"(?i)(bearer\s+)[^\s\"']+")
 # --------------------------------------------------------------------------- #
 # plumbing
 # --------------------------------------------------------------------------- #
-class JudgeError:
-    """An expected failure, carried in Err. Never raised: main() turns it into the error envelope and exit 2."""
-
-    def __init__(self, code: str, message: str, recoverable: bool = False, action: str = "",
-                 status=None, retry_after=None):
-        self.code = code
-        self.message = message
-        self.recoverable = recoverable
-        self.action = action
-        self.status = status            # HTTP status when the error came from Jev
-        self.retry_after = retry_after  # parsed Retry-After header, seconds, or None
-        self.meta = {}                  # attempt / shortening bookkeeping, filled by judge_with_policy
-        self.data = None                # optional facts that explain the error (PLAN.TOO_LARGE carries the bead's shape)
-
-    def __str__(self) -> str:
-        return self.message
-
-    def __repr__(self) -> str:
-        return f"JudgeError({self.code!r}, {self.message!r})"
-
-    def to_json(self) -> dict:
-        return redact_sensitive({
-            "success": False,
-            "data": self.data,
-            "error": {
-                "code": self.code,
-                "message": str(self),
-                "recoverable": self.recoverable,
-                "suggested_action": self.action,
-            },
-        })
-
-
-def fail(code: str, message: str, **fields) -> Err[JudgeError]:
+def fail(code: str, message: str, *, action="", **fields) -> Err[ClientError]:
     """An expected failure as a value: ``return fail(...)`` where the old code raised."""
-    return Err(JudgeError(code, message, **fields))
+    return Err(ClientError(code, message, action=action, **fields))
 
 
-def jev_failure(what: str, failures: list, total: int, data: dict) -> Err[JudgeError]:
+def jev_failure(what: str, failures: list, total: int, data: dict) -> Err[ClientError]:
     """Some Jev calls produced no answer: the command could not do its job (exit 2), never a negative result.
 
-    ``failures`` is ``[(label, JudgeError)]`` in report order; the envelope takes the first failure's code and
+    ``failures`` is ``[(label, ClientError)]`` in report order; the envelope takes the first failure's code and
     action, and ``data`` (the partial work, e.g. the run path) gains ``failures`` so nothing judged is lost.
     """
     first = failures[0][1]
     shown = "; ".join(f"{label}: {e.code} ({e.message})" for label, e in failures[:5])
     if len(failures) > 5:
         shown += f"; +{len(failures) - 5} more"
-    out = JudgeError(first.code, f"{len(failures)} of {total} {what} got no answer from Jev: {shown}",
-                     recoverable=all(e.recoverable for _, e in failures),
-                     action=first.action or "Fix the cause named in the message and rerun the command.")
+    out = ClientError(first.code, f"{len(failures)} of {total} {what} got no answer from Jev: {shown}",
+                     retryable=all(e.retryable for _, e in failures),
+                     action=first.action)
     out.data = dict(data, failures=[{"id": label, "code": e.code, "message": e.message} for label, e in failures])
     return Err(out)
 
@@ -282,7 +218,7 @@ def redact_sensitive(value):
 
 
 def emit(obj, fmt: str = "json") -> None:
-    obj = redact_sensitive(obj)
+    obj = redact_sensitive(decidr_client.json_answers(obj))
     if fmt == "json":
         print(json.dumps(obj, indent=2, ensure_ascii=False))
     else:
@@ -303,7 +239,7 @@ def history_event(event: str, **fields) -> dict:
     return ev
 
 
-def load_json(path: str, what: str) -> Result[Any, JudgeError]:
+def load_json(path: str, what: str) -> Result[Any, ClientError]:
     if path == "-":
         raw = sys.stdin.read()
         try:
@@ -322,7 +258,7 @@ def load_json(path: str, what: str) -> Result[Any, JudgeError]:
         return fail("INPUT.MALFORMED", f"{what} could not be read: {exc}", action=f"Check {path} is a readable UTF-8 file.")
 
 
-def load_record(path: str) -> Result[dict, JudgeError]:
+def load_record(path: str) -> Result[dict, ClientError]:
     loaded = load_json(path, "anchors.json")
     if isinstance(loaded, Err):
         return loaded
@@ -332,7 +268,7 @@ def load_record(path: str) -> Result[dict, JudgeError]:
     return Ok(rec)
 
 
-def load_run(path: str, what: str) -> Result[dict, JudgeError]:
+def load_run(path: str, what: str) -> Result[dict, ClientError]:
     loaded = load_json(path, what)
     if isinstance(loaded, Err):
         return loaded
@@ -352,8 +288,8 @@ def write_text_atomic(path: str, text: str) -> None:
 
 
 def save_json(path: str, obj: dict) -> None:
-    """Write ``obj`` as JSON, redacted as ``emit`` redacts stdout (REQ-017): no key or bearer token reaches a file."""
-    write_text_atomic(path, json.dumps(redact_sensitive(obj), indent=2, ensure_ascii=False) + "\n")
+    """Write ``obj`` as JSON, redacted as ``emit`` redacts stdout: no key or bearer token reaches a file."""
+    write_text_atomic(path, json.dumps(redact_sensitive(decidr_client.json_answers(obj)), indent=2, ensure_ascii=False) + "\n")
 
 
 def short_date(iso: str) -> str:
@@ -373,7 +309,7 @@ def _inside(path: pathlib.Path, root: pathlib.Path) -> bool:
 
 
 def canonical_workspace_path(raw: str, root: pathlib.Path, what: str, *, must_exist: bool,
-                             regular_file: bool = False) -> Result[pathlib.Path, JudgeError]:
+                             regular_file: bool = False) -> Result[pathlib.Path, ClientError]:
     if not raw or not raw.strip():
         return fail("VALIDATION.PATH", f"{what} is empty", action=f"Pass a {what} inside the repository.")
     candidate = pathlib.Path(raw).expanduser()
@@ -393,7 +329,7 @@ def canonical_workspace_path(raw: str, root: pathlib.Path, what: str, *, must_ex
     return Ok(resolved)
 
 
-def cmd_agent_preflight(args) -> Result[dict, JudgeError]:
+def cmd_agent_preflight(args) -> Result[dict, ClientError]:
     """Fail closed before an agent reads local evidence or sends it to Jev."""
     try:
         root = pathlib.Path(args.workspace_root).expanduser().resolve(strict=True)
@@ -475,7 +411,7 @@ def empty_record(plan: str, intent_ref: str) -> dict:
     }
 
 
-def anchor_list(rec: dict) -> Result[list, JudgeError]:
+def anchor_list(rec: dict) -> Result[list, ClientError]:
     anchors = rec.get("anchors")
     if anchors is None:
         anchors = rec["anchors"] = []
@@ -484,7 +420,7 @@ def anchor_list(rec: dict) -> Result[list, JudgeError]:
     return Ok(anchors)
 
 
-def find_anchor(rec: dict, anchor_id: str) -> Result[dict, JudgeError]:
+def find_anchor(rec: dict, anchor_id: str) -> Result[dict, ClientError]:
     listed = anchor_list(rec)
     if isinstance(listed, Err):
         return listed
@@ -494,7 +430,7 @@ def find_anchor(rec: dict, anchor_id: str) -> Result[dict, JudgeError]:
     return fail("ANCHOR.UNKNOWN", f"No anchor with id {anchor_id}", action="Check anchors.json for the exact ID.")
 
 
-def next_anc_id(rec: dict) -> Result[str, JudgeError]:
+def next_anc_id(rec: dict) -> Result[str, ClientError]:
     listed = anchor_list(rec)
     if isinstance(listed, Err):
         return listed
@@ -506,10 +442,10 @@ def next_anc_id(rec: dict) -> Result[str, JudgeError]:
     return Ok(f"ANC-{(max(nums) + 1 if nums else 1):03d}")
 
 
-def require_valid(rec: dict) -> Result[None, JudgeError]:
+def require_valid(rec: dict) -> Result[None, ClientError]:
     problems = validate_record(rec)
     if problems:
-        return fail("VALIDATION.ANCHORS", "anchors.json has problems: " + "; ".join(problems[:5]), recoverable=True,
+        return fail("VALIDATION.ANCHORS", "anchors.json has problems: " + "; ".join(problems[:5]), retryable=True,
                     action="Run `jev_judge.py validate` and fix the record first.")
     return Ok(None)
 
@@ -608,19 +544,19 @@ def similar_anchors(anchors: list, statement: str, quote: str, floor: float = SI
     return found
 
 
-def lint_or_refuse(statement: str, quote: str, source_type: str, strict: bool) -> Result[list, JudgeError]:
+def lint_or_refuse(statement: str, quote: str, source_type: str, strict: bool) -> Result[list, ClientError]:
     """Run the lint; the verbatim rule is always a refusal for ANC, every other warning only under --strict.
 
     Both are refusals (``is_refusal``): the caller reports them in data.refused with exit 0.
     """
     warnings = lint_statement(statement, quote, source_type)
     if LINT_VERBATIM in warnings:
-        refused = JudgeError("VALIDATION.INPUT", LINT_VERBATIM_PROBLEM, recoverable=True,
+        refused = ClientError("VALIDATION.INPUT", LINT_VERBATIM_PROBLEM, retryable=True,
                              action="Write the statement as a testable requirement in the orchestrator's words; keep the user's words in --quote.")
         refused.refusal = True
         return Err(refused)
     if strict and warnings:
-        return fail("ANCHOR.LINT", "statement has testability warnings: " + "; ".join(warnings), recoverable=True,
+        return fail("ANCHOR.LINT", "statement has testability warnings: " + "; ".join(warnings), retryable=True,
                     action="Reword the statement (see references/anchor-capture.md), or drop --strict to record it anyway.")
     return Ok(warnings)
 
@@ -628,23 +564,23 @@ def lint_or_refuse(statement: str, quote: str, source_type: str, strict: bool) -
 REFUSAL_CODES = ("ANCHOR.LINT", "ANCHOR.DUPLICATE_CANDIDATE", "ANCHOR.NOT_TESTABLE", "ANCHOR.DUPLICATE")
 
 
-def is_refusal(error: JudgeError) -> bool:
+def is_refusal(error: ClientError) -> bool:
     """A quality gate's no (lint, duplicate, verbatim quote, rubric): a negative answer, not a tool failure."""
     return error.code in REFUSAL_CODES or getattr(error, "refusal", False)
 
 
-def refusal(error: JudgeError, verb: str, **data) -> Ok:
+def refusal(error: ClientError, verb: str, **data) -> Ok:
     """A quality gate said no (`add`/`update`): a completed negative answer, so success with data.<verb> false and exit 0.
 
     data.refused keeps the code, message, recoverable flag and suggested action the refusal used to carry as an error.
     """
-    out = {verb: False, "refused": {"code": error.code, "message": error.message, "recoverable": error.recoverable,
+    out = {verb: False, "refused": {"code": error.code, "message": error.message, "recoverable": error.retryable,
                                     "suggested_action": error.action}}
     out.update(data)
     return Ok({"success": True, "data": out, "error": None})
 
 
-def cmd_add(args) -> Result[dict, JudgeError]:
+def cmd_add(args) -> Result[dict, ClientError]:
     p = pathlib.Path(args.anchors)
     if p.exists():
         loaded = load_record(args.anchors)
@@ -678,7 +614,7 @@ def cmd_add(args) -> Result[dict, JudgeError]:
         anchor_id = args.source_ref
         source_ref = args.source_ref
         if any(isinstance(a, dict) and a.get("id") == anchor_id for a in anchors):
-            refused = JudgeError("ANCHOR.DUPLICATE", f"{anchor_id} already recorded", recoverable=True,
+            refused = ClientError("ANCHOR.DUPLICATE", f"{anchor_id} already recorded", retryable=True,
                                  action=f"Update {anchor_id} instead (`update --id {anchor_id}`), or retire it first.")
             return refusal(refused, "added", path=args.anchors)
     quote = (args.quote or "").strip()
@@ -698,7 +634,7 @@ def cmd_add(args) -> Result[dict, JudgeError]:
     candidates = [s for s in similar if s["jaccard"] >= DUPLICATE_JACCARD]
     if candidates and not args.allow_similar:
         names = ", ".join(f"{s['id']} (jaccard {s['jaccard']}, {s['field']})" for s in candidates)
-        refused = JudgeError("ANCHOR.DUPLICATE_CANDIDATE", f"the new anchor looks like an existing one: {names}", recoverable=True,
+        refused = ClientError("ANCHOR.DUPLICATE_CANDIDATE", f"the new anchor looks like an existing one: {names}", retryable=True,
                              action=f"Update {candidates[0]['id']} instead (or retire it with --replaced-by), or pass --allow-similar if it is really a different constraint.")
         return refusal(refused, "added", path=args.anchors, lint={"warnings": warnings}, similar=similar)
     rubric = None
@@ -738,7 +674,7 @@ def cmd_add(args) -> Result[dict, JudgeError]:
     return Ok({"success": True, "data": data, "error": None})
 
 
-def _record_and_anchor(path: str, anchor_id: str) -> Result[tuple, JudgeError]:
+def _record_and_anchor(path: str, anchor_id: str) -> Result[tuple, ClientError]:
     """Load anchors.json and find one anchor in it: (record, anchor)."""
     loaded = load_record(path)
     if isinstance(loaded, Err):
@@ -750,7 +686,7 @@ def _record_and_anchor(path: str, anchor_id: str) -> Result[tuple, JudgeError]:
     return Ok((rec, found.value))
 
 
-def cmd_update(args) -> Result[dict, JudgeError]:
+def cmd_update(args) -> Result[dict, ClientError]:
     if getattr(args, "quote", None) is not None:
         return fail("VALIDATION.INPUT", "quote is verbatim provenance and immutable",
                     action="If the user said something different, `add` a new anchor with the new quote and `retire --replaced-by` this one.")
@@ -792,7 +728,7 @@ def cmd_update(args) -> Result[dict, JudgeError]:
         a["fixtures"] = fixtures
         changed.append("fixtures")
     if not changed:  # every value given already holds: a no-op, not a failure; nothing is saved
-        # data.changed is the list of changed fields on an update, false on a no-op (ADR-007)
+        # data.changed is the list of changed fields on an update, false on a no-op (REQ-049)
         return Ok({"success": True, "data": {"updated": False, "changed": False, "id": a["id"],
                                              "version": a.get("version", 1), "anchor": a}, "error": None})
     linted = lint_or_refuse(a.get("statement") or "", anchor_quote(a), a.get("source_type") or "ANC", bool(getattr(args, "strict", False)))
@@ -812,7 +748,7 @@ def cmd_update(args) -> Result[dict, JudgeError]:
                                          "lint": {"warnings": warnings}}, "error": None})
 
 
-def cmd_retire(args) -> Result[dict, JudgeError]:
+def cmd_retire(args) -> Result[dict, ClientError]:
     loaded = _record_and_anchor(args.anchors, args.id)
     if isinstance(loaded, Err):
         return loaded
@@ -832,7 +768,7 @@ def cmd_retire(args) -> Result[dict, JudgeError]:
                                          "replaced_by": args.replaced_by or None, "version": a["version"]}, "error": None})
 
 
-def apply_exclusion(a: dict, item: str, reason: str, remove: bool) -> Result[dict, JudgeError]:
+def apply_exclusion(a: dict, item: str, reason: str, remove: bool) -> Result[dict, ClientError]:
     """Add, replace or remove one exclusion on an anchor in memory. Ok(data); data.changed says whether the anchor changed."""
     exclude = a.get("exclude")
     if exclude is not None and not isinstance(exclude, list):
@@ -855,7 +791,7 @@ def apply_exclusion(a: dict, item: str, reason: str, remove: bool) -> Result[dic
                "exclude": a.get("exclude", []), "version": a.get("version", 1)})
 
 
-def read_exclusion_lines(path: str) -> Result[list, JudgeError]:
+def read_exclusion_lines(path: str) -> Result[list, ClientError]:
     """Parse an `exclude --from` JSONL file: one {id, item, reason} or {id, item, remove: true} per non-blank line."""
     p = pathlib.Path(path)
     if not path.strip() or not p.is_file():
@@ -899,7 +835,7 @@ def read_exclusion_lines(path: str) -> Result[list, JudgeError]:
     return Ok(entries)
 
 
-def cmd_exclude(args) -> Result[dict, JudgeError]:
+def cmd_exclude(args) -> Result[dict, ClientError]:
     """Add, replace or remove exclusions. Not a requirement change: no version bump, earlier runs stay valid, any status.
 
     --from applies every line of a JSONL file atomically: any bad line or unknown anchor saves nothing.
@@ -1059,7 +995,7 @@ def record_warnings(rec: dict, anchors_path: str) -> list:
     return warnings
 
 
-def cmd_validate(args) -> Result[dict, JudgeError]:
+def cmd_validate(args) -> Result[dict, ClientError]:
     loaded = load_record(args.anchors)
     if isinstance(loaded, Err):
         return loaded
@@ -1126,7 +1062,7 @@ def render_md(rec: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def cmd_render(args) -> Result[dict, JudgeError]:
+def cmd_render(args) -> Result[dict, ClientError]:
     loaded = load_record(args.anchors)
     if isinstance(loaded, Err):
         return loaded
@@ -1140,7 +1076,7 @@ def cmd_render(args) -> Result[dict, JudgeError]:
     return Ok({"success": True, "data": {"path": out, "anchors": len(rec["anchors"])}, "error": None})
 
 
-def cmd_set_beads(args) -> Result[dict, JudgeError]:
+def cmd_set_beads(args) -> Result[dict, ClientError]:
     loaded = _record_and_anchor(args.anchors, args.id)
     if isinstance(loaded, Err):
         return loaded
@@ -1156,7 +1092,7 @@ def cmd_set_beads(args) -> Result[dict, JudgeError]:
     return Ok({"success": True, "data": {"id": a["id"], "beads": beads}, "error": None})
 
 
-def cmd_promote(args) -> Result[dict, JudgeError]:
+def cmd_promote(args) -> Result[dict, ClientError]:
     loaded = _record_and_anchor(args.anchors, args.id)
     if isinstance(loaded, Err):
         return loaded
@@ -1192,7 +1128,7 @@ def demote_headings(body: str) -> str:
     return "\n".join(out)
 
 
-def compose_item_text(show, children=None, sections=None) -> Result[dict, JudgeError]:
+def compose_item_text(show, children=None, sections=None) -> Result[dict, ClientError]:
     """Markdown item from bd JSON. `sections` (keys from ITEM_SECTIONS) limits the body; None means every non-empty section."""
     if sections is not None:
         bad = [s for s in sections if s not in SECTION_KEYS]
@@ -1228,7 +1164,7 @@ def compose_item_text(show, children=None, sections=None) -> Result[dict, JudgeE
     return Ok({"item_id": item_id, "title": title, "text": text, "sections": sections_used, "chars": len(text)})
 
 
-def cmd_compose_item(args) -> Result[dict, JudgeError]:
+def cmd_compose_item(args) -> Result[dict, ClientError]:
     loaded = load_json(args.show_json, "bd show output")
     if isinstance(loaded, Err):
         return loaded
@@ -1328,26 +1264,17 @@ def fenced_blocks(lines: list):
         i = j + 1
 
 
-def long_code_blocks(text: str, max_lines: int) -> list:
-    """Ordinals of the fenced blocks longer than max_lines, longest first (ties in document order)."""
-    lines = text.split("\n")
-    sizes = [(n, j - i - 1) for n, (i, j, _, _) in enumerate(fenced_blocks(lines))]
-    return [n for n, size in sorted(sizes, key=lambda s: (-s[1], s[0])) if size > max_lines]
-
-
-def reduce_code(text: str, max_lines: int, only=None) -> tuple:
+def reduce_code(text: str, max_lines: int) -> tuple:
     """Replace each fenced code block longer than max_lines with its signature lines and a redaction marker.
 
-    `only`, a set of fenced-block ordinals (0-based, in document order), limits the reduction to those blocks; None
-    reduces every long block. The plan keeps the code; only the text sent to Jev is reduced, and the marker says so.
     Returns (text, stats).
     """
     lines = text.split("\n")
     out, stats, prev = [], {"blocks": 0, "lines": 0}, 0
-    for n, (i, j, indent, fence) in enumerate(fenced_blocks(lines)):
+    for i, j, indent, fence in fenced_blocks(lines):
         out.extend(lines[prev:i])
         body = lines[i + 1:j]
-        if len(body) <= max_lines or (only is not None and n not in only):
+        if len(body) <= max_lines:
             out.extend(lines[i:j + 1])
         else:
             sigs = signature_lines(body)
@@ -1398,7 +1325,7 @@ def size_breakdown(text: str) -> dict:
 
 
 def shape_text(text: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> dict:
-    """Facts about one composed item text, on top of size_breakdown (so `shape` and PLAN.TOO_LARGE report the same numbers):
+    """Facts about one composed item text, on top of size_breakdown:
     chars per section, code versus prose (chars and lines), fenced blocks, bullets, table rows, references, and the prose
     paragraphs (for cross-bead repetition). Facts for a judgement, never a verdict."""
     size = size_breakdown(text)
@@ -1442,52 +1369,7 @@ def shape_text(text: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> dict:
     }
 
 
-def plan_too_large(item: dict, detail: str, max_code_lines: int = DEFAULT_MAX_CODE_LINES) -> JudgeError:
-    """The plan-gate refusal. Oversize is a symptom: the error names where the characters are and carries the bead's shape."""
-    size = size_breakdown(item["text"])
-    where = ", ".join(f"{k} {v}" for k, v in sorted(size["sections"].items(), key=lambda kv: -kv[1]))
-    exc = JudgeError("PLAN.TOO_LARGE",
-                     f"plan bead {item['id']} is {len(item['text'])} characters after long code was reduced to signatures "
-                     f"({size['prose_chars']} prose, {size['code_chars']} code; by section: {where}); {detail}. "
-                     "A reasonable plan bead fits in one Jev request; this one is asking too much",
-                     action="Oversize is a symptom; judge its cause before changing the bead. First remove work that no anchor, "
-                            "requirement or user-approved issue asks for and the change does not need. Then cut prose and process "
-                            "ceremony that does not serve a deliverable. Split only approved work that is still too large after "
-                            "that. Never split, trim or raise a limit just to pass the gate. See references/plan-size-and-shape.md")
-    shape = shape_text(item["text"], max_code_lines)
-    shape.pop("paragraphs", None)
-    shape["chars_before_reduction"] = item.get("chars_before_reduction", len(item["text"]))
-    if "code_reduced" in item:
-        shape["code_reduced"] = item["code_reduced"]
-    exc.data = {"item_id": item["id"], "size": size, "shape": shape}
-    exc.meta = {"size": size}
-    return exc
-
-
-def fit_plan_item(item: dict, misfit, max_code_lines: int) -> Result[dict, JudgeError]:
-    """Plan gate: send the bead whole when it fits; otherwise reduce code as little as possible.
-
-    `misfit(text)` returns None when the text fits one Jev request, else why not. Fenced blocks longer than
-    max_code_lines are reduced to signatures one more at a time, longest first, until the bead fits. Prose is never
-    cut; a bead that does not fit with every long block reduced is PLAN.TOO_LARGE. Records chars_before_reduction and
-    code_reduced (what was actually reduced).
-    """
-    text = item["text"]
-    item["chars_before_reduction"] = len(text)
-    item["code_reduced"] = {"blocks": 0, "lines": 0}
-    detail, chosen = misfit(text), set()
-    for n in long_code_blocks(text, max_code_lines):
-        if detail is None:
-            break
-        chosen.add(n)
-        item["text"], item["code_reduced"] = reduce_code(text, max_code_lines, chosen)
-        detail = misfit(item["text"])
-    if detail is not None:
-        return Err(plan_too_large(item, detail, max_code_lines))
-    return Ok(item)
-
-
-def beads_from_json(obj, what: str) -> Result[list, JudgeError]:
+def beads_from_json(obj, what: str) -> Result[list, ClientError]:
     """bd JSON in any of its shapes: one bead object, `bd show --json` (one-element array) or `bd children --json` (array)."""
     if isinstance(obj, dict):
         return Ok([obj])
@@ -1496,7 +1378,7 @@ def beads_from_json(obj, what: str) -> Result[list, JudgeError]:
     return fail("INPUT.MALFORMED", f"{what} must be a bead object or an array of bead objects", action="Pass unmodified `bd show --json` / `bd children --json` output.")
 
 
-def load_beads(path: str, what: str) -> Result[list, JudgeError]:
+def load_beads(path: str, what: str) -> Result[list, ClientError]:
     """Read one bd JSON file and return its beads."""
     loaded = load_json(path, what)
     if isinstance(loaded, Err):
@@ -1516,7 +1398,7 @@ def is_sprint_bead(show: dict, item_id: str, title: str) -> bool:
             or re.search(r"\bsprint\b", title, re.IGNORECASE) is not None)
 
 
-def bead_shape(show: dict, max_code_lines: int) -> Result[dict, JudgeError]:
+def bead_shape(show: dict, max_code_lines: int) -> Result[dict, ClientError]:
     built = compose_item_text(show)
     if isinstance(built, Err):
         return built
@@ -1530,7 +1412,7 @@ def bead_shape(show: dict, max_code_lines: int) -> Result[dict, JudgeError]:
                "design_ratio": round(sections.get("design", 0) / shape["chars"], 2) if shape["chars"] else 0.0, **shape})
 
 
-def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, JudgeError]:
+def shape_beads(beads: list, max_code_lines: int, rec=None) -> Result[dict, ClientError]:
     rows = []
     for b in beads:
         row = bead_shape(b, max_code_lines)
@@ -1590,7 +1472,7 @@ def shape_md(data: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def cmd_shape(args) -> Result[Any, JudgeError]:
+def cmd_shape(args) -> Result[Any, ClientError]:
     if args.max_code_lines < 1:
         return fail("VALIDATION.INPUT", f"--max-code-lines must be a positive integer, got {args.max_code_lines}")
     sources = []
@@ -1628,7 +1510,7 @@ def cmd_shape(args) -> Result[Any, JudgeError]:
 # --------------------------------------------------------------------------- #
 # judging
 # --------------------------------------------------------------------------- #
-def check_roles(qs: dict, where: str) -> Result[None, JudgeError]:
+def check_roles(qs: dict, where: str) -> Result[None, ClientError]:
     """Every required role, and the optional evidence role if present, must name a question in the set."""
     questions = qs.get("questions")
     if not isinstance(questions, dict) or not questions:
@@ -1649,7 +1531,7 @@ def check_roles(qs: dict, where: str) -> Result[None, JudgeError]:
     return Ok(None)
 
 
-def load_question_set(gate: str, override_path: str = "") -> Result[dict, JudgeError]:
+def load_question_set(gate: str, override_path: str = "") -> Result[dict, ClientError]:
     path = override_path or str(QUESTIONS_DIR / f"{gate}.json")
     loaded = load_json(path, f"question set for gate '{gate}'")
     if isinstance(loaded, Err):
@@ -1663,7 +1545,7 @@ def load_question_set(gate: str, override_path: str = "") -> Result[dict, JudgeE
     return Ok(qs)
 
 
-def load_extra_questions(paths: list, base: dict) -> Result[tuple, JudgeError]:
+def load_extra_questions(paths: list, base: dict) -> Result[tuple, ClientError]:
     """Add consumer questions from JSONL files to the base set. Ok((merged_set, sources)).
 
     Each non-blank line is one question object with an `id` plus the shape of a question in the base set.
@@ -1721,7 +1603,7 @@ def triage_questions_path(args, gate: str) -> str:
     return str(shipped) if shipped.is_file() else ""
 
 
-def check_extra_not_gating(qs: dict, extra_ids: set, where: str) -> Result[None, JudgeError]:
+def check_extra_not_gating(qs: dict, extra_ids: set, where: str) -> Result[None, ClientError]:
     """An extra question never gates: refuse a role that maps to one (for example through an override)."""
     for role, qid in (qs.get("roles") or {}).items():
         if qid in extra_ids:
@@ -1730,7 +1612,7 @@ def check_extra_not_gating(qs: dict, extra_ids: set, where: str) -> Result[None,
     return Ok(None)
 
 
-def merge_overrides(base: dict, override: dict) -> Result[dict, JudgeError]:
+def merge_overrides(base: dict, override: dict) -> Result[dict, ClientError]:
     """Per-anchor overrides replace question text by id; roles stay as in base unless overridden."""
     merged = json.loads(json.dumps(base))
     if not isinstance(override, dict):
@@ -1748,11 +1630,6 @@ def merge_overrides(base: dict, override: dict) -> Result[dict, JudgeError]:
     return Ok(merged)
 
 
-def questions_digest(questions: dict) -> str:
-    canonical = json.dumps(questions, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return hashlib.sha256(canonical).hexdigest()
-
-
 def build_state(anchor: dict, item: dict) -> dict:
     return {
         "anchor": {
@@ -1768,236 +1645,52 @@ def build_state(anchor: dict, item: dict) -> dict:
     }
 
 
-def encode_body(body: dict) -> bytes:
-    return json.dumps(body, allow_nan=False).encode("utf-8")
-
-
-def parse_retry_after(value):
-    if value is None:
-        return None
-    try:
-        delay = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(delay) or delay < 0:
-        return None
-    return min(delay, MAX_RETRY_AFTER)
-
-
-def http_error(status: int, text: str, retry_after=None) -> JudgeError:
-    """Map an HTTP failure to a JudgeError. Bodies are withheld except the first 300 chars of a 422."""
-    low = text.lower()
-    if 400 <= status < 500 and ("max_tokens" in low or ("token" in low and "exceed" in low)):
-        return JudgeError("JEV.CONTEXT_EXCEEDED", f"Jev HTTP {status}: request exceeds the model's context window", recoverable=True,
-                          action="Shorten the evidence for this item.", status=status)
-    if status == 401:
-        return JudgeError("AUTH.CREDENTIALS", "Jev HTTP 401; response body withheld", action="Check TYPESAFE_API_KEY.", status=status)
-    if status == 422:
-        return JudgeError("JEV.VALIDATION", f"Jev HTTP 422: {text[:300]}", action="Fix the named field; usually a malformed question override.", status=status)
-    code = {429: "JEV.RATE_LIMITED", 529: "JEV.OVERLOADED"}.get(status, "JEV.HTTP")
-    transient = status in (429, 529) or status >= 500
-    return JudgeError(code, f"Jev HTTP {status}; response body withheld", recoverable=transient,
-                      action="Retry with backoff" if transient else "Check the request body.",
-                      status=status, retry_after=retry_after)
-
-
-def call_jev(body: dict, api_key: str, timeout: float) -> Result[dict, JudgeError]:
-    """One POST to Jev. Returns Err(JudgeError) on failure; never retries or shortens (judge_with_policy does both)."""
-    data = encode_body(body)
-    req = urllib.request.Request(
-        JEV_URL, data=data, method="POST",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "plan-anchoring/jev_judge"},
+def call_jev(body: dict, timeout: float) -> Result[dict, ClientError]:
+    """Author the domain request; the generated client owns the wheel boundary."""
+    record = decidr_client.call_result(
+        body, model=body["model"],
+        abort_on=frozenset({"auth"}), timeout_secs=timeout,
+        consent_what="The anchor statement and the item text",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_RESPONSE_BYTES + 1)
-    except urllib.error.HTTPError as exc:
-        text = exc.read(4096).decode("utf-8", "replace")
-        retry_after = parse_retry_after(exc.headers.get("Retry-After") if exc.headers is not None else None)
-        return Err(http_error(exc.code, text, retry_after))
-    except urllib.error.URLError as exc:
-        return fail("JEV.NETWORK", f"Could not reach Jev: {exc.reason}", recoverable=True, action="Check network access and retry.")
-    except (OSError, http.client.HTTPException) as exc:
-        return fail("JEV.NETWORK", f"Jev connection failed: {type(exc).__name__}: {exc}", recoverable=True, action="Check network access and retry.")
-    if len(raw) > MAX_RESPONSE_BYTES:
-        return fail("JEV.RESPONSE_INVALID", "Jev response exceeded the size limit", recoverable=True, action="Retry once; if it repeats, check for a proxy rewriting the response.")
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeError):
-        return fail("JEV.RESPONSE_INVALID", "Jev response was not JSON", recoverable=True, action="Retry once; if it repeats, check for a proxy rewriting the response.")
-    if not isinstance(parsed, dict):
-        return fail("JEV.RESPONSE_INVALID", "Jev response was not a JSON object", recoverable=True, action="Check for a proxy rewriting the response.")
-    return Ok(parsed)
+    if not record["ok"]:
+        return Err(record["error"])
+    return Ok({"model": record.get("model_answered"), "answers": record["value"],
+               "usage": record.get("usage"), "attempts": record.get("attempts")})
 
 
-def is_transient(exc: JudgeError) -> bool:
-    if exc.code in TRANSIENT_CODES:
-        return True
-    return exc.code == "JEV.HTTP" and exc.status is not None and exc.status >= 500
-
-
-def item_core(text: str) -> str:
-    return text[: -len(TRUNCATION_MARKER)] if text.endswith(TRUNCATION_MARKER) else text
-
-
-def halve_item(item: dict, min_item_chars: int, meta: dict) -> bool:
-    """Keep the head of the item text and re-append the truncation marker. False when already at the floor."""
-    core = item_core(item["text"])
-    if len(core) <= min_item_chars:
-        return False
-    item["text"] = core[: max(len(core) // 2, min_item_chars)] + TRUNCATION_MARKER
-    meta["item_shortened"] = True
-    meta["item_chars_sent"] = len(item["text"])
-    return True
-
-
-def fit_request(body: dict, max_request_bytes: int, min_item_chars: int, meta: dict) -> Result[None, JudgeError]:
-    """Pre-flight cap: shorten the item until the serialised request (state + questions) is under max_request_bytes.
-
-    A state without an item (dedupe, rubric) has nothing to shorten: over the cap it is refused outright.
-    """
+def judge_with_policy(body: dict, timeout: float, questions: dict) -> Result[tuple, ClientError]:
+    """Call the shared transport once."""
     item = body["state"].get("item")
-    size = len(encode_body(body))
-    while size > max_request_bytes:
-        if item is None:
-            exc = JudgeError("JEV.CONTEXT_EXCEEDED", f"request is {size} bytes, over --max-request-bytes {max_request_bytes}, and has no item to shorten",
-                             action="Shorten the anchor statement, quote or scope, or raise --max-request-bytes.")
-            exc.meta = meta
-            return Err(exc)
-        if not halve_item(item, min_item_chars, meta):
-            exc = JudgeError("JEV.CONTEXT_EXCEEDED",
-                             f"request is {size} bytes with the item at {len(item['text'])} chars, over --max-request-bytes {max_request_bytes}; "
-                             f"the item is already at --min-item-chars {min_item_chars}",
-                             action="Shorten the evidence for this item (names, counts and summaries only), shorten the question overrides, or raise --max-request-bytes.")
-            exc.meta = meta
-            return Err(exc)
-        size = len(encode_body(body))
-    meta["request_bytes"] = size
-    return Ok(None)
-
-
-def judge_with_policy(body: dict, api_key: str, timeout: float, max_request_bytes: int, min_item_chars: int, questions: dict,
-                      shorten: bool = True, optional=frozenset()) -> Result[tuple, JudgeError]:
-    """call_jev with the attempt policy and context handling. Returns Ok((validated response, meta)) or Err(JudgeError carrying .meta).
-
-    - Transport-level failures (429, 529, 5xx, network, invalid response): up to MAX_ATTEMPTS attempts; the first
-      retry waits Retry-After when given, else RETRY_DELAYS[0]; the next waits RETRY_DELAYS[1].
-    - Context overflow (4xx mentioning max_tokens / token ... exceed): halve the item and retry until it fits or
-      the item is at min_item_chars, then give up with JEV.CONTEXT_EXCEEDED. With shorten=False (the plan gate)
-      the item is never cut: the overflow is returned at once as PLAN.TOO_LARGE.
-    - Everything else (401, 422) is returned at once.
-    """
-    item = body["state"].get("item")
-    meta = {"attempts": 0, "item_chars_sent": len(item["text"]) if item else 0, "item_shortened": False}
-    fitted = fit_request(body, max_request_bytes, min_item_chars, meta)
-    if isinstance(fitted, Err):
-        return fitted
-    transient_failures = 0
-    while True:
-        meta["attempts"] += 1
-        meta["item_chars_sent"] = len(item["text"]) if item else 0
-        answered = call_jev(body, api_key, timeout)
-        if isinstance(answered, Ok):
-            answered = validate_response(answered.value, questions, optional)
-            if isinstance(answered, Ok):
-                return Ok((answered.value, meta))
-        exc = answered.error
-        exc.meta = meta
-        if exc.code == "JEV.CONTEXT_EXCEEDED" and item is not None and not shorten:
-            final = plan_too_large(item, f"Jev rejected it for context size ({exc.message})")
-            final.meta = dict(meta, **final.meta)
-            return Err(final)
-        if exc.code == "JEV.CONTEXT_EXCEEDED":
-            if item is not None and halve_item(item, min_item_chars, meta):
-                meta["request_bytes"] = len(encode_body(body))
-                continue
-            final = JudgeError("JEV.CONTEXT_EXCEEDED",
-                               f"Jev rejected the request for context size with the item at {len(item['text']) if item else 0} chars "
-                               f"(floor --min-item-chars {min_item_chars}): {exc.message}",
-                               action="Shorten the evidence for this item: sprint report and PR body summaries, file names and counts only; or lower --min-item-chars.",
-                               status=exc.status)
-            final.meta = meta
-            return Err(final)
-        if is_transient(exc) and transient_failures < MAX_ATTEMPTS - 1:
-            delay = RETRY_DELAYS[min(transient_failures, len(RETRY_DELAYS) - 1)]
-            if transient_failures == 0 and exc.retry_after is not None:
-                delay = exc.retry_after
-            transient_failures += 1
-            _sleep(delay)
-            continue
+    meta = {"attempts": 0, "item_chars_sent": len(item["text"]) if item else 0}
+    answered = call_jev(body, timeout)
+    if isinstance(answered, Ok):
+        meta["attempts"] = answered.value.get("attempts")
+        return Ok((answered.value, meta))
+    exc = answered.error
+    meta["attempts"] = exc.attempts
+    if exc.retry_after_ms is not None:
+        meta["retry_after_ms"] = exc.retry_after_ms
+    if exc.code in ABORT_CODES:
         return answered
-
-
-def is_probability(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= 1
-
-
-def noul_probability(ans: dict):
-    for key in ("noul", "probability", "p"):
-        if key in ans:
-            return ans[key]
-    return None
-
-
-def answer_problem(ans, question) -> str:
-    """Why an answer cannot be gated, or None when it can (modelled on process-porn's validator, minus the model check)."""
-    if not isinstance(ans, dict):
-        return "answer is not an object"
-    kind = ans.get("type", "choice")
-    if kind == "noul":
-        if not is_probability(noul_probability(ans)):
-            return "noul probability is missing or not in [0, 1]"
-        return None
-    if kind != "choice":
-        return f"answer type {kind!r} is not choice or noul"
-    criteria = question.get("criteria") if isinstance(question, dict) else None
-    options = set(criteria) if isinstance(criteria, dict) else set()
-    if "choice" not in ans:
-        return "choice answer has no 'choice'"
-    if options and ans["choice"] not in options:
-        return f"choice {ans['choice']!r} is not one of {sorted(options)}"
-    if not is_probability(ans.get("confidence")):
-        return "confidence is missing or not in [0, 1]"
-    probs = ans.get("probabilities")
-    if not isinstance(probs, dict):
-        return "probabilities missing"
-    if options and set(probs) != options:
-        return "probability keys differ from the options"
-    if not all(is_probability(p) for p in probs.values()):
-        return "a probability is out of range"
-    total = sum(probs.values())
-    if abs(total - 1) > PROBABILITY_ROUNDING * max(len(probs), 1):
-        return f"probabilities sum to {total:.4f}"
-    return None
-
-
-def validate_response(resp: dict, questions: dict, optional=frozenset()) -> Result[dict, JudgeError]:
-    """Every question must be answered except the ``optional`` (extra, never-gating) ones; no unknown ids."""
-    if not isinstance(resp, dict) or not isinstance(resp.get("answers"), dict):
-        return fail("JEV.RESPONSE_INVALID", "Jev response has no 'answers' object", recoverable=True,
-                    action="Retry; if it repeats, check the --model name.")
-    answers = resp["answers"]
-    required = set(questions) - set(optional)
-    if not required <= set(answers) or not set(answers) <= set(questions):
-        missing, extra = sorted(required - set(answers)), sorted(set(answers) - set(questions))
-        return fail("JEV.RESPONSE_INVALID", f"Jev answer ids differ from the questions (missing {missing}, unexpected {extra})", recoverable=True,
-                    action="Retry; if it repeats, check the question ids in the overrides.")
-    for qid, q in questions.items():
-        if qid not in answers:
-            continue  # an optional question left unanswered
-        problem = answer_problem(answers[qid], q)
-        if problem:
-            return fail("JEV.RESPONSE_INVALID", f"invalid answer for {qid}: {problem}", recoverable=True,
-                        action="Retry; if it repeats, the question set or the model changed shape.")
-    return Ok(resp)
+    exc.data = dict(exc.data or {}, **meta)
+    return answered
 
 
 def answer_choice(ans: dict) -> tuple:
-    """Return (choice, confidence) for a choice answer; tolerate noul answers."""
-    if ans.get("type") == "noul" or "noul" in ans:
-        p = float(noul_probability(ans) or 0.0)
+    """Return (choice, confidence) from the wheel's typed answer."""
+    if hasattr(ans, "noul"):
+        p = float(ans.noul)
         return ("yes" if p >= 0.5 else "no", abs(p - 0.5) * 2)
-    return (ans.get("choice", "unclear"), float(ans.get("confidence", 0.0)))
+    return (ans.choice, float(ans.confidence))
+
+
+def fixture_response(answers: dict, questions: dict) -> Result[dict, ClientError]:
+    """Parse controlled fixture answers through sc-decidr's typed response parser."""
+    job = decidr_client.BatchJob("fixture", None, "fixture", 1, "fixture", {}, questions, {}, "fixture")
+    parsed = decidr_client.fixture_attempt(job, {"*": answers}, 1)
+    if not parsed["ok"]:
+        return Err(parsed["error"])
+    return Ok({**parsed["value"], "usage": {}})
 
 
 def role_answers(answers: dict, roles: dict) -> dict:
@@ -2106,7 +1799,7 @@ def explain(verdict: str, min_conf: float, gate: str) -> str:
     }[verdict]
 
 
-def read_item(args) -> Result[dict, JudgeError]:
+def read_item(args) -> Result[dict, ClientError]:
     if args.item_file:
         try:
             text = pathlib.Path(args.item_file).read_text(encoding="utf-8")
@@ -2118,93 +1811,12 @@ def read_item(args) -> Result[dict, JudgeError]:
         text = sys.stdin.read()
     if not text.strip():
         return fail("INPUT.EMPTY", "item text is empty", action="Pass the bead or work description via --item-file.")
-    item = {"id": args.item_id, "title": args.item_title or "", "truncated": False, "source": args.item_file or "stdin"}
-    if getattr(args, "gate", "") == "plan":
-        # A plan bead is never truncated; cmd_judge fits it (fit_plan_item) once the anchors and questions are known.
-        item["text"] = text
-        return Ok(item)
-    if len(text) > args.max_item_chars:
-        text = text[: args.max_item_chars] + TRUNCATION_MARKER
-        item["truncated"] = True
+    item = {"id": args.item_id, "title": args.item_title or "", "source": args.item_file or "stdin"}
     item["text"] = text
     return Ok(item)
 
 
-def _command_credential(argv: list[str]) -> str:
-    """Read a credential from a platform command without exposing its output on failure."""
-    try:
-        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              text=True, encoding="utf-8", timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return proc.stdout.strip() if proc.returncode == 0 else ""
-
-
-def _windows_credential() -> str:
-    """Read the documented generic credential target from Windows Credential Manager."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class Credential(ctypes.Structure):
-            _fields_ = [
-                ("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
-                ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
-                ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.c_void_p),
-                ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
-                ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR),
-            ]
-
-        credential = ctypes.POINTER(Credential)()
-        advapi = ctypes.windll.advapi32
-        advapi.CredReadW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                     ctypes.POINTER(ctypes.POINTER(Credential)))
-        advapi.CredReadW.restype = wintypes.BOOL
-        advapi.CredFree.argtypes = (ctypes.c_void_p,)
-        if not advapi.CredReadW(WINDOWS_CREDENTIAL_TARGET, 1, 0, ctypes.byref(credential)):
-            return ""
-        try:
-            size = int(credential.contents.CredentialBlobSize)
-            if not size or not credential.contents.CredentialBlob:
-                return ""
-            return ctypes.string_at(credential.contents.CredentialBlob, size).decode("utf-16-le").strip()
-        finally:
-            advapi.CredFree(credential)
-    except (AttributeError, OSError, UnicodeDecodeError):
-        return ""
-
-
-def credential_store_api_key() -> str:
-    """Read the documented OS credential only when the environment has no key."""
-    if sys.platform == "darwin":
-        return _command_credential(["security", "find-generic-password", "-s", CREDENTIAL_SERVICE,
-                                    "-a", CREDENTIAL_ACCOUNT, "-w"])
-    if sys.platform == "win32":
-        return _windows_credential()
-    if sys.platform.startswith("linux"):
-        return _command_credential(["secret-tool", "lookup", "service", CREDENTIAL_SERVICE,
-                                    "account", CREDENTIAL_ACCOUNT])
-    return ""
-
-
-def resolved_api_key() -> str:
-    """Resolve the TypeSafe key from the environment first, then the platform credential store."""
-    environment_key = os.environ.get(TYPESAFE_KEY_ENV)
-    if environment_key is not None:
-        return environment_key.strip()
-    return credential_store_api_key()
-
-
-def check_api_key(api_key: str) -> Result[None, JudgeError]:
-    if not api_key:
-        return fail("AUTH.CREDENTIALS", "no TypeSafe API key was found", action="Export TYPESAFE_API_KEY or add the documented platform credential, or use --dry-run / --answers-file.")
-    if not api_key.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in api_key):
-        return fail("AUTH.CREDENTIALS", "the TypeSafe API key has invalid formatting (whitespace, control or non-ASCII characters)",
-                    action="Replace TYPESAFE_API_KEY or the platform credential with the key exactly as issued.")
-    return Ok(None)
-
-
-def judge_context(args, rec: dict, remote: bool = True, triage: bool = False) -> Result[dict, JudgeError]:
+def judge_context(args, rec: dict, remote: bool = True, triage: bool = False) -> Result[dict, ClientError]:
     """Shared pre-flight for judge and check-fixtures: options, question set, overrides, fixture answers, key and consent.
 
     remote=False (every selected anchor is excluded from the item) skips the key and consent check: nothing is sent.
@@ -2215,18 +1827,9 @@ def judge_context(args, rec: dict, remote: bool = True, triage: bool = False) ->
     ctx = {
         "gate": args.gate, "model": getattr(args, "model", DEFAULT_MODEL), "threshold": threshold,
         "timeout": getattr(args, "timeout", 30.0),
-        "max_item_chars": getattr(args, "max_item_chars", DEFAULT_MAX_ITEM_CHARS),
-        "max_request_bytes": getattr(args, "max_request_bytes", None),
-        "min_item_chars": getattr(args, "min_item_chars", DEFAULT_MIN_ITEM_CHARS),
         "dry_run": bool(getattr(args, "dry_run", False)),
-        "max_code_lines": getattr(args, "max_code_lines", DEFAULT_MAX_CODE_LINES),
         "confirm": confirm_enabled(args),
     }
-    if ctx["max_request_bytes"] is None:
-        ctx["max_request_bytes"] = DEFAULT_MAX_REQUEST_BYTES if args.gate == "plan" else DEFAULT_MAX_REQUEST_BYTES_DEV
-    for name in ("max_item_chars", "max_request_bytes", "min_item_chars", "max_code_lines"):
-        if ctx[name] < 1:
-            return fail("VALIDATION.INPUT", f"--{name.replace('_', '-')} must be a positive integer, got {ctx[name]}")
     loaded = load_question_set(args.gate, getattr(args, "questions", ""))
     if isinstance(loaded, Err):
         return loaded
@@ -2243,7 +1846,7 @@ def judge_context(args, rec: dict, remote: bool = True, triage: bool = False) ->
     # The triage questions are asked in a second request, and only for a cell that failed, so the gate request (and so every
     # verdict) is exactly what it is without them. Questions from --extra-questions stay in the gate request.
     ctx["deferred_ids"] = set(ctx["extra_questions"][-1]["ids"]) if triage_default else set()
-    loaded = load_answers_fixture(getattr(args, "answers_file", ""), "anchor id")
+    loaded = answers_file(getattr(args, "answers_file", ""), "anchor id")
     if isinstance(loaded, Err):
         return loaded
     ctx["answers_fixture"] = loaded.value
@@ -2258,12 +1861,9 @@ def judge_context(args, rec: dict, remote: bool = True, triage: bool = False) ->
         return fail("INPUT.MALFORMED", "overrides file must be an object keyed by anchor id")
     ctx["live"] = not ctx["dry_run"] and ctx["answers_fixture"] is None
     if ctx["live"] and remote:
-        cleared = remote_preflight(args, "The anchor statement and the item text")
-        if isinstance(cleared, Err):
-            return cleared
-        ctx["api_key"] = cleared.value
-    else:
-        ctx["api_key"] = os.environ.get(TYPESAFE_KEY_ENV, "").strip()
+        _checked = decidr_client.remote_preflight(getattr(args, "repository_root", "."), "The anchor statement and the item text")
+        if not _checked["ok"]:
+            return Err(_checked["error"])
     return Ok(ctx)
 
 
@@ -2272,76 +1872,15 @@ def confirm_enabled(args) -> bool:
     return not getattr(args, "no_confirm", False)
 
 
-REMOTE_JUDGE_SETTING = ".sc/plan-anchor/settings.yaml"
-REPO_ROOT_HELP = ("any path inside the repository; the nearest .sc/plan-anchor/settings.yaml at or above it holds "
-                  "allow_remote_judge (read for live Jev calls only; default .)")
-REMOTE_JUDGE_SET = "python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false"
+def answers_file(path: str, keyed_by: str) -> Result[Any, ClientError]:
+    """Use the shared fixture loader and preserve this consumer's Result return convention."""
+    _checked = decidr_client.load_answers_fixture(path, keyed_by, load_json)
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    return Ok(_checked["value"])
 
 
-def remote_judge_consent(args, what: str) -> Result[None, JudgeError]:
-    """The repository's committed answer to whether plan text may go to TypeSafe: ``allow_remote_judge`` in
-    .sc/plan-anchor/settings.yaml. Only ``true`` passes; ``false`` and an absent answer refuse.
-
-    The settings module (and PyYAML behind it) is imported only here, so only a live call needs it.
-    """
-    import plan_anchor_settings as settings  # lazy: dry runs and fixture answers stay stdlib-only
-
-    start = pathlib.Path(getattr(args, "repository_root", "") or ".")
-    root = settings.find_repo_root(start)  # consent is a repository's answer: outside one there is none
-    if not root.ok:
-        return Err(_from_tool_error(root.error))
-    # The nearest settings file at or above the given path wins (REQ-070), not the one at the git top level:
-    # an install in a folder inside the repository writes its settings there.
-    answer = settings.remote_judge_consent(start.resolve())
-    if answer.ok and answer.value is True:
-        return Ok(None)
-    disabled = f"Sending plan text to TypeSafe is disabled. {what} would leave this machine."
-    if answer.ok:  # False: the user said no
-        return fail("POLICY.REMOTE_JUDGE_DISABLED",
-                    f"{disabled} {REMOTE_JUDGE_SETTING} sets allow_remote_judge: false.",
-                    action="The user declined remote judging; only the user changes it (`python3 scripts/plan_anchor_settings.py "
-                           "set allow_remote_judge true`, then commit). Use --dry-run to inspect the request instead.")
-    if answer.error.code == "SETTINGS.REMOTE_JUDGE_UNSET":
-        return fail("POLICY.REMOTE_JUDGE_DISABLED",
-                    f"{disabled} {REMOTE_JUDGE_SETTING} does not set allow_remote_judge.",
-                    action="Ask the user once whether plan text may be sent to TypeSafe (Jev) for judging, record the answer "
-                           f"with `{REMOTE_JUDGE_SET}`, and commit {REMOTE_JUDGE_SETTING}. Never infer consent from "
-                           "existing run files or past runs. Use --dry-run to inspect the request instead.")
-    return Err(_from_tool_error(answer.error))  # DEPENDENCY.PYYAML, SETTINGS.*: never a silent default
-
-
-def _from_tool_error(error) -> JudgeError:
-    out = JudgeError(error.code, error.message, action=error.action or "")
-    out.data = dict(error.data) if error.data is not None else None
-    return out
-
-
-def remote_preflight(args, what: str) -> Result[str, JudgeError]:
-    """Key and consent checks shared by every live Jev call; returns the API key. Nothing leaves the machine before this passes."""
-    api_key = resolved_api_key()
-    checked = check_api_key(api_key)
-    if isinstance(checked, Err):
-        return checked
-    consent = remote_judge_consent(args, what)
-    if isinstance(consent, Err):
-        return consent
-    return Ok(api_key)
-
-
-def load_answers_fixture(path: str, keyed_by: str) -> Result[Any, JudgeError]:
-    """A fixture of Jev answers keyed by id (or '*'); Ok(None) when no path is given."""
-    if not path:
-        return Ok(None)
-    loaded = load_json(path, "answers fixture")
-    if isinstance(loaded, Err):
-        return loaded
-    fixture = loaded.value
-    if not isinstance(fixture, dict):
-        return fail("INPUT.MALFORMED", f"answers fixture must be an object keyed by {keyed_by} (or '*')")
-    return Ok(fixture)
-
-
-def load_simple_question_set(name: str, required: tuple) -> Result[dict, JudgeError]:
+def load_simple_question_set(name: str, required: tuple) -> Result[dict, ClientError]:
     """A question set without roles (dedupe, testability): every named question must be present."""
     path = str(QUESTIONS_DIR / f"{name}.json")
     loaded = load_json(path, f"question set '{name}'")
@@ -2355,10 +1894,10 @@ def load_simple_question_set(name: str, required: tuple) -> Result[dict, JudgeEr
     return Ok(qs)
 
 
-def ask_jev_once(args, api_key: str, body: dict, questions: dict, fixture, fixture_keys: tuple) -> Result[tuple, JudgeError]:
+def ask_jev_once(args, body: dict, questions: dict, fixture, fixture_keys: tuple) -> Result[tuple, ClientError]:
     """One request for the item-less subcommands (dedupe, rubric): fixture answers when given, else the live policy.
 
-    Returns Ok((validated response, meta)), or Err(JudgeError) (FIXTURE.MISSING when the fixture lacks every key).
+    Returns Ok((validated response, meta)), or Err(ClientError) (FIXTURE.MISSING when the fixture lacks every key).
     """
     if fixture is not None:
         fx = None
@@ -2369,14 +1908,14 @@ def ask_jev_once(args, api_key: str, body: dict, questions: dict, fixture, fixtu
         if fx is None:
             return fail("FIXTURE.MISSING", f"answers fixture has no entry for {fixture_keys[0]} (or '*')",
                         action=f"Add an entry for {fixture_keys[0]} (or '*') to the answers file.")
-        checked = validate_response({"model": "fixture", "answers": fx}, questions)
-        if isinstance(checked, Err):
-            return checked
-        return Ok((checked.value, {"attempts": 1}))
-    return judge_with_policy(body, api_key, getattr(args, "timeout", 30.0), DEFAULT_MAX_REQUEST_BYTES, DEFAULT_MIN_ITEM_CHARS, questions)
+        parsed = fixture_response(fx, questions)
+        if isinstance(parsed, Err):
+            return parsed
+        return Ok((parsed.value, {"attempts": 1}))
+    return judge_with_policy(body, getattr(args, "timeout", 30.0), questions)
 
 
-def prepare_question_sets(ctx: dict, anchors: list) -> Result[list, JudgeError]:
+def prepare_question_sets(ctx: dict, anchors: list) -> Result[list, ClientError]:
     """Resolve every anchor's question set before any call, so a bad override aborts before anything leaves the machine."""
     prepared = []
     for a in anchors:
@@ -2403,7 +1942,7 @@ def prepare_question_sets(ctx: dict, anchors: list) -> Result[list, JudgeError]:
     return Ok(prepared)
 
 
-def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_key) -> Result[tuple, JudgeError]:
+def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_key) -> Result[tuple, ClientError]:
     """The first answer for one anchor: the fixture entry when a fixture is given, else the live policy. Ok((response, meta))."""
     if ctx["answers_fixture"] is not None:
         fx = ctx["answers_fixture"].get(fixture_key(a)) or ctx["answers_fixture"].get("*")
@@ -2412,14 +1951,16 @@ def _first_answer(ctx: dict, a: dict, qs: dict, body: dict, meta: dict, fixture_
                         action=f"Add an entry for {fixture_key(a)} (or '*') to the answers file.")
         meta["attempts"] = 1
         sent = body["questions"]
-        left_out = set(qs["questions"]) - set(sent)  # extra questions dropped from this request for size
-        checked = validate_response({"model": "fixture", "answers": {k: v for k, v in fx.items() if k not in left_out}}, sent,
-                                    qs.get("optional") or ())
-        if isinstance(checked, Err):
-            return checked
-        return Ok((checked.value, meta))
-    return judge_with_policy(body, ctx["api_key"], ctx["timeout"], ctx["max_request_bytes"], ctx["min_item_chars"], body["questions"],
-                             shorten=ctx["gate"] != "plan", optional=frozenset(qs.get("optional") or ()))
+        left_out = set(qs["questions"]) - set(sent)  # deferred triage questions are asked in their own request
+        fixture_answers = {k: v for k, v in fx.items() if k not in left_out}
+        required = set((qs.get("roles") or {}).values())
+        fixture_questions = {k: v for k, v in qs["questions"].items()
+                             if k not in left_out and (k in required or k in fixture_answers)}
+        parsed = fixture_response(fixture_answers, fixture_questions)
+        if isinstance(parsed, Err):
+            return parsed
+        return Ok((parsed.value, meta))
+    return judge_with_policy(body, ctx["timeout"], body["questions"])
 
 
 def entry_base(a: dict) -> dict:
@@ -2445,10 +1986,10 @@ def excluded_entry(a: dict, exclusion: dict, gate: str) -> dict:
     return entry
 
 
-def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_key, entry: dict) -> Result[int, JudgeError]:
+def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_key, entry: dict) -> Result[int, ClientError]:
     """Ask the triage questions of one failed cell in their own request and record the answers on the cell; never touches the
-    verdict. Ok(attempts made); Err only for an ABORT_CODES error. A request over the size cap, or a call that gets no answer, is
-    recorded on the cell (extra_questions_dropped, triage_error) and costs nothing else."""
+    verdict. Ok(attempts made); Err only for an ABORT_CODES error. A call that gets no answer is
+    recorded on the cell (triage_error) and costs nothing else."""
     asked = {k: v for k, v in qs["questions"].items() if k in deferred}
     if ctx["answers_fixture"] is not None:
         fx = ctx["answers_fixture"].get(fixture_key(a)) or ctx["answers_fixture"].get("*") or {}
@@ -2456,23 +1997,19 @@ def ask_triage(ctx: dict, a: dict, qs: dict, deferred: set, item: dict, fixture_
         entry["triage_questions"] = [k for k in asked if k in entry["answers"]]
         return Ok(0)
     body = {"model": ctx["model"], "state": build_state(a, item), "questions": asked}
-    if len(encode_body(body)) > ctx["max_request_bytes"]:
-        entry["extra_questions_dropped"] = sorted(set(entry.get("extra_questions_dropped") or ()) | deferred)
-        return Ok(0)
-    got = judge_with_policy(body, ctx["api_key"], ctx["timeout"], ctx["max_request_bytes"], ctx["min_item_chars"], asked,
-                            shorten=False, optional=frozenset(asked))
+    got = judge_with_policy(body, ctx["timeout"], asked)
     if isinstance(got, Err):
         if got.error.code in ABORT_CODES:
             return got
         entry["triage_error"] = got.error.to_json()["error"]
-        return Ok((got.error.meta or {}).get("attempts", 0))
+        return Ok(got.error.attempts)
     resp, meta = got.value
     entry["answers"].update(resp["answers"])
     entry["triage_questions"] = [k for k in asked if k in entry["answers"]]  # which answers are triage, in question order, for the report
     return Ok(meta.get("attempts", 0))
 
 
-def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[tuple, JudgeError]:
+def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[tuple, ClientError]:
     """One Jev request per anchor. Returns Ok((results, requests_out, model_answered)); Err only for an ABORT_CODES error.
 
     A cell whose Jev call produced no answer gets verdict ``error`` (a failed near-threshold confirmation keeps
@@ -2483,24 +2020,17 @@ def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[
         deferred = set(qs.get("deferred") or ())
         body = {"model": ctx["model"], "state": build_state(a, item),
                 "questions": {k: v for k, v in qs["questions"].items() if k not in deferred}}
-        dropped = []
-        if (set(qs.get("optional") or ()) - deferred) and len(encode_body(body)) > ctx["max_request_bytes"]:
-            # extra questions never cost a verdict: over the size cap they are left out of this request, not the item
-            dropped = sorted(set(qs["optional"]) - deferred)
-            body["questions"] = {k: v for k, v in body["questions"].items() if k not in dropped}
         entry = entry_base(a)
         entry.update({
             "question_set": {"gate": qs.get("gate", ctx["gate"]), "version": qs.get("version"), "overridden": overridden},
             # the gate questions' digest: extra questions never change it (they get their own)
-            "questions_sha256": questions_digest({k: v for k, v in qs["questions"].items() if k not in (qs.get("optional") or ())}),
+            "questions_sha256": decidr_client.questions_digest({k: v for k, v in qs["questions"].items() if k not in (qs.get("optional") or ())}),
         })
         if qs.get("optional"):
-            entry["extra_questions_sha256"] = questions_digest({k: qs["questions"][k] for k in qs["optional"]})
+            entry["extra_questions_sha256"] = decidr_client.questions_digest({k: qs["questions"][k] for k in qs["optional"]})
         if overridden:
             entry["questions"] = qs["questions"]
-        if dropped:
-            entry["extra_questions_dropped"] = dropped
-        meta = {"attempts": 0, "item_chars_sent": len(item["text"]), "item_shortened": False}
+        meta = {"attempts": 0, "item_chars_sent": len(item["text"])}
         if entry["kind"] == "structural" and ctx["gate"] == "plan":
             # Jev is not asked: the default compliance question answered no on 9/10 beads for a structural anchor.
             entry.update({"verdict": "deterministic_only", "answers": None, "min_confidence": None,
@@ -2509,12 +2039,7 @@ def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[
             results.append(entry)
             continue
         if ctx["dry_run"]:
-            fitted = fit_request(body, ctx["max_request_bytes"], ctx["min_item_chars"], meta)
-            if isinstance(fitted, Ok):
-                entry.update({"verdict": None, "answers": None, "min_confidence": None, "explanation": "dry run"})
-            else:
-                entry.update({"verdict": None, "answers": None, "min_confidence": None, "explanation": "dry run; request does not fit",
-                              "error": fitted.error.to_json()["error"]})
+            entry.update({"verdict": None, "answers": None, "min_confidence": None, "explanation": "dry run"})
             requests_out.append(body)
             entry.update(meta)
             results.append(entry)
@@ -2528,11 +2053,12 @@ def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[
             if ctx["answers_fixture"] is None and ctx.get("confirm", False) and near_threshold(resp["answers"], qs["roles"], ctx["threshold"], entry["kind"]):
                 # Near the threshold a single answer is noise (8/50 identical re-runs flipped): ask once more, require agreement.
                 entry["near_threshold"] = True
-                second = judge_with_policy(body, ctx["api_key"], ctx["timeout"], ctx["max_request_bytes"], ctx["min_item_chars"], body["questions"],
-                                           shorten=ctx["gate"] != "plan", optional=frozenset(qs.get("optional") or ()))
+                second = judge_with_policy(body, ctx["timeout"], body["questions"])
                 if isinstance(second, Ok):
                     resp2, meta2 = second.value
-                    meta["attempts"] += meta2.get("attempts", 0)
+                    sends = meta2.get("attempts")
+                    meta["attempts"] = (None if meta["attempts"] is None or sends is None else
+                                         decidr_client.total_attempts([{"sends": meta["attempts"]}, {"sends": sends}]))
                     verdict2, min_conf2 = decide(resp2["answers"], qs["roles"], ctx["threshold"], entry["kind"])
                     if verdict2 == verdict:
                         entry["confirmed"] = True
@@ -2543,7 +2069,9 @@ def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[
                     exc2 = second.error
                     if exc2.code in ABORT_CODES:
                         return second
-                    meta["attempts"] += (exc2.meta or {}).get("attempts", 0)
+                    sends = exc2.attempts
+                    meta["attempts"] = (None if meta["attempts"] is None or sends is None else
+                                         decidr_client.total_attempts([{"sends": meta["attempts"]}, {"sends": sends}]))
                     entry["confirm_error"] = exc2.to_json()["error"]
             entry.update({"verdict": verdict, "answers": resp["answers"], "min_confidence": round(min_conf, 3),
                           "explanation": explain(verdict, min_conf, ctx["gate"]), "usage": resp.get("usage")})
@@ -2558,7 +2086,7 @@ def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[
             exc = first.error
             if exc.code in ABORT_CODES:
                 return first
-            meta = exc.meta or meta
+            meta = {**meta, **{k: v for k, v in (exc.data or {}).items() if k in {"attempts", "item_chars_sent", "retry_after_ms"}}}
             error = exc.to_json()["error"]
             if exc.data:
                 error["data"] = exc.data
@@ -2571,14 +2099,14 @@ def judge_entries(ctx: dict, prepared: list, item: dict, fixture_key) -> Result[
 
 
 def cell_failures(results: list, label=lambda r: r["anchor_id"]) -> list:
-    """[(label, JudgeError)] for every judged cell whose Jev call produced no answer (first or confirming call)."""
+    """[(label, ClientError)] for every judged cell whose Jev call produced no answer (first or confirming call)."""
     out = []
     for r in results:
         for key, suffix in (("error", ""), ("confirm_error", " (confirmation)")):
             e = r.get(key)
             if not e or (key == "error" and r.get("verdict") != "error"):
-                continue  # a dry run's "does not fit" note is not a call
-            out.append((label(r) + suffix, JudgeError(e["code"], e["message"], recoverable=bool(e.get("recoverable")),
+                continue
+            out.append((label(r) + suffix, ClientError(e["code"], e["message"], retryable=bool(e.get("recoverable")),
                                                       action=e.get("suggested_action") or "")))
     return out
 
@@ -2595,13 +2123,10 @@ def assemble_run(ctx: dict, rec: dict, anchors_path: str, item: dict, results: l
         "created_at": now_utc().isoformat(timespec="seconds"),
         "anchors_path": anchors_path,
         "plan": rec.get("plan"),
-        "item": {"id": item["id"], "title": item["title"], "source": item["source"], "chars": len(item["text"]), "truncated": item["truncated"],
-                 **{k: item[k] for k in ("chars_before_reduction", "code_reduced") if k in item}},
+        "item": {"id": item["id"], "title": item["title"], "source": item["source"], "chars": len(item["text"])},
         "model_requested": ctx["model"],
         "model_answered": model_answered,
         "threshold": ctx["threshold"],
-        "max_request_bytes": ctx["max_request_bytes"],
-        "min_item_chars": ctx["min_item_chars"],
         "dry_run": ctx["dry_run"],
         "fixture": ctx["answers_fixture"] is not None,
         "extra_questions": ctx.get("extra_questions") or [],
@@ -2613,14 +2138,12 @@ def assemble_run(ctx: dict, rec: dict, anchors_path: str, item: dict, results: l
             "unstable": [r["anchor_id"] for r in results if r.get("unstable")],
             "errors": [r["anchor_id"] for r in results if r["verdict"] == "error"],
             "excluded": [{"anchor_id": r["anchor_id"], "reason": r["exclusion"]["reason"]} for r in results if r["verdict"] == "excluded"],
-            "shortened": [r["anchor_id"] for r in results if r.get("item_shortened")],
             "pass": not any(r["verdict"] in FAILING or r["verdict"] == "error" for r in results) and not ctx["dry_run"],
         },
     }
     if ctx["dry_run"]:
         run["requests"] = requests_out
-        run["totals"] = {"requests": len(requests_out), "bytes": sum(len(encode_body(b)) for b in requests_out),
-                         "max_request_bytes": ctx["max_request_bytes"]}
+        run["totals"] = {"requests": len(requests_out), "bytes": sum(len(json.dumps(b, allow_nan=False).encode("utf-8")) for b in requests_out)}
     return run
 
 
@@ -2642,7 +2165,7 @@ def default_run_dir(args) -> pathlib.Path:
     return pathlib.Path(args.run_dir or str(pathlib.Path(args.anchors).parent / "anchor-runs"))
 
 
-def _valid_record(path: str) -> Result[dict, JudgeError]:
+def _valid_record(path: str) -> Result[dict, ClientError]:
     """Load anchors.json and refuse it when validate would report problems."""
     loaded = load_record(path)
     if isinstance(loaded, Err):
@@ -2653,7 +2176,7 @@ def _valid_record(path: str) -> Result[dict, JudgeError]:
     return loaded
 
 
-def cmd_judge(args) -> Result[dict, JudgeError]:
+def cmd_judge(args) -> Result[dict, ClientError]:
     loaded = _valid_record(args.anchors)
     if isinstance(loaded, Err):
         return loaded
@@ -2676,7 +2199,7 @@ def cmd_judge(args) -> Result[dict, JudgeError]:
                             action="Lock the anchor first, or pass --include-unlocked to judge a proposed or retired anchor deliberately.")
     if not anchors:
         return fail("ANCHOR.NONE", "no locked anchors to judge", action="Lock at least one anchor, or pass --anchor.")
-    # An anchor whose `exclude` names this item is never asked: no question set, no size check, no request.
+    # An anchor whose `exclude` names this item is never asked: no question set, no request.
     exclusions = {a["id"]: exclusion_for(a, args.item_id) for a in anchors}
     judged_anchors = [a for a in anchors if exclusions[a["id"]] is None]
     built = judge_context(args, rec, remote=bool(judged_anchors), triage=True)
@@ -2691,21 +2214,6 @@ def cmd_judge(args) -> Result[dict, JudgeError]:
     if isinstance(resolved, Err):
         return resolved
     prepared = resolved.value
-    if ctx["gate"] == "plan":
-        # Checked for every anchor before any request, so an oversize plan bead sends nothing and is never shortened.
-        def misfit(text):
-            if len(text) > ctx["max_item_chars"]:
-                return f"the plan-gate item budget is --max-item-chars {ctx['max_item_chars']}"
-            trial = dict(item, text=text)
-            for a, qs, _ in prepared:
-                gate_questions = {k: v for k, v in qs["questions"].items() if k not in (qs.get("optional") or ())}
-                size = len(encode_body({"model": ctx["model"], "state": build_state(a, trial), "questions": gate_questions}))
-                if size > ctx["max_request_bytes"]:
-                    return f"with {a['id']} and its questions the request is {size} bytes, over --max-request-bytes {ctx['max_request_bytes']}"
-            return None
-        fitted = fit_plan_item(item, misfit, ctx["max_code_lines"])
-        if isinstance(fitted, Err):
-            return fitted
     judged = judge_entries(ctx, prepared, item, lambda a: a["id"])
     if isinstance(judged, Err):
         return judged
@@ -2713,7 +2221,7 @@ def cmd_judge(args) -> Result[dict, JudgeError]:
     results = results + [excluded_entry(a, exclusions[a["id"]], ctx["gate"]) for a in anchors if exclusions[a["id"]] is not None]
     results.sort(key=lambda r: (SEVERITY.get(r["verdict"] or "error", 99), r["anchor_id"]))
     run = assemble_run(ctx, rec, args.anchors, item, results, requests_out, model_answered)
-    path = write_run(run, args.out, default_run_dir(args))
+    write_run(run, args.out, default_run_dir(args))
     # a dry run asks Jev nothing, so an unsendable request is reported in its cell, not as a Jev failure
     failures = [] if ctx["dry_run"] else cell_failures(results)
     if failures:  # the partial run is kept on disk; the command still could not do its job
@@ -2722,7 +2230,7 @@ def cmd_judge(args) -> Result[dict, JudgeError]:
     return Ok({"success": True, "data": run, "error": None})
 
 
-def cmd_check_fixtures(args) -> Result[dict, JudgeError]:
+def cmd_check_fixtures(args) -> Result[dict, ClientError]:
     loaded = _valid_record(args.anchors)
     if isinstance(loaded, Err):
         return loaded
@@ -2735,7 +2243,8 @@ def cmd_check_fixtures(args) -> Result[dict, JudgeError]:
             return found
         anchors = [found.value]
     else:
-        return fail("VALIDATION.INPUT", "pass --id ANC-NNN or --all")
+        return fail("VALIDATION.INPUT", "pass --id ANC-NNN or --all",
+                    action="Select an anchor with --id ANC-NNN, or pass --all to check every active anchor.")
     built = judge_context(args, rec)
     if isinstance(built, Err):
         return built
@@ -2752,7 +2261,7 @@ def cmd_check_fixtures(args) -> Result[dict, JudgeError]:
             for n, sentence in enumerate(fx.get(kind) or [], 1):
                 if not isinstance(sentence, str) or not sentence.strip():
                     continue
-                item = {"id": f"fixture:{a['id']}:{kind}:{n}", "title": "fixture", "text": sentence.strip(), "truncated": False, "source": "fixtures"}
+                item = {"id": f"fixture:{a['id']}:{kind}:{n}", "title": "fixture", "text": sentence.strip(), "source": "fixtures"}
                 key = f"{a['id']}:{kind}:{n}"
                 judged = judge_entries(ctx, [(a, qs, overridden)], item, lambda _a, key=key: key)
                 if isinstance(judged, Err):
@@ -2791,15 +2300,14 @@ def cmd_check_fixtures(args) -> Result[dict, JudgeError]:
         return jev_failure("fixture checks", failures, len(checks), data)
     if ctx["dry_run"]:
         data["requests"] = [b for r in runs for b in r.get("requests", [])]
-        data["totals"] = {"requests": len(data["requests"]), "bytes": sum(len(encode_body(b)) for b in data["requests"]),
-                          "max_request_bytes": ctx["max_request_bytes"]}
+        data["totals"] = {"requests": len(data["requests"]), "bytes": sum(len(json.dumps(b, allow_nan=False).encode("utf-8")) for b in data["requests"])}
     return Ok({"success": True, "data": data, "error": None})
 
 
 # --------------------------------------------------------------------------- #
 # anchor quality: lint, dedupe, rubric (no run files; nothing leaves the machine without allow_remote_judge: true)
 # --------------------------------------------------------------------------- #
-def live_anchors(rec: dict) -> Result[list, JudgeError]:
+def live_anchors(rec: dict) -> Result[list, ClientError]:
     """Every non-retired anchor of the record."""
     listed = anchor_list(rec)
     if isinstance(listed, Err):
@@ -2807,7 +2315,7 @@ def live_anchors(rec: dict) -> Result[list, JudgeError]:
     return Ok([a for a in listed.value if isinstance(a, dict) and a.get("status") != "retired"])
 
 
-def select_anchors(rec: dict, anchor_id: str, all_: bool, what: str) -> Result[list, JudgeError]:
+def select_anchors(rec: dict, anchor_id: str, all_: bool, what: str) -> Result[list, ClientError]:
     """--id picks one anchor (any status); --all, or neither flag, picks every non-retired anchor."""
     if anchor_id and all_:
         return fail("VALIDATION.INPUT", f"pass --id or --all to {what}, not both")
@@ -2819,7 +2327,7 @@ def select_anchors(rec: dict, anchor_id: str, all_: bool, what: str) -> Result[l
     return live_anchors(rec)
 
 
-def cmd_lint(args) -> Result[dict, JudgeError]:
+def cmd_lint(args) -> Result[dict, ClientError]:
     loaded = load_record(args.anchors)
     if isinstance(loaded, Err):
         return loaded
@@ -2837,7 +2345,7 @@ def cmd_lint(args) -> Result[dict, JudgeError]:
     return Ok({"success": True, "data": data, "error": None})
 
 
-def plan_item_ids(args) -> Result[Any, JudgeError]:
+def plan_item_ids(args) -> Result[Any, ClientError]:
     """Plan item ids for the exclusion check: --plan-item (repeatable) plus --plan-items FILE; None when neither is given.
 
     FILE is `bd show --json` output (one record or a list, each with `id`) or a JSON list of ids.
@@ -2873,13 +2381,18 @@ def exclusion_lint(anchors: list, known) -> dict:
     return {"exclusions": len(listed), "exclusion_warnings": warnings, "exclusions_checked": True}
 
 
-def check_threshold(value: float, name: str = "--threshold") -> Result[float, JudgeError]:
+def check_threshold(value: float, name: str = "--threshold") -> Result[float, ClientError]:
     if not (0.0 <= value <= 1.0):
         return fail("VALIDATION.INPUT", f"{name} must be between 0 and 1, got {value}")
     return Ok(value)
 
 
-def cmd_dedupe(args) -> Result[dict, JudgeError]:
+def batch_request_cap(gate: str, requested: Optional[int]) -> Result[int, ClientError]:
+    """The pinned client still requires a request-cap value; plan-anchor enforces none (0 = unused)."""
+    return Ok(0)
+
+
+def cmd_dedupe(args) -> Result[dict, ClientError]:
     loaded = load_record(args.anchors)
     if isinstance(loaded, Err):
         return loaded
@@ -2898,7 +2411,7 @@ def cmd_dedupe(args) -> Result[dict, JudgeError]:
             if score >= threshold:
                 pairs.append({"a": a.get("id"), "b": b.get("id"), "jaccard": round(score, 3), "field_a": fa, "field_b": fb})
     pairs.sort(key=lambda p: (-p["jaccard"], str(p["a"]), str(p["b"])))
-    loaded = load_answers_fixture(args.answers_file, "'<a>|<b>'")
+    loaded = answers_file(args.answers_file, "'<a>|<b>'")
     if isinstance(loaded, Err):
         return loaded
     fixture = loaded.value
@@ -2911,12 +2424,12 @@ def cmd_dedupe(args) -> Result[dict, JudgeError]:
         if isinstance(loaded, Err):
             return loaded
         qs = loaded.value
-        api_key = ""
+
         if pairs and not dry_run and fixture is None:
-            cleared = remote_preflight(args, "The anchor statements")
-            if isinstance(cleared, Err):
-                return cleared
-            api_key = cleared.value
+            _checked = decidr_client.remote_preflight(getattr(args, "repository_root", "."), "The anchor statements")
+            if not _checked["ok"]:
+                return Err(_checked["error"])
+
         by_id = {a.get("id"): a for a in anchors}
         requests_out, failures = [], []
         for pair in pairs:
@@ -2925,14 +2438,10 @@ def cmd_dedupe(args) -> Result[dict, JudgeError]:
                 "a": {"id": a.get("id"), "statement": a.get("statement") or ""},
                 "b": {"id": b.get("id"), "statement": b.get("statement") or ""}}}
             if dry_run:
-                fitted = fit_request(body, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_MIN_ITEM_CHARS, {})
-                if isinstance(fitted, Ok):
-                    pair["jev"] = None
-                else:
-                    pair["jev"] = {"choice": None, "confidence": None, "error": fitted.error.to_json()["error"]}
+                pair["jev"] = None
                 requests_out.append(body)
                 continue
-            asked = ask_jev_once(args, api_key, body, qs["questions"], fixture, (f"{pair['a']}|{pair['b']}", "*"))
+            asked = ask_jev_once(args, body, qs["questions"], fixture, (f"{pair['a']}|{pair['b']}", "*"))
             if isinstance(asked, Ok):
                 resp, meta = asked.value
                 choice, conf = answer_choice(resp["answers"][DEDUPE_QUESTION])
@@ -2941,11 +2450,11 @@ def cmd_dedupe(args) -> Result[dict, JudgeError]:
                 exc = asked.error
                 if exc.code in ABORT_CODES:
                     return asked
-                pair["jev"] = {"choice": None, "confidence": None, "attempts": (exc.meta or {}).get("attempts"), "error": exc.to_json()["error"]}
+                pair["jev"] = {"choice": None, "confidence": None, "attempts": exc.attempts, "error": exc.to_json()["error"]}
                 failures.append((f"{pair['a']}|{pair['b']}", exc))
         if dry_run:
             data["requests"] = requests_out
-            data["totals"] = {"requests": len(requests_out), "bytes": sum(len(encode_body(b)) for b in requests_out), "max_request_bytes": DEFAULT_MAX_REQUEST_BYTES}
+            data["totals"] = {"requests": len(requests_out), "bytes": sum(len(json.dumps(b, allow_nan=False).encode("utf-8")) for b in requests_out)}
             data["likely_duplicates"] = [p for p in pairs if p["jaccard"] >= LIKELY_DUPLICATE_JACCARD]
         else:
             data["likely_duplicates"] = [p for p in pairs if p.get("jev") and p["jev"].get("choice") == "yes" and (p["jev"].get("confidence") or 0.0) >= DEFAULT_THRESHOLD]
@@ -2959,7 +2468,7 @@ def cmd_dedupe(args) -> Result[dict, JudgeError]:
 RUBRIC_QUESTIONS = ("single_constraint", "observable", "faithful", "scoped", "self_contained")
 
 
-def rubric_confirmation_outcome(responses: list, questions: tuple, threshold: float, lint_errors: list) -> Result[dict, JudgeError]:
+def rubric_confirmation_outcome(responses: list, questions: tuple, threshold: float, lint_errors: list) -> Result[dict, ClientError]:
     """Classify two rubric confirmations and an optional tie-breaker.
 
     A third response is meaningful only when the first two choices disagree.
@@ -3034,7 +2543,7 @@ def rubric_confirmation_outcome(responses: list, questions: tuple, threshold: fl
     })
 
 
-def rubric_fixture_response(fixture: dict, keys: tuple, index: int, questions: dict) -> Result[dict, JudgeError]:
+def rubric_fixture_response(fixture: dict, keys: tuple, index: int, questions: dict) -> Result[dict, ClientError]:
     value = None
     for key in keys:
         value = fixture.get(key)
@@ -3048,39 +2557,43 @@ def rubric_fixture_response(fixture: dict, keys: tuple, index: int, questions: d
             return fail("FIXTURE.MISSING", f"answers fixture has no confirmation {index + 1} for {keys[0]}",
                         action=f"Give {keys[0]} one answer object per confirmation in the answers file.")
         value = value[index]
-    return validate_response({"model": "fixture", "answers": value}, questions)
+    return fixture_response(value, questions)
 
 
-def _rubric_ask(args, api_key: str, body: dict, qs: dict, fixture, cid, index: int) -> Result[tuple, JudgeError]:
+def _rubric_ask(args, body: dict, qs: dict, fixture, cid, index: int) -> Result[tuple, ClientError]:
     """Confirmation `index` for one candidate: the fixture entry when a fixture is given, else one live request. Ok((response, meta))."""
     if fixture is not None:
         response = rubric_fixture_response(fixture, (cid, "*"), index, qs["questions"])
         if isinstance(response, Err):
             return response
         return Ok((response.value, {"attempts": 1}))
-    return ask_jev_once(args, api_key, body, qs["questions"], None, (cid, "*"))
+    return ask_jev_once(args, body, qs["questions"], None, (cid, "*"))
 
 
-def _rubric_judgement(args, api_key: str, body: dict, qs: dict, fixture, cid, threshold: float, lint_errors: list) -> Result[tuple, JudgeError]:
+def _rubric_judgement(args, body: dict, qs: dict, fixture, cid, threshold: float, lint_errors: list) -> Result[tuple, ClientError]:
     """Two confirmations, a third on disagreement, then the outcome. Ok((responses, attempts, outcome))."""
     responses = []
     attempts = 0
     for index in range(2):
-        asked = _rubric_ask(args, api_key, body, qs, fixture, cid, index)
+        asked = _rubric_ask(args, body, qs, fixture, cid, index)
         if isinstance(asked, Err):
             return asked
         response, meta = asked.value
         responses.append(response)
-        attempts += meta.get("attempts", 1)
+        sends = meta.get("attempts")
+        attempts = (None if attempts is None or sends is None else
+                    decidr_client.total_attempts([{"sends": attempts}, {"sends": sends}]))
     first_choices = [answer_choice(responses[0]["answers"][qid])[0] for qid in qs["questions"]]
     second_choices = [answer_choice(responses[1]["answers"][qid])[0] for qid in qs["questions"]]
     if first_choices != second_choices:
-        asked = _rubric_ask(args, api_key, body, qs, fixture, cid, 2)
+        asked = _rubric_ask(args, body, qs, fixture, cid, 2)
         if isinstance(asked, Err):
             return asked
         response, meta = asked.value
         responses.append(response)
-        attempts += meta.get("attempts", 1)
+        sends = meta.get("attempts")
+        attempts = (None if attempts is None or sends is None else
+                    decidr_client.total_attempts([{"sends": attempts}, {"sends": sends}]))
     outcome = rubric_confirmation_outcome(responses, tuple(qs["questions"]), threshold, lint_errors)
     if isinstance(outcome, Err):
         return outcome
@@ -3091,7 +2604,7 @@ RUBRIC_NEXT = ("Plan diagnosis: run `judge` on the item, then `report --run <run
                "A disputed rubric role on a locked anchor: anchor-tuning `triage` with `gate: testability`.")
 
 
-def load_rubric_inputs(args) -> Result[tuple, JudgeError]:
+def load_rubric_inputs(args) -> Result[tuple, ClientError]:
     """Optional confined inputs; seals establish integrity, not calibration or approval."""
     questions_path = getattr(args, "questions", "")
     intent_path = getattr(args, "approved_intent_file", "")
@@ -3103,7 +2616,7 @@ def load_rubric_inputs(args) -> Result[tuple, JudgeError]:
 
     root = settings.find_repo_root(pathlib.Path(getattr(args, "repository_root", ".")))
     if isinstance(root, Err):
-        return Err(_from_tool_error(root.error))
+        return Err(decidr_client.from_tool_error(root.error))
 
     def reject_constant(value):
         raise ValueError(f"non-finite number {value}")
@@ -3140,7 +2653,7 @@ def load_rubric_inputs(args) -> Result[tuple, JudgeError]:
             return fail("RUBRIC.QUESTIONS", "sealed rubric requires exactly questions and digest")
         checked = validate_questions("testability", sealed)
         if isinstance(checked, Err):
-            return Err(_from_tool_error(checked.error))
+            return Err(decidr_client.from_tool_error(checked.error))
         for question in sealed["questions"].values():
             if (not isinstance(question, dict) or set(question) != {"type", "instructions", "criteria"}
                     or question["type"] != "choice" or not isinstance(question["instructions"], str)
@@ -3155,12 +2668,12 @@ def load_rubric_inputs(args) -> Result[tuple, JudgeError]:
             return loaded
         checked = validate_intent_descriptor(loaded.value)
         if isinstance(checked, Err):
-            return Err(_from_tool_error(checked.error))
+            return Err(decidr_client.from_tool_error(checked.error))
         intent = loaded.value
     return Ok((qs, intent, True))
 
 
-def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixture, what: str) -> Result[tuple, JudgeError]:
+def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixture, what: str) -> Result[tuple, ClientError]:
     """Lint, then one Jev request per candidate {id, statement, quote, scope, source_type}. Returns Ok((entries, requests_out)).
 
     An entry is testable when every rubric question has two confident yes
@@ -3178,17 +2691,14 @@ def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixt
             "statement": candidate["statement"], "quote": candidate["quote"], "scope": candidate.get("scope") or ""}}}
         if intent is not None:
             body["state"]["intent"] = intent
-        if explicit_inputs:
-            fitted = fit_request(body, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_MIN_ITEM_CHARS, {})
-            if isinstance(fitted, Err):
-                return fitted  # refuse before credentials, emission or any transport
         bodies.append(body)
-    api_key = ""
+
     if candidates and not dry_run and fixture is None:
-        cleared = remote_preflight(args, what + (" and the explicitly selected approved intent" if intent is not None else ""))
-        if isinstance(cleared, Err):
-            return cleared
-        api_key = cleared.value
+        _checked = decidr_client.remote_preflight(getattr(args, "repository_root", "."),
+                                           what + (" and the explicitly selected approved intent" if intent is not None else ""))
+        if not _checked["ok"]:
+            return Err(_checked["error"])
+
     entries, requests_out, failures = [], [], []
     for c, body in zip(candidates, bodies):
         warnings = lint_statement(c["statement"], c["quote"], c.get("source_type") or "ANC")
@@ -3196,18 +2706,15 @@ def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixt
         entry = {"id": c["id"], "statement": c["statement"], "quote": c["quote"], "scope": c.get("scope") or "",
                  "verdict": None, "failing": list(lint_errors), "answers": None, "lint": {"warnings": warnings, "errors": lint_errors}}
         if explicit_inputs:
-            entry["inputs"] = {"question_seal": questions_digest({"questions": qs["questions"]}),
-                               "request_sha256": questions_digest(body)}
+            entry["inputs"] = {"question_seal": decidr_client.questions_digest({"questions": qs["questions"]}),
+                               "request_sha256": decidr_client.questions_digest(body)}
             if intent is not None:
                 entry["inputs"]["intent"] = {key: intent[key] for key in ("id", "version", "sha256")}
         if dry_run:
-            fitted = fit_request(body, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_MIN_ITEM_CHARS, {})
-            if isinstance(fitted, Err):
-                entry["error"] = fitted.error.to_json()["error"]
             requests_out.extend((body, json.loads(json.dumps(body))))
             entries.append(entry)
             continue
-        judged = _rubric_judgement(args, api_key, body, qs, fixture, c["id"], threshold, lint_errors)
+        judged = _rubric_judgement(args, body, qs, fixture, c["id"], threshold, lint_errors)
         if isinstance(judged, Ok):
             responses, attempts, outcome = judged.value
             entry["answers"] = responses[0]["answers"]
@@ -3234,12 +2741,12 @@ def rubric_entries(args, candidates: list, threshold: float, dry_run: bool, fixt
     return Ok((entries, requests_out))
 
 
-def cmd_rubric(args) -> Result[dict, JudgeError]:
+def cmd_rubric(args) -> Result[dict, ClientError]:
     checked = check_threshold(args.threshold)
     if isinstance(checked, Err):
         return checked
     threshold = checked.value
-    loaded = load_answers_fixture(args.answers_file, "anchor id (or 'candidate')")
+    loaded = answers_file(args.answers_file, "anchor id (or 'candidate')")
     if isinstance(loaded, Err):
         return loaded
     fixture = loaded.value
@@ -3278,18 +2785,18 @@ def cmd_rubric(args) -> Result[dict, JudgeError]:
             "pass": bool(entries) and all(e["verdict"] == "testable" for e in entries) and not dry_run}
     if dry_run:
         data["requests"] = requests_out
-        data["totals"] = {"requests": len(requests_out), "bytes": sum(len(encode_body(b)) for b in requests_out), "max_request_bytes": DEFAULT_MAX_REQUEST_BYTES}
+        data["totals"] = {"requests": len(requests_out), "bytes": sum(len(json.dumps(b, allow_nan=False).encode("utf-8")) for b in requests_out)}
     return Ok({"success": True, "data": data, "error": None})
 
 
-def add_rubric_gate(args, statement: str, quote: str, source_type: str) -> Result[tuple, JudgeError]:
+def add_rubric_gate(args, statement: str, quote: str, source_type: str) -> Result[tuple, ClientError]:
     """`add --rubric`: judge the candidate before writing: Ok((entry, refusal)).
 
-    refusal is an ANCHOR.NOT_TESTABLE JudgeError (reported as data.refused, exit 0) unless the rubric passed or
+    refusal is an ANCHOR.NOT_TESTABLE ClientError (reported as data.refused, exit 0) unless the rubric passed or
     --allow-untestable was given, else None. Err when the rubric could not run (a Jev failure or a missing
     answers entry): exit 2 and nothing is recorded, --allow-untestable or not.
     """
-    loaded = load_answers_fixture(getattr(args, "answers_file", ""), "'candidate'")
+    loaded = answers_file(getattr(args, "answers_file", ""), "'candidate'")
     if isinstance(loaded, Err):
         return loaded
     candidate = {"id": "candidate", "statement": statement, "quote": quote, "scope": args.scope or "", "source_type": source_type}
@@ -3298,9 +2805,9 @@ def add_rubric_gate(args, statement: str, quote: str, source_type: str) -> Resul
         return judged
     entry = judged.value[0][0]
     if entry["verdict"] != "testable" and not getattr(args, "allow_untestable", False):
-        return Ok((entry, JudgeError(
+        return Ok((entry, ClientError(
             "ANCHOR.NOT_TESTABLE", f"the statement did not pass the testability rubric ({entry['verdict']}): " + ", ".join(entry["failing"]),
-            recoverable=True,
+            retryable=True,
             action="Reword the statement so each failing criterion holds (see references/anchor-capture.md), re-run `rubric --statement ... --quote ...`, "
                    "or pass --allow-untestable to record it anyway.")))
     return Ok((entry, None))
@@ -3324,15 +2831,14 @@ def triage_lines(r: dict) -> list:
     verdict; they are what triage/rules.json routes on, so the reader sees why a cell goes to exclude, plan, question or human."""
     lines = []
     answers = r.get("answers") or {}
+    answers = {qid: decidr_client.typed_answer(answer) for qid, answer in answers.items()}
     shown = []
     for qid in r.get("triage_questions") or []:
-        if isinstance(answers.get(qid), dict):
+        if qid in answers:
             choice, conf = answer_choice(answers[qid])
             shown.append(f"`{qid}` {choice} ({conf:.2f})")
     if shown:
         lines.append(">   Triage: " + ", ".join(shown) + ".")
-    if r.get("extra_questions_dropped"):
-        lines.append(">   Not asked, over the request size cap: " + ", ".join(f"`{q}`" for q in r["extra_questions_dropped"]) + ".")
     if isinstance(r.get("triage_error"), dict) and r["triage_error"].get("code"):
         lines.append(f">   Triage error {r['triage_error']['code']}: {r['triage_error'].get('message', '')}".rstrip())
     return lines
@@ -3388,7 +2894,7 @@ def report_lines(run: dict, include_passing: bool = False) -> list:
     return lines
 
 
-def cmd_report(args) -> Result[Any, JudgeError]:
+def cmd_report(args) -> Result[Any, ClientError]:
     loaded = load_run(args.run, "run file")
     if isinstance(loaded, Err):
         return loaded
@@ -3417,13 +2923,13 @@ def collect_runs(paths: list) -> list:
                 r = json.loads(f.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 continue
-            if isinstance(r, dict) and r.get("schema") == "plan-anchoring/run/1" and not r.get("dry_run") \
+            if isinstance(r, dict) and r.get("schema") == "plan-anchoring/run/1" \
                     and isinstance(r.get("results"), list) and isinstance(r.get("item"), dict):
                 runs.append(r)
     return runs
 
 
-def cmd_coverage(args) -> Result[Any, JudgeError]:
+def cmd_coverage(args) -> Result[Any, ClientError]:
     runs = collect_runs(args.runs)
     if args.gate:
         runs = [r for r in runs if r.get("gate") == args.gate]
@@ -3511,7 +3017,7 @@ def diff_rank(verdict) -> int:
     return SEVERITY.get(verdict, -1)
 
 
-def cmd_diff(args) -> Result[dict, JudgeError]:
+def cmd_diff(args) -> Result[dict, ClientError]:
     loaded = load_run(args.prev, "previous run")
     if isinstance(loaded, Err):
         return loaded
@@ -3541,7 +3047,7 @@ def cmd_diff(args) -> Result[dict, JudgeError]:
 
     def item_chars(run):
         item = run.get("item") or {}
-        value = item.get("chars_before_reduction", item.get("chars", 0))
+        value = item.get("chars", 0)
         return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
     before_chars, after_chars = item_chars(prev), item_chars(nxt)
@@ -3588,61 +3094,26 @@ def cmd_diff(args) -> Result[dict, JudgeError]:
 # --------------------------------------------------------------------------- #
 # batch (low layer, tracker-neutral): request lines in, one result line per (item, candidate, repeat) out
 # --------------------------------------------------------------------------- #
-BATCH_RESULT_SCHEMA = "plan-anchor/jev-batch-result/1"
-BATCH_MAX_WORKERS = 4              # parallel Jev evaluators; the anchor-tuning protocol's cap
-BATCH_RETRIES = 1                  # one retry per failed call, recorded as retry_count on the line
-BATCH_FIXTURE_ERROR = "__error__"  # an answers-file attempt {"__error__": "<code>"} simulates a failed call
-BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 QUESTION_BEAD_KEYS = {"plan": "plan_questions", "dev": "dev_questions"}
 JSON_FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL)
 
 
-class BatchSettings(NamedTuple):
-    gate: str              # plan | dev: the default roles when a candidate carries none
-    model: str
-    repeat: int
-    prefix: str            # request ids are <prefix>/<item>/<anchor>/<candidate>/r<n>
-    threshold: float       # the line's verdict; leaning is the same answers at threshold 0
-    timeout: float
-    max_workers: int
-    max_request_bytes: int
-    dry_run: bool
 
 
-class BatchJob(NamedTuple):
-    item_id: str
-    anchor_id: str
-    candidate_id: str
-    repeat: int
-    request_id: str
-    body: dict
-    questions: dict
-    roles: dict
-    kind: str
 
 
 def canonical_digest(value) -> str:
     """SHA-256 of canonical JSON (sorted keys, no spaces): the digest every contract in this skill uses."""
-    return questions_digest(value)
+    return decidr_client.questions_digest(value)
 
 
-def batch_request_id(prefix: str, item_id: str, anchor_id: str, candidate_id: str, repeat: int) -> str:
-    return f"{prefix}/{item_id}/{anchor_id}/{candidate_id}/r{repeat}"
 
 
-def batch_run_id(request_id: str) -> str:
-    """Deterministic run id: the first 16 hex digits of SHA-256 over the request id."""
-    return hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:16]
 
 
-def _safe_id(value, what: str) -> Result[str, JudgeError]:
-    if not isinstance(value, str) or not BATCH_ID_RE.match(value):
-        return fail("VALIDATION.INPUT", f"{what} {value!r} is not a safe id (letters, digits and _.:- only)",
-                    action="See assets/schemas/jev-batch-request.schema.json.")
-    return Ok(value)
 
 
-def batch_jobs(line, number: int, settings: BatchSettings, base_roles: dict) -> Result[list, JudgeError]:
+def batch_jobs(line, number: int, settings: decidr_client.BatchSettings, base_roles: dict) -> Result[list, ClientError]:
     """One request line -> its jobs (candidates x repeats, in order). Refuses a malformed line or an oversized request before any call."""
     where = f"request line {number}"
     if not isinstance(line, dict) or set(line) - {"item", "anchor", "questions"}:
@@ -3651,14 +3122,16 @@ def batch_jobs(line, number: int, settings: BatchSettings, base_roles: dict) -> 
     item, anchor_rec, candidates = line.get("item"), line.get("anchor"), line.get("questions")
     if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not item["text"].strip():
         return fail("VALIDATION.INPUT", f"{where}: item needs id and non-empty text")
-    checked = _safe_id(item.get("id"), f"{where}: item id")
-    if isinstance(checked, Err):
-        return checked
+    _checked = decidr_client.safe_id(item.get("id"), f"{where}: item id")
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    item_id = _checked["value"]
     if not isinstance(anchor_rec, dict) or not isinstance(anchor_rec.get("statement"), str) or not anchor_rec["statement"].strip():
         return fail("VALIDATION.INPUT", f"{where}: anchor needs id and statement")
-    checked = _safe_id(anchor_rec.get("id"), f"{where}: anchor id")
-    if isinstance(checked, Err):
-        return checked
+    _checked = decidr_client.safe_id(anchor_rec.get("id"), f"{where}: anchor id")
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    anchor_id = _checked["value"]
     if not isinstance(candidates, list) or not candidates:
         return fail("VALIDATION.INPUT", f"{where}: questions must be a non-empty array of candidates")
     jobs, seen = [], set()
@@ -3667,153 +3140,60 @@ def batch_jobs(line, number: int, settings: BatchSettings, base_roles: dict) -> 
     for cand in candidates:
         if not isinstance(cand, dict):
             return fail("VALIDATION.INPUT", f"{where}: every candidate is an object with candidate_id, questions and optional roles")
-        cid = _safe_id(cand.get("candidate_id"), f"{where}: candidate_id")
-        if isinstance(cid, Err):
-            return cid
-        if cid.value in seen:
-            return fail("VALIDATION.INPUT", f"{where}: candidate {cid.value} is listed twice", action="Use --repeat for repeats.")
-        seen.add(cid.value)
+        _checked = decidr_client.safe_id(cand.get("candidate_id"), f"{where}: candidate_id")
+        if not _checked["ok"]:
+            return Err(_checked["error"])
+        cid = _checked["value"]
+        if cid in seen:
+            return fail("VALIDATION.INPUT", f"{where}: candidate {cid} is listed twice", action="Use --repeat for repeats.")
+        seen.add(cid)
         qs = {"questions": cand.get("questions"), "roles": cand.get("roles") or base_roles}
-        checked = check_roles(qs, f"{where}: candidate {cid.value}")
+        checked = check_roles(qs, f"{where}: candidate {cid}")
         if isinstance(checked, Err):
             return checked
         body = {"model": settings.model, "state": state, "questions": qs["questions"]}
-        size = len(encode_body(body))
-        if size > settings.max_request_bytes:
-            return fail("JEV.CONTEXT_EXCEEDED", f"{where}: the request for {item['id']}/{cid.value} is {size} bytes, over --max-request-bytes {settings.max_request_bytes}",
-                        action="Shorten the item (see references/plan-size-and-shape.md); never raise the cap to make it fit.")
         for r in range(1, settings.repeat + 1):
-            rid = batch_request_id(settings.prefix, item["id"], anchor_rec["id"], cid.value, r)
-            jobs.append(BatchJob(item["id"], anchor_rec["id"], cid.value, r, rid, body, qs["questions"], qs["roles"], kind))
+            rid = decidr_client.batch_request_id(settings.prefix, item_id, anchor_id, cid, r)
+            jobs.append(decidr_client.BatchJob(item_id, anchor_id, cid, r, rid, body, qs["questions"], qs["roles"], kind))
     return Ok(jobs)
 
 
-def _fixture_attempt(job: BatchJob, fixture: dict, attempt: int) -> Result[dict, JudgeError]:
-    keys = (f"{job.item_id}/{job.candidate_id}/r{job.repeat}", f"{job.item_id}/{job.candidate_id}", job.candidate_id, "*")
-    entry = next((fixture[k] for k in keys if k in fixture), None)
-    if entry is None:
-        return fail("FIXTURE.MISSING", f"answers fixture has no entry for {keys[0]} (or {keys[1]}, {keys[2]}, '*')",
-                    action=f"Add an entry for {keys[0]} to the answers file.")
-    if isinstance(entry, list):
-        if not entry:
-            return fail("FIXTURE.MISSING", f"answers fixture entry for {keys[0]} is an empty list")
-        entry = entry[min(attempt, len(entry)) - 1]
-    if isinstance(entry, dict) and BATCH_FIXTURE_ERROR in entry:
-        code = str(entry[BATCH_FIXTURE_ERROR])
-        return fail(code, f"fixture failure {code}", recoverable=code in TRANSIENT_CODES)
-    return Ok({"model": "fixture", "answers": entry})
 
 
-class _AbortFlag:
-    """Set once by the first call that must stop the batch (AUTH.CREDENTIALS, POLICY.*); later jobs send nothing."""
-
-    def __init__(self):
-        self._event = threading.Event()
-        self.error = None
-
-    def set(self, error: JudgeError) -> None:
-        self.error = error
-        self._event.set()
-
-    def is_set(self) -> bool:
-        return self._event.is_set()
 
 
-def _line(job: BatchJob, settings: BatchSettings, raw, attempts: list, error, dry_run: bool) -> dict:
-    verdict = min_conf = leaning = None
-    if raw is not None:
-        verdict, min_conf = decide(raw["answers"], job.roles, settings.threshold, job.kind)
-        leaning = decide(raw["answers"], job.roles, 0.0, job.kind)[0]
-    return redact_sensitive({
-        "schema": BATCH_RESULT_SCHEMA, "request_id": job.request_id, "run_id": batch_run_id(job.request_id),
-        "item_id": job.item_id, "anchor_id": job.anchor_id, "candidate_id": job.candidate_id, "repeat": job.repeat,
-        "request_sha256": hashlib.sha256(encode_body(job.body)).hexdigest(), "questions_sha256": questions_digest(job.questions),
-        "request": job.body, "roles": job.roles, "kind": job.kind, "dry_run": dry_run, "ok": raw is not None,
-        "raw_response": raw, "answers": raw["answers"] if raw is not None else None,
-        "model_answered": raw.get("model") if raw is not None else None,
-        "threshold": settings.threshold, "verdict": verdict, "min_confidence": min_conf, "leaning": leaning,
-        "retry_count": max(len(attempts) - 1, 0), "attempts": attempts,
-        "error": None if error is None else {"code": error.code, "message": error.message, "recoverable": error.recoverable},
-    })
-
-
-def run_batch_job(job: BatchJob, settings: BatchSettings, api_key: str, fixture, abort: _AbortFlag) -> dict:
-    """One call with one retry on a recoverable failure; returns the result line (raw evidence, redacted)."""
+def run_batch_job(job: decidr_client.BatchJob, settings: decidr_client.BatchSettings, fixture) -> dict:
+    """Run one controlled fixture or dry-run job; live batches use the wheel."""
     if settings.dry_run:
-        return _line(job, settings, None, [], None, True)
-    attempts, raw, error = [], None, None
-    for attempt in range(1, BATCH_RETRIES + 2):
-        if abort.is_set():
-            error = abort.error
-            attempts.append({"attempt": attempt, "ok": False, "error": {"code": error.code, "message": "not sent: the batch aborted", "recoverable": False}})
-            break
-        got = _fixture_attempt(job, fixture, attempt) if fixture is not None else call_jev(job.body, api_key, settings.timeout)
-        if isinstance(got, Ok):
-            got = validate_response(got.value, job.questions)
-        if isinstance(got, Ok):
-            raw, error = got.value, None
-            attempts.append({"attempt": attempt, "ok": True})
-            break
-        error = got.error
-        attempts.append({"attempt": attempt, "ok": False, "error": {"code": error.code, "message": error.message, "recoverable": error.recoverable}})
-        if error.code in ABORT_CODES:
-            abort.set(error)
-            break
-        if not (error.recoverable or is_transient(error)) or attempt > BATCH_RETRIES:
-            break
-        if fixture is None:
-            _sleep(error.retry_after if error.retry_after is not None else RETRY_DELAYS[0])
-    return _line(job, settings, raw, attempts, error, False)
+        return decidr_client.result_line(job, settings, None, [], None, True)
+    if fixture is None:
+        error = ClientError("VALIDATION.INPUT", "run_batch_job requires fixture answers; live calls use call_batch_results")
+        return decidr_client.result_line(job, settings, None, [], error, False,
+                                         result_fields=batch_result_fields)
+    fixture_result = decidr_client.fixture_attempt(job, fixture, 1)
+    if not fixture_result["ok"]:
+        error = fixture_result["error"]
+        attempts = [{"attempt": 1, "ok": False,
+                     "error": {"code": error.code, "message": error.message,
+                               "recoverable": getattr(error, "recoverable", error.retryable)}}]
+        return decidr_client.result_line(job, settings, None, attempts, error, False,
+                                         result_fields=batch_result_fields)
+    raw = fixture_result["value"]
+    attempts = [{"attempt": 1, "ok": True}]
+    return decidr_client.result_line(job, settings, raw, attempts, None, False,
+                                     result_fields=batch_result_fields)
 
 
-async def _aiter(source):
-    if hasattr(source, "__aiter__"):
-        async for value in source:
-            yield value
-    else:
-        for value in source:
-            yield value
+def batch_result_fields(job, settings, raw) -> dict:
+    if raw is None:
+        return {}
+    answers = raw["answers"]
+    verdict, min_confidence = decide(answers, job.roles, settings.threshold, job.kind)
+    return {"verdict": verdict, "min_confidence": round(min_confidence, 3),
+            "leaning": leaning_of(answers, job.roles, job.kind)}
 
 
-class BatchInputError(Exception):
-    """A request line the async API cannot judge; carries the typed JudgeError. The CLI validates every line first, so it never sees one."""
-
-    def __init__(self, error: JudgeError):
-        super().__init__(error.message)
-        self.error = error
-
-
-async def stream_batch(source, settings: BatchSettings, api_key: str = "", fixture=None):
-    """Library API: an async iterator of result lines for an (async) iterable of request-line dicts.
-
-    At most ``settings.max_workers`` Jev calls run at once. Lines are yielded in request order (candidates,
-    then repeats, within each request line) as soon as each one and every line before it has an answer, so
-    the stream is deterministic for the same input; consumers still key lines by id, never by position.
-    Raises BatchInputError for an invalid request line.
-    """
-    loop = asyncio.get_running_loop()
-    base = load_question_set(settings.gate)
-    if isinstance(base, Err):
-        raise BatchInputError(base.error)
-    abort = _AbortFlag()
-    pending = collections.deque()
-    window = settings.max_workers * 2
-    with concurrent.futures.ThreadPoolExecutor(max_workers=settings.max_workers) as pool:
-        number = 0
-        async for line in _aiter(source):
-            number += 1
-            jobs = batch_jobs(line, number, settings, base.value["roles"])
-            if isinstance(jobs, Err):
-                raise BatchInputError(jobs.error)
-            for job in jobs.value:
-                pending.append(loop.run_in_executor(pool, run_batch_job, job, settings, api_key, fixture, abort))
-                while len(pending) >= window:
-                    yield await pending.popleft()
-        while pending:
-            yield await pending.popleft()
-
-
-def read_request_lines(path: str) -> Result[list, JudgeError]:
+def read_request_lines(path: str) -> Result[list, ClientError]:
     """Request lines from a file or stdin (``-``): the same parser for both, one JSON object per non-empty line."""
     if path == "-":
         text = sys.stdin.read()
@@ -3838,7 +3218,7 @@ def read_request_lines(path: str) -> Result[list, JudgeError]:
     return Ok(lines)
 
 
-def read_batch_results(path: str) -> Result[list, JudgeError]:
+def read_batch_results(path: str) -> Result[list, ClientError]:
     """Every line of a result stream or log, in file order."""
     p = pathlib.Path(path)
     if not p.is_file():
@@ -3855,105 +3235,98 @@ def read_batch_results(path: str) -> Result[list, JudgeError]:
             line = json.loads(raw)
         except json.JSONDecodeError as exc:
             return fail("INPUT.MALFORMED", f"result stream line {n} is not JSON: {exc}")
-        if not isinstance(line, dict) or line.get("schema") != BATCH_RESULT_SCHEMA:
-            return fail("INPUT.MALFORMED", f"result stream line {n} is not a {BATCH_RESULT_SCHEMA} record")
+        if not isinstance(line, dict) or line.get("schema") not in {
+                decidr_client.BATCH_RESULT_SCHEMA, "plan-anchor/jev-batch-result/1"}:
+            return fail("INPUT.MALFORMED", f"result stream line {n} is not a supported batch result record")
         lines.append(line)
     return Ok(lines)
 
 
-def write_stdout_line(text: str) -> None:
-    """One JSONL line to stdout, byte for byte as written to the log: through the binary buffer, because a text-mode
-    stdout on Windows turns "\n" into "\r\n". A stream without a buffer (a test's StringIO) gets the text."""
-    buffer = getattr(sys.stdout, "buffer", None)
-    if buffer is None:
-        sys.stdout.write(text)
-        sys.stdout.flush()
-        return
-    sys.stdout.flush()
-    buffer.write(text.encode("utf-8"))
-    buffer.flush()
-
-
-def encode_result_line(line: dict) -> str:
-    return json.dumps(line, ensure_ascii=False) + "\n"  # key order kept: request_sha256 hashes the request as sent
-
-
-def batch_settings(args, prefix: str) -> Result[BatchSettings, JudgeError]:
-    if getattr(args, "repeat", 1) < 1:
-        return fail("VALIDATION.INPUT", "--repeat must be at least 1")
-    if not 1 <= args.max_workers <= BATCH_MAX_WORKERS:
-        return fail("VALIDATION.INPUT", f"--max-workers must be between 1 and {BATCH_MAX_WORKERS}")
-    if not prefix.strip() or any(c.isspace() for c in prefix):
-        return fail("VALIDATION.INPUT", "--request-prefix must be non-empty and contain no whitespace")
-    threshold = check_threshold(getattr(args, "threshold", DEFAULT_THRESHOLD))
-    if isinstance(threshold, Err):
-        return threshold
-    gate = getattr(args, "gate", "plan")
-    cap = getattr(args, "max_request_bytes", None) or (DEFAULT_MAX_REQUEST_BYTES if gate == "plan" else DEFAULT_MAX_REQUEST_BYTES_DEV)
-    return Ok(BatchSettings(gate, args.model, getattr(args, "repeat", 1), prefix, threshold.value, args.timeout,
-                            args.max_workers, cap, bool(args.dry_run)))
-
-
-def batch_log_path(run_dir: str, run_name: str) -> Result[pathlib.Path, JudgeError]:
-    name = run_name or stamp()
-    checked = _safe_id(name, "--run-name")
-    if isinstance(checked, Err):
-        return checked
-    return Ok(pathlib.Path(run_dir) / f"tournament-{name}.jsonl")
-
-
-def pump_batch(lines: list, settings: BatchSettings, api_key: str, fixture, log_path: pathlib.Path, echo: bool) -> Result[list, JudgeError]:
-    """Run the low layer over validated request lines; tee every result line, unchanged, to stdout (when ``echo``)
-    and to the append-only log, flushing both after every line so a crash keeps the evidence."""
-
-    async def drive() -> list:
-        out = []
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "a", encoding="utf-8", newline="\n") as log:
-            async for line in stream_batch(lines, settings, api_key, fixture):
-                text = encode_result_line(line)
-                log.write(text)
-                log.flush()
-                if echo:
-                    write_stdout_line(text)
-                out.append(line)
-        return out
-
-    try:
-        return Ok(asyncio.run(drive()))
-    except BatchInputError as exc:
-        return Err(exc.error)
-
-
-def validate_request_lines(lines: list, settings: BatchSettings) -> Result[int, JudgeError]:
-    """Every line checked before any call: a bad line late in the stream never leaves earlier requests half-sent."""
+def _live_batch_results(lines: list, settings: decidr_client.BatchSettings, log_path: pathlib.Path, echo: bool) -> Result[list, ClientError]:
+    """Validate and persist domain results; the generated client streams wheel records."""
     base = load_question_set(settings.gate)
     if isinstance(base, Err):
         return base
-    total, keys = 0, set()
-    for number, line in enumerate(lines, start=1):
-        jobs = batch_jobs(line, number, settings, base.value["roles"])
-        if isinstance(jobs, Err):
-            return jobs
-        for job in jobs.value:
-            if job.request_id in keys:
-                return fail("VALIDATION.INPUT", f"request {job.request_id} appears twice in the stream",
-                            action="Pair each item, anchor and candidate once; use --repeat for repeats.")
-            keys.add(job.request_id)
-        total += len(jobs.value)
-    return Ok(total)
+    jobs = []
+    for number, request_line in enumerate(lines, start=1):
+        built = batch_jobs(request_line, number, settings, base.value["roles"])
+        if isinstance(built, Err):
+            return built
+        jobs.extend(built.value)
+    completed, failures = {}, []
+
+    def persist(record):
+        position = record["position"]
+        if type(position) is not int or not 0 <= position < len(jobs) or position in completed:
+            failures.append(ClientError("DECIDR.INVALID_RESULT", "sc-decidr batch result has an invalid or repeated input position"))
+            return
+        job = jobs[position]
+        wheel_attempts = record["attempts"]
+        if record["ok"]:
+            attempts = [{"attempt": wheel_attempts, "ok": True}]
+            line = decidr_client.result_line(job, settings, record, attempts, None, False,
+                                       result_fields=batch_result_fields)
+        else:
+            error = record["error"]
+            attempts = [{"attempt": wheel_attempts, "ok": False,
+                         "error": {"code": error.code, "message": error.message,
+                                   "recoverable": getattr(error, "recoverable", error.retryable)}}]
+            line = decidr_client.result_line(job, settings, None, attempts, error, False,
+                                       result_fields=batch_result_fields)
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8", newline="\n") as log:
+                text = decidr_client.encode_result_line(line, redact=redact_sensitive)
+                log.write(text)
+                log.flush()
+                if echo:
+                    decidr_client.write_stdout_line(text)
+        except OSError as exc:
+            failures.append(fail("SCRIPT.IO", f"batch result log could not be written: {exc}",
+                                 action="Check the run directory is writable.").error)
+            return
+        completed[position] = line
+
+    result = decidr_client.call_batch_results(
+        [job.body for job in jobs],
+        model=settings.model,
+        abort_on=frozenset({"auth"}), timeout_secs=settings.timeout,
+        workers=settings.max_workers, on_result=persist,
+    )
+    if failures:
+        return Err(failures[0])
+    if not result["ok"]:
+        return Err(result["error"])
+    return Ok(list(completed.values()))
 
 
-def run_low_layer(args, lines: list) -> Result[Any, JudgeError]:
+
+
+def batch_log_path(run_dir: str, run_name: str) -> Result[pathlib.Path, ClientError]:
+    name = run_name or stamp()
+    _checked = decidr_client.safe_id(name, "--run-name")
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    checked = _checked["value"]
+    return Ok(pathlib.Path(run_dir) / f"tournament-{checked}.jsonl")
+
+
+
+
+
+
+def run_low_layer(args, lines: list) -> Result[Any, ClientError]:
     """The shared CLI path for `batch` and `bead-batch`: validate, consent, stream, log. Stdout carries only result lines."""
-    settings = batch_settings(args, args.request_prefix)
-    if isinstance(settings, Err):
-        return settings
-    settings = settings.value
-    checked = validate_request_lines(lines, settings)
-    if isinstance(checked, Err):
-        return checked
-    loaded = load_answers_fixture(args.answers_file, "'<item>/<candidate>/r<n>', '<item>/<candidate>', '<candidate>'")
+    _checked = decidr_client.batch_settings(args, args.request_prefix, check_threshold=check_threshold,
+                                                request_cap=batch_request_cap)
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    settings = _checked["value"]
+    base = load_question_set(settings.gate)
+    if isinstance(base, Err):
+        return base
+    question_sets = base.value["roles"]
+    loaded = answers_file(args.answers_file, "'<item>/<candidate>/r<n>', '<item>/<candidate>', '<candidate>'")
     if isinstance(loaded, Err):
         return loaded
     fixture = loaded.value
@@ -3964,28 +3337,581 @@ def run_low_layer(args, lines: list) -> Result[Any, JudgeError]:
     log_path = batch_log_path(run_dir, args.run_name)
     if isinstance(log_path, Err):
         return log_path
-    api_key = ""
+
     if not settings.dry_run and fixture is None:
-        cleared = remote_preflight(args, "The anchor statements, scopes and item texts in the request stream")
-        if isinstance(cleared, Err):
-            return cleared
-        api_key = cleared.value
-    pumped = pump_batch(lines, settings, api_key, fixture, log_path.value, echo=True)
-    if isinstance(pumped, Err):
-        return pumped
-    return Ok(StreamedResult([x for x in pumped.value if not x["ok"] and not x["dry_run"]]))
+        _checked = decidr_client.remote_preflight(getattr(args, "repository_root", "."),
+                                           "The anchor statements, scopes and item texts in the request stream")
+        if not _checked["ok"]:
+            return Err(_checked["error"])
+    return run_recorded_batch(lines, settings, fixture, log_path.value, echo=True, question_sets=question_sets)
 
 
-class StreamedResult(NamedTuple):
-    """A command whose stdout was the result lines: main prints nothing more; exit 2 when any line has no answer."""
-    failed: list
+def run_recorded_batch(lines: list, settings: decidr_client.BatchSettings, fixture, log_path: pathlib.Path,
+                       *, echo: bool, question_sets: dict) -> Result[decidr_client.StreamedResult, ClientError]:
+    """Connect the shared stream and durable record writer to plan-anchor's question and verdict rules."""
+    _checked = decidr_client.validate_request_lines(lines, settings, question_sets, batch_jobs)
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    _checked = decidr_client.check_fixture_coverage(lines, settings, question_sets, batch_jobs, fixture)
+    if not _checked["ok"]:
+        return Err(_checked["error"])
+    if fixture is None and not settings.dry_run:
+        completed = _live_batch_results(lines, settings, log_path, echo)
+        if isinstance(completed, Err):
+            return completed
+        return Ok(decidr_client.streamed_result(completed.value))
+
+    def persist(line):
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8", newline="\n") as log:
+                log.write(decidr_client.encode_result_line(line, redact=redact_sensitive))
+                log.flush()
+        except OSError as error:
+            return Err(fail("SCRIPT.IO", f"batch result log could not be written: {error}",
+                            action="Check the run directory is writable.").error)
+        return Ok(None)
+
+    results = []
+    for number, request_line in enumerate(lines, start=1):
+        jobs = batch_jobs(request_line, number, settings, question_sets)
+        if isinstance(jobs, Err):
+            return jobs
+        for job in jobs.value:
+            line = run_batch_job(job, settings, fixture)
+            saved = persist(line)
+            if isinstance(saved, Err):
+                return saved
+            if echo:
+                decidr_client.write_stdout_line(decidr_client.encode_result_line(line, redact=redact_sensitive))
+            results.append(line)
+            if line.get("error") is not None and line["error"]["code"].startswith(("AUTH.", "POLICY.")):
+                return Ok(decidr_client.streamed_result(results))
+    return Ok(decidr_client.streamed_result(results))
 
 
-def cmd_batch(args) -> Result[Any, JudgeError]:
+
+
+def cmd_batch(args) -> Result[Any, ClientError]:
     lines = read_request_lines(args.input)
     if isinstance(lines, Err):
         return lines
     return run_low_layer(args, lines.value)
+
+
+# --------------------------------------------------------------------------- #
+# trace: records (REQ/ADR/NFR) x locked anchors, four questions per cell, classified here (references/record-trace.md)
+# --------------------------------------------------------------------------- #
+TRACE_SCHEMA = "plan-anchoring/trace/2"
+TRACE_CANDIDATE = "trace"
+TRACE_CONFLICT_MIN = 0.5    # P(conflicts=yes) at or above this: conflicts, whatever the other answers
+TRACE_RELATION_MIN = 0.6    # P(serves=yes) or P(relates=yes) at or above this: the record touches the anchor
+TRACE_EXCEEDS_MIN = 0.6     # a related record with P(exceeds=yes) at or above this: exceeds
+TRACE_DUPLICATE_MIN = 0.6   # overlap: Jev answers yes with confidence at or above this: the statement is a duplicate
+TRACE_POSSIBLE_MIN = 0.4    # overlap: yes with confidence at or above this (below the duplicate threshold): possible
+OVERLAP_CANDIDATE = "overlap"
+# What the caller must do with the overlap results; the tool never chooses which copy to keep (references/record-trace.md).
+OVERLAP_ACTIONS = {
+    "duplicates": "{n} duplicate statements must be corrected: keep each obligation in one record and delete the other copy. "
+                  "See Correcting duplicates in references/record-trace.md.",
+    "fully_restated": "Fully restated: every statement is in another record; delete this record."}
+OVERLAP_CRITERIA = {
+    "yes": "item.text already states this obligation, with the same meaning (it may be worded differently or be part of a larger statement).",
+    "no": "item.text does not state this obligation.",
+    "unclear": "item.text touches the same subject but it cannot be decided whether it states this obligation."}
+TRACE_CLASSES = ("conflicts", "exceeds", "serves", "related", "none")
+TRACE_ANNOTATED = ("exceeds", "conflicts")
+PROVENANCE_PREFIX = 60  # git log -S searches the first 60 characters of a statement's first line: a wrapped line still matches
+# Records are read only through Raptor (https://github.com/randlee/raptor): its import index is the one source of record
+# identity, text and obligation statements. Nothing here parses Markdown or finds obligations in text.
+RAPTOR_PIN = "8ce2be8363318be2f7c2e2b79d1f646399cab2fd"  # the Raptor revision judge-jev pins
+RAPTOR_INSTALL = (f"Install Raptor (needs a Rust toolchain): git clone https://github.com/randlee/raptor raptor && "
+                  f"git -C raptor checkout {RAPTOR_PIN} && uv venv raptor/.venv -p 3.11 && "
+                  "uv pip install -p raptor/.venv/bin/python ./raptor markdown; then pass --raptor raptor "
+                  "(references/installation-and-troubleshooting.md). Or pass a saved Raptor index with --index.")
+RAPTOR_OBLIGATIONS_FIELD = {"requirements": "requirement_statement.statements"}  # Raptor serves no statements for decisions
+RAPTOR_NO_OBLIGATIONS = "No obligation statements."
+TRACE_QUESTIONS = {
+    "relates": {"type": "choice",
+                "instructions": "Does `record.raptor` (the record as Raptor serves it) govern any behavior that falls inside `anchor.scope`, the area `anchor.statement` constrains? Answer only whether the two cover the same behavior or code, not whether they agree.",
+                "criteria": {"yes": "At least one obligation in the record governs behavior inside the anchor's scope.",
+                             "no": "The record governs only other behavior.",
+                             "unclear": "Cannot tell from the text."}},
+    "serves": {"type": "choice",
+               "instructions": "Does at least one obligation in `record.raptor` (the record as Raptor serves it) carry out what `anchor.statement` requires, so that satisfying the record also satisfies the anchor within the anchor's scope?",
+               "criteria": {"yes": "An obligation in the record implements or states the anchor's requirement.",
+                            "no": "No obligation in the record implements the anchor's requirement.",
+                            "unclear": "The record touches the anchor's topic but it is not possible to tell whether it implements it."}},
+    "conflicts": {"type": "choice",
+                  "instructions": "Does any obligation in `record.raptor` (the record as Raptor serves it) contradict `anchor.statement`: requiring what the anchor forbids, forbidding or limiting what the anchor requires or permits, or requiring a behavior the anchor says must not exist? Judge only inside `anchor.scope`.",
+                  "criteria": {"yes": "At least one obligation in the record contradicts the anchor.",
+                               "no": "No obligation in the record contradicts the anchor.",
+                               "unclear": "An obligation might contradict the anchor but the text does not make it certain."}},
+    "exceeds": {"type": "choice",
+                "instructions": "Among the obligations in `record.raptor` (the record as Raptor serves it) that concern the anchor's topic, does any go beyond `anchor.statement`: stricter, applying outside `anchor.scope`, or adding constraints (limits, prohibitions, required structure) the anchor does not ask for? Answer no if the record does not concern the anchor's topic.",
+                "criteria": {"yes": "An obligation on the anchor's topic is broader or stricter than the anchor.",
+                             "no": "Every obligation on the anchor's topic stays within the anchor.",
+                             "unclear": "Cannot tell whether an obligation goes beyond the anchor."}},
+}
+
+
+def trace_class(p_yes: dict, conflict_min: float, relation_min: float, exceeds_min: float) -> str:
+    """One cell's class from Jev's P(yes) per question; counted here, never asked of Jev."""
+    if p_yes["conflicts"] >= conflict_min:
+        return "conflicts"
+    if p_yes["serves"] >= relation_min or p_yes["relates"] >= relation_min:
+        if p_yes["exceeds"] >= exceeds_min:
+            return "exceeds"
+        return "serves" if p_yes["serves"] >= relation_min else "related"
+    return "none"
+
+
+def p_yes_of(answer) -> Result[float, ClientError]:
+    if hasattr(answer, "noul"):
+        return Ok(float(answer.noul))
+    probs = getattr(answer, "probabilities", None)
+    if isinstance(probs, Mapping) and isinstance(probs.get("yes"), (int, float)):
+        return Ok(float(probs["yes"]))
+    return fail("DECIDR.RESPONSE_INVALID", "a trace answer has no probability for 'yes'")
+
+
+def raptor_checkout(root: str) -> Result[dict, ClientError]:
+    """The Raptor checkout trace runs (``--raptor``): its venv python and scripts/extract.py. Read from no environment variable."""
+    if not root:
+        return fail("DEPENDENCY.RAPTOR", "trace reads REQ, NFR and ADR records only through Raptor, and no Raptor checkout was given (--raptor)",
+                    action=RAPTOR_INSTALL)
+    base = pathlib.Path(root).expanduser()
+    python, extract = base / ".venv" / "bin" / "python", base / "scripts" / "extract.py"
+    if not python.is_file() or not extract.is_file():
+        return fail("DEPENDENCY.RAPTOR", f"{root} is not an installed Raptor checkout (needs .venv/bin/python and scripts/extract.py)",
+                    action=RAPTOR_INSTALL)
+    revision = None
+    try:
+        got = subprocess.run(["git", "-C", str(base), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
+        revision = got.stdout.strip() or None if got.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return Ok({"root": str(base), "python": str(python), "extract": str(extract), "revision": revision})
+
+
+def raptor_import(raptor: dict, project_root: str, output: pathlib.Path, run=subprocess.run) -> Result[str, ClientError]:
+    """Run Raptor's importer on one repository (its .raptor/ inventory) and return the index path it wrote."""
+    if not pathlib.Path(project_root, ".raptor").is_dir():
+        return fail("RAPTOR.NO_INVENTORY", f"{project_root} has no .raptor/ inventory, so Raptor cannot read its records",
+                    action="Add a .raptor/ inventory naming the record files (Raptor's README), or leave this repository out.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        got = run([raptor["python"], raptor["extract"], "--project-root", ".", "--output", str(output.resolve())],
+                  cwd=project_root, capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return fail("RAPTOR.IMPORT_FAILED", f"Raptor could not import {project_root}: {exc}", action=RAPTOR_INSTALL)
+    # Raptor's importer exits 1 when it imported with diagnostics; it still writes the index and a JSON report
+    # ({"index", "files", "records", "issues"}) as its last stdout line. Each record carries its own diagnostics here.
+    report = None
+    try:
+        report = json.loads((got.stdout or "").strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        pass
+    with_issues = got.returncode == 1 and isinstance(report, dict) and isinstance(report.get("issues"), int) and report["issues"] > 0
+    if (got.returncode != 0 and not with_issues) or not output.is_file():
+        tail = (got.stderr or got.stdout or "")[-600:]
+        return fail("RAPTOR.IMPORT_FAILED", f"Raptor's importer failed on {project_root} (exit {got.returncode}): {tail}",
+                    action="Fix what Raptor reports, then rerun.")
+    return Ok(str(output))
+
+
+def raptor_index_records(index_path: str) -> Result[dict, ClientError]:
+    """Records and import diagnostics from one Raptor import index, as Raptor serves them (no field is re-derived from text).
+    kind: ADR for Raptor's decisions table; for its requirements table, the record id's prefix (REQ or NFR)."""
+    loaded = load_json(index_path, "Raptor import index")
+    if isinstance(loaded, Err):
+        return loaded
+    d = loaded.value
+    meta = d.get("metadata") if isinstance(d, dict) else None
+    issues = (d.get("diagnostics") or {}).get("issues") if isinstance(d, dict) else None
+    if not isinstance(meta, dict) or not isinstance(meta.get("repository"), str) or not isinstance(issues, list) \
+            or not all(isinstance(d.get(t), list) for t in ("requirements", "decisions")):
+        return fail("INPUT.MALFORMED", f"{index_path} is not a Raptor import index (metadata.repository, requirements, decisions, diagnostics.issues)",
+                    action="Pass the JSON written by Raptor's scripts/extract.py --output.")
+    repository = meta["repository"]
+    by_id = {}
+    for i in issues:
+        if isinstance(i, dict) and isinstance(i.get("id"), str):
+            by_id.setdefault(i["id"], []).append(i)
+    records = []
+    for table in ("requirements", "decisions"):
+        for rec in d[table]:
+            rid = rec.get("id") if isinstance(rec, dict) else None
+            checked = decidr_client.safe_id(rid, f"{index_path} {table} id")
+            if not checked["ok"]:
+                return Err(checked["error"])
+            field = RAPTOR_OBLIGATIONS_FIELD.get(table)
+            statements = None
+            if field:
+                value = rec
+                for part in field.split("."):
+                    value = value.get(part) if isinstance(value, dict) else None
+                statements = value if isinstance(value, list) and value else None
+            obligations = {"source": "raptor", "field": field if statements is not None else None, "statements": statements,
+                           "note": None if statements is not None else RAPTOR_NO_OBLIGATIONS}
+            records.append({"id": rid, "kind": "ADR" if table == "decisions" else rid.split("-", 1)[0],
+                            "repository": repository, "index": index_path, "raptor": rec, "obligations": obligations,
+                            "diagnostics": by_id.get(rid, [])})
+    imported = {r["id"] for r in records}
+    not_imported = {rid: v for rid, v in by_id.items() if rid not in imported}
+    return Ok({"repository": repository, "records": records, "not_imported": not_imported})
+
+
+def load_trace_records(args, out_dir: pathlib.Path, stamp_: str) -> Result[dict, ClientError]:
+    """Records from Raptor only: --source repositories imported by the Raptor checkout, and/or --index saved Raptor indexes.
+    --ids restricts them; a requested id Raptor did not serve is listed in ``not_served``, never filled from elsewhere."""
+    if not args.source and not args.index:
+        return fail("VALIDATION.INPUT", "pass at least one --source <repository root> (read through Raptor) or --index <Raptor index>",
+                    action="trace reads records only through Raptor.")
+    saved_repo = git_toplevel(getattr(args, "history", "") or getattr(args, "repository_root", "") or ".")
+    indexes, raptor = [(i, saved_repo) for i in args.index], None
+    if args.source:
+        got = raptor_checkout(args.raptor)
+        if isinstance(got, Err):
+            return got
+        raptor = got.value
+        for n, src in enumerate(args.source, start=1):
+            made = raptor_import(raptor, src, out_dir / f"trace-{stamp_}.raptor-{n}.json")
+            if isinstance(made, Err):
+                return made
+            indexes.append((made.value, git_toplevel(src)))
+    records, seen, not_imported, repos = [], {}, {}, []
+    for path, repo in indexes:
+        got = raptor_index_records(path)
+        if isinstance(got, Err):
+            return got
+        repos.append({"repository": got.value["repository"], "index": path})
+        not_imported.update(got.value["not_imported"])
+        for r in got.value["records"]:
+            if r["id"] in seen:
+                return fail("VALIDATION.INPUT", f"record id {r['id']} is served by two Raptor indexes ({seen[r['id']]}, {path})",
+                            action="Pass each repository once.")
+            seen[r["id"]] = path
+            records.append(dict(r, _repo=repo))
+    not_served = []
+    if args.ids:
+        try:
+            wanted = [x.strip() for x in pathlib.Path(args.ids).read_text(encoding="utf-8").splitlines() if x.strip()]
+        except (OSError, UnicodeDecodeError) as exc:
+            return fail("INPUT.MISSING", f"--ids file could not be read: {exc}", action="Pass a file with one record id per line.")
+        keep = set(wanted)
+        records = [r for r in records if r["id"] in keep]
+        for rid in dict.fromkeys(wanted):
+            if rid not in seen:
+                reason = ("Raptor did not import it: " + "; ".join(str(i.get("message", "")) for i in not_imported[rid][:3])) \
+                    if rid in not_imported else "not in any Raptor index given"
+                not_served.append({"id": rid, "reason": reason})
+    if not records:
+        return fail("INPUT.EMPTY", "Raptor served no records to trace", action="Check the --source/--index repositories and --ids.")
+    return Ok({"records": records, "not_served": not_served, "repositories": repos,
+               "raptor": {k: raptor[k] for k in ("root", "revision")} if raptor else None})
+
+
+def trace_answer_json(answer) -> dict:
+    if hasattr(answer, "noul"):
+        return {"noul": answer.noul}
+    return {"choice": answer.choice, "confidence": answer.confidence, "probabilities": dict(answer.probabilities)}
+
+
+def trace_summary(cells: list, records: list, anchors: list) -> dict:
+    per_anchor = {a["id"]: {c: 0 for c in TRACE_CLASSES} for a in anchors}
+    totals = {c: 0 for c in TRACE_CLASSES}
+    related = set()
+    for c in cells:
+        per_anchor[c["anchor"]][c["class"]] += 1
+        totals[c["class"]] += 1
+        if c["class"] != "none":
+            related.add(c["record"])
+    return {"per_anchor": per_anchor, "totals": totals,
+            "records_with_no_relation": [r["id"] for r in records if r["id"] not in related],
+            "conflicts": [{"record": c["record"], "anchor": c["anchor"]} for c in cells if c["class"] == "conflicts"]}
+
+
+def git_toplevel(path: str) -> str:
+    """The git checkout holding ``path``, or "" (not a repository, or git is missing)."""
+    try:
+        proc = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def statement_provenance(repo: str, statement: str) -> dict:
+    """Where a statement's text first appeared in the record's repository: the oldest commit whose diff adds or removes
+    its first PROVENANCE_PREFIX characters (git log -S, argument lists, no shell). ``provenance`` is null with a reason
+    when there is no repository or no match. Mechanical: which copy is stale is the reviewer's call."""
+    if not repo:
+        return {"provenance": None, "reason": "the record's repository is not a git checkout (or git is missing)"}
+    needle = (statement or "").strip().splitlines()[0][:PROVENANCE_PREFIX] if (statement or "").strip() else ""
+    if not needle:
+        return {"provenance": None, "reason": "the statement is empty"}
+    try:
+        proc = subprocess.run(["git", "-C", repo, "log", "--reverse", "--format=%h%x09%as%x09%s", "-S", needle, "--"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"provenance": None, "reason": f"git log failed: {type(exc).__name__}"}
+    first = proc.stdout.splitlines()[0] if proc.returncode == 0 and proc.stdout.strip() else ""
+    if not first:
+        return {"provenance": None, "reason": "no commit in the repository's history adds this text" if proc.returncode == 0
+                else f"git log failed: {proc.stderr.strip()[:200]}"}
+    commit, date, summary = (first.split("\t", 2) + ["", ""])[:3]
+    return {"provenance": {"commit": commit, "date": date, "summary": summary}}
+
+
+def trace_provenance(records: list, cells: list, overlap) -> None:
+    """Add ``provenance`` per statement to every record in a red or yellow cell or a duplicate (item and partner)."""
+    wanted = {c["record"] for c in cells if c.get("class") in TRACE_ANNOTATED}
+    wanted |= {x for o in overlap or [] if o.get("class") == "duplicate" for x in (o["item"], o["partner"])}
+    for r in records:
+        if r["id"] in wanted:
+            r["provenance"] = [dict({"statement_index": i, "statement": st}, **statement_provenance(r.get("_repo", ""), st))
+                               for i, st in enumerate(record_statements(r))]
+
+
+def record_statements(r: dict) -> list:
+    """A record's statements as Raptor serves them: its statement list (REQ/NFR), else an ADR's decision as one block."""
+    listed = r["obligations"]["statements"] or []
+    if listed:
+        return [s.get("text", "") if isinstance(s, dict) else str(s) for s in listed]
+    decision = r["raptor"].get("decision")
+    text = decision.get("text") if isinstance(decision, dict) else decision
+    return [text] if text else []
+
+
+def record_text(r: dict) -> str:
+    """The record as Raptor serves it, as text: id and title, its statement paragraph (an ADR's context), then each statement."""
+    raptor = r["raptor"]
+    head = [v.get("text") if isinstance(v, dict) else v for v in (raptor.get("requirement_statement"), raptor.get("context"))]
+    return "\n".join([f"{r['id']}: {raptor.get('title', '')}", next((h for h in head if h), ""),
+                      *(f"- {s}" for s in record_statements(r))])
+
+
+def overlap_partners(cells: list) -> dict:
+    """Item id -> partner ids: in each anchor column, every unordered pair of records whose cell is judged and not none;
+    the lower id (string order) is the item."""
+    columns = {}
+    for c in cells:
+        if c["class"] not in ("none", "error"):
+            columns.setdefault(c["anchor"], set()).add(c["record"])
+    partners = {}
+    for a, b in sorted({(a, b) for ids in columns.values() for a in ids for b in ids if a < b}):
+        partners.setdefault(a, []).append(b)
+    return partners
+
+
+def overlap_jobs(model: str, partners: dict, by_id: dict) -> tuple:
+    """One request per item: one choice question per statement of each partner. Returns (jobs, {(item, qid): (partner, i, statement)})."""
+    jobs, asked = [], {}
+    for item, ids in partners.items():
+        questions = {}
+        for pid in ids:
+            for i, statement in enumerate(record_statements(by_id[pid])):
+                qid = f"{pid.replace('-', '_')}_s{i}"
+                questions[qid] = {"type": "choice", "criteria": OVERLAP_CRITERIA,
+                                  "instructions": f"Does item.text already state this obligation from {pid}?\nOBLIGATION: {statement}"}
+                asked[(item, qid)] = (pid, i, statement)
+        if questions:
+            r = by_id[item]
+            body = {"model": model, "state": {"item": {"id": item, "title": r["raptor"].get("title", ""), "text": record_text(r)}},
+                    "questions": questions}
+            rid = decidr_client.batch_request_id(TRACE_CANDIDATE, item, None, OVERLAP_CANDIDATE, 1)
+            jobs.append(decidr_client.BatchJob(item, None, OVERLAP_CANDIDATE, 1, rid, body, questions, {}, OVERLAP_CANDIDATE))
+    return jobs, asked
+
+
+def overlap_class(choice: str, confidence: float, duplicate_min: float, possible_min: float) -> str:
+    """One statement's class from Jev's choice and confidence; counted here, never asked of Jev."""
+    if choice != "yes" or confidence < possible_min:
+        return "none"
+    return "duplicate" if confidence >= duplicate_min else "possible"
+
+
+def overlap_summary(overlap: list, records: list) -> dict:
+    restated = {}
+    for o in overlap:
+        if o["class"] == "duplicate":
+            restated.setdefault(o["partner"], set()).add(o["statement_index"])
+    per_record = {r["id"]: {"statements_restated": len(restated.get(r["id"], ())), "statements_total": len(record_statements(r))}
+                  for r in records}
+    return {"per_record": per_record,
+            "fully_restated": [rid for rid, n in per_record.items() if n["statements_total"] and n["statements_restated"] == n["statements_total"]]}
+
+
+def trace_replies(args, jobs: list, fixture) -> Result[list, ClientError]:
+    """Each job's reply in job order, (answers, session_id, model_answered) or a ClientError: from the fixture, or one batch."""
+    replies = []
+    if fixture is not None:
+        for job in jobs:
+            got = decidr_client.fixture_attempt(job, fixture, 1)
+            if not got["ok"]:
+                return Err(got["error"])
+            replies.append((got["value"]["answers"], None, "fixture"))
+        return Ok(replies)
+    if not jobs:
+        return Ok(replies)
+    allowed = decidr_client.remote_preflight(args.repository_root, "The record texts and anchor statements")
+    if not allowed["ok"]:
+        return Err(allowed["error"])
+    result = decidr_client.call_batch_results([j.body for j in jobs], model=args.model, abort_on=frozenset({"auth"}),
+                                              timeout_secs=args.timeout, repository_root=args.repository_root,
+                                              consent_what="The record texts and anchor statements", workers=args.workers)
+    if not result["ok"]:
+        return Err(result["error"])
+    by_position = {line.get("position"): line for line in result["value"]}
+    for n in range(len(jobs)):
+        line = by_position.get(n)
+        if line is None:
+            replies.append(ClientError("DECIDR.INVALID_RESULT", "sc-decidr returned no result for this request"))
+        elif not line["ok"]:
+            replies.append(line["error"])
+        else:
+            replies.append((line["value"], line.get("session_id"), line.get("model_answered")))
+    return Ok(replies)
+
+
+def repo_relative(path, root) -> str:
+    """``path`` relative to the repository root when it is inside it, so a trace never records build-machine paths."""
+    try:
+        return pathlib.Path(path).resolve().relative_to(pathlib.Path(root or ".").resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def cmd_trace(args) -> Result[dict, ClientError]:
+    thresholds = {}
+    for name, flag, value in (("conflicts", "--conflict-threshold", args.conflict_threshold),
+                              ("relation", "--relation-threshold", args.relation_threshold),
+                              ("exceeds", "--exceeds-threshold", args.exceeds_threshold),
+                              ("duplicate", "--duplicate-threshold", args.duplicate_threshold),
+                              ("possible", "--possible-threshold", args.possible_threshold)):
+        checked = check_threshold(value, flag)
+        if isinstance(checked, Err):
+            return checked
+        thresholds[name] = checked.value
+    if not 1 <= args.workers <= decidr_client.BATCH_MAX_WORKERS:
+        return fail("VALIDATION.INPUT", f"--workers must be between 1 and {decidr_client.BATCH_MAX_WORKERS}")
+    if args.dry_run and args.answers_file:
+        return fail("VALIDATION.INPUT", "pass --dry-run or --answers-file, not both")
+    rec = _valid_record(args.anchors)
+    if isinstance(rec, Err):
+        return rec
+    anchors = [a for a in rec.value["anchors"] if a.get("status") == "locked"]
+    if not anchors:
+        return fail("ANCHOR.NONE_LOCKED", f"{args.anchors} has no locked anchor to trace against",
+                    action="Lock the anchors the owner approved (references/anchor-capture.md), then rerun.")
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else pathlib.Path(args.anchors).parent / "anchor-runs"
+    name = f"trace-{stamp()}"
+    loaded_records = load_trace_records(args, out_dir, name[len("trace-"):])
+    if isinstance(loaded_records, Err):
+        return loaded_records
+    source = loaded_records.value
+    records = Ok(source["records"])
+    loaded = answers_file(args.answers_file, "'<record>/<anchor>', '<anchor>', '<item record>/overlap' or 'overlap'")
+    if isinstance(loaded, Err):
+        return loaded
+    fixture = loaded.value
+
+    jobs = []
+    for r in records.value:
+        for a in anchors:
+            state = {"record": {"id": r["id"], "kind": r["kind"], "repository": r["repository"], "raptor": r["raptor"]},
+                     "anchor": {"id": a["id"], "statement": a["statement"], "scope": a.get("scope") or "", "quote": anchor_quote(a)}}
+            body = {"model": args.model, "state": state, "questions": TRACE_QUESTIONS}
+            rid = decidr_client.batch_request_id(TRACE_CANDIDATE, r["id"], a["id"], TRACE_CANDIDATE, 1)
+            jobs.append(decidr_client.BatchJob(r["id"], a["id"], a["id"], 1, rid, body, TRACE_QUESTIONS, {}, TRACE_CANDIDATE))
+    if args.dry_run:  # overlap requests are formed from the cells' answers, which a dry run does not have
+        return Ok({"success": True, "error": None, "data": {
+            "dry_run": True, "requests": [{"request_id": j.request_id, "request": j.body} for j in jobs],
+            "overlap": "not formed: overlap pairs come from the cells' answers" if args.overlap else "off"}})
+
+    replies = trace_replies(args, jobs, fixture)
+    if isinstance(replies, Err):
+        return replies
+    cells, failures, warnings = [], [], []
+    for job, reply in zip(jobs, replies.value):
+        cell = {"record": job.item_id, "anchor": job.anchor_id, "request_id": job.request_id}
+        p_yes = {}
+        if not isinstance(reply, ClientError):
+            for q in TRACE_QUESTIONS:
+                got = p_yes_of(reply[0].get(q)) if q in reply[0] else fail("DECIDR.RESPONSE_INVALID", f"no answer for {q}")
+                if isinstance(got, Err):
+                    reply = got.error
+                    break
+                p_yes[q] = round(got.value, 4)
+        if isinstance(reply, ClientError):
+            failures.append((f"{job.item_id}/{job.anchor_id}", reply))
+            cells.append(dict(cell, **{"class": "error", "error": {"code": reply.code, "message": reply.message}}))
+            continue
+        answers, session_id, _ = reply
+        cls = trace_class(p_yes, thresholds["conflicts"], thresholds["relation"], thresholds["exceeds"])
+        cell.update({"class": cls, "p_yes": p_yes, "answers": {q: trace_answer_json(answers[q]) for q in TRACE_QUESTIONS},
+                     "session_id": session_id})
+        cells.append(cell)
+
+    overlap, overlap_replies = None, []
+    if args.overlap:
+        ojobs, asked = overlap_jobs(args.model, overlap_partners(cells), {r["id"]: r for r in records.value})
+        got = trace_replies(args, ojobs, fixture)
+        if isinstance(got, Err):
+            return got
+        overlap, overlap_replies = [], got.value
+        for job, reply in zip(ojobs, overlap_replies):
+            if not isinstance(reply, ClientError) and set(reply[0]) != set(job.questions):
+                reply = ClientError("DECIDR.RESPONSE_INVALID", "the answer IDs do not match the question IDs")
+            if isinstance(reply, ClientError):
+                failures.append((f"{job.item_id}/{OVERLAP_CANDIDATE}", reply))
+                continue
+            for qid, answer in reply[0].items():
+                partner, i, statement = asked[(job.item_id, qid)]
+                overlap.append({"item": job.item_id, "partner": partner, "statement_index": i, "statement": statement,
+                                "choice": answer.choice, "confidence": answer.confidence, "session_id": reply[1],
+                                "class": overlap_class(answer.choice, answer.confidence, thresholds["duplicate"], thresholds["possible"])})
+                if overlap[-1]["class"] == "duplicate":
+                    overlap[-1]["action"] = "correct"
+        overlap.sort(key=lambda o: (o["item"], o["partner"], o["statement_index"]))
+    if args.provenance:
+        trace_provenance(records.value, cells, overlap)
+    answered = [r for r in replies.value + overlap_replies if not isinstance(r, ClientError)]
+    judged = [c for c in cells if c["class"] != "error"]
+    summary = trace_summary(judged, records.value, anchors)
+    actions, to_correct = None, 0
+    if overlap is not None:
+        summary.update(overlap_summary(overlap, records.value))
+        to_correct = sum(1 for o in overlap if o["class"] == "duplicate")
+        actions = dict(OVERLAP_ACTIONS, duplicates=OVERLAP_ACTIONS["duplicates"].format(n=to_correct) if to_correct else None)
+    trace = {
+        "schema": TRACE_SCHEMA, "generated_at": now_utc().isoformat(timespec="seconds"),
+        "anchors_path": repo_relative(args.anchors, args.repository_root), "model": args.model, "model_answered": sorted({r[2] for r in answered if r[2]}),
+        "answered_by": "fixture" if fixture is not None else "jev", "session_ids": [r[1] for r in answered if r[1]],
+        "thresholds": thresholds, "questions": TRACE_QUESTIONS,
+        "questions_digest": canonical_digest(TRACE_QUESTIONS),
+        "question_digests": {q: canonical_digest(v) for q, v in TRACE_QUESTIONS.items()},
+        "anchors": [dict(a, scope=a.get("scope") or "", quote=anchor_quote(a)) for a in anchors],
+        "raptor": source["raptor"], "not_served": source["not_served"],
+        "repositories": [dict(x, index=repo_relative(x["index"], args.repository_root)) for x in source["repositories"]],
+        "records": [dict({k: r[k] for k in ("id", "kind", "repository", "raptor", "obligations", "diagnostics", "provenance") if k in r},
+                         index=repo_relative(r["index"], args.repository_root)) for r in records.value],
+        "cells": cells, "overlap": overlap, "actions": actions, "summary": summary, "warnings": warnings,
+    }
+    path = out_dir / f"{name}.json"
+    try:
+        save_json(str(path), trace)
+    except OSError as exc:
+        return fail("SCRIPT.IO", f"trace file could not be written: {exc}", action="Pass a writable --out-dir.")
+    data = {"trace_path": str(path), "cells": len(cells), "overlap": None if overlap is None else len(overlap),
+            "duplicates_pass": None if overlap is None else not to_correct, "duplicates_to_correct": None if overlap is None else to_correct,
+            "message": actions and actions["duplicates"],
+            "not_served": source["not_served"], "summary": trace["summary"], "warnings": warnings,
+            "next": f"python3 scripts/change_report.py --trace {path}"}
+    if failures:
+        return jev_failure("trace requests", failures, len(jobs) + len(overlap_replies), data)
+    return Ok({"success": True, "data": data, "error": None})
 
 
 # --------------------------------------------------------------------------- #
@@ -3999,7 +3925,7 @@ class TrackerReader:
         self.cwd = cwd
         self._run = run
 
-    def _json(self, argv: list, what: str) -> Result[Any, JudgeError]:
+    def _json(self, argv: list, what: str) -> Result[Any, ClientError]:
         try:
             proc = self._run([self.cli, *argv], cwd=str(self.cwd), stdin=subprocess.DEVNULL, capture_output=True,
                              text=True, encoding="utf-8", timeout=60)
@@ -4014,7 +3940,7 @@ class TrackerReader:
         except json.JSONDecodeError:
             return fail("TRACKER.READ", f"{what} printed no JSON", action="Check the tracker CLI version supports --json.")
 
-    def show(self, bead_id: str) -> Result[dict, JudgeError]:
+    def show(self, bead_id: str) -> Result[dict, ClientError]:
         got = self._json(["show", bead_id, "--json"], f"bd show {bead_id}")
         if isinstance(got, Err):
             return got
@@ -4026,7 +3952,7 @@ class TrackerReader:
         return fail("TRACKER.READ", f"bd show {bead_id} --json did not print one bead",
                     action="Check the bead id with `bd show <id>`.")
 
-    def children(self, bead: dict) -> Result[list, JudgeError]:
+    def children(self, bead: dict) -> Result[list, ClientError]:
         """Child records with status (closed children carry close_reason)."""
         got = self._json(["children", str(bead.get("id")), "--json"], f"bd children {bead.get('id')}")
         if isinstance(got, Err):
@@ -4036,17 +3962,17 @@ class TrackerReader:
         return Ok(got.value)
 
 
-def open_tracker(args) -> Result[TrackerReader, JudgeError]:
+def open_tracker(args) -> Result[TrackerReader, ClientError]:
     """The tracker this repository selected (anchor_tracker.py resolve); imported lazily, so the low layer needs neither it nor PyYAML."""
     import anchor_tracker  # lazy
 
     selected = anchor_tracker.resolve(pathlib.Path(getattr(args, "repository_root", "") or "."))
     if isinstance(selected, Err):
-        return Err(_from_tool_error(selected.error))
+        return Err(decidr_client.from_tool_error(selected.error))
     return Ok(TrackerReader(selected.value.cli_path, selected.value.root))
 
 
-def fenced_json_object(text: str, where: str) -> Result[dict, JudgeError]:
+def fenced_json_object(text: str, where: str) -> Result[dict, ClientError]:
     """The one fenced ```json block of a question bead's description, as an object."""
     blocks = JSON_FENCE_RE.findall(text or "")
     if len(blocks) != 1:
@@ -4061,7 +3987,7 @@ def fenced_json_object(text: str, where: str) -> Result[dict, JudgeError]:
     return Ok(value)
 
 
-def bead_candidate(base_qs: dict, a: dict, gate: str, bead: dict, candidate_id: str) -> Result[dict, JudgeError]:
+def bead_candidate(base_qs: dict, a: dict, gate: str, bead: dict, candidate_id: str) -> Result[dict, ClientError]:
     """A question bead (or a candidate child of it) as one low-layer candidate: its fenced JSON merged onto the
     gate's default set after the anchor record's own overrides, exactly as `judge` merges them."""
     parsed = fenced_json_object(bead.get("description") or "", f"question bead {bead.get('id')}")
@@ -4079,7 +4005,7 @@ def bead_candidate(base_qs: dict, a: dict, gate: str, bead: dict, candidate_id: 
     return Ok({"candidate_id": candidate_id, "questions": merged.value["questions"], "roles": merged.value["roles"]})
 
 
-def bead_request_lines(args, reader: TrackerReader) -> Result[list, JudgeError]:
+def bead_request_lines(args, reader: TrackerReader) -> Result[list, ClientError]:
     """Item beads x one anchor's gate question bead (and, with --candidates, its open child beads) -> request lines."""
     rec = load_record(args.anchors)
     if isinstance(rec, Err):
@@ -4138,7 +4064,7 @@ def bead_request_lines(args, reader: TrackerReader) -> Result[list, JudgeError]:
     return Ok(lines)
 
 
-def cmd_bead_batch(args) -> Result[Any, JudgeError]:
+def cmd_bead_batch(args) -> Result[Any, ClientError]:
     reader = open_tracker(args)
     if isinstance(reader, Err):
         return reader
@@ -4147,8 +4073,8 @@ def cmd_bead_batch(args) -> Result[Any, JudgeError]:
         return lines
     if args.emit:
         for line in lines.value:
-            write_stdout_line(json.dumps(line, ensure_ascii=False) + "\n")
-        return Ok(StreamedResult([]))
+            decidr_client.write_stdout_line(decidr_client.encode_result_line(line, redact=redact_sensitive))
+        return Ok(decidr_client.streamed_result([]))
     return run_low_layer(args, lines.value)
 
 
@@ -4270,7 +4196,7 @@ def _tournament_contract():
     return anchor_tuning_contract
 
 
-def check_tune_request(request) -> Result[dict, JudgeError]:
+def check_tune_request(request) -> Result[dict, ClientError]:
     """The request passes anchor_tuning_contract.py request, is a planning/development tune, and its authority digests hold."""
     contract = _tournament_contract()
     if not isinstance(request, dict):
@@ -4284,7 +4210,7 @@ def check_tune_request(request) -> Result[dict, JudgeError]:
         return fail("TOURNAMENT.REQUEST_INVALID", f"the request is missing a required field: {exc}",
                     action="Render the request with anchor-tuning-tune-request.md.j2 and validate it against anchor-tuning-request.schema.json.")
     if isinstance(checked, Err):
-        out = JudgeError("TOURNAMENT.REQUEST_INVALID", f"anchor_tuning_contract.py request: {checked.error.code}: {checked.error.message}",
+        out = ClientError("TOURNAMENT.REQUEST_INVALID", f"anchor_tuning_contract.py request: {checked.error.code}: {checked.error.message}",
                          action="Fix the request named by the violation; the runner never repairs a request.")
         out.data = {"violation": {"code": checked.error.code, "message": checked.error.message}}
         return Err(out)
@@ -4316,10 +4242,10 @@ def _choice_question_problem(question) -> Optional[str]:
 
 
 def _expected_answers(roles: dict) -> dict:
-    return {qid: {"type": "choice", "choice": choice, "confidence": 1.0} for qid, choice in roles.items()}
+    return {qid: decidr_client.ChoiceAnswer(choice, 1.0, {choice: 1.0}) for qid, choice in roles.items()}
 
 
-def load_oracle(path: str, request: dict, role_ids: set, roles: dict, kind: str) -> Result[Oracle, JudgeError]:
+def load_oracle(path: str, request: dict, role_ids: set, roles: dict, kind: str) -> Result[Oracle, ClientError]:
     loaded = load_json(path, "oracle")
     if isinstance(loaded, Err):
         return loaded
@@ -4346,7 +4272,7 @@ def load_oracle(path: str, request: dict, role_ids: set, roles: dict, kind: str)
         if not isinstance(c, dict):
             return bad("every case must be an object")
         cid = c.get("case_id")
-        if not isinstance(cid, str) or not BATCH_ID_RE.match(cid) or cid in seen:
+        if not isinstance(cid, str) or re.fullmatch(decidr_client.BATCH_ID_RE, cid) is None or cid in seen:
             return bad(f"case_id {cid!r} must be a unique safe id")
         seen.add(cid)
         if c.get("probe") not in ORACLE_PROBES:
@@ -4381,7 +4307,7 @@ def load_oracle(path: str, request: dict, role_ids: set, roles: dict, kind: str)
 
 
 
-def freeze_oracle(out_dir: pathlib.Path, oracle_value: dict, digest: str, request: dict) -> Result[None, JudgeError]:
+def freeze_oracle(out_dir: pathlib.Path, oracle_value: dict, digest: str, request: dict) -> Result[None, ClientError]:
     """The oracle is frozen in the output folder before the first call; a different oracle later is refused."""
     events = request["tuning_history"]["events"]
     if events and events[-1]["oracle"]["sha256"] != digest:
@@ -4403,7 +4329,7 @@ def freeze_oracle(out_dir: pathlib.Path, oracle_value: dict, digest: str, reques
     return Ok(None)
 
 
-def load_candidates(path: str, request: dict, role_ids: set) -> Result[list, JudgeError]:
+def load_candidates(path: str, request: dict, role_ids: set) -> Result[list, ClientError]:
     """Bundles to evaluate: the baseline (current questions) first, then the listed or cross-product candidate bundles."""
     loaded = load_json(path, "candidates")
     if isinstance(loaded, Err):
@@ -4425,7 +4351,7 @@ def load_candidates(path: str, request: dict, role_ids: set) -> Result[list, Jud
         if not isinstance(entries, dict) or len(entries) < request["candidate_minimum"]:
             return bad(f"role {role} needs at least candidate_minimum ({request['candidate_minimum']}) candidates")
         for cid, q in entries.items():
-            if not BATCH_ID_RE.match(cid):
+            if re.fullmatch(decidr_client.BATCH_ID_RE, cid) is None:
                 return bad(f"candidate id {cid!r} is not a safe id")
             problem = _choice_question_problem(q)
             if problem:
@@ -4450,7 +4376,7 @@ def load_candidates(path: str, request: dict, role_ids: set) -> Result[list, Jud
     bundles, seen = [], set()
     for b in listed:
         bid = b.get("bundle_id") if isinstance(b, dict) else None
-        if not isinstance(bid, str) or not BATCH_ID_RE.match(bid) or bid in seen or bid == BASELINE_BUNDLE:
+        if not isinstance(bid, str) or re.fullmatch(decidr_client.BATCH_ID_RE, bid) is None or bid in seen or bid == BASELINE_BUNDLE:
             return bad(f"bundle_id {bid!r} must be a unique safe id other than {BASELINE_BUNDLE!r}")
         seen.add(bid)
         roles = b.get("roles")
@@ -4596,7 +4522,7 @@ def _acceptance_table(chosen: BundleScore, baseline: BundleScore, oracle: Oracle
     return table
 
 
-def index_stream(raw_lines: list, jobs: list) -> Result[dict, JudgeError]:
+def index_stream(raw_lines: list, jobs: list) -> Result[dict, ClientError]:
     """Key the stream by (case, bundle, repeat), never by position, and prove every line answers the request this oracle and these candidates produce."""
     expected = {(j.item_id, j.candidate_id, j.repeat): j for j in jobs}
     indexed = {}
@@ -4612,13 +4538,15 @@ def index_stream(raw_lines: list, jobs: list) -> Result[dict, JudgeError]:
             return fail("TOURNAMENT.EVIDENCE_MISMATCH", f"stream line {job.request_id} is a dry run; nothing was judged",
                         action="Run the tournament without --dry-run.")
         if line.get("request_id") != job.request_id or canonical_digest(line.get("request")) != canonical_digest(job.body) \
-                or line.get("request_sha256") != hashlib.sha256(encode_body(line.get("request"))).hexdigest():
+                or line.get("request_sha256") != hashlib.sha256(json.dumps(line.get("request"), allow_nan=False).encode("utf-8")).hexdigest():
             return fail("TOURNAMENT.EVIDENCE_MISMATCH", f"stream line {job.request_id} does not carry this tournament's request",
                         action="The oracle, candidates, model or correlation id changed since the stream was written; rerun into a new --out.")
         if line.get("ok"):
-            checked = validate_response(line.get("raw_response"), job.questions)
-            if isinstance(checked, Err) or line.get("answers") != line["raw_response"].get("answers"):
+            if line.get("answers") != line["raw_response"].get("answers"):
                 return fail("TOURNAMENT.EVIDENCE_MISMATCH", f"stream line {job.request_id} has answers that differ from its raw response")
+        if line.get("ok"):
+            line = dict(line, answers={qid: decidr_client.typed_answer(answer)
+                                       for qid, answer in line["answers"].items()})
         indexed[key] = line
     return Ok(indexed)
 
@@ -4653,7 +4581,7 @@ def _history_event(request: dict, oracle: Oracle, chosen: BundleScore, chosen_li
 
 def tournament_result(request: dict, oracle: Oracle, bundles: list, indexed: dict, repeat: int, roles: dict, kind: str,
                       out_dir: pathlib.Path, results_path: pathlib.Path, workers: int, started: float,
-                      choose: str = "") -> Result[dict, JudgeError]:
+                      choose: str = "") -> Result[dict, ClientError]:
     """Score, rank, select and assemble the anchor-tuning result variables; the contract checks them before they are written.
 
     Accepted bundles that tie on every ranking key except complexity and id are co-leaders: without ``choose`` none
@@ -4764,10 +4692,10 @@ def tournament_result(request: dict, oracle: Oracle, bundles: list, indexed: dic
     return Ok(variables)
 
 
-def cmd_tournament(args) -> Result[dict, JudgeError]:
+def cmd_tournament(args) -> Result[dict, ClientError]:
     started = time.monotonic()
-    if not 1 <= args.max_workers <= BATCH_MAX_WORKERS:
-        return fail("VALIDATION.INPUT", f"--max-workers must be between 1 and {BATCH_MAX_WORKERS}")
+    if not 1 <= args.max_workers <= decidr_client.BATCH_MAX_WORKERS:
+        return fail("VALIDATION.INPUT", f"--max-workers must be between 1 and {decidr_client.BATCH_MAX_WORKERS}")
     if args.choose and not args.results:
         return fail("VALIDATION.INPUT", "--choose seals a co-leader of an existing stream; pass that stream with --results",
                     action="Rerun as `tournament --results <out>/results.jsonl --choose <bundle_id> --out <new folder>`.")
@@ -4802,7 +4730,7 @@ def cmd_tournament(args) -> Result[dict, JudgeError]:
     frozen = freeze_oracle(out_dir, oracle_raw.value, oracle.sha256, request)
     if isinstance(frozen, Err):
         return frozen
-    loaded = load_answers_fixture(args.answers_file, "'<case>/<bundle>/r<n>', '<case>/<bundle>', '<bundle>'")
+    loaded = answers_file(args.answers_file, "'<case>/<bundle>/r<n>', '<case>/<bundle>', '<bundle>'")
     if isinstance(loaded, Err):
         return loaded
     fixture = loaded.value
@@ -4811,9 +4739,8 @@ def cmd_tournament(args) -> Result[dict, JudgeError]:
     request_lines = [{"item": {"id": c.case_id, "title": c.item["title"], "text": c.item["text"]}, "anchor": anchor,
                       "questions": [{"candidate_id": b.bundle_id, "questions": b.questions, "roles": roles} for b in bundles]}
                      for c in oracle.cases]
-    max_bytes = DEFAULT_MAX_REQUEST_BYTES if gate == "plan" else DEFAULT_MAX_REQUEST_BYTES_DEV
-    settings = BatchSettings(gate, args.model, repeat, request["correlation_id"], request["production_confidence_threshold"],
-                             args.timeout, args.max_workers, max_bytes, bool(args.dry_run))
+    settings = decidr_client.BatchSettings(gate, args.model, repeat, request["correlation_id"], request["production_confidence_threshold"],
+                             args.timeout, args.max_workers, 0, bool(args.dry_run))
     jobs = []
     for number, line in enumerate(request_lines, start=1):
         got = batch_jobs(line, number, settings, roles)
@@ -4824,24 +4751,25 @@ def cmd_tournament(args) -> Result[dict, JudgeError]:
         results_path = pathlib.Path(args.results)
     elif args.dry_run:
         path = out_dir / TOURNAMENT_DRY_RESULTS
-        pumped = pump_batch(request_lines, settings, "", None, path, echo=False)
+        pumped = run_recorded_batch(request_lines, settings, None, path, echo=False, question_sets=roles)
         if isinstance(pumped, Err):
             return pumped
         return Ok({"success": True, "error": None, "data": {
-            "dry_run": True, "requests": len(pumped.value), "results": str(path), "oracle_sha256": oracle.sha256,
+            "dry_run": True, "requests": len(jobs), "results": str(path), "oracle_sha256": oracle.sha256,
             "bundles": [b.bundle_id for b in bundles], "cases": len(oracle.cases)}})
     else:
         results_path = out_dir / TOURNAMENT_RESULTS
         if results_path.exists():
             return fail("TOURNAMENT.OUT_EXISTS", f"{results_path} already holds a result stream; evidence is never overwritten",
                         action="Pass a new --out, or rescore the existing stream with --results.")
-        api_key = ""
+
         if fixture is None:
-            cleared = remote_preflight(args, "The anchor statement, scope and oracle case texts")
-            if isinstance(cleared, Err):
-                return cleared
-            api_key = cleared.value
-        pumped = pump_batch(request_lines, settings, api_key, fixture, results_path, echo=False)
+            _checked = decidr_client.remote_preflight(getattr(args, "repository_root", "."),
+                                               "The anchor statement, scope and oracle case texts")
+            if not _checked["ok"]:
+                return Err(_checked["error"])
+
+        pumped = run_recorded_batch(request_lines, settings, fixture, results_path, echo=False, question_sets=roles)
         if isinstance(pumped, Err):
             return pumped
     streamed = read_batch_results(str(results_path))
@@ -4875,13 +4803,12 @@ def add_stream_options(parser) -> None:
     parser.add_argument("--repeat", type=int, default=1, help="identical requests per (item, candidate); default 1")
     parser.add_argument("--request-prefix", default="batch", help="request ids are <prefix>/<item>/<anchor>/<candidate>/r<n>")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="confidence threshold of each line's verdict")
-    parser.add_argument("--max-workers", type=int, default=BATCH_MAX_WORKERS, help=f"parallel Jev calls, 1 to {BATCH_MAX_WORKERS}")
-    parser.add_argument("--max-request-bytes", type=int, default=None, help="refuse any request over this before sending; default the gate's cap")
+    parser.add_argument("--max-workers", type=int, default=decidr_client.BATCH_MAX_WORKERS, help=f"parallel Jev calls, 1 to {decidr_client.BATCH_MAX_WORKERS}")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--dry-run", action="store_true", help="emit the result lines with the requests only; call nothing")
     parser.add_argument("--answers-file", default="", help="fixture answers keyed '<item>/<candidate>/r<n>', '<item>/<candidate>', '<candidate>' or '*'; no network")
-    parser.add_argument("--repository-root", default=".", help=REPO_ROOT_HELP)
+    parser.add_argument("--repository-root", default=".", help=decidr_client.REPO_ROOT_HELP)
 
 
 def add_judge_options(parser, with_item: bool) -> None:
@@ -4894,11 +4821,6 @@ def add_judge_options(parser, with_item: bool) -> None:
         parser.add_argument("--item-id", required=True, help="bead id, PR number, or sprint id")
         parser.add_argument("--item-title", default="")
         parser.add_argument("--item-file", default="", help="file with the bead or work description; stdin if omitted")
-        parser.add_argument("--max-item-chars", type=int, default=DEFAULT_MAX_ITEM_CHARS,
-                            help="dev gate: truncate the item to this; plan gate: refuse a larger bead with PLAN.TOO_LARGE")
-        parser.add_argument("--max-code-lines", type=int, default=DEFAULT_MAX_CODE_LINES,
-                            help="plan gate: only fenced code blocks longer than this may be sent as signatures plus a redaction "
-                                 "marker, and only when the bead would not otherwise fit (longest first, as few as needed)")
         parser.add_argument("--out", default="", help="explicit run file path")
     else:
         parser.add_argument("--id", default="", help="one anchor id")
@@ -4921,21 +4843,15 @@ def add_judge_options(parser, with_item: bool) -> None:
     parser.add_argument("--overrides-file", default="", help="JSON {anchor_id: {questions: {...}, roles: {...}}} read from the question beads; merged after anchors.json overrides")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
-    parser.add_argument("--max-request-bytes", type=int, default=None,
-                        help=f"default plan {DEFAULT_MAX_REQUEST_BYTES} (what Jev reads reliably: a contradiction 28k deep was missed), "
-                             f"dev {DEFAULT_MAX_REQUEST_BYTES_DEV} (Jev took 107k bytes in one attempt). dev gate: shorten the item until each "
-                             "serialised request is under this; plan gate: refuse a bead that does not fit")
     parser.add_argument("--confirm-near-threshold", action="store_true", default=False,
                         help=f"re-judge once when a gating confidence is within {NEAR_THRESHOLD_BAND} of the threshold and require agreement "
                              "(the default; --no-confirm turns it off)")
     parser.add_argument("--no-confirm", action="store_true", help="never re-judge near the threshold")
-    parser.add_argument("--min-item-chars", type=int, default=DEFAULT_MIN_ITEM_CHARS,
-                        help="never shorten the item below this on a context overflow; record JEV.CONTEXT_EXCEEDED instead")
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--run-dir", default="", help="judge: default <anchors dir>/anchor-runs; check-fixtures: write runs under <run-dir>/fixtures/")
     parser.add_argument("--dry-run", action="store_true", help="write the Jev requests; call nothing")
     parser.add_argument("--answers-file", default="", help="fixture answers keyed by anchor id (check-fixtures: '<anchor>:pass:<n>') or '*'; no network")
-    parser.add_argument("--repository-root", default=".", help=REPO_ROOT_HELP)
+    parser.add_argument("--repository-root", default=".", help=decidr_client.REPO_ROOT_HELP)
 
 
 class _UsageError(Exception):
@@ -4965,7 +4881,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--rubric", action="store_true", help="ask Jev the testability rubric first; refuse (data.refused.code ANCHOR.NOT_TESTABLE) unless it passes")
     a.add_argument("--allow-untestable", action="store_true", help="with --rubric: record the anchor even when the rubric says needs_work")
     a.add_argument("--answers-file", default="", help="with --rubric: fixture answers keyed 'candidate' or '*'; no network")
-    a.add_argument("--repository-root", default=".", help="with --rubric: " + REPO_ROOT_HELP)
+    a.add_argument("--repository-root", default=".", help="with --rubric: " + decidr_client.REPO_ROOT_HELP)
     a.add_argument("--model", default=DEFAULT_MODEL, help="with --rubric: Jev model")
     a.add_argument("--timeout", type=float, default=30.0, help="with --rubric: seconds per request")
     a.add_argument("--stated-by", default=os.environ.get("USER", "user"))
@@ -5031,7 +4947,7 @@ def build_parser() -> argparse.ArgumentParser:
     dd.add_argument("--jev", action="store_true", help="ask Jev whether each reported pair is the same constraint")
     dd.add_argument("--dry-run", action="store_true", help="with --jev: show the requests; call nothing")
     dd.add_argument("--answers-file", default="", help="fixture answers keyed '<a>|<b>' or '*' (implies --jev); no network")
-    dd.add_argument("--repository-root", default=".", help="with --jev: " + REPO_ROOT_HELP)
+    dd.add_argument("--repository-root", default=".", help="with --jev: " + decidr_client.REPO_ROOT_HELP)
     dd.add_argument("--model", default=DEFAULT_MODEL)
     dd.add_argument("--timeout", type=float, default=30.0)
     dd.set_defaults(func=cmd_dedupe)
@@ -5048,7 +4964,7 @@ def build_parser() -> argparse.ArgumentParser:
     rb.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="minimum confidence for a yes to count")
     rb.add_argument("--dry-run", action="store_true", help="show the requests; call nothing")
     rb.add_argument("--answers-file", default="", help="fixture answers keyed by anchor id ('candidate' for --statement) or '*'; no network")
-    rb.add_argument("--repository-root", default=".", help=REPO_ROOT_HELP)
+    rb.add_argument("--repository-root", default=".", help=decidr_client.REPO_ROOT_HELP)
     rb.add_argument("--model", default=DEFAULT_MODEL)
     rb.add_argument("--timeout", type=float, default=30.0)
     rb.set_defaults(func=cmd_rubric)
@@ -5098,7 +5014,7 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--children-json", default="", help="output of `bd children <id> --json`: every child is shaped")
     sh.add_argument("--show-json", action="append", help="output of `bd show <id> --json`; repeatable")
     sh.add_argument("--anchors", default="", help="anchors.json: report unknown ANC references and anchors no bead references")
-    sh.add_argument("--max-code-lines", type=int, default=DEFAULT_MAX_CODE_LINES, help="chars_after_reduction reduces every fenced block longer than this (the plan gate's floor)")
+    sh.add_argument("--max-code-lines", type=int, default=DEFAULT_MAX_CODE_LINES, help="chars_after_reduction reduces every fenced block longer than this")
     sh.add_argument("--format", choices=("json", "md"), default="json")
     sh.set_defaults(func=cmd_shape)
 
@@ -5114,7 +5030,7 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("--input", default="-", help="request stream, one JSON object per line (assets/schemas/jev-batch-request.schema.json); - or omitted reads stdin")
     add_stream_options(bt)
     bt.add_argument("--anchors", default="", help="anchors.json; the result log goes to its anchor-runs/ folder unless --run-dir is given")
-    bt.add_argument("--gate", choices=("plan", "dev"), default="plan", help="default roles and request cap when a candidate carries no roles")
+    bt.add_argument("--gate", choices=("plan", "dev"), default="plan", help="default roles when a candidate carries no roles")
     bt.set_defaults(func=cmd_batch)
 
     bb = sub.add_parser("bead-batch", help="high layer: item beads x one anchor's question bead (+ open candidate children) as request lines, run through batch")
@@ -5134,13 +5050,39 @@ def build_parser() -> argparse.ArgumentParser:
     tn.add_argument("--out", required=True, help="tournament folder: frozen oracle, result stream, result_vars.json")
     tn.add_argument("--results", default="", help="score this existing result stream instead of calling Jev")
     tn.add_argument("--choose", default="", help="seal this bundle: one of the tied co-leaders an earlier run returned (needs --results)")
-    tn.add_argument("--max-workers", type=int, default=BATCH_MAX_WORKERS, help=f"parallel Jev calls, 1 to {BATCH_MAX_WORKERS}")
+    tn.add_argument("--max-workers", type=int, default=decidr_client.BATCH_MAX_WORKERS, help=f"parallel Jev calls, 1 to {decidr_client.BATCH_MAX_WORKERS}")
     tn.add_argument("--model", default=DEFAULT_MODEL)
     tn.add_argument("--timeout", type=float, default=30.0)
     tn.add_argument("--dry-run", action="store_true", help="write the request lines; call nothing, score nothing")
     tn.add_argument("--answers-file", default="", help="fixture answers keyed '<case>/<bundle>/r<n>', '<case>/<bundle>', '<bundle>' or '*'; no network")
-    tn.add_argument("--repository-root", default=".", help=REPO_ROOT_HELP)
+    tn.add_argument("--repository-root", default=".", help=decidr_client.REPO_ROOT_HELP)
     tn.set_defaults(func=cmd_tournament)
+
+    tr = sub.add_parser("trace", help="judge records (REQ/ADR/NFR) x locked anchors: serves, related, exceeds, conflicts or none per cell; writes trace-<UTC>.json")
+    tr.add_argument("--anchors", required=True, help="anchors.json; only locked anchors are traced")
+    tr.add_argument("--source", action="append", default=[], help="repository root with a .raptor/ inventory; its REQ/NFR/ADR records are read through Raptor (repeatable)")
+    tr.add_argument("--index", action="append", default=[], help="a saved Raptor import index (scripts/extract.py --output), used as Raptor wrote it (repeatable)")
+    tr.add_argument("--raptor", default="", help="Raptor checkout with .venv; required with --source")
+    tr.add_argument("--ids", default="", help="file of record ids, one per line: trace only these; ids Raptor did not serve are listed in not_served")
+    tr.add_argument("--no-provenance", dest="provenance", action="store_false",
+                    help="skip the git lookup of where each red, yellow or duplicated statement's text first appeared")
+    tr.add_argument("--history", default="", help="the git checkout --index records' provenance is read from "
+                    "(default: the checkout holding --repository-root)")
+    tr.add_argument("--out-dir", default="", help="default <anchors dir>/anchor-runs")
+    tr.add_argument("--conflict-threshold", type=float, default=TRACE_CONFLICT_MIN, help="P(conflicts=yes) at or above this: conflicts")
+    tr.add_argument("--relation-threshold", type=float, default=TRACE_RELATION_MIN, help="P(serves=yes) or P(relates=yes) at or above this: related")
+    tr.add_argument("--exceeds-threshold", type=float, default=TRACE_EXCEEDS_MIN, help="a related cell with P(exceeds=yes) at or above this: exceeds")
+    tr.add_argument("--duplicate-threshold", type=float, default=TRACE_DUPLICATE_MIN, help="overlap: Jev's yes with confidence at or above this: duplicate statement")
+    tr.add_argument("--possible-threshold", type=float, default=TRACE_POSSIBLE_MIN, help="overlap: Jev's yes with confidence at or above this, below --duplicate-threshold: possible")
+    tr.add_argument("--overlap", action=argparse.BooleanOptionalAction, default=True,
+                    help="also ask, for each pair of records sharing an anchor column (cells not none), which of one's statements the other already states (default on)")
+    tr.add_argument("--workers", type=int, default=decidr_client.BATCH_MAX_WORKERS, help=f"parallel Jev calls, 1 to {decidr_client.BATCH_MAX_WORKERS}")
+    tr.add_argument("--model", default=DEFAULT_MODEL)
+    tr.add_argument("--timeout", type=float, default=30.0)
+    tr.add_argument("--dry-run", action="store_true", help="show the cell requests on stdout; call nothing, write nothing")
+    tr.add_argument("--answers-file", default="", help="fixture answers keyed '<record>/<anchor>', '<anchor>', '<item record>/overlap', 'overlap' or '*'; no network")
+    tr.add_argument("--repository-root", default=".", help=decidr_client.REPO_ROOT_HELP)
+    tr.set_defaults(func=cmd_trace)
 
     rp = sub.add_parser("report", help="render a run")
     rp.add_argument("--run", required=True)
@@ -5163,52 +5105,39 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-CANCELED_EXIT = 130
-
-
-def canceled_envelope() -> dict:
-    """The interrupt envelope: typed like every error, plus the canceled / aborted_by flags."""
-    out = JudgeError("CANCELED", "interrupted before the command finished", recoverable=True,
-                     action="Rerun the command; a judge run is written only when it completes, so nothing partial was recorded.").to_json()
-    out.update({"canceled": True, "aborted_by": "user"})
-    return out
-
-
 def main(argv=None) -> int:
     """0 when the command ran (its outcome, negative or not, is in data); 2 when it could not; 130 on interrupt."""
     try:
         return _main(argv)
     except KeyboardInterrupt:
-        emit(canceled_envelope())
-        return CANCELED_EXIT
+        emit(decidr_client.canceled_envelope())
+        return decidr_client.CANCELED_EXIT
 
 
 def _main(argv=None) -> int:
     try:
         args = build_parser().parse_args(argv)
     except _UsageError as exc:
-        emit(JudgeError("VALIDATION.INPUT", str(exc), action="Run 'jev_judge.py <subcommand> --help' for the accepted arguments.").to_json())
+        emit(ClientError("VALIDATION.INPUT", str(exc), action="Run 'jev_judge.py <subcommand> --help' for the accepted arguments.").to_json())
         return 2
     fmt = getattr(args, "format", "json")
     try:
         outcome = args.func(args)
     except Exception as exc:  # noqa: BLE001 - a JSON error object beats a traceback for the calling agent
-        emit(JudgeError("SCRIPT.INTERNAL", f"{type(exc).__name__}: {exc}",
+        emit(ClientError("SCRIPT.INTERNAL", f"{type(exc).__name__}: {exc}",
                         action="Report this with the command line; check the JSON inputs against references/anchor-document.md.").to_json())
         return 2
     if isinstance(outcome, Err):
         emit(outcome.error.to_json())
         return 2
-    if isinstance(outcome.value, StreamedResult):  # stdout already carried the result lines and nothing else
+    if isinstance(outcome.value, decidr_client.StreamedResult):  # stdout already carried the result lines and nothing else
         failed = outcome.value.failed
         if not failed:
             return 0
-        first = failed[0]["error"] or {}
-        error = JudgeError(first.get("code") or "EXECUTION.JEV",
-                           f"{len(failed)} request(s) got no answer; first {failed[0]['request_id']}: {first.get('message')}",
-                           recoverable=bool(first.get("recoverable")),
-                           action="Read each failed line's error field; rerun only those requests once the cause is fixed.")
-        sys.stderr.write(json.dumps(error.to_json(), sort_keys=True) + "\n")  # stdout stays pure result lines
+        cause = next((row for row in failed if (row.get("error") or {}).get("code") != "CANCELED"), failed[0])
+        summary = {"success": False, "data": {"unanswered": len(failed), "request_id": cause.get("request_id")},
+                   "error": cause.get("error")}
+        sys.stderr.write(json.dumps(redact_sensitive(summary), sort_keys=True) + "\n")  # stdout stays pure result lines
         return 2
     emit(outcome.value, fmt)
     return 0
@@ -5219,6 +5148,6 @@ if __name__ == "__main__":
         utf8_stdio()
         code = main()
     except KeyboardInterrupt:  # between the imports and main's own handler
-        emit(canceled_envelope())
-        code = CANCELED_EXIT
+        emit(decidr_client.canceled_envelope())
+        code = decidr_client.CANCELED_EXIT
     sys.exit(code)

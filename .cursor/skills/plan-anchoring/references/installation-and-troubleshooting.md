@@ -1,6 +1,6 @@
 ---
 name: installation-and-troubleshooting
-version: 0.10.1
+version: 0.16.1
 description: Installing plan-anchor into a repository or a parent folder with the plan-anchor-installer skill (install.py), per-repository overrides and per-folder upgrades, the anchor tracker this install is rendered for and how to switch it, the CLIs and credentials plan-anchoring depends on (python3, PyYAML, bd, sc-compose, jq, TypeSafe API key), minimum versions, PATH issues in Claude Code, Codex and Cursor environment policy, validation, and known issues.
 ---
 
@@ -15,6 +15,8 @@ python3 "<skill dir>/scripts/anchor_tracker.py" resolve      # selected tracker,
 which bd && bd --version
 which sc-compose && sc-compose --version
 which jq && jq --version
+# record operations only (jev_judge.py trace):
+test -x "${RAPTOR:-raptor}/.venv/bin/python" && test -f "${RAPTOR:-raptor}/scripts/extract.py" && echo "Raptor ok"
 test -n "$TYPESAFE_API_KEY" && echo "environment key set (preferred)" || echo "environment key absent; check the documented platform credential store"
 ```
 
@@ -52,7 +54,7 @@ The installed `anchor_tracker.py resolve` knows only the tracker this install is
 
 Exit codes follow the plugin convention shared by every script: 0 the command ran (selected); 2 any error, invalid arguments included (`VALIDATION.INPUT`), with the typed error object on stdout. The only exit codes are 0, 2 and 130 (interrupt); a negative answer from a command that ran is exit 0 with the outcome in `data`. Act on the error code (`SETTINGS.*`, `BEADS.*`, `TRACKER.*`, `DEPENDENCY.PYYAML`, `REPO.NOT_FOUND`, `SCRIPT.INTERNAL`), not the exit status. Output is always the JSON envelope `{success, data, error}`; the reported `cli_path` is absolute.
 
-**Settings file.** Synaptic Canvas packages keep settings at `<folder>/.sc/<package>/settings.yaml`: YAML, snake_case keys, committed to git, never secrets. The file in effect is the nearest one at or above the working directory, stopping before the home directory: the repository's own file, else a parent folder's (see Parent-folder installs). `plan_anchor_settings.py set` changes the file in effect (or creates one at the repository root, `git rev-parse --show-toplevel`); `anchor_tracker.py write` records the tracker in the repository's own file. For this package:
+**Settings file.** Packages keep settings at `<folder>/.sc/<package>/settings.yaml`: YAML, snake_case keys, committed to git, never secrets. The file in effect is the nearest one at or above the working directory, stopping before the home directory: the repository's own file, else a parent folder's (see Parent-folder installs). `plan_anchor_settings.py set` changes the file in effect (or creates one at the repository root, `git rev-parse --show-toplevel`); `anchor_tracker.py write` records the tracker in the repository's own file. For this package:
 
 ```yaml
 # .sc/plan-anchor/settings.yaml
@@ -63,7 +65,7 @@ anchor_tracker: bd
 plan_dir: "docs/plans/phase-b"
 ```
 
-`plan_dir` names the current phase folder, `docs/plans/phase-<current>` with the phase id written out: a relative path with forward slashes and no `..` or `<placeholder>` (`SETTINGS.INVALID_PLAN_DIR`). Set it with `plan_anchor_settings.py set plan_dir docs/plans/phase-<id>`; the installer and `anchor_tracker.py write` keep it. `schema_version` must be `1`. Unknown or duplicate keys are rejected (`SETTINGS.UNKNOWN_KEY`, `SETTINGS.MALFORMED`) so a typo never falls back silently. When the file or its `anchor_tracker` key is absent, the installer detects (rule 2) and the installed `anchor_tracker.py` selects `bd`, checked against disk. `.gitignore` may ignore `.sc/sessions/` and `.sc/*/cache/`, never this file; `write` reports `settings_ignored_by_git` when it is.
+`plan_dir` names the current phase folder, `docs/plans/phase-<current>` with the phase id written out: a relative path with forward slashes and no `..` or `<placeholder>` (`SETTINGS.INVALID_PLAN_DIR`). Set it with `plan_anchor_settings.py set plan_dir docs/plans/phase-<id>`; the installer and `anchor_tracker.py write` keep it. The optional `reports_dir` (default `site/reports/plan-anchor`) is the repository website folder every plan-anchor HTML report and its sources are saved in: a relative path like `plan_dir` (`SETTINGS.INVALID_REPORTS_DIR` otherwise), set with `plan_anchor_settings.py set reports_dir <folder>` and kept by the installer (`references/html-reporting-guidelines.md`). The optional `issue_url_template` (unset by default) turns tracker ids in the change report into links: an http(s) URL holding `{id}` once (`SETTINGS.INVALID_ISSUE_URL` otherwise), set with `plan_anchor_settings.py set issue_url_template 'https://tracker.example/issues/{id}'` and kept the same way (`references/change-report.md`). `schema_version` must be `1`. Unknown or duplicate keys are rejected (`SETTINGS.UNKNOWN_KEY`, `SETTINGS.MALFORMED`) so a typo never falls back silently. When the file or its `anchor_tracker` key is absent, the installer detects (rule 2) and the installed `anchor_tracker.py` selects `bd`, checked against disk. `.gitignore` may ignore `.sc/sessions/` and `.sc/*/cache/`, never this file; `write` reports `settings_ignored_by_git` when it is.
 
 This install is rendered for `bd`; both gates read anchor and question beads with it. The sprint text comes from the caller, from wherever it wrote it (`item_file`).
 
@@ -71,9 +73,17 @@ This install is rendered for `bd`; both gates read anchor and question beads wit
 
 Rerun the installer for the install folder with the other `--tracker` value. It checks the request against disk with the rules above, re-renders every installed copy (all targets in the lock file) for that tracker, and updates `anchor_tracker` in `.sc/plan-anchor/settings.yaml`. Switching does not migrate issue data: anchors, question beads and reports already in the old tracker stay there; recreate the anchor tree in the new one (`references/bead-layout.md`) and update the bead IDs in `anchors.json` with `set-beads`. The switched folder is byte-for-byte what a fresh install with that `--tracker` writes into an empty folder, the lock and settings files included, in either direction. Commit the settings file, the lock file and the re-rendered files together.
 
+## Uninstall
+
+Open `<folder>/.sc/plan-anchor/install-lock.json`. Its `files` map lists the files this install wrote for every harness: `.<harness>/skills/plan-anchoring/` and `.<harness>/agents/anchor-*.md` for `claude`, `codex` and `cursor`. Review any edits you want to keep, then remove the listed files and the lock itself. Do not remove unrelated files in a harness folder.
+
+Remove `__pycache__` directories within the removed skill trees, then folders left empty.
+
+Settings are your choice: keep `<folder>/.sc/plan-anchor/settings.yaml` to retain the tracker and consent settings, or remove it. The installer seeds `.sc/plan-anchor/triage/README.md`, `plan-questions.jsonl` and `rules.json` once. These defaults are user-owned and outside the lock: keep them, or remove the `triage/` directory if you no longer want them. Remove `.sc/plan-anchor/` only when it is empty. Tracker data and user-owned overrides are not installer-owned files; keep them unless you separately choose to remove them.
+
 ## Install the CLIs
 
-**python3** (3.9 or newer; the scripts are standard-library only, except `anchor_tracker.py`, which needs PyYAML)
+**python3** (3.11 or newer; PyYAML supports tracker/settings lookup, and live Jev calls also need the sc-decidr wheel in this interpreter; offline commands do not import that wheel)
 
 - macOS: `brew install python` or the Xcode command line tools' `/usr/bin/python3`
 - Linux: `apt install python3` / `dnf install python3`
@@ -83,26 +93,60 @@ Rerun the installer for the install folder with the other `--tracker` value. It 
 
 - `python3 -m pip install pyyaml` (into the interpreter the skill runs). Without it `anchor_tracker.py` returns `DEPENDENCY.PYYAML` and exits 2; it never falls back to defaults.
 
+**sc-decidr** (only for live Jev calls; use the version recorded as `SC_DECIDR_VERSION` in the installed `scripts/decidr_client.py`, rendered from the wheel itself. Install that version's wheel for this platform and interpreter from [PyPI](https://pypi.org/project/sc-decidr/) (`python3 -m pip install "sc-decidr==<SC_DECIDR_VERSION>"`).)
+
+- Check with `python3 -c 'import sc_agent'`. Without the wheel, live calls return `DEPENDENCY.SC_DECIDR`; dry runs and fixture-answer commands remain available.
+
 **bd (beads)**, only for an existing Dolt-backed workspace
 
 - bd is supported only where a Dolt-backed `.beads/` already exists (`.beads/metadata.json` has `"backend": "dolt"`). On these systems bd needs an upstream Dolt (DoltHub or a Dolt server); provisioning one is outside this skill, so never run `bd init` for plan anchoring.
 
 - Install: `brew install steveyegge/beads/bd` (or your team's tap), or with Go `go install github.com/steveyegge/beads/cmd/bd@latest` and `$HOME/go/bin` on PATH.
 
-**sc-compose** (1.9.0 or newer)
+**Raptor** (only for `jev_judge.py trace`, which reads REQ, NFR and ADR records; every other command runs without it)
 
-- Install it from the Synaptic Canvas `sc-compose` release or team package
-  source, then confirm `sc-compose --version` reports at least 1.9.0.
+Raptor is the only reader of records: it imports them from a repository's `.raptor/` inventory into an index of record fields and obligation statements. `trace` runs Raptor's importer as an external program (`<checkout>/.venv/bin/python <checkout>/scripts/extract.py`); it imports no Raptor module and parses no Markdown. Install once per machine (needs a Rust toolchain; same revision as judge-jev):
+
+```bash
+git clone https://github.com/randlee/raptor raptor
+git -C raptor checkout 8ce2be8363318be2f7c2e2b79d1f646399cab2fd
+uv venv raptor/.venv -p 3.11 && uv pip install -p raptor/.venv/bin/python ./raptor markdown
+RAPTOR="$(pwd)/raptor"     # pass --raptor "$RAPTOR" to trace
+```
+
+Each repository whose records are traced needs a `.raptor/` inventory (Raptor's README). Without Raptor, `trace --source` returns `DEPENDENCY.RAPTOR`; a repository with no inventory returns `RAPTOR.NO_INVENTORY`. A saved Raptor index (`extract.py --output`) can be passed with `--index` instead of `--source`.
+
+**sc-compose** (1.8.0 or newer)
+
+The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (CI uses release 1.8.0). On macOS or Linux, run this in a directory where you want to keep the extracted CLI; choose your release target below:
+
+| Machine | target |
+| --- | --- |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| macOS Intel | `x86_64-apple-darwin` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` |
+| Linux x86-64 | `x86_64-unknown-linux-gnu` |
+
+```bash
+target=aarch64-apple-darwin
+bundle="sc-compose_1.8.0_${target}"
+curl --fail --location "https://github.com/randlee/sc-compose/releases/download/v1.8.0/${bundle}.tar.gz" --output "${bundle}.tar.gz"
+tar -xzf "${bundle}.tar.gz"
+export PATH="$(pwd)/${bundle}/bin:$PATH"
+sc-compose --version
+```
+
+Keep that `bin` directory on PATH in future shells. On Windows, install the CLI with `winget install --id randlee.sc-compose --exact`, then run `sc-compose --version` in a new shell. The version must be at least 1.8.0.
 - The skill uses strict checked-in Jinja2 templates for every anchor-tuning
   request/result. Do not continue with hand-built JSON when this CLI is absent.
 
 **TypeSafe API key**
 
-The live judge looks for the key in this order: `TYPESAFE_API_KEY` in the process environment, then the platform credential store. An invalid environment value fails closed; it does not silently select another credential. The platform entry is local-interactive convenience only—cloud, CI, and remote agents should use their platform secret injection.
+The live judge uses sc-decidr's shared credential lookup: repository `.env`, then `TYPESAFE_API_KEY` in the process environment, then the platform credential store. An invalid environment value fails closed; it does not silently select another credential. The platform entry is local-interactive convenience only—cloud, CI, and remote agents should use their platform secret injection. The platform entry uses service `TYPESAFE_API_KEY` and the current OS account. Older plan-anchor installs may have stored the key under service `plan-anchor` / account `typesafe-api-key`; move it to the shared default entry or use `.env` / process environment, because plan-anchor no longer reads the legacy location.
 
-- macOS: Keychain generic-password item with service `plan-anchor` and account `typesafe-api-key`.
-- Windows: Credential Manager generic credential with target `plan-anchor:typesafe-api-key`.
-- Linux: Secret Service item returned by `secret-tool lookup service plan-anchor account typesafe-api-key`. Create it without putting the key on a command line with `secret-tool store --label="plan-anchor TypeSafe API key" service plan-anchor account typesafe-api-key` and enter the value on standard input.
+- macOS: Keychain generic-password item with service `TYPESAFE_API_KEY` and the current account.
+- Windows: Credential Manager generic credential with target `TYPESAFE_API_KEY` and the current account.
+- Linux: Secret Service item returned by `secret-tool lookup service TYPESAFE_API_KEY account "$USER"`.
 
 - Create a key at typesafe.ai. Read it silently so it does not appear in the command line, shell history, or terminal output, then export it in the shell that launches Claude Code or Codex:
   ```bash
@@ -136,17 +180,18 @@ Use the full path, or `export PATH="/opt/homebrew/bin:$PATH"` for the session.
 
 | Tool | Minimum | Why |
 | --- | --- | --- |
-| python3 | 3.9 | tested floor; standard library only, except `anchor_tracker.py` |
+| python3 | 3.11 | tested floor; standard library only, except `anchor_tracker.py` |
 | PyYAML | 5.1 | `SafeLoader`-based strict reading of `.sc/plan-anchor/settings.yaml`; CI tests 5.1 and the latest release |
 | bd | 1.x, Dolt-backed `.beads/` only | `--parent`, `--labels`, `--silent`, `--body-file`, `show --json`, `children --json`, `comment --file`, `ready --exclude-label` |
-| sc-compose | >=1.9.0 | strict render, declared-variable validation, and `--check-render` |
+| sc-compose | 1.8.0 | strict render, declared-variable validation, and `--check-render` |
 | jq | any current release | gate agents read question-override beads |
+| Raptor | revision `8ce2be83` | `jev_judge.py trace` only: the import index (`metadata.repository`, `requirements`, `decisions`, `diagnostics.issues`) |
 | Jev | `jev-latest` | pin a version once thresholds are tuned |
 
 ## PATH troubleshooting
 
 - A tool works in your terminal but not in the skill: Claude Code's bash did not source the shell init that added it to PATH. Export the directory in the session or use the full path.
-- `sc-compose` is missing: install 1.9.0 or newer and rerun the dependency
+- `sc-compose` is missing: install 1.8.0 or newer and rerun the dependency
   gate; do not hand-assemble the fenced tuning payload.
 - `bd show --json` errors with "no database": run from the repo root that has `.beads/`, or pass `--db <path>` or `-C <repo root>`.
 - The key works in your terminal but the skill says it is missing: it was exported after Claude Code started, or only in an interactive rc file. Put it in `~/.zshenv`; restart Claude Code.
@@ -172,14 +217,14 @@ The smoke `judge` runs the full gating path offline: expect `not_addressed` for 
 - `AUTH.CREDENTIALS` with the key set: it contains whitespace or a control character (usually a pasted trailing newline), or TypeSafe rejected it.
 - `QUESTIONS.ROLES`: a question override renamed a question ID. Keep the default IDs.
 - `ANCHOR.NOT_LOCKED`: `--anchor` named a proposed or retired anchor. Lock it, or use `--all`.
-- `JEV.CONTEXT_EXCEEDED`: the item could not be shortened below 2,000 characters and still fit. Shorten the evidence account; at the development gate drop the test section first.
-- `JEV.RESPONSE_INVALID` repeatedly: TypeSafe changed the response shape or a proxy is mangling it. Check for a proxy between you and `api.typesafe.ai`.
+- `DECIDR.RESPONSE_INVALID` repeatedly: sc-decidr rejected the provider response shape. Check for a proxy between you and `api.typesafe.ai`, and confirm the installed wheel matches the generated client version.
 - `VALIDATION.ANCHORS` from `judge`: run `validate` and fix the listed problems; the usual cause is a hand edit. Use `update`, `retire` and `promote`.
-- `JEV.RATE_LIMITED` under parallel gates: cap concurrency at 3 beads; the script already retries three times with backoff.
+- `DECIDR.RATE_LIMITED` under parallel gates: reduce concurrency; the shared client reports its observed attempts.
 - Dates in reports show as "undated": `stated_at` is not an ISO date. Use `YYYY-MM-DD`.
 - `bd comment --body-file`: does not exist; use `--file` (or `--stdin`).
 - `TRACKER.MISMATCH`, `TRACKER.DOLT_REQUIRED`: the settings file in effect (possibly a parent folder's) and the repository's `.beads/` disagree. Dolt provisioning is outside this skill; give the repository its own `.sc/plan-anchor/settings.yaml`, or rerun the installer with the `--tracker` that matches it.
 - `TRACKER.CLI_MISSING`: the selected tracker is not on PATH; see Find an existing install.
+- Settings Git commands have a 30-second bound. `REPO.NOT_FOUND` with a `git rev-parse` timeout means discovery could not finish; check Git and retry. A `git check-ignore` timeout is returned as a settings diagnostic so you can check ignore rules manually.
 - `SETTINGS.UNKNOWN_KEY`, `SETTINGS.SCHEMA_VERSION`, `SETTINGS.INVALID_TRACKER`, `SETTINGS.INVALID_PLAN_DIR`, `SETTINGS.MALFORMED`: fix `.sc/plan-anchor/settings.yaml` to the form above.
 - `BEADS.METADATA_INVALID`: `.beads/metadata.json` is not a readable JSON object; repair it before selection can run.
 - Installer `INSTALL.DEST_GLOBAL`: `--dest` named the home directory, a global harness directory or a plugin cache; pass a repository or a parent folder of repositories.

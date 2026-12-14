@@ -1,0 +1,25 @@
+{
+  "schema": "judge-jev/crosscheck-questions/1",
+  "version": 1,
+  "questions": {
+    "restates": {
+      "type": "choice",
+      "instructions": "`a` is record A. Record B ({id}) is: {text}. Does record B state an obligation that record A also states, so that one of the two statements could be deleted without losing a requirement?",
+      "criteria": {
+        "yes": "Yes.",
+        "no": "No."
+      }
+    },
+    "relation": {
+      "type": "choice",
+      "instructions": "`a` is record A. Record B ({id}) is: {text}. How do record A and record B relate?",
+      "criteria": {
+        "unrelated": "they govern different behaviour, data or decisions.",
+        "compatible": "they govern the same behaviour, data or decision, and a system can satisfy both at once.",
+        "A restricts B": "A forbids or narrows something B requires or permits, so a system cannot satisfy both.",
+        "B restricts A": "the reverse.",
+        "both": "each forbids or narrows something the other requires or permits."
+      }
+    }
+  }
+}

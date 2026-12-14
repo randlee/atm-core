@@ -1,0 +1,152 @@
+---
+metadata:
+  name: crosscheck-report-page
+  description: Two reading lists; all content variables are top-level arrays or pre-rendered panels.
+required_variables:
+  - metadata_rows
+  - total_rows
+  - restriction_panels
+  - overlap_panels
+  - source_links
+  - sidecar_links
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% for row in metadata_rows %}{% if loop.first %}{{ row.value | e }}{% endif %}{% endfor %}</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f4f5f8; --paper: #fff; --ink: #202332; --muted: #63697c; --line: #dce0ea; --accent: #5842b8; --tint: #f0edfa; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #11131c; --paper: #1b1e2b; --ink: #edf0fa; --muted: #aeb6cc; --line: #353b50; --accent: #c1b0ff; --tint: #2b2545; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    main { max-width: 1120px; margin: auto; padding: 42px 24px 70px; }
+    header { margin-bottom: 36px; }
+    .eyebrow { color: var(--accent); text-transform: uppercase; letter-spacing: .14em; font-size: .74rem; font-weight: 700; }
+    h1 { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.16; margin: 8px 0 16px; letter-spacing: -.035em; }
+    h2 { margin: 0; font-size: 1.5rem; letter-spacing: -.025em; }
+    .subtitle, .note, .source { color: var(--muted); }
+    .subtitle { max-width: 850px; }
+    .metadata { display: flex; gap: 12px 28px; flex-wrap: wrap; margin: 22px 0; }
+    .metadata div { font-size: .85rem; }
+    .metadata dt { color: var(--muted); }
+    .metadata dd { margin: 2px 0 0; font-weight: 600; }
+    .totals { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+    .total { padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+    .total strong { display: block; font-size: 1.7rem; font-variant-numeric: tabular-nums; }
+    .total span { color: var(--muted); text-transform: capitalize; font-size: .78rem; }
+    a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+    nav { display: flex; gap: 24px; padding: 20px 0; border-bottom: 1px solid var(--line); }
+    .list { scroll-margin-top: 24px; margin: 34px 0 48px; }
+    .note { font-size: .9rem; margin: 6px 0 20px; }
+    .entry { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 22px; margin: 20px 0; }
+    .entry-heading { display: flex; gap: 16px; justify-content: space-between; align-items: start; flex-wrap: wrap; }
+    h3 { margin: 0; font-size: 1.02rem; }
+    .role { font-size: .65rem; padding: 3px 6px; border-radius: 4px; background: var(--tint); color: var(--accent); vertical-align: middle; }
+    .arrow { color: var(--muted); margin: 0 6px; }
+    button { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 7px; background: var(--paper); padding: 5px 9px; font-size: .75rem; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .copy-actions { display: flex; gap: 7px; }
+    .metrics { display: flex; gap: 40px; margin: 18px 0; }
+    .metrics p { margin: 0; }
+    .metrics span { display: block; font-size: .74rem; color: var(--muted); }
+    .metrics strong { font-size: 1.6rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .context-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    h4 { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 0 0 6px; }
+    pre { font-size: .86rem; line-height: 1.65; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; max-height: 280px; overflow: auto; }
+    .probabilities { margin-top: 20px; border-collapse: collapse; width: 100%; font-size: .8rem; }
+    caption { text-align: left; color: var(--muted); margin-bottom: 6px; }
+    th, td { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: left; }
+    th { font-weight: 500; }
+    td { text-align: right; font-variant-numeric: tabular-nums; }
+    .source { font-size: .7rem; margin: 12px 0 0; }
+    .empty { padding: 24px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); }
+    footer { border-top: 1px solid var(--line); padding-top: 22px; font-size: .8rem; }
+    footer ul { columns: 2; padding-left: 20px; }
+    #copy-status { color: var(--accent); position: fixed; right: 20px; bottom: 20px; background: var(--paper); padding: 8px 14px; border-radius: 8px; }
+    #copy-status:empty { display: none; }
+    @media (max-width: 720px) { main { padding: 24px 14px; } .totals { grid-template-columns: repeat(2, 1fr); } .context-grid { grid-template-columns: 1fr; } .entry { padding: 16px; } footer ul { columns: 1; } }
+    @media print { body { background: white; color: black; } main { max-width: none; } button, nav, #copy-status { display: none; } pre { max-height: none; overflow: visible; } .entry { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">Crosscheck / reading report</p>
+    <h1>{% for row in metadata_rows %}{% if loop.first %}{{ row.value | e }}{% endif %}{% endfor %}</h1>
+    <p class="subtitle">Jev supplied the raw model probabilities. crosscheck_report.py calculated restriction sums, sorted the reading lists and counted the entries. Entries are directed: A versus B and B versus A remain separate.</p>
+    <dl class="metadata">
+{% for row in metadata_rows %}
+{% if loop.index0 > 0 %}
+      <div><dt>{{ row.label | e }}</dt><dd>{{ row.value | e }}</dd></div>
+{% endif %}
+{% endfor %}
+    </dl>
+    <div class="totals">
+{% for row in total_rows %}
+      <div class="total"><strong>{{ row.value | e }}</strong><span>{{ row.label | e }}</span></div>
+{% endfor %}
+    </div>
+    <p class="note">Display cutoffs are reading aids: they choose which entries appear in these lists and do not establish correctness. All entries remain in the JSON sidecar and saved sources.</p>
+    <nav aria-label="Reading lists"><a href="#restrictions">Restriction reading list</a><a href="#overlap">Overlap reading list</a></nav>
+  </header>
+  <section class="list" id="restrictions">
+    <h2>Restriction reading list</h2>
+    <p class="note">Descending sum of A restricts B + B restricts A + both. The five underlying probabilities are shown unchanged.</p>
+{% for panel in restriction_panels %}
+{{ panel | safe }}
+{% else %}
+    <p class="empty">No entries meet the restriction display cutoff.</p>
+{% endfor %}
+  </section>
+  <section class="list" id="overlap">
+    <h2>Overlap reading list</h2>
+    <p class="note">Descending Jev P(yes) to the restatement question.</p>
+{% for panel in overlap_panels %}
+{{ panel | safe }}
+{% else %}
+    <p class="empty">No entries meet the overlap display cutoff.</p>
+{% endfor %}
+  </section>
+  <footer>
+    <p>Generated by judge-jev crosscheck_report.py.</p>
+{% for link in sidecar_links %}
+    <p><a href="{{ link.href | e }}">{{ link.label | e }}</a></p>
+{% endfor %}
+    <details><summary>Saved rebuild sources and index identity</summary><ul>
+{% for link in source_links %}
+      <li><a href="{{ link.href | e }}">{{ link.label | e }}</a></li>
+{% endfor %}
+    </ul></details>
+  </footer>
+</main>
+<p id="copy-status" role="status" aria-live="polite"></p>
+<script>
+  document.addEventListener('click', async function(event) {
+    const button = event.target.closest('button[data-copy-text]');
+    if (!button) return;
+    const text = button.dataset.copyText;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const field = document.createElement('textarea');
+        field.value = text;
+        field.style.position = 'fixed';
+        field.style.opacity = '0';
+        document.body.appendChild(field);
+        field.select();
+        const copied = document.execCommand('copy');
+        field.remove();
+        if (!copied) throw new Error('copy unavailable');
+      }
+      document.getElementById('copy-status').textContent = 'Copied';
+    } catch (error) {
+      document.getElementById('copy-status').textContent = 'Copy unavailable in this browser';
+    }
+  });
+</script>
+</body>
+</html>

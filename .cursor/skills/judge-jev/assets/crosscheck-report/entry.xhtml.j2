@@ -1,0 +1,43 @@
+---
+metadata:
+  name: crosscheck-entry
+  description: One directed crosscheck entry with its original text and probabilities.
+required_variables:
+  - dom
+  - a_id
+  - b_id
+  - a_text
+  - b_text
+  - overlap
+  - restriction
+  - relations
+  - copy_json
+  - context_text
+  - source
+---
+<section xmlns="http://www.w3.org/1999/xhtml" class="entry" id="{{ dom | e }}">
+  <div class="entry-heading">
+    <h3><span class="role">A</span> {{ a_id | e }} <span class="arrow">&#x2192;</span> <span class="role">B</span> {{ b_id | e }}</h3>
+    <div class="copy-actions">
+      <button type="button" data-copy-text="{{ copy_json | e }}" aria-label="Copy JSON for {{ a_id | e }} versus {{ b_id | e }}">{} Copy JSON</button>
+      <button type="button" data-copy-text="{{ context_text | e }}" aria-label="Copy Context for {{ a_id | e }} versus {{ b_id | e }}">&#x2398; Copy Context</button>
+    </div>
+  </div>
+  <div class="metrics">
+    <p><span>Restriction sum &#xb7; calculated</span><strong>{{ restriction | e }}</strong></p>
+    <p><span>Overlap &#xb7; Jev P(yes)</span><strong>{{ overlap | e }}</strong></p>
+  </div>
+  <div class="context-grid">
+    <div><h4>A &#xb7; whole record</h4><pre>{{ a_text | e }}</pre></div>
+    <div><h4>B &#xb7; selected text</h4><pre>{{ b_text | e }}</pre></div>
+  </div>
+  <table class="probabilities">
+    <caption>Jev's raw relation probabilities</caption>
+    <tbody>
+{% for row in relations %}
+      <tr><th scope="row">{{ row.label | e }}</th><td>{{ row.value | e }}</td></tr>
+{% endfor %}
+    </tbody>
+  </table>
+  <p class="source">Saved result: {{ source | e }}</p>
+</section>
