@@ -9,7 +9,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Current — Phase BA |
-| HTTP API SemVer | `1.18.0`; major is `/v1/atm` |
+| HTTP API SemVer | `1.19.0`; major is `/v1/atm` |
 | Authoritative ADR | ADR-033 |
 | Machine-readable publication | checked-in OpenAPI 3.1 and `atm api spec` |
 
@@ -169,10 +169,11 @@ OpenAPI document against route schemas and tests every documented route. The
 embedded document is published by `atm api spec --format json|yaml`; no daemon
 network endpoint is needed merely to retrieve documentation.
 
-The v1 resource paths are durable. The current baseline is `1.18.0`.
+The v1 resource paths are durable. The current baseline is `1.19.0`.
 
 | Version | Phase / date | Additive HTTP surface |
 | --- | --- | --- |
+| `1.19.0` | atm-core#2712, 2026-12-13 | Adds `POST /v1/atm/members`, which returns one team's roster and runtime status from the daemon's in-memory roster only (no durable read, no doctor or hook probing). Additive MINOR; `atm members` requires a 1.19 daemon. |
 | `1.18.0` | Phase BV.1 | Adds local-only `POST /v1/atm/cron/trigger` for near-term phase schedule execution. |
 | `1.17.0` | Phase BK.14, 2026-10-23 | Adds local-only signed `POST`/`DELETE` `/v1/atm/tool-senders` installer operations and optional runtime-proof and peer-attestation message fields. Peer ingress refuses installer operations. |
 | `1.16.0` | HTTP compatibility peer-doctor enforcement, 2026-10-22 | Adds optional `DoctorQuery.peer_http_api_version` and `DoctorQuery.peer_wire_security` for authenticated peer doctor ingress. Omitted fields default to the authenticated connector mode; peer doctor rejects a major or mode mismatch before dispatch. |

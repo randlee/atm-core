@@ -525,12 +525,7 @@ impl StorageAndNudgeRouter {
             .await?;
         let mut runtime_status = report.member_roster.as_ref().map_or_else(
             || runtime_health.snapshot(),
-            |roster| {
-                let observations = self
-                    .service_runtime
-                    .roster_runtime_observations(&roster.team);
-                runtime_health.snapshot_with_member_observations(&roster.team, &observations)
-            },
+            |roster| self.team_runtime_status(&roster.team),
         );
         runtime_status.bare_cli_queue_full_drops_total =
             bare_cli_queue_full_drops.load(std::sync::atomic::Ordering::Relaxed);
@@ -558,6 +553,35 @@ impl StorageAndNudgeRouter {
             atm_core::doctor::append_doctor_findings(&mut report, hooks.findings);
         }
         Ok(ApiResponse::new(ResponseEnvelope::Doctor(Box::new(report))))
+    }
+
+    /// Runtime status for one team from the daemon's in-memory roster observations.
+    fn team_runtime_status(
+        &self,
+        team: &atm_core::types::TeamName,
+    ) -> atm_core::protocol::RuntimeStatusSnapshot {
+        let observations = self.service_runtime.roster_runtime_observations(team);
+        self.runtime_health
+            .snapshot_with_member_observations(team, &observations)
+    }
+
+    /// Serves `atm members` from the in-memory roster only: no durable roster
+    /// read, no doctor projection, and no hook or herdr probing.
+    fn members(&self, query: atm_core::team_admin::MembersQuery) -> Result<ApiResponse, AtmError> {
+        let team = query.team.clone();
+        let roster_store = self.service_runtime.shared_roster_store_arc();
+        let members =
+            atm_core::team_admin::list_members_with_roster_store(roster_store.as_ref(), query)?;
+        let mut runtime_status = self.team_runtime_status(&team);
+        runtime_status.bare_cli_queue_full_drops_total = self
+            .bare_cli_queue_full_drops
+            .load(std::sync::atomic::Ordering::Relaxed);
+        Ok(ApiResponse::new(ResponseEnvelope::Members(Box::new(
+            atm_core::protocol::MembersResponse {
+                members,
+                runtime_status,
+            },
+        ))))
     }
 
     async fn search(
@@ -2880,6 +2904,124 @@ pub(crate) mod tests {
             atm_core::protocol::RuntimeMemberState::Idle,
             "an idle heartbeat transitions the projected member state to Idle"
         );
+    }
+
+    fn members_request(team: &str) -> ApiRequest {
+        ApiRequest::new(RequestEnvelope::Members(
+            atm_core::team_admin::MembersQuery {
+                team: team.parse().expect("team"),
+                caller_identity: None,
+                live_cwd: None,
+            },
+        ))
+    }
+
+    /// `Members` is answered from RAM only. The durable roster is rewritten
+    /// through a second boundary after hydration, and the hook store double
+    /// counts every call; the response must show the hydrated roster and the
+    /// heartbeat observation, and the hook store must see zero calls.
+    #[tokio::test]
+    async fn members_route_answers_from_the_ram_roster_without_durable_or_hook_reads() {
+        let fixture = fixture(true, None, None);
+        let hooks = Arc::new(atm_runtime_test_support::InMemoryHookRegistrationStore::default());
+        let mut router = fixture.router.clone();
+        router.service_runtime = router
+            .service_runtime
+            .clone()
+            .with_hook_registration_store(hooks.clone());
+        let team: TeamName = "test-team".parse().expect("team");
+        let observed_at: IsoTimestamp = "2026-01-01T00:00:00Z".parse().expect("fixed timestamp");
+        router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+                    team: team.clone(),
+                    member: "recipient".parse().expect("agent"),
+                    pid: 7,
+                    observed_at,
+                    activity: HeartbeatActivity::ActiveToolUse,
+                    session_id: None,
+                })),
+                atm_core::AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("heartbeat");
+
+        // Rewrite the durable roster behind the router's back. A durable read
+        // would now return one member instead of three.
+        open_sqlite_boundary(&fixture.database_path)
+            .expect("reopen SQLite boundary for the durable roster rewrite")
+            .shared_roster_store_arc()
+            .save_roster(&RosterSnapshot {
+                team_name: team.clone(),
+                members: vec![RosterEntry {
+                    team_name: team.clone(),
+                    agent_name: "recipient".parse().expect("agent"),
+                    member_kind: RosterMemberKind::Permanent,
+                    harness: RosterHarness::PythonGraft,
+                    agent_type: atm_core::schema::AgentType::default(),
+                    model: ModelName::default(),
+                    recipient_pane_id: None,
+                    metadata_json: serde_json::Map::new(),
+                }],
+                refreshed_at: None,
+            })
+            .expect("rewrite durable roster");
+
+        let response = router
+            .dispatch(
+                members_request("test-team"),
+                atm_core::AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("members response");
+        let ResponseEnvelope::Members(response) = response.into_inner() else {
+            panic!("expected a Members response");
+        };
+        let mut names: Vec<_> = response
+            .members
+            .members
+            .iter()
+            .map(|member| member.name.to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["recipient", "sender", "third"],
+            "the RAM roster is served, not the rewritten durable roster"
+        );
+        let recipient = response
+            .runtime_status
+            .members
+            .iter()
+            .find(|observation| observation.member.as_str() == "recipient")
+            .expect("runtime observation for the heartbeat member");
+        assert_eq!(
+            recipient.state,
+            atm_core::protocol::RuntimeMemberState::Active,
+            "runtime status carries the in-memory heartbeat observation"
+        );
+        assert_eq!(
+            hooks.calls.load(Ordering::SeqCst),
+            0,
+            "members never reads hook registrations"
+        );
+    }
+
+    #[tokio::test]
+    async fn members_route_reports_a_missing_team_as_team_not_found() {
+        let fixture = fixture(true, None, None);
+        let error = fixture
+            .router
+            .dispatch(
+                members_request("no-such-team"),
+                atm_core::AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect_err("an absent team has no roster");
+        assert_eq!(error.code(), atm_core::error::AtmErrorCode::TeamNotFound);
     }
 
     /// AC5: a caller not on the roster is rejected by the real
