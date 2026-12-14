@@ -1,6 +1,6 @@
 """Settings for sc-plan-anchor: ``.sc/plan-anchor/settings.yaml``.
 
-The file follows the Synaptic Canvas convention: one subfolder per package
+The file follows the shared .sc/ convention: one subfolder per package
 under ``.sc/``, YAML with snake_case keys, committed to git, never secrets.
 
 Lookup: the nearest settings file at or above the working directory (or
@@ -34,15 +34,27 @@ Keys (all optional except ``schema_version``)
                       means nobody has named the current phase yet; ask the
                       user and record it with ``set``. Set it again when the
                       phase changes.
+  reports_dir         the repository website folder plan-anchor reports are saved in, relative
+                      to the folder holding ``.sc/``; absent means ``site/reports/plan-anchor``
+                      (``REPORTS_DIR_DEFAULT``). ``references/html-reporting-guidelines.md``.
+  issue_url_template  optional link pattern for tracker ids in the change
+                      report, an http(s) URL holding ``{id}`` (for example
+                      ``https://tracker.example/issues/{id}``). Absent means
+                      ids are shown as plain text.
 
 Command line (the JSON envelope ``{success, data, error}``; exit 0, or 2 with a
 typed error, including ``VALIDATION.INPUT`` for bad arguments)
   show [--repository-root PATH]
-      read-only: the parsed settings and where they live
+      read-only: the parsed settings and where they live; ``repo_guidelines_path``
+      is the nearest ``.sc/plan-anchor/plan-anchor-repo-guidelines.md`` or null
   set allow_remote_judge true|false [--repository-root PATH]
       record the user's answer, keeping every other key; commit the file
   set plan_dir docs/plans/phase-<id> [--repository-root PATH]
       record the current phase folder, keeping every other key; commit the file
+  set reports_dir site/reports/plan-anchor [--repository-root PATH]
+      record the reports folder, keeping every other key; commit the file
+  set issue_url_template 'https://tracker.example/issues/{id}' [--repository-root PATH]
+      record the change report's link pattern, keeping every other key; commit the file
 """
 
 from __future__ import annotations
@@ -61,14 +73,16 @@ from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from plan_anchor_paths import find_settings  # noqa: E402
-from result import Err, Ok, Result, ToolError, err, run_main, utf8_stdio  # noqa: E402
+from plan_anchor_paths import find_guidelines, find_settings  # noqa: E402
+from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
 
 SCHEMA_VERSION = 1
+GIT_TIMEOUT_SECONDS = 30
 SETTINGS_RELPATH = ".sc/plan-anchor/settings.yaml"
 TRACKERS = ("bd",)
-ALLOWED_KEYS = ("schema_version", "anchor_tracker", "allow_remote_judge", "plan_dir")
-SETTABLE_KEYS = ("allow_remote_judge", "plan_dir")
+ALLOWED_KEYS = ("schema_version", "anchor_tracker", "allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
+SETTABLE_KEYS = ("allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
+REPORTS_DIR_DEFAULT = "site/reports/plan-anchor"
 PLAN_DIR_CONVENTION = "docs/plans/phase-<current>"
 PYYAML_INSTALL = "python3 -m pip install pyyaml"
 ERROR_EXIT = 2
@@ -87,6 +101,13 @@ PLAN_DIR_LINES = """\
 # plan_dir: the current phase's plan folder (anchors.json, intent.md, anchor-runs/). Set it again when the phase changes.
 plan_dir: {value}
 """
+REPORTS_DIR_LINES = """\
+# reports_dir: the website folder plan-anchor reports and their sources are saved in (references/html-reporting-guidelines.md).
+reports_dir: {value}
+"""
+ID_TOKEN = "{id}"
+ISSUE_URL_COMMENT = ("# issue_url_template: link for tracker ids in the change report; the id replaces "
+                     + ID_TOKEN + ".\n")
 
 
 @dataclass(frozen=True)
@@ -95,6 +116,27 @@ class Settings:
     anchor_tracker: Optional[str]
     allow_remote_judge: Optional[bool] = None
     plan_dir: Optional[str] = None
+    issue_url_template: Optional[str] = None
+    reports_dir: Optional[str] = None
+
+
+def issue_url_problem(value: Any) -> Optional[str]:
+    """Why ``value`` is not a usable ``issue_url_template``, or None: an http(s) URL holding ``{id}`` once."""
+    if not isinstance(value, str):
+        return "must be a string such as 'https://tracker.example/issues/" + ID_TOKEN + "', got " + type(value).__name__
+    if value != value.strip() or any(c.isspace() for c in value):
+        return "must hold no spaces"
+    if not (value.startswith("https://") or value.startswith("http://")):
+        return "must start with https:// or http://"
+    if value.count(ID_TOKEN) != 1:
+        return "must hold " + ID_TOKEN + " exactly once, where the tracker id goes"
+    return None
+
+
+def reports_dir_problem(value: Any) -> Optional[str]:
+    """Why ``value`` is not a usable ``reports_dir``, or None: a relative POSIX path, as for ``plan_dir``."""
+    problem = plan_dir_problem(value)
+    return problem.replace("docs/plans/phase-b", REPORTS_DIR_DEFAULT) if problem else None
 
 
 def plan_dir_problem(value: Any) -> Optional[str]:
@@ -127,19 +169,22 @@ def load_yaml() -> Result[ModuleType, ToolError]:
         )
 
 
-def _git_toplevel(start: Path) -> Optional[Path]:
+def _git_toplevel(start: Path) -> Result[Optional[Path], ToolError]:
     try:
         proc = subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
             capture_output=True, text=True, encoding="utf-8", check=False,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired:
+        return err("REPO.NOT_FOUND", f"git rev-parse did not finish within {GIT_TIMEOUT_SECONDS} s",
+                   "Check that Git responds in this repository, then retry repository discovery.")
     except OSError:
-        return None
+        return Ok(None)
     out = proc.stdout.strip()
     if proc.returncode != 0 or not out:
-        return None
-    return Path(out).resolve()
+        return Ok(None)
+    return Ok(Path(out).resolve())
 
 
 def find_repo_root(start: Path) -> Result[Path, ToolError]:
@@ -152,8 +197,10 @@ def find_repo_root(start: Path) -> Result[Path, ToolError]:
     if start.is_file():
         start = start.parent
     top = _git_toplevel(start)
-    if top is not None:
-        return Ok(top)
+    if not top.ok:
+        return top
+    if top.value is not None:
+        return Ok(top.value)
     for candidate in (start, *start.parents):
         if (candidate / ".git").exists():
             return Ok(candidate)
@@ -218,7 +265,18 @@ def parse_settings(text: str, yaml: ModuleType, *, path: str = SETTINGS_RELPATH)
     problem = plan_dir_problem(plan_dir) if "plan_dir" in data else None
     if problem:
         return err("SETTINGS.INVALID_PLAN_DIR", f"{path} plan_dir is {plan_dir!r}: it {problem}", fix)
-    return Ok(Settings(schema_version=version, anchor_tracker=tracker, allow_remote_judge=remote, plan_dir=plan_dir))
+    reports = data.get("reports_dir")
+    problem = reports_dir_problem(reports) if "reports_dir" in data else None
+    if problem:
+        return err("SETTINGS.INVALID_REPORTS_DIR", f"{path} reports_dir is {reports!r}: it {problem}",
+                   f"Edit {path}: set reports_dir to a relative folder such as {REPORTS_DIR_DEFAULT}, or remove the key.")
+    link = data.get("issue_url_template")
+    problem = issue_url_problem(link) if "issue_url_template" in data else None
+    if problem:
+        return err("SETTINGS.INVALID_ISSUE_URL", f"{path} issue_url_template is {link!r}: it {problem}",
+                   f"Edit {path}: set issue_url_template to an http(s) URL holding " + ID_TOKEN + ", or remove the key.")
+    return Ok(Settings(schema_version=version, anchor_tracker=tracker, allow_remote_judge=remote, plan_dir=plan_dir,
+                       issue_url_template=link, reports_dir=reports))
 
 
 def read_settings_file(path: Path, shown: Optional[str] = None) -> Result[Optional[Settings], ToolError]:
@@ -275,6 +333,8 @@ def render_settings(settings: Settings) -> str:
         raise ValueError(f"render_settings got allow_remote_judge {settings.allow_remote_judge!r}")  # caller bug
     if settings.plan_dir is not None and plan_dir_problem(settings.plan_dir):
         raise ValueError(f"render_settings got plan_dir {settings.plan_dir!r}")  # caller bug
+    if settings.issue_url_template is not None and issue_url_problem(settings.issue_url_template):
+        raise ValueError(f"render_settings got issue_url_template {settings.issue_url_template!r}")  # caller bug
     text = SETTINGS_HEADER.format(schema_version=settings.schema_version)
     if settings.anchor_tracker is not None:
         text += TRACKER_LINE.format(anchor_tracker=settings.anchor_tracker)
@@ -282,6 +342,10 @@ def render_settings(settings: Settings) -> str:
         text += REMOTE_JUDGE_LINES.format(value="true" if settings.allow_remote_judge else "false")
     if settings.plan_dir is not None:
         text += PLAN_DIR_LINES.format(value=json.dumps(settings.plan_dir, ensure_ascii=False))  # quoted: always a string
+    if settings.reports_dir is not None:
+        text += REPORTS_DIR_LINES.format(value=json.dumps(settings.reports_dir, ensure_ascii=False))
+    if settings.issue_url_template is not None:
+        text += ISSUE_URL_COMMENT + "issue_url_template: " + json.dumps(settings.issue_url_template, ensure_ascii=False) + "\n"
     return text
 
 
@@ -320,7 +384,10 @@ def git_ignored(root: Path, rel: str) -> Result[bool, str]:
     """Whether git ignores ``rel``; ``Err(reason)`` when git cannot say (reported, not fatal)."""
     try:
         proc = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", rel],
-                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+                              timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return Err(f"git check-ignore did not finish within {GIT_TIMEOUT_SECONDS} s")
     except OSError as exc:
         return Err(f"git could not start: {type(exc).__name__}: {exc}")
     if proc.returncode in (0, 1):
@@ -361,6 +428,12 @@ def set_value(start: Path, key: str, value: Any) -> Result[dict, ToolError]:
     if key == "plan_dir" and plan_dir_problem(value):
         return err("VALIDATION.INPUT", f"plan_dir {value!r} {plan_dir_problem(value)}",
                    f"Run '{PLAN_DIR_SET_COMMAND}' with the current phase id, e.g. docs/plans/phase-b.")
+    if key == "reports_dir" and reports_dir_problem(value):
+        return err("VALIDATION.INPUT", f"reports_dir {value!r} {reports_dir_problem(value)}",
+                   f"Pass a relative folder such as {REPORTS_DIR_DEFAULT}.")
+    if key == "issue_url_template" and issue_url_problem(value):
+        return err("VALIDATION.INPUT", f"issue_url_template {value!r} {issue_url_problem(value)}",
+                   "Pass an http(s) URL holding {id}, e.g. https://tracker.example/issues/{id}.")
     root = find_repo_root(start)
     if not root.ok:
         return root
@@ -432,6 +505,7 @@ def show(start: Path) -> Result[dict, ToolError]:
     if not current.ok:
         return current
     s, path = current.value.settings, current.value.path
+    guidelines = find_guidelines(start.resolve())
     return Ok({
         "repository_root": str(root.value),
         "settings_path": str(path) if path is not None else str(settings_path(root.value)),
@@ -442,6 +516,9 @@ def show(start: Path) -> Result[dict, ToolError]:
         "anchor_tracker": s.anchor_tracker if s is not None else None,
         "allow_remote_judge": s.allow_remote_judge if s is not None else None,
         "plan_dir": s.plan_dir if s is not None else None,
+        "issue_url_template": s.issue_url_template if s is not None else None,
+        "reports_dir": (s.reports_dir if s is not None else None) or REPORTS_DIR_DEFAULT,
+        "repo_guidelines_path": str(guidelines) if guidelines is not None else None,
     })
 
 
@@ -465,7 +542,7 @@ def _value(key: str, text: str) -> Any:
         if text not in ("true", "false"):
             raise _UsageError(f"plan_anchor_settings.py set: argument value: expected true or false, got {text!r}")
         return text == "true"
-    return text  # plan_dir: checked by set_value
+    return text  # plan_dir, issue_url_template: checked by set_value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -476,7 +553,8 @@ def _parser() -> argparse.ArgumentParser:
     sh.add_argument("--repository-root", default=".", help="any path inside the repository (default: .)")
     st = sub.add_parser("set", help=f"record a value in {SETTINGS_RELPATH} (commit it)")
     st.add_argument("key", choices=SETTABLE_KEYS)
-    st.add_argument("value", metavar="VALUE", help="allow_remote_judge: true|false; plan_dir: docs/plans/phase-<id>")
+    st.add_argument("value", metavar="VALUE", help="allow_remote_judge: true|false; plan_dir: docs/plans/phase-<id>; "
+                    "reports_dir: a relative folder (default site/reports/plan-anchor); issue_url_template: an http(s) URL holding {id}")
     st.add_argument("--repository-root", default=".", help="any path inside the repository (default: .)")
     return parser
 

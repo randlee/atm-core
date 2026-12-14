@@ -1,0 +1,174 @@
+@prefix jj: <urn:judge-jev:ontology#> .
+@prefix t:  <urn:judge-jev:tree:> .
+@prefix q:  <urn:judge-jev:question:> .
+@prefix o:  <urn:judge-jev:option:> .
+
+# The shipped REQ quality tree (the same content as quality-req.json):
+# the questions are resources with IRIs, so another tree or wave may ask them.
+
+t:quality-req a jj:Tree ;
+    jj:id "quality-req" ;
+    jj:kind "req" ;
+    jj:version 1 ;
+    jj:approved true ;
+    jj:note "gate questions obligations and checkable, then joined_by as a second step: wording set by Rand Lee in issue #137, 2026-11-25; term removed from the gate by Rand Lee in issue #170, 2026-12-02 (REQ-JEV-0226); obligation counting clarified by Rand Lee via arch-ai, 2026-12-09 (agt-yvfja)" ;
+    jj:start t:quality-req:wave-1 ;
+    jj:node t:quality-req:wave-1 , t:quality-req:wave-2 , t:quality-req:yes , t:quality-req:no .
+
+t:quality-req:wave-1 a jj:Wave ;
+    jj:id "wave-1" ;
+    jj:per "statement" ;
+    jj:statements "requirement_statement.statements" ;
+    jj:modal "Must" ;
+    jj:modal "MustNot" ;
+    jj:asks q:req.obligations , q:req.checkable , q:req.d_term_kind , q:req.d_check_method ;
+    jj:rule t:quality-req:wave-1:rule-1 , t:quality-req:wave-1:rule-2 , t:quality-req:wave-1:rule-3 .
+
+t:quality-req:wave-1:rule-1 a jj:BranchRule ;
+    jj:rank 1 ;
+    jj:goto t:quality-req:no ;
+    jj:whenAll
+        [ a jj:Condition ; jj:question q:req.checkable ;
+          jj:choice o:req.checkable:needs-a-measure , o:req.checkable:no ] .
+
+t:quality-req:wave-1:rule-2 a jj:BranchRule ;
+    jj:rank 2 ;
+    jj:goto t:quality-req:wave-2 ;
+    jj:whenAll
+        [ a jj:Condition ; jj:question q:req.obligations ;
+          jj:choice o:req.obligations:2 , o:req.obligations:3 , o:req.obligations:4 ] .
+
+t:quality-req:wave-1:rule-3 a jj:BranchRule ;
+    jj:rank 3 ;
+    jj:goto t:quality-req:yes .
+
+t:quality-req:wave-2 a jj:Wave ;
+    jj:id "wave-2" ;
+    jj:per "statement" ;
+    jj:statements "requirement_statement.statements" ;
+    jj:modal "Must" ;
+    jj:modal "MustNot" ;
+    jj:onlyMatched true ;
+    jj:asks q:req.joined_by ;
+    jj:rule t:quality-req:wave-2:rule-1 , t:quality-req:wave-2:rule-2 .
+
+t:quality-req:wave-2:rule-1 a jj:VerdictRule ;
+    jj:rank 1 ;
+    jj:verdict "no" ;
+    jj:whenAny
+        [ a jj:Condition ; jj:question q:req.joined_by ;
+          jj:choice o:req.joined_by:and-list , o:req.joined_by:alternatives , o:req.joined_by:obligation-rationale ] .
+
+t:quality-req:wave-2:rule-2 a jj:VerdictRule ;
+    jj:rank 2 ;
+    jj:verdict "yes" .
+
+t:quality-req:yes a jj:Leaf ;
+    jj:id "yes" ;
+    jj:verdict "yes" .
+
+t:quality-req:no a jj:Leaf ;
+    jj:id "no" ;
+    jj:verdict "no" .
+
+q:req.obligations a jj:Question ;
+    jj:id "obligations" ;
+    jj:rank 1 ;
+    jj:routing true ;
+    jj:instructions "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. How many independent obligations does this statement impose? Count distinct duties, not the parts specifying one duty. A duty to emit an output containing several named values is ONE obligation, whether or not a literal output format is given. Its content fields, their source clauses, and conditions specify that duty rather than add duties. For example, printing a name read from stdin, a timestamp and a status is one output duty; printing a value from a named file is one duty. Printing a line and deleting a file are TWO duties, even under one MUST or one concern. Count each separately required action or outcome; a shared source or purpose does not merge separate duties." ;
+    jj:option o:req.obligations:1 , o:req.obligations:2 , o:req.obligations:3 , o:req.obligations:4 .
+
+o:req.obligations:1 a jj:Option ; jj:rank 1 ;
+    jj:label "1" ;
+    jj:criterion "One duty, including the required parts, content, sources and conditions of a single output or action." .
+o:req.obligations:2 a jj:Option ; jj:rank 2 ;
+    jj:label "2" ;
+    jj:criterion "Two distinct duties, rather than two parts or properties of one output or action." .
+o:req.obligations:3 a jj:Option ; jj:rank 3 ;
+    jj:label "3" ;
+    jj:criterion "Three distinct duties, rather than three parts or properties of one output or action." .
+o:req.obligations:4 a jj:Option ; jj:rank 4 ;
+    jj:label "4+" ;
+    jj:criterion "Four or more distinct duties, rather than parts or properties of one output or action." .
+
+q:req.checkable a jj:Question ;
+    jj:id "checkable" ;
+    jj:rank 2 ;
+    jj:instructions "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. Can a tester decide whether this statement holds?" ;
+    jj:option o:req.checkable:yes , o:req.checkable:needs-a-measure , o:req.checkable:no .
+
+o:req.checkable:yes a jj:Option ; jj:rank 1 ;
+    jj:label "yes" ;
+    jj:criterion "Yes, by a test, a command run, or reading files." .
+o:req.checkable:needs-a-measure a jj:Option ; jj:rank 2 ;
+    jj:label "needs a measure" ;
+    jj:criterion "A check exists only once a measure is stated." .
+o:req.checkable:no a jj:Option ; jj:rank 3 ;
+    jj:label "no" ;
+    jj:criterion "Nothing could check it." .
+
+q:req.d_term_kind a jj:Question ;
+    jj:id "d_term_kind" ;
+    jj:rank 3 ;
+    jj:instructions "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. What kind of term in this statement is unclear?" ;
+    jj:option o:req.d_term_kind:none , o:req.d_term_kind:project-term-defined-in-a-linked-record , o:req.d_term_kind:project-term-defined-nowhere , o:req.d_term_kind:vague-qualifier , o:req.d_term_kind:undefined-acronym .
+
+o:req.d_term_kind:none a jj:Option ; jj:rank 1 ;
+    jj:label "none" ;
+    jj:criterion "Every term is common usage or defined in the record." .
+o:req.d_term_kind:project-term-defined-in-a-linked-record a jj:Option ; jj:rank 2 ;
+    jj:label "project term defined in a linked record" ;
+    jj:criterion "A project term defined in a record this one links. Acceptable." .
+o:req.d_term_kind:project-term-defined-nowhere a jj:Option ; jj:rank 3 ;
+    jj:label "project term defined nowhere" ;
+    jj:criterion "A project term defined neither here nor in a linked record. Fix: define it or link the record." .
+o:req.d_term_kind:vague-qualifier a jj:Option ; jj:rank 4 ;
+    jj:label "vague qualifier" ;
+    jj:criterion "A qualifier such as fast, clear or robust with no measure. Fix: replace it with a measure." .
+o:req.d_term_kind:undefined-acronym a jj:Option ; jj:rank 5 ;
+    jj:label "undefined acronym" ;
+    jj:criterion "An acronym that is never expanded or defined. Fix: define the acronym." .
+
+q:req.d_check_method a jj:Question ;
+    jj:id "d_check_method" ;
+    jj:rank 4 ;
+    jj:instructions "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. What would check this statement?" ;
+    jj:option o:req.d_check_method:unit-test , o:req.d_check_method:cli-run , o:req.d_check_method:inspection-or-grep , o:req.d_check_method:needs-a-measure , o:req.d_check_method:none .
+
+o:req.d_check_method:unit-test a jj:Option ; jj:rank 1 ;
+    jj:label "unit test" ;
+    jj:criterion "A unit or integration test." .
+o:req.d_check_method:cli-run a jj:Option ; jj:rank 2 ;
+    jj:label "CLI run" ;
+    jj:criterion "Running a command and reading its output or exit code." .
+o:req.d_check_method:inspection-or-grep a jj:Option ; jj:rank 3 ;
+    jj:label "inspection or grep" ;
+    jj:criterion "Reading or searching files or output." .
+o:req.d_check_method:needs-a-measure a jj:Option ; jj:rank 4 ;
+    jj:label "needs a measure" ;
+    jj:criterion "A check exists only once a number is given. Fix: add a threshold." .
+o:req.d_check_method:none a jj:Option ; jj:rank 5 ;
+    jj:label "none" ;
+    jj:criterion "Nothing could check it. Fix: rewrite as an outcome." .
+
+q:req.joined_by a jj:Question ;
+    jj:id "joined_by" ;
+    jj:rank 6 ;
+    jj:instructions "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. What joins its obligations?" ;
+    jj:option o:req.joined_by:none , o:req.joined_by:and-list , o:req.joined_by:condition-obligation , o:req.joined_by:alternatives , o:req.joined_by:obligation-rationale .
+
+o:req.joined_by:none a jj:Option ; jj:rank 1 ;
+    jj:label "none" ;
+    jj:criterion "One obligation; nothing is joined." .
+o:req.joined_by:and-list a jj:Option ; jj:rank 2 ;
+    jj:label "and-list" ;
+    jj:criterion "A list of items joined by and or commas. Fix: split into one statement per item." .
+o:req.joined_by:condition-obligation a jj:Option ; jj:rank 3 ;
+    jj:label "condition+obligation" ;
+    jj:criterion "A condition (when, if, unless) plus one obligation. Acceptable: a condition is not a second obligation." .
+o:req.joined_by:alternatives a jj:Option ; jj:rank 4 ;
+    jj:label "alternatives" ;
+    jj:criterion "Alternatives joined by or. Fix: split, or state the choice." .
+o:req.joined_by:obligation-rationale a jj:Option ; jj:rank 5 ;
+    jj:label "obligation+rationale" ;
+    jj:criterion "An obligation plus its reason or purpose. Fix: move the rationale to Rationale." .
