@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ATM daemon API
-  version: 1.18.0
+  version: 1.19.0
   description: HTTP contract shared by local UDS and future peer HTTPS adapters.
 servers:
   - url: /v1/atm
@@ -244,6 +244,14 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CronListQuery' } } } }
       responses:
         '200': { description: Cron schedules, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/CronSchedule' } } } } }
+        default: { $ref: '#/components/responses/AtmError' }
+  /members:
+    post:
+      operationId: listMembers
+      description: Roster and runtime status for one team, served from the daemon's in-memory roster only; added in HTTP API 1.19.0.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MembersQuery' } } } }
+      responses:
+        '200': { description: The team roster with runtime status, content: { application/json: { schema: { $ref: '#/components/schemas/MembersResponse' } } } }
         default: { $ref: '#/components/responses/AtmError' }
 components:
   parameters:
@@ -862,6 +870,25 @@ components:
         caller_team: { type: string }
         phase: { type: string }
         name: { type: string }
+    MembersQuery:
+      type: object
+      required: [team]
+      properties:
+        team: { type: string }
+        caller_identity: { type: string, nullable: true }
+        live_cwd: { type: string, nullable: true }
+    MembersResponse:
+      type: object
+      required: [members, runtime_status]
+      properties:
+        members:
+          type: object
+          required: [team, members]
+          properties:
+            team: { type: string }
+            members: { type: array, items: { type: object, additionalProperties: true } }
+        runtime_status:
+          $ref: '#/components/schemas/RuntimeStatusSnapshot'
     CronListQuery:
       type: object
       required: [caller_identity, caller_team]

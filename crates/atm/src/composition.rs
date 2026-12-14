@@ -14,10 +14,13 @@ use atm_core::graft::AtmGraftClient;
 use atm_core::home;
 use atm_core::list::{ListOutcome, ListQuery};
 use atm_core::observability::{CommandEvent, action_name, outcome_label};
-use atm_core::protocol::{RequestEnvelope, ResponseEnvelope, SendResponseEnvelope};
+use atm_core::protocol::{
+    MembersResponse, RequestEnvelope, ResponseEnvelope, SendResponseEnvelope,
+};
 use atm_core::read::{PeekQuery, ReadOutcome, ReadQuery};
 use atm_core::search::{SearchRequest, SearchResponse};
 use atm_core::send::{SendOutcome, SendRequest};
+use atm_core::team_admin::MembersQuery;
 #[cfg(not(test))]
 use atm_daemon_bootstrap::install_sqlite_retained_runtime_factory;
 use atm_daemon_client::{resolve_daemon_local_ipc_endpoint, unexpected_response};
@@ -459,6 +462,19 @@ impl<'a> CliComposition<'a> {
         }
     }
 
+    /// Lists one team's roster through the daemon, which answers from its
+    /// in-memory roster. There is deliberately no durable-store fallback.
+    pub(crate) async fn members(&self, query: MembersQuery) -> Result<MembersResponse, AtmError> {
+        match self
+            .execute_request(RequestEnvelope::Members(query))
+            .await
+            .map_err(members_transport_error)?
+        {
+            ResponseEnvelope::Members(response) => Ok(*response),
+            other => Err(unexpected_response("members", other)),
+        }
+    }
+
     pub(crate) fn bootstrap(
         command: &'static str,
         observability: &'a CliObservability,
@@ -481,6 +497,17 @@ impl<'a> CliComposition<'a> {
             observability_port: observability,
             bootstrap_trace: None,
         })
+    }
+}
+
+/// Gives a missing daemon an actionable message; an old daemon is already
+/// reported as `ClientDaemonVersionIncompatible` by the HTTP response codec.
+fn members_transport_error(error: AtmError) -> AtmError {
+    match error.code() {
+        AtmErrorCode::DaemonUnavailable => error.with_context(
+            "atm members is served only by the running daemon, which is not running or not reachable; start the daemon and retry",
+        ),
+        _ => error,
     }
 }
 
@@ -1078,6 +1105,68 @@ pub(crate) mod tests {
         );
         assert!(error.to_string().contains("synthetic daemon failure"));
         assert!(error.message().contains("Recovery:"));
+    }
+
+    fn members_query() -> atm_core::team_admin::MembersQuery {
+        atm_core::team_admin::MembersQuery {
+            team: TEST_TEAM.parse().expect("team"),
+            caller_identity: None,
+            live_cwd: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_members_is_one_daemon_members_request() {
+        let observability = CliObservability::fallback();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(FakeClientTransport::new({
+            let calls = Arc::clone(&calls);
+            move |request| {
+                let RequestEnvelope::Members(query) = request else {
+                    panic!("members must send only a Members request");
+                };
+                calls.lock().expect("calls").push(query.team.to_string());
+                let response: atm_core::protocol::MembersResponse =
+                    serde_json::from_value(serde_json::json!({
+                        "members": { "team": query.team, "members": [] },
+                        "runtime_status": { "liveness": "running", "readiness": "ready" },
+                    }))
+                    .expect("members response");
+                Ok(ResponseEnvelope::Members(Box::new(response)))
+            }
+        }));
+        let composition = CliComposition::from_fake_transport(transport, &observability);
+
+        let response = composition
+            .members(members_query())
+            .await
+            .expect("members response");
+
+        assert_eq!(response.members.team.as_str(), TEST_TEAM);
+        assert_eq!(*calls.lock().expect("calls"), [TEST_TEAM.to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn cli_members_names_the_missing_daemon_without_a_store_fallback() {
+        let observability = CliObservability::fallback();
+        let transport = Arc::new(FakeClientTransport::new(|_| {
+            Err(AtmError::daemon_unavailable(
+                "HTTP client could not connect to the configured daemon endpoint",
+            ))
+        }));
+        let composition = CliComposition::from_fake_transport(transport, &observability);
+
+        let error = composition
+            .members(members_query())
+            .await
+            .expect_err("no daemon");
+
+        assert_eq!(
+            error.code(),
+            atm_core::error_codes::AtmErrorCode::DaemonUnavailable
+        );
+        assert!(error.message().contains("not running"), "{error}");
+        assert!(error.message().contains("start the daemon"), "{error}");
     }
 
     #[tokio::test]

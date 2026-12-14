@@ -84,6 +84,7 @@ impl StorageAndNudgeRouter {
                     .await
             }
             ApiRequest::Doctor(query) => self.doctor(query, deadline).await,
+            ApiRequest::Members(query) => self.members(query),
             ApiRequest::Search(request) => self.search(*request, ingress, deadline).await,
             ApiRequest::CompatibilityPreflight(preflight) => Ok(ApiResponse::new(
                 ResponseEnvelope::CompatibilityVerdict(compatibility_verdict(preflight)),

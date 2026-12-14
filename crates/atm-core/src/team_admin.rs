@@ -94,7 +94,7 @@ pub struct MembersList {
 }
 
 /// Parameters for listing the members of one team.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MembersQuery {
     pub team: TeamName,
     pub caller_identity: Option<AgentName>,

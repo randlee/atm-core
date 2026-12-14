@@ -1,16 +1,13 @@
 use anyhow::Result;
-use atm_core::doctor::DoctorQuery;
 use atm_core::home;
 use atm_core::protocol::{RuntimeMemberObservation, RuntimeMemberState, RuntimeStatusSnapshot};
-use atm_core::team_admin::{self, MembersQuery};
-use atm_core::types::TeamName;
+use atm_core::team_admin::MembersQuery;
 use chrono::Utc;
 use clap::Args;
 
 use crate::commands::caller_context::{
     CallerContextOverrides, CallerTeamOverride, resolve_cli_caller_context,
 };
-use crate::commands::retained_roster::with_retained_roster_store;
 use crate::composition::{
     AtmHomePath, CliComposition, InvocationDir, resolve_command_runtime_context,
 };
@@ -33,41 +30,14 @@ impl MembersCommand {
     pub async fn run(self, observability: &CliObservability) -> Result<()> {
         let json = self.json;
         let query = self.build_query()?;
-        let team = query.team.clone();
-        let outcome = with_retained_roster_store(|roster_store| {
-            team_admin::list_members_with_roster_store(roster_store, query)
-        })?;
-        let mut runtime = match self.runtime_snapshot(&team, observability).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                tracing::warn!(
-                    event = "members_runtime_status_unavailable",
-                    team = %team,
-                    error = %error,
-                    "runtime status unavailable; emitting roster with explicit unavailable state"
-                );
-                unavailable_runtime_snapshot(&outcome)
-            }
-        };
-        let fallback = unavailable_runtime_snapshot(&outcome);
-        let mut missing = 0_usize;
-        for observation in fallback.members {
-            if !runtime.members.iter().any(|current| {
-                current.team == observation.team && current.member == observation.member
-            }) {
-                runtime.members.push(observation);
-                missing += 1;
-            }
-        }
-        if missing > 0 {
-            tracing::warn!(
-                event = "members_runtime_status_incomplete",
-                team = %team,
-                missing,
-                "runtime response omitted roster members; marking them unavailable"
-            );
-        }
-        print_members_result(&outcome, Some(&runtime), json)
+        let (home_dir, current_dir) = resolve_command_runtime_context("members")?;
+        let composition = CliComposition::bootstrap(
+            "members",
+            observability,
+            InvocationDir::new(&current_dir),
+            AtmHomePath::new(&home_dir),
+        )?;
+        list_members(&composition, query, json).await
     }
 
     fn build_query(&self) -> Result<MembersQuery> {
@@ -83,87 +53,16 @@ impl MembersCommand {
             live_cwd: Some(current_dir),
         })
     }
-
-    async fn runtime_snapshot(
-        &self,
-        team: &TeamName,
-        observability: &CliObservability,
-    ) -> Result<RuntimeStatusSnapshot> {
-        let (home_dir, current_dir) = resolve_command_runtime_context("members")?;
-        let caller_team =
-            atm_core::caller_context::read_cli_team_from_env_or_warn("atm::members::runtime");
-        let caller_identity =
-            atm_core::caller_context::read_cli_identity_from_env_or_warn("atm::members::runtime");
-        let query = DoctorQuery {
-            home_dir,
-            current_dir,
-            team_override: Some(team.clone()),
-            all_teams: false,
-            caller_team,
-            caller_identity,
-            peer_http_api_version: None,
-            peer_wire_security: None,
-        };
-        let composition = CliComposition::bootstrap(
-            "members",
-            observability,
-            InvocationDir::new(&query.current_dir),
-            AtmHomePath::new(&query.home_dir),
-        )?;
-        composition
-            .doctor(query)
-            .await?
-            .runtime_status
-            .ok_or_else(|| anyhow::anyhow!("daemon doctor response omitted runtime status"))
-    }
 }
 
-fn unavailable_runtime_snapshot(
-    outcome: &atm_core::team_admin::MembersList,
-) -> RuntimeStatusSnapshot {
-    let members: Vec<_> = outcome
-        .members
-        .iter()
-        .map(|member| RuntimeMemberObservation {
-            team: outcome.team.clone(),
-            member: member.name.clone(),
-            state: RuntimeMemberState::Unknown,
-            revision: Default::default(),
-            availability: atm_core::protocol::RuntimeObservationAvailability::Unavailable,
-            last_observation_attempt_by: None,
-            last_observation_attempt_at: None,
-            last_observed_by: None,
-            last_observed_at: None,
-            session_id: None,
-            pid: None,
-            last_active_at: None,
-            state_changed_by: None,
-            state_changed_at: None,
-            session_changed_by: None,
-            session_changed_at: None,
-        })
-        .collect();
-    RuntimeStatusSnapshot {
-        liveness: atm_core::protocol::RuntimeLivenessState::Unavailable,
-        readiness: atm_core::protocol::RuntimeReadinessState::Unavailable,
-        detail: Some("runtime status unavailable".to_owned()),
-        singleton_owner_pid: None,
-        degraded_ingest: false,
-        member_counts: atm_core::protocol::RuntimeStatusCounts {
-            unknown_members: members.len(),
-            ..Default::default()
-        },
-        members,
-        graft_queue_handoff_failures_total: 0,
-        graft_queue_marker_clear_failures_total: 0,
-        bare_cli_queue_full_drops_total: 0,
-        queue_marker_set_failures_total: 0,
-        herdr_queue_last_tick_at: None,
-        queue_messages_drained_total: 0,
-        queue_drain_failures_total: 0,
-        blocking_core_bridge_stalls_total: 0,
-        write_source_preflight_stalls_total: 0,
-    }
+/// One daemon `Members` request, rendered with the existing roster printer.
+async fn list_members(
+    composition: &CliComposition<'_>,
+    query: MembersQuery,
+    json: bool,
+) -> Result<()> {
+    let response = composition.members(query).await?;
+    print_members_result(&response.members, Some(&response.runtime_status), json)
 }
 
 /// Render a session id using the stable, bounded human-readable form required by AJ.6.
@@ -313,18 +212,23 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use crate::composition::CliComposition;
     use atm_core::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
     use atm_core::home;
+    use atm_core::protocol::{MembersResponse, RequestEnvelope, ResponseEnvelope};
     use atm_core::schema::{AgentMember, TeamConfig};
+    use atm_core::team_admin::MembersQuery;
     use atm_core::test_support::{EnvGuard, ROLE_TEAM_LEAD, TEST_SENDER, TEST_TEAM};
+    use atm_core::transport::testing::FakeClientTransport;
     use atm_runtime_test_support::{
         SQLITE_RUNTIME_PATH_ENV, install_sqlite_retained_runtime_factory,
         open_isolated_sqlite_boundary,
     };
     use serial_test::serial;
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
-    use super::{MembersCommand, short_session_id_for_human};
+    use super::{MembersCommand, list_members, short_session_id_for_human};
     use crate::observability::CliObservability;
 
     struct Fixture {
@@ -491,23 +395,51 @@ mod tests {
         });
     }
 
-    #[test]
-    #[serial(env)]
-    fn run_lists_member_roster_without_daemon() {
-        let fixture = Fixture::new();
-        let command = MembersCommand {
-            team: Some(TEST_TEAM.to_string()),
-            json: true,
+    /// `atm members` is one daemon request and prints what the daemon sent.
+    #[tokio::test]
+    async fn list_members_prints_the_daemon_roster_from_one_members_request() {
+        let observability = CliObservability::fallback();
+        let requests = Arc::new(Mutex::new(0_usize));
+        let transport = Arc::new(FakeClientTransport::new({
+            let requests = Arc::clone(&requests);
+            move |request| {
+                let RequestEnvelope::Members(query) = request else {
+                    panic!("members must send only a Members request");
+                };
+                *requests.lock().expect("requests") += 1;
+                let response: MembersResponse = serde_json::from_value(serde_json::json!({
+                    "members": {
+                        "team": query.team,
+                        "members": [{
+                            "name": TEST_SENDER,
+                            "agent_id": format!("{TEST_SENDER}@{TEST_TEAM}"),
+                            "agent_type": "general-purpose",
+                            "harness": "claude-code",
+                            "model": "test-model",
+                            "joined_at": null,
+                            "tmux_pane_id": null,
+                            "home_dir": "",
+                            "extra": {},
+                        }],
+                    },
+                    "runtime_status": { "liveness": "running", "readiness": "ready" },
+                }))
+                .expect("members response");
+                Ok(ResponseEnvelope::Members(Box::new(response)))
+            }
+        }));
+        let composition = CliComposition::from_fake_transport(transport, &observability);
+        let query = MembersQuery {
+            team: TEST_TEAM.parse().expect("team"),
+            caller_identity: None,
+            live_cwd: None,
         };
 
-        fixture.with_env_and_cwd(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("test runtime")
-                .block_on(command.run(&CliObservability::fallback()))
-                .expect("members run");
-        });
+        list_members(&composition, query, true)
+            .await
+            .expect("members listing");
+
+        assert_eq!(*requests.lock().expect("requests"), 1);
     }
 
     #[test]
