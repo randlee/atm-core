@@ -2942,7 +2942,7 @@ pub(crate) mod tests {
                     session_id: None,
                 })),
                 atm_core::AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                RequestDeadline::after(atm_core::test_support::HANG_GUARD),
             )
             .await
             .expect("heartbeat");
@@ -2972,7 +2972,7 @@ pub(crate) mod tests {
             .dispatch(
                 members_request("test-team"),
                 atm_core::AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                RequestDeadline::after(atm_core::test_support::HANG_GUARD),
             )
             .await
             .expect("members response");
@@ -3017,7 +3017,7 @@ pub(crate) mod tests {
             .dispatch(
                 members_request("no-such-team"),
                 atm_core::AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                RequestDeadline::after(atm_core::test_support::HANG_GUARD),
             )
             .await
             .expect_err("an absent team has no roster");
