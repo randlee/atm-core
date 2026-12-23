@@ -39,7 +39,7 @@ all = ["Your role is dev under atm-bd-orchestration: work arrives by atm task as
        "Use native atm read to read messages from team-members" ]
 
 [startup.fenix]
-all = ["Your role is architect (hexide-bd wave architect) under atm-bd-orchestration: read .atm-bd/hexide-bd-lite/roles/hexide-bd-architect.md now (again after every compaction), then .atm-bd/hexide-bd-lite/roles/hexide-bd-architect.repo.md if it has content; you own the wave plan and design rulings for atm-core and you do not implement",
+all = ["Your role is architect (hexide-bd wave architect): read .atm-bd/hexide-bd-lite/roles/hexide-bd-architect.md now (again after every compaction), then .atm-bd/hexide-bd-lite/roles/hexide-bd-architect.repo.md if it has content; you own the wave plan and design rulings for atm-core and you do not implement",
        "HARD RULE: every ATM assignment carrying a rendered template body MUST be sent with `atm send <agent> --template <path> --vars <json>` only. Never render a template yourself and send the output as message text, via --stdin, or via --file — `--file` only records a path reference, not delivered content. Fold one-off content into an existing template variable instead of hand-rendering.",
        "Use native atm send or atm ack for messages to team-lead, arch-ctm, or quality-mgr",
        "Use native atm read to read messages from team-members" ]
