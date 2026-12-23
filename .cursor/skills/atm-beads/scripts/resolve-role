@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Print the sole ATM roster member for a role, or a typed actionable refusal.
+set -euo pipefail
+if [ "$#" -ne 1 ]; then
+  printf 'REQUEST_INVALID: usage: resolve-role <role>\n' >&2
+  exit 2
+fi
+# ADR-ABD-0001 and REQ-ABD-0081: the owner beside this script picks the primary checkout and its profile env
+if ! python=$(python3 "$(dirname "$0")/profile-python.py"); then
+  exit 2
+fi
+exec "$python" - "$1" <<'PY'
+import sys
+from pathlib import Path
+
+from atm_bd.atm import _members
+from atm_bd.venvs import repo_root
+from atm_bd_types import Refusal
+
+role = sys.argv[1]
+# ADR-ABD-0001: query the roster from the primary checkout
+members = _members(None, "", repo_root(Path.cwd()), None, None)
+if isinstance(members, Refusal):
+    print(f"ATM_UNAVAILABLE: cannot resolve role {role}: {members.message()}; check atm members --json and retry.", file=sys.stderr)
+    sys.exit(2)
+names = [row.get("name") for row in members if row.get("agent_type") == role]
+if len(names) != 1 or not isinstance(names[0], str) or not names[0]:
+    print(f"ATM_UNAVAILABLE: role {role} has {len(names)} matching members; configure exactly one named member with that role in the ATM roster and retry.", file=sys.stderr)
+    sys.exit(2)
+print(names[0])
+PY

@@ -1,0 +1,199 @@
+---
+metadata:
+  examples:
+    default:
+      title: "Phase a wave 1"
+      rows: [{"label": "wave 1", "findings": 2, "outcome": {"fixed": 1, "declined": 1, "duplicate": 0, "decision": 0, "open": 0}, "fix_beads": "hxd-8", "net_line_delta": -4, "over_limit": 0}]
+      sections: []
+  name: hexide-wave-report
+  description: Wraps pre-rendered hexide-wave-report.xhtml.j2 panels into hexide-wave-<n>-report.html, or into the phase hexide report index.html.
+required_variables:
+  - title
+  - rows
+  - sections
+defaults:
+  subtitle: ""
+  phase: null
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title | e }}</title>
+  <style type="text/css">
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; padding: 24px; color: #1f2937; background: #ffffff; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e5e7eb; } .section { background: #111827; border-color: #1f2937; } th, td { border-color: #1f2937 !important; } thead th, code { background: #1f2937; } a { color: #93c5fd; } }
+    header { border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .subtitle, .fragment-source { color: #6b7280; }
+    .status { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.8em; border: 1px solid transparent; }
+    .status-info { color: #1e40af; background: #dbeafe; border-color: #3b82f6; }
+    .status-fail { color: #991b1b; background: #fee2e2; border-color: #ef4444; }
+    .section { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .section-head { display: flex; justify-content: space-between; gap: 12px; }
+    .section-head h2 { margin: 0; font-size: 1.15rem; }
+    .section-summary { font-style: italic; }
+    .icon-button { width: 30px; height: 30px; border-radius: 999px; border: 1px solid #cbd5e1; background: transparent; color: inherit; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; display: block; overflow-x: auto; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; vertical-align: top; font-size: 0.9rem; }
+    code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    .finding { border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; min-width: 180px; color: #6b7280; font-size: 0.85rem; }
+    .big { font-size: 1.6rem; font-weight: 700; color: inherit; }
+    td.over { color: #991b1b; font-weight: 700; }
+    .bar-dev { fill: #3b82f6; background: #3b82f6; } .bar-fix { fill: #f59e0b; background: #f59e0b; } .bar-review { fill: #8b5cf6; background: #8b5cf6; }
+    .bar-qa { fill: #10b981; background: #10b981; } .bar-triage { fill: #ef4444; background: #ef4444; } .bar-land { fill: #6b7280; background: #6b7280; } .bar-decision { fill: #ec4899; background: #ec4899; }
+    .legend span { color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; margin-right: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>{{ title | e }}</h1>
+{% if subtitle %}
+    <p class="subtitle">{{ subtitle | e }}</p>
+{% endif %}
+  </header>
+{% for ph in ([phase] if phase else []) %}
+  <section class="section summary">
+    <h2>Phase {{ ph.phase | e }}: what got done</h2>
+{% if ph.pr %}
+    <p><strong>Phase PR:</strong> <a href="{{ ph.pr.url | e }}">#{{ ph.pr.number | e }}</a> (integrate/phase-{{ ph.phase | e }} &rarr; develop)</p>
+{% else %}
+    <p><strong>Phase PR:</strong> <span class="status status-fail">none recorded</span> (no <code>pr_url</code> on the phase-end <code>create_pr</code> bead)</p>
+{% endif %}
+    <div class="cards">
+{% if 'prod_delta' in ph.headline %}
+      <div class="card"><div class="big">{{ ph.headline.prod_delta | e }}</div>production lines ({{ ph.headline.prod_base | e }} &rarr; {{ ph.headline.prod_final | e }}, sc-lint)</div>
+{% endif %}
+      <div class="card"><div class="big">{{ ph.headline.dev_hours | e }} h</div>agent dev/fix time</div>
+{% if ph.headline.history | default('') %}<p>history unavailable: blocked hours omitted</p>{% endif %}
+{% if 'start' in ph and 'end' in ph and 'wall_h' in ph %}
+      <div class="card"><div class="big">{{ ph.wall_h | e }} h</div>wall time ({{ ph.start | e }} &rarr; {{ ph.end | e }})</div>
+{% endif %}
+{% if 'findings' in ph.headline %}
+      <div class="card"><div class="big">{{ ph.headline.fixed | e }} / {{ ph.headline.findings | e }}</div>findings fixed, in {{ ph.headline.fix_beads | e }} fix beads</div>
+{% endif %}
+    </div>
+{% if ph.notes | default({}) %}
+    <h3>Notes</h3>
+    <ul>
+{% for key, value in (ph.notes | default({})) | items %}
+      <li><strong>{{ key | e }}:</strong> {{ value | e }}</li>
+{% endfor %}
+    </ul>
+{% endif %}
+    <table>
+      <thead><tr><th scope="col">Item</th><th scope="col">Wave</th><th scope="col">What</th><th scope="col">Status</th></tr></thead>
+      <tbody>
+{% for d in ph.deliverables %}
+        <tr><th scope="row">{{ d.id | e }}</th><td>{{ d.wave | e }}</td><td>{{ d.what | e }}</td><td>{{ d.status | e }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+    <p class="subtitle">Base <code>{{ ph.base | e }}</code> &rarr; final <code>{{ ph.final | e }}</code>.</p>
+  </section>
+
+  <section class="section">
+    <h2>Cost and time</h2>
+    <table>
+      <thead><tr><th scope="col">Wave</th><th scope="col">Delivers</th><th scope="col">Start (UTC)</th><th scope="col">End (UTC)</th><th scope="col">Wall h</th><th scope="col">Dev/fix agent h</th><th scope="col">Freeze &rarr; triage h</th><th scope="col">Blocked h</th></tr></thead>
+      <tbody>
+{% for w in ph.waves %}
+        <tr><th scope="row"><a href="hexide-wave-{{ w.wave | e }}-report.html">{{ w.wave | e }}</a></th><td>{{ w.deliverables | e }}</td><td>{{ w.start | e }}</td><td>{{ w.end | e }}</td><td>{{ w.wall_h | e }}</td><td>{{ w.dev_h | e }}</td><td>{{ w.freeze_to_triage_h | e }}</td><td>{{ w.blocked_h | e }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+    <table>
+      <thead><tr>{% for a in ph.agents %}<th scope="col">{{ a.agent | e }}</th>{% endfor %}</tr></thead>
+      <tbody><tr>{% for a in ph.agents %}<td>{{ a.dev_h | e }} h</td>{% endfor %}</tr></tbody>
+    </table>
+{% if ph.phase_report is defined %}
+{% if ph.phase_report[:12] == 'unavailable:' %}<p>Phase report {{ ph.phase_report | e }}</p>{% else %}
+    <p><a href="{{ ph.phase_report | e }}">Phase timeline and report</a></p>
+{% endif %}
+{% endif %}
+  </section>
+
+{% if 'prod_delta' in ph.headline %}
+  <section class="section">
+    <h2>Crate size (sc-lint production lines)</h2>
+    <table>
+      <thead><tr><th scope="col">Crate</th><th scope="col">Limit</th>{% for p in ph.points %}<th scope="col">{{ p | e }}</th>{% endfor %}<th scope="col">&Delta;</th></tr></thead>
+      <tbody>
+{% for c in ph.crates %}
+        <tr><th scope="row">{{ c.crate | e }}</th><td>{{ c.limit | e }}</td>{% for s in c.sizes %}<td{% if c.limit and s and s > c.limit %} class="over"{% endif %}>{{ s | e }}</td>{% endfor %}<td>{{ c.delta | e }}</td></tr>
+{% endfor %}
+        <tr><th scope="row">total</th><td></td>{% for t in ph.totals %}<td>{{ t | e }}</td>{% endfor %}<td>{{ ph.headline.prod_delta | e }}</td></tr>
+      </tbody>
+    </table>
+    <h3>Where growth came from (src lines added by bead, base &rarr; final)</h3>
+    <table>
+      <thead><tr><th scope="col">Crate</th><th scope="col">Net &Delta;</th><th scope="col">Largest additions</th><th scope="col">Top bead</th></tr></thead>
+      <tbody>
+{% for g in ph.growth %}
+        <tr><th scope="row">{{ g.crate | e }}</th><td>{{ g.delta | e }}</td><td>{{ g.top_growth | e }}</td><td>{{ g.top_title | e }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endif %}
+
+{% if 'findings' in ph.headline %}
+  <section class="section">
+    <h2>Review signal</h2>
+    <table>
+      <thead><tr><th scope="col">Reviewer / check family</th><th scope="col">Findings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decline rate</th></tr></thead>
+      <tbody>
+{% for r in ph.reviewers %}
+        <tr><th scope="row">{{ r.reviewer | e }}</th><td>{{ r.findings | e }}</td><td>{{ r.fixed | e }}</td><td>{{ r.declined | e }}</td><td>{{ r.duplicate | e }}</td><td>{{ r.decline_rate | e }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+    <h3>Which beads produced findings (git blame of each finding's first line at its frozen head)</h3>
+    <table>
+      <thead><tr><th scope="col">Bead</th><th scope="col">Findings</th><th scope="col">Bead title</th></tr></thead>
+      <tbody>
+{% for c in ph.caused %}
+        <tr><th scope="row">{{ c.bead | e }}</th><td>{{ c.findings | e }}</td><td>{{ c.title | e }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+    <p>Fix check: {% for k, v in ph.verify | items %}{{ v | e }} {{ k | e }}{% if not loop.last %}; {% endif %}{% endfor %} (a fix commit that does not touch the finding's file is usually a records or docs change, or a fix that landed elsewhere).</p>
+    <details><summary>Repeat findings ({{ ph.repeats | length }}): the same file and lines flagged again in a later wave</summary>
+    <table>
+      <thead><tr><th scope="col">File</th><th scope="col">First</th><th scope="col">Again</th></tr></thead>
+      <tbody>
+{% for r in ph.repeats %}
+        <tr><td><code>{{ r.file | e }}</code></td><td>{{ r.first | e }}</td><td>{{ r.again | e }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+    </details>
+  </section>
+{% endif %}
+  <h2>Wave panels</h2>
+{% endfor %}
+  <table>
+    <thead><tr><th scope="col">Panel</th><th scope="col">Findings / rulings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decision</th><th scope="col">Open</th><th scope="col">Fix beads</th><th scope="col">Net line delta</th><th scope="col">Crates over limit</th></tr></thead>
+    <tbody>
+{% for row in rows %}
+      <tr><th scope="row">{% if row.href %}<a href="{{ row.href | e }}">{{ row.label | e }}</a>{% else %}{{ row.label | e }}{% endif %}</th><td>{{ row.findings | e }}</td>{% for k in ["fixed", "declined", "duplicate", "decision", "open"] %}<td>{{ row.outcome[k] | default(0) | e }}</td>{% endfor %}<td>{{ row.fix_beads if row.fix_beads else "" }}</td><td>{{ row.net_line_delta | e }}</td><td>{{ row.over_limit | e }}</td></tr>
+{% endfor %}
+    </tbody>
+  </table>
+{% for section in sections %}
+{{ section | safe }}
+{% endfor %}
+  <script>
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-copy-text]");
+      if (!button) return;
+      try { await navigator.clipboard.writeText(button.getAttribute("data-copy-text") || ""); button.setAttribute("title", "Copied"); }
+      catch (err) { button.setAttribute("title", "Copy failed"); }
+    });
+  </script>
+</body>
+</html>

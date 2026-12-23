@@ -1,0 +1,27 @@
+---
+name: hexide-waves
+version: 1.0.0
+description: wave containers attached under the phase root
+format: toml
+required_variables: [phase, waves, phase_lead]
+metadata:
+  examples:
+    default:
+      phase: "a"
+      waves: ["1", "2"]
+      phase_lead: "lead"
+---
+formula = "hexide-waves"
+description = "Wave containers for phase {{ phase }}."
+version = 1
+type = "workflow"
+{% for n in waves %}
+[[steps]]
+id = "wave_{{ n }}"
+title = "Wave {{ n }}"
+assignee = "{{ phase_lead }}"
+labels = ["stage:wave", "phase-{{ phase }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+wave = "phase-{{ phase }}.waves-wave_{{ n }}"
+{% endfor %}

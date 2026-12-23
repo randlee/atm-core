@@ -1,0 +1,48 @@
+---
+name: hexide-wave-triage
+version: 0.4.0
+description: Wave-end architect triage assignment
+format: xml
+required_variables:
+- templates
+- task_id
+- worktree_path
+- base_commit
+- branch
+- phase_lead
+- report_bead
+- phase
+defaults:
+  assigned_by: ''
+  mode: normal
+metadata:
+  examples:
+    default:
+      templates: /wheel/references
+      task_id: hxd-123
+      worktree_path: /repo-worktrees/phase-a
+      base_commit: 0123abc
+      branch: phase-a
+      phase_lead: hex-lead
+      report_bead: hxd-100
+      phase: d
+  type: triage-assignment
+---
+<atm-task id="{{ task_id }}" mode="hexide-wave-triage">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (wave from {{ base_commit | string | cdata_escape }}, branch {{ branch | string | cdata_escape }})]]></worktree>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <!-- Until https://github.com/randlee/sc-compose/issues/1164 ships. -->
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. Pin `git rev-parse --verify origin/{{ branch | string | cdata_escape }}^{commit}` and record the full SHA in the report. If any id in metadata.dev_beads is not closed, the pour lost its edges (sc-compose#1164): add them with `bd dep add <this> <id> --type blocks`, tell the phase lead, and stop.]]></step>
+    <!-- Profile-local role path awaits https://github.com/randlee/atm-bd/issues/490; migrate to the base and remove this comment when the fixing release lands. -->
+    <!-- The framework requires a profile-local pour guide until https://github.com/randlee/atm-bd/issues/491 is released; migrate to the base and remove this comment then. -->
+    <step id="b"><![CDATA[Follow `.atm-bd/hexide-bd-lite/roles/hexide-bd-architect.md`; read `.sc/hexide/context.md` first; apply the role's first check (does the code need to exist: name the need and its record or owner decision, else the code isn't needed) to every finding and every fix before pouring; consolidate and eliminate churn. Triage every reviewer and quality-mgr finding, listed by `bd list -l phase-<x> -l stage:finding --json`. Give every finding exactly one call: fix, decision (defer), declined, ceremony or duplicate, with a specific one-line reason citing file:line or the duplicated finding. Record metadata.triage_call, metadata.triage_fix_bead (empty without a fix), metadata.triage_reason and metadata.triage_bead (this task id) when deciding; boilerplate such as "not in scope" is insufficient. The fix call is only for defects in this phase's changes or landing blockers; otherwise use decision to defer with label `phase-<next>-carry` and no edges into this phase. Group fix calls by module/root cause, about 10 findings per fix, never one fix per finding; defer findings that share no fix. A wave beyond the plan needs Rand's OK. Pour grouped fixes into the next planned wave with `sc-compose bead attach --request <hexide-wave.request.json> --json` (request: `.atm-bd/hexide-bd-lite/resources/pour.md`). RBP, ruthless-boundary and service-hardening are adversarial, not record-driven; early findings usually good and hexide-aligned, repeated runs drift into nit-picks; hexide-bd-architect judges each on its merits; never a bead without triage. Reject non-adversarial findings (including additions) unless required by record, PRD line or real defect. Never reopen frozen waves; accepted fixes/sprint beads go into wave N+1 only. {% if mode == "aggressive" %}Create every reviewer removal finding bead (including kept/obsolete dispositions), and each other kept reviewer finding bead with `bd create "<title>" --parent <phase root> -l phase-<x> -l stage:finding --metadata '{"reviewer":"hexide-bd-reviewer","finding_ref":"<finding id>"}'`. {% else %}Use the reviewer's existing finding beads; do not create duplicates. {% endif %}Each fix: `bd dep add <fix> <finding> -t related`; for a blocking fix also `bd dep add <sprint> <fix>` (blocks); a non-blocking fix gets `related` only.]]></step>
+    <step id="removal_accounting"><![CDATA[Read all reviewer JSON reports and existing removal finding beads (`bd list -l phase-<x> -l stage:finding --all --json`), including prior waves. Every removal finding gets one bead before disposition; use reviewer+finding_ref to avoid duplicates. Retain the source lines_saved estimate (or Finding.removes for normal/conservative findings) as metadata.lines_saved, preserve lines_added_elsewhere as metadata.lines_added_elsewhere (zero when absent), and record the crate as metadata.crate. Store lines_saved, lines_added_elsewhere and landed_lines as JSON numbers, never numeric strings. Classify metadata.removal_status as landed, kept, obsolete or pending; a missing or unresolved disposition counts as pending, exactly once. A missing crate must be reported as an error row naming the finding, not a blank crate. Landed requires metadata.landed_lines (net sc-lint production-line reduction), metadata.sc_lint_delta (evidence reference) and metadata.commit; close with that evidence. Kept requires metadata.reason; obsolete requires metadata.reason explaining why the finding no longer applies; close with that reason. Unresolved findings stay open/pending. Never invent landed savings from estimates. Preserve these fields across waves; do not reset earlier dispositions. Build a per-crate table with .claude/skills/hexide-bd-lite/references/removal-accounting.md.j2 from the actual finding beads, columns estimated/landed/kept/obsolete/pending; include it in this wave's triage report and carry the same phase-wide table through phase end. Kept/obsolete/pending columns sum original estimates; landed sums measured net deltas. This accounting reports outcomes; it adds no close, assignment or open gate.]]></step>
+    <step id="report"><![CDATA[The reports worktree is `<repo>-worktrees/hexide-report/phase-<x>`; if missing, report to the phase-lead. Write the hexide-review report panel JSON to the path in this bead's `metadata.report` (`bd show {{ task_id | string | cdata_escape }} --json`) under `<reports>` (skills/hexide-bd/modes/wave.md, Reports), matching `references/hexide-report.schema.json`: reviewer, mode `triage`, scope, frozen_head (pinned full SHA), crates (sc-lint production lines and limit per reviewed crate), findings (every triaged finding bead id, severity, file:line, summary, net_line_delta of the smallest fix) and their summed net_line_delta. Add `triage` (one call per finding: fix, decision, declined, ceremony or duplicate, with fix_bead and the specific reason), `overages` (each crate over its limit: plan_followed, over_designed, wrong_layer, missed_in_plan, action taken) and `limit_changes` (crate, from, to, reason); use [] when none. Add a wave row comparing net production-line delta against the sum of dev/fix `line_budget` values, and a row counting dev design questions this wave. `summary` includes the close report table `finding|call|fix bead|reason`, the decider/triage bead id per finding, and your critical evaluation. Report findings triaged, fix calls, distinct fix beads and findings per fix bead for this wave and phase; flag 1:1 with more than two findings in Discrepancies, and any closed finding missing triage_reason. This file is the architect panel of the wave's hexide-review report.]]></step>
+    <step id="c"><![CDATA[Read/acknowledge all inbox messages; close the task with the triage report containing the per-finding call/reason table:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<report path or PR URL>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

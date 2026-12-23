@@ -1,0 +1,37 @@
+---
+name: hexide-bd-dev-fixed
+version: 0.1.0
+description: Dev/fix close when fixed or declined. The hook checks a fixed commit
+  exists.
+defaults:
+  fixed: ''
+  declined: ''
+  certify: ''
+metadata:
+  examples:
+    default:
+      fixed: 95bca8eff33f8894e745d49c2cb9feba227703d3
+      phase: d
+    declined:
+      declined: Architect ruled that the measured change is not worth landing.
+      phase: d
+    self_certified:
+      fixed: 95bca8eff33f8894e745d49c2cb9feba227703d3
+      certify: I certify bead hxd-phase-d.wave1-doc_fixes is closed
+      phase: d
+  type: dev-close
+required_variables:
+- phase
+---
+Phase: {{ phase }}
+
+
+
+
+{% if declined %}
+# Declined: {{ declined }}
+{% else %}
+# Fixed at {{ fixed }}
+{% endif %}
+
+{% if certify %}{{ certify }}{% endif %}

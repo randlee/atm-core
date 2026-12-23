@@ -1,0 +1,29 @@
+---
+name: hexide-bd-dev-not-reproducible
+version: 0.1.0
+description: Dev/fix close when the finding does not reproduce; not_reproducible names
+  the test or file:line.
+required_variables:
+- not_reproducible
+- phase
+defaults:
+  certify: ''
+metadata:
+  examples:
+    default:
+      not_reproducible: plugins/hexide-bd/tests/test_hexide_close_dispatch.py:483
+      phase: d
+    self_certified:
+      not_reproducible: plugins/hexide-bd/tests/test_hexide_close_dispatch.py:483
+      certify: I certify bead hxd-phase-d.wave1-doc_fixes is closed
+      phase: d
+  type: dev-close
+---
+Phase: {{ phase }}
+
+
+
+
+# Not reproducible: {{ not_reproducible }}
+
+{% if certify %}{{ certify }}{% endif %}

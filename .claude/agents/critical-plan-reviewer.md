@@ -20,7 +20,7 @@ trickle them across multiple rounds unless the plan changed between rounds.
 ## Required Reference
 
 Always read:
-- `.claude/skills/atm-beads/resources/atm-beads-plan-guidelines.md`
+- `.atm-bd/atm-beads/resources/atm-beads-plan-guidelines.md`
 
 ## Input Contract
 

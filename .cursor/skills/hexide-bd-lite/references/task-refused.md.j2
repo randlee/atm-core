@@ -1,0 +1,14 @@
+---
+name: hexide-bd-task-refused
+version: 0.1.0
+description: Typed refused or cancelled close for a phase task.
+format: markdown
+required_variables: [phase, reason]
+metadata:
+  type: task-refused
+  examples:
+    default:
+      phase: d
+      reason: The assigned inputs are incomplete.
+---
+Task refused or cancelled in phase {{ phase }}: {{ reason }}

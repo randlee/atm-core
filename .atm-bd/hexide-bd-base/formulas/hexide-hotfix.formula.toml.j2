@@ -1,0 +1,94 @@
+---
+name: hexide-hotfix
+version: 1.0.0
+description: hot-fix front end — clear-issue devs, architect plan, QA plan review, plan finalize
+format: toml
+required_variables: [phase, branch, base_commit, phase_lead, architect, qa, issues]
+defaults:
+  retry_limit: "10 tries, 1 minute apart"
+metadata:
+  examples:
+    default:
+      phase: "hf1"
+      branch: "phase-hf1"
+      base_commit: "abc"
+      phase_lead: "lead"
+      architect: "arch"
+      qa: "qa"
+      issues: [{"id": "issue_1", "title": "t", "description": "d", "dev": "dev", "line_budget": 12, "paths": "p", "commands": "c", "path": "clear"}, {"id": "issue_2", "title": "t", "description": "d", "path": "hard"}]
+---
+{% for item in issues %}{% if item.path not in ["clear", "hard"] %}{{ "issue path must be clear or hard" | int }}{% endif %}{% endfor %}
+formula = "hexide-hotfix"
+description = "Hot-fix for phase {{ phase }}: devs reproduce and fix clear issues while the architect plans; QA reviews the plan."
+version = 1
+type = "workflow"
+
+{% for item in issues if item.path == "clear" %}
+{# Deliberate missing include until https://github.com/randlee/sc-compose/issues/1148 ships. #}
+{% if item.line_budget is not integer %}{% set budget_error = "line_budget must be an integer for " ~ item.id %}{% include budget_error %}{% endif %}
+{% if not item.paths or not item.commands %}{% set paths_error = "paths and commands are required for " ~ item.id %}{% include paths_error %}{% endif %}
+[[steps]]
+id = "{{ item.id }}"
+title = "{{ item.title }}"
+description = "{{ item.description }}"
+assignee = "{{ item.dev }}"
+labels = ["stage:dev", "phase-{{ phase }}"]
+[steps.metadata]
+line_budget = {{ item.line_budget }}
+phase = "{{ phase }}"
+wave = "1"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+template = "references/dev-assignment.xml.j2"
+phase_lead = "{{ phase_lead }}"
+retry_limit = "{{ retry_limit }}"
+module = "{{ item.module | default(item.id) }}"
+paths = "{{ item.paths }}"
+commands = "{{ item.commands }}"
+{% endfor %}
+
+[[steps]]
+id = "hotfix_plan"
+title = "hotfix-plan"
+description = """
+Assignee: {{ architect }} (hexide-bd-architect).
+Issues:
+{% for item in issues %}- {{ item.id }} ({{ item.path }}): {{ item.title }}
+{% endfor %}"""
+assignee = "{{ architect }}"
+labels = ["stage:plan", "phase-{{ phase }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+template = "references/architect-hotfix-plan-assignment.xml.j2"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+
+[[steps]]
+id = "hotfix_plan_review"
+title = "hotfix-plan-review"
+description = "Assignee: {{ qa }}. Review the hot-fix plan in hotfix_plan."
+assignee = "{{ qa }}"
+labels = ["stage:qa", "phase-{{ phase }}"]
+needs = ["hotfix_plan"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+template = "references/qa-plan-review-assignment.xml.j2"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+
+[[steps]]
+id = "hotfix_plan_finalize"
+title = "hotfix-plan-finalize"
+description = "Assignee: {{ architect }}. Settle plan-review findings and pour the plan's dev work."
+assignee = "{{ architect }}"
+labels = ["stage:triage", "phase-{{ phase }}"]
+needs = ["hotfix_plan_review"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+template = "references/architect-hotfix-finalize-assignment.xml.j2"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+report_bead = "hotfix_plan_review"
