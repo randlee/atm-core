@@ -1,0 +1,73 @@
+---
+name: hexide-wave
+version: 1.0.0
+description: one wave of dev beads
+format: toml
+required_variables: [phase, wave, branch, base_commit, parent_branch, trunk, stack, phase_lead, work]
+defaults:
+  retry_limit: "10 tries, 1 minute apart"
+metadata:
+  examples:
+    default:
+      phase: "bo"
+      wave: "1"
+      branch: "wave/phase-a-1"
+      base_commit: "abc"
+      parent_branch: "integrate/phase-bo"
+      trunk: "integrate/phase-bo"
+      stack: 42
+      phase_lead: "lead"
+      work: [{"id": "dev_1", "title": "t", "description": "d", "dev": "dev", "line_budget": 12, "paths": "p", "commands": "c"}, {"id": "fix_1", "title": "t", "description": "d", "dev": "dev", "line_budget": 12, "paths": "p", "commands": "c", "stage": "fix"}]
+---
+{% if wave | string != wave | int | string or wave | int < 1 %}{{ "wave must be a positive integer" | int }}{% endif %}
+formula = "hexide-wave"
+description = "Work for phase {{ phase }}, wave {{ wave }}."
+version = 1
+type = "workflow"
+
+[[steps]]
+id = "wave_pr"
+title = "Open and link wave PR"
+description = """
+Before opening the PR, ensure {{ branch }} has a commit beyond {{ parent_branch }}: use the cut commit if it is ahead, otherwise run `git commit --allow-empty -m "wave {{ wave }} start"` on {{ branch }}.
+Run `git push -u origin {{ branch }}` first.
+Open the PR for wave branch {{ branch }}, based on parent layer {{ parent_branch }} at {{ base_commit }}.
+Link the PR into stack {{ stack }} on trunk {{ trunk }} with /sc-gh-stack.
+Close only when /sc-gh-stack-view --stack {{ stack }} --trunk {{ trunk }} shows this wave PR linked, COHERENT and mergeable.
+"""
+assignee = "{{ phase_lead }}"
+labels = ["stage:land", "phase-{{ phase }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+wave = "{{ wave }}"
+branch = "{{ branch }}"
+parent_branch = "{{ parent_branch }}"
+base_commit = "{{ base_commit }}"
+trunk = "{{ trunk }}"
+stack = {{ stack }}
+template = "references/land-assignment.xml.j2"
+
+{% for item in work %}
+{# Deliberate missing include until https://github.com/randlee/sc-compose/issues/1148 ships. #}
+{% if item.line_budget is not integer %}{% set budget_error = "line_budget must be an integer for " ~ item.id %}{% include budget_error %}{% endif %}
+{% if not item.paths or not item.commands %}{% set paths_error = "paths and commands are required for " ~ item.id %}{% include paths_error %}{% endif %}
+[[steps]]
+id = "{{ item.id }}"
+title = "{{ item.title }}"
+description = "{{ item.description }}"
+assignee = "{{ item.dev }}"
+labels = ["stage:{{ item.stage | default('dev') }}", "phase-{{ phase }}"]
+needs = ["wave_pr"{% if item.needs %}{% for dep in item.needs %}, "{{ dep }}"{% endfor %}{% endif %}]
+[steps.metadata]
+line_budget = {{ item.line_budget }}
+phase = "{{ phase }}"
+wave = "{{ wave }}"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+template = "references/dev-assignment.xml.j2"
+phase_lead = "{{ phase_lead }}"
+retry_limit = "{{ retry_limit }}"
+module = "{{ item.module | default(item.id) }}"
+paths = "{{ item.paths }}"
+commands = "{{ item.commands }}"
+{% endfor %}

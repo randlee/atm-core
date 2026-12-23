@@ -14,7 +14,7 @@ sc-compose render \
 
 If `/tmp/plan-hardening-vars.json` does not exist, start from:
 
-`.claude/skills/plan-hardening/examples/plan-hardening-vars.example.json`
+[plan-hardening-vars.example.json](../examples/plan-hardening-vars.example.json)
 
 Make sure the vars file includes the current round metadata:
 - `round_id`

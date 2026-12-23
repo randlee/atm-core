@@ -1,0 +1,31 @@
+---
+name: plan-records-pass
+version: 0.1.0
+description: "Planning: records pass"
+format: xml
+required_variables: [templates, task_id, worktree_path, branch, phase_lead, phase, pass]
+metadata:
+  examples:
+    default: {templates: /wheel/references, task_id: hxd-123, worktree_path: /repo-worktrees/plan/phase-e, branch: plan/phase-e, phase_lead: hex-lead, phase: e, pass: '1'}
+  type: plan-assignment
+---
+<atm-task id="{{ task_id | string | cdata_escape }}" mode="plan-records-pass">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (branch {{ branch | string | cdata_escape }})]]></worktree>
+  <done><![CDATA[Done when every record is read and every finding fixed; design waits for a pass with none.]]></done>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. Read the phase intent, anchors and plan in `docs/plans/phase-{{ phase | string | cdata_escape }}/` and every closed plan bead before this one.]]></step>
+    <step id="b"><![CDATA[List every REQ, ADR and NFR file in the repo, in slices of about 40.]]></step>
+    <step id="c"><![CDATA[Start one background `hexide-bd-records-reader` per slice, four at most, with the slice and docs/plans/phase-{{ phase | string | cdata_escape }}/.]]></step>
+    <step id="d"><![CDATA[Read their JSON in slice order.]]></step>
+    <step id="e"><![CDATA[Fix each finding in plan.toml or the new record; a wrong existing record is an owner decision bead.]]></step>
+    <step id="f"><![CDATA[Write in plan.toml each sprint's associated record ids.]]></step>
+    <step id="g"><![CDATA[Note here: records read, findings, fixes.]]></step>
+    <step id="h"><![CDATA[If any: `sc-compose bead repour` hexide-plan with record_passes extended by one.]]></step>
+    <step id="close"><![CDATA[Commit and push the plan branch. Read and acknowledge all inbox messages; close with the deliverable summary and commit:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<deliverables, commit>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

@@ -1,0 +1,97 @@
+---
+name: hexide-plan
+version: 1.0.0
+description: "phase planning walk-through — skeleton, records, records loop, one design per wave, wave cut"
+format: toml
+required_variables: [phase, branch, base_commit, phase_lead, architect, waves]
+defaults:
+  record_passes: [1, 2, 3]
+metadata:
+  examples:
+    default:
+      phase: "e"
+      branch: "plan/phase-e"
+      base_commit: "abc"
+      phase_lead: "lead"
+      architect: "arch"
+      waves: [1, 2]
+---
+formula = "hexide-plan"
+description = "Plan phase {{ phase }}: skeleton, records, records loop, one design per wave, then the wave cut."
+version = 1
+type = "workflow"
+{# metadata repeated per step: TOML mode escapes set-block captures, https://github.com/randlee/sc-compose/issues/1290 #}
+[[steps]]
+id = "plan_skeleton"
+title = "plan-skeleton"
+description = "Assignee: {{ architect }}. Lay out the plan by wave and parallel track, maximizing parallel work."
+assignee = "{{ architect }}"
+labels = ["stage:plan", "phase-{{ phase }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+template = "references/plan-skeleton-assignment.xml.j2"
+
+[[steps]]
+id = "plan_records"
+title = "plan-records"
+description = "Assignee: {{ architect }}. Write the phase's new REQ, ADR and NFR records."
+assignee = "{{ architect }}"
+labels = ["stage:plan", "phase-{{ phase }}"]
+needs = ["plan_skeleton"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+template = "references/plan-records-assignment.xml.j2"
+{% for n in record_passes %}
+
+[[steps]]
+id = "plan_records_pass_{{ n }}"
+title = "plan-records-pass-{{ n }}"
+description = "Assignee: {{ architect }}. Records pass {{ n }} of {{ record_passes | length }}: every record in the repo against the new records and the plan."
+assignee = "{{ architect }}"
+labels = ["stage:plan", "phase-{{ phase }}"]
+needs = ["{{ 'plan_records' if n == 1 else 'plan_records_pass_' ~ (n - 1) }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+template = "references/plan-records-pass-assignment.xml.j2"
+pass = "{{ n }}"
+{% endfor %}
+{% for w in waves %}
+
+[[steps]]
+id = "plan_wave_{{ w }}_design"
+title = "plan-wave-{{ w }}-design"
+description = "Assignee: {{ architect }}. Design wave {{ w }}: traits, structs and enums in the plan, prototyped and cited by commit."
+assignee = "{{ architect }}"
+labels = ["stage:plan", "phase-{{ phase }}"]
+needs = ["plan_records_pass_{{ record_passes | last }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+template = "references/plan-wave-design-assignment.xml.j2"
+wave = "{{ w }}"
+{% endfor %}
+
+[[steps]]
+id = "plan_wave_cut"
+title = "plan-wave-cut"
+description = "Assignee: {{ architect }}. Cut the waves into sprints from the wave designs."
+assignee = "{{ architect }}"
+labels = ["stage:plan", "phase-{{ phase }}"]
+needs = [{% for w in waves %}"plan_wave_{{ w }}_design"{{ ", " if not loop.last }}{% endfor %}]
+[steps.metadata]
+phase = "{{ phase }}"
+branch = "{{ branch }}"
+base_commit = "{{ base_commit }}"
+phase_lead = "{{ phase_lead }}"
+template = "references/plan-wave-cut-assignment.xml.j2"

@@ -11,7 +11,7 @@ Import the step bead (SKILL.md "Beads", `step` 6, `route_to` `ceremony-qa`). Dis
 Pass a fenced JSON input that includes:
 - `review_mode`: `doc_review`
 - `worktree_path`
-- `review_targets`: the plan file `docs/plans/phase-<phase>.jsonl`
+- `review_targets`: the phase root and sprint bead IDs
 - `carry_forward_findings`: `[]`
 
 **2. Check the response**
@@ -32,7 +32,8 @@ Save the extracted fenced JSON to `/tmp/step-6.json`.
 
 Record the round in beads after every Step 6 response (SKILL.md "Beads"):
 file one finding bead per finding (`reviewer` `ceremony-qa`), then close the Step 6
-step bead with the status, counts, `reviewed_commit` and `findings_hash`.
+step bead with the status, counts, `reviewed_commit` and `findings_hash`, and
+the plan's critical path, width and `must_follow` count before and after.
 
 ## Hard stops
 

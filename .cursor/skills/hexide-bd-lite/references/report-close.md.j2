@@ -1,0 +1,32 @@
+---
+name: hexide-bd-report-close
+version: 0.1.0
+description: Close for review, triage, land, findings-audit and retrospective tasks.
+  report is the report file path, the PR URL, or the refusal cause.
+format: markdown
+required_variables:
+- report
+- phase
+defaults:
+  certify: ''
+metadata:
+  examples:
+    default:
+      report: https://github.com/randlee/hexide-bd/pull/313
+      phase: d
+    self_certified:
+      report: https://github.com/randlee/hexide-bd/pull/313
+      certify: I certify bead hxd-phase-d.wave1-doc_fixes is closed
+      phase: d
+  type: report-close
+---
+Phase: {{ phase }}
+
+
+
+
+# Task closed
+
+{{ report }}
+
+{% if certify %}{{ certify }}{% endif %}

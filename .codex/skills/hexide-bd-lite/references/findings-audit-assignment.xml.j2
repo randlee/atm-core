@@ -1,0 +1,37 @@
+---
+name: hexide-findings-audit
+version: 0.1.0
+description: Quality-mgr phase findings audit
+format: xml
+required_variables:
+- templates
+- task_id
+- phase
+- phase_lead
+- integration_branch
+defaults:
+  assigned_by: ''
+metadata:
+  examples:
+    default:
+      templates: .claude/skills/hexide-bd-lite/references
+      task_id: hxd-phase-d.phase_end-findings_audit
+      phase: d
+      phase_lead: hex-lead
+      integration_branch: integrate/phase-d
+  type: findings-audit-assignment
+---
+<atm-task id="{{ task_id }}" mode="findings-audit">
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`.]]></step>
+    <step id="b"><![CDATA[As quality-mgr, perform the phase's one findings audit using `.atm-bd/hexide-bd-base/resources/findings-audit.md`. Pin `{{ integration_branch | string | cdata_escape }}` and inventory every phase finding, including closed and nested findings, using its query and reconciliation. Delegate disjoint findings to fast agents and reconcile every result against the full inventory.]]></step>
+    <step id="c"><![CDATA[For every finding verify its related fix SHA landed at the pinned integration head and check source or a focused test, or verify its closed rejection reason. Report one line per finding: `finding id | fix SHA | landed yes/no`, or `finding id | rejected | reason`. Include total, pinned SHA and unresolved IDs. Do not report completion with unresolved findings.]]></step>
+    <step id="d"><![CDATA[Read and acknowledge the inbox. `bd close {{ task_id | string | cdata_escape }}`, then list every finding that is not closed (fix not landed, not rejected), or `[]`:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"findings":[{"id":"<open finding id>"}],"report":"<report path or PR URL>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/findings-audit-close.md.j2 --vars -
+```
+]]></step>
+    <step id="timeout"><![CDATA[If `atm task close` fails with ATM_HOOK_TIMEOUT and one plain retry also fails, close again with certify set to exactly: I certify bead {{ task_id | string | cdata_escape }} is closed.]]></step>
+  </steps>
+</atm-task>

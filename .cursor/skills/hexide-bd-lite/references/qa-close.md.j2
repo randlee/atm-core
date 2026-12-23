@@ -1,0 +1,45 @@
+---
+name: hexide-bd-qa-close
+version: 0.1.0
+description: QA close for hexide-bd. The QA close hook reads findings[] from these
+  vars; each id is a stage:finding bead.
+format: markdown
+required_variables:
+- findings
+- identity
+- team
+- phase
+defaults:
+  certify: ''
+metadata:
+  examples:
+    default:
+      findings: &id001
+      - id: hxd-phase-d.9
+      identity: senary
+      team: hexide-bd
+      phase: d
+    self_certified:
+      findings: *id001
+      identity: senary
+      team: hexide-bd
+      certify: I certify bead hxd-phase-d.wave1-doc_fixes is closed
+      phase: d
+  type: qa-close
+  tags:
+  - stage:qa
+---
+Phase: {{ phase }}
+
+
+
+
+# QA complete
+
+{% for finding in findings %}- {{ finding.id }}
+{% else %}No findings.
+{% endfor %}
+
+{% if certify %}{{ certify }}{% endif %}
+
+-- {{ identity }}@{{ team }}

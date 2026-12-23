@@ -1,0 +1,25 @@
+---
+name: hexide-removal-accounting
+version: 0.1.0
+description: Phase-wide removal outcomes from finding beads
+required_variables:
+  - findings
+metadata:
+  examples:
+    default:
+      findings: [{"id": "hxd-7", "metadata": {"crate": "core", "lines_saved": 10, "lines_added_elsewhere": 0, "removal_status": "landed", "landed_lines": 8}}]
+---
+| Crate | Estimated | Landed | Kept | Obsolete | Pending |
+| --- | ---: | ---: | ---: | ---: | ---: |
+{% for finding in findings if not finding.metadata.crate %}
+| ERROR: {{ finding.id }} missing crate | — | — | — | — | — |
+{% endfor %}
+{% for crate, beads in findings | selectattr("metadata.crate") | groupby("metadata.crate") %}
+{% set rows = beads | list %}
+{% set estimated = rows | map("attr", "metadata") | map("attr", "lines_saved") | sum %}
+{% set landed = rows | selectattr("metadata.removal_status", "equalto", "landed") | list %}
+{% set landed_estimate = landed | map("attr", "metadata") | map("attr", "lines_saved") | sum %}
+{% set kept = rows | selectattr("metadata.removal_status", "equalto", "kept") | map("attr", "metadata") | map("attr", "lines_saved") | sum %}
+{% set obsolete = rows | selectattr("metadata.removal_status", "equalto", "obsolete") | map("attr", "metadata") | map("attr", "lines_saved") | sum %}
+| {{ crate }} | {{ estimated }} | {{ landed | map("attr", "metadata") | map("attr", "landed_lines") | sum }} | {{ kept }} | {{ obsolete }} | {{ estimated - landed_estimate - kept - obsolete }} |
+{% endfor %}

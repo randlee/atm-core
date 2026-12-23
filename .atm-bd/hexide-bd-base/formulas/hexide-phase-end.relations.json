@@ -1,0 +1,10 @@
+{
+  "relations": [
+    {
+      "each": "final_wave_beads",
+      "from": "step:land_stack",
+      "to": "bead:{each}",
+      "type": "blocks"
+    }
+  ]
+}

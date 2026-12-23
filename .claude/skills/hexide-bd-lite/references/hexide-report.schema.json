@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hexide-report.schema.json",
+  "title": "hexide-review report panel source",
+  "$comment": "One file per reviewer, quality review, architect triage and retrospective. Keep the schema to type, enum, required, properties, items, minLength and minItems.",
+  "type": "object",
+  "required": ["reviewer", "mode", "scope", "frozen_head", "crates", "findings", "net_line_delta"],
+  "properties": {
+    "reviewer": {"type": "string", "minLength": 1, "description": "Agent role and name, e.g. hexide-bd-reviewer senary"},
+    "mode": {"type": "string", "enum": ["aggressive", "normal", "conservative", "quality", "triage", "retrospective"]},
+    "scope": {"type": "array", "items": {"type": "string"}},
+    "frozen_head": {"type": "string", "minLength": 40, "description": "Full SHA reviewed"},
+    "crates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["crate", "lines", "limit"],
+        "properties": {
+          "crate": {"type": "string", "minLength": 1},
+          "lines": {"type": "integer"},
+          "limit": {"type": "integer"}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "location", "summary", "net_line_delta"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "description": "Finding bead id, or reviewer finding_ref"},
+          "severity": {"type": "string", "enum": ["blocking", "important", "minor"]},
+          "location": {"type": "string", "minLength": 1, "description": "file:line"},
+          "summary": {"type": "string", "minLength": 1},
+          "net_line_delta": {"type": "integer", "description": "Expected line change of the smallest fix; negative removes"},
+          "outcome": {"type": "string", "minLength": 1, "description": "Where the finding ended: fixed <sha>, declined, duplicate, decision or open"}
+        }
+      }
+    },
+    "net_line_delta": {"type": "integer", "description": "Sum of findings' net_line_delta"},
+    "triage": {
+      "type": "array",
+      "description": "Architect only: one call per finding",
+      "items": {
+        "type": "object",
+        "required": ["finding", "call", "reason"],
+        "properties": {
+          "finding": {"type": "string", "minLength": 1},
+          "call": {"type": "string", "enum": ["fix", "declined", "ceremony", "duplicate", "decision"]},
+          "fix_bead": {"type": "string"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "overages": {
+      "type": "array",
+      "description": "Architect only: one entry per crate over its limit, answering the four overage questions",
+      "items": {
+        "type": "object",
+        "required": ["crate", "plan_followed", "over_designed", "wrong_layer", "missed_in_plan", "action"],
+        "properties": {
+          "crate": {"type": "string", "minLength": 1},
+          "plan_followed": {"type": "string", "minLength": 1},
+          "over_designed": {"type": "string", "minLength": 1},
+          "wrong_layer": {"type": "string", "minLength": 1},
+          "missed_in_plan": {"type": "string", "minLength": 1},
+          "action": {"type": "string", "minLength": 1, "description": "message, new bead <id>, restart with plan bead <id>, limit change, or owner escalation"}
+        }
+      }
+    },
+    "limit_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["crate", "from", "to", "reason"],
+        "properties": {
+          "crate": {"type": "string", "minLength": 1},
+          "from": {"type": "integer"},
+          "to": {"type": "integer"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "summary": {"type": "string", "minLength": 1, "description": "Architect: critical evaluation of how hexide performed this wave or phase"},
+    "retrospective": {
+      "type": "object",
+      "required": ["went_sideways", "helped", "real_issues", "recommendations", "beads"],
+      "properties": {
+        "went_sideways": {"type": "string", "minLength": 1},
+        "helped": {"type": "string", "minLength": 1},
+        "real_issues": {"type": "string", "minLength": 1},
+        "recommendations": {"type": "string", "minLength": 1},
+        "cancelled": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "reason"],
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "reason": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "beads": {
+          "type": "array",
+          "description": "Process-improvement beads in the hexide-bd repo's DB and project follow-ups in this repo's DB; repo is a path, '.' for this repo",
+          "items": {
+            "type": "object",
+            "required": ["repo", "ids"],
+            "properties": {
+              "repo": {"type": "string", "minLength": 1},
+              "ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+            }
+          }
+        }
+      }
+    }
+  }
+}
