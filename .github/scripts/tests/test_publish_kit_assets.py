@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
+
+from sc_compose_render import RenderFailed, render_text
 
 
 PACKAGE_ROOT = next(path for path in Path(__file__).resolve().parents if (path / "install.py").is_file())
@@ -94,6 +97,35 @@ class PublishingAssetTests(unittest.TestCase):
         self.assertTrue(scoop.is_file())
         self.assertIn("{{ formula_class }}", homebrew.read_text(encoding="utf-8"))
         self.assertIn("{{ windows_url | tojson }}", scoop.read_text(encoding="utf-8"))
+
+    def test_scoop_template_declares_the_variables_its_caller_passes(self) -> None:
+        try:
+            import sc_compose  # noqa: F401
+        except ModuleNotFoundError:
+            self.skipTest("sc-compose bindings are not provisioned in this environment")
+        # The keys scoop-publish.yml always writes to scoop-vars.json.
+        caller = {
+            "version": "1.2.3",
+            "description": 'A "quoted" tool & more',
+            "homepage": "https://example.com/?a=1&b=2",
+            "license": "MIT",
+            "windows_url": "https://example.com/x_1.2.3_win.zip",
+            "windows_sha256": "abc123",
+            "extract_dir": "x_1.2.3_win",
+            "binary": "bin/x.exe",
+        }
+
+        def render(variables: dict[str, object]) -> str:
+            return render_text(PACKAGE_ROOT, "release/scoop/manifest.json.j2", variables)
+
+        for binary in ("bin/x.exe", ["bin/a.exe", "bin/b.exe"]):
+            rendered = json.loads(render({**caller, "binary": binary}))
+            self.assertEqual(rendered["description"], caller["description"])
+            self.assertEqual(rendered["architecture"]["64bit"]["bin"], binary)
+        for missing in caller:
+            partial = {key: value for key, value in caller.items() if key != missing}
+            with self.assertRaisesRegex(RenderFailed, f"missing required variable: {missing}"):
+                render(partial)
 
 
 if __name__ == "__main__":

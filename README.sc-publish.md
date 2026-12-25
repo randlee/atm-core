@@ -1,5 +1,9 @@
 # sc-publish Publish Kit
 
+Optional [publication continuity](docs/publication-continuity.md) checks block
+preflight and release when a previously published item would disappear without
+a reviewed, user-approved deprecation in the manifest.
+
 sc-publish is a vendorable release/publish kit: standardized publisher agents
 plus standardized per-channel GitHub workflows, all driven by one
 repository-specific release manifest. Every kit file is installed
@@ -17,11 +21,11 @@ customization mechanism.
 Installation is three commands, run from the consumer repository root:
 
 ```bash
-# 1. Provision the latest sc-compose renderer wheel (minimum 1.9.0) into a virtualenv.
+# 1. Provision the sc-compose >=1.9.0 renderer wheel into a virtualenv.
 python plugins/sc-publish/.github/scripts/bootstrap_sc_compose.py --venv <venv>
 
-# 2. Install: copy every kit file byte-for-byte and render the two release
-#    manifests from your complete, caller-owned consumer input JSON.
+# 2. Install: copy every kit file byte-for-byte and render the release
+#    manifests plus publish-preflight.toml from your consumer input JSON.
 <venv>/bin/python plugins/sc-publish/install.py --input <consumer-input.json> <repo>
 
 # 3. Verify: a repeat dry-run must report no drift (exit 0).
@@ -31,11 +35,20 @@ python plugins/sc-publish/.github/scripts/bootstrap_sc_compose.py --venv <venv>
 The consumer input JSON is the single reviewable declaration of everything
 repository-specific: project identity, release targets, crates, release
 binaries, Python distributions, and the post-release channels the repository
-actually uses. Only two files are rendered from it —
-`release/publish-artifacts.toml` and `release/publish-channel-contracts.toml`;
-everything else is a shared verbatim copy. Re-running the installer after a
-kit upgrade re-synchronizes the copies; `--dry-run` exits 1 and prints a diff
-whenever a consumer file differs from the kit.
+actually uses. Three files are rendered from it —
+`release/publish-artifacts.toml`, `release/publish-channel-contracts.toml`, and
+`release/publish-preflight.toml` (repository-specific release checks); everything
+else is a shared verbatim copy. Re-running the installer after a kit upgrade
+re-synchronizes the copies; `--dry-run` exits 1 and prints a diff whenever a
+consumer file differs from the kit.
+
+**Customer-facing CLI documentation:** the kit does not require
+[sc-docli](https://crates.io/crates/sc-docli), but every consumer that ships a
+user-facing CLI **should** opt in via the optional `"docli"` object in consumer
+input JSON so Release Preflight regenerates CLI HTML and fails on drift — not
+on every sprint PR CI. See
+`docs/consumer-preflight-and-docli.md` for `preflight_checks`, the docli
+shape, and the recommended workflow.
 
 ## Pinning, bootstrap, and qualification
 
@@ -62,8 +75,7 @@ together:
   the org only after, on at least one real consumer repository: a clean
   install from the candidate revision, a clean repeat `--dry-run` (exit 0,
   no drift), a passing kit test suite
-  (`pytest .github/scripts/tests/` with the latest renderer meeting the
-  documented minimum), a live
+  (`pytest .github/scripts/tests/` with the pinned renderer), a live
   release-candidate tag cut, and one post-release channel leg retry.
   Record the evidence in a receipt, then advance every consumer's pin to the
   blessed SHA together.
@@ -94,14 +106,26 @@ Consumers may opt in by declaring `[prerelease]` in
 `release/publish-artifacts.toml`. The installed `prerelease` skill is
 registered under both `.claude/skills/` and `.codex/skills/`, with `--list`,
 `--install`, and `--publish` modes (`--create` remains a compatibility alias).
-Publishing creates only GitHub prerelease archive pairs: it tags an explicitly
+Publishing creates only a GitHub prerelease carrying the same
+manifest-declared assets a real release builds: binary archives (when
+`release_binaries` is non-empty), every declared Python wheel for every
+platform, each declared sdist, and `checksums.txt`. It tags an explicitly
 authorized, clean non-protected branch,
 waits for `prerelease-archive.yml`, verifies every Release asset and checksum,
 and prints the Release URL. It never publishes to the normal package or
 channel registries. Install resolves a selected or latest matching
-prerelease, checksum-verifies the host archive, stages it under the manifest
-install root, updates the platform selector, and invokes the declared
-post-install and verification commands. Dry runs do not make network calls.
+prerelease, checksum-verifies the host archive and one deterministically
+selected host wheel per distribution, stages them atomically under the
+manifest install root, updates the platform selector, and invokes the declared
+post-install and verification commands (placeholders `{version}`,
+`{stage_dir}`, `{python}`, `{selector_dir}`, `{wheels}`). Install also works on
+a headless host without `gh` for a public repository whose `[project].homepage`
+is its GitHub URL. Dry runs do not make network calls.
+
+`[prerelease].binaries` may be empty or omitted for a consumer with no release
+binaries; such a consumer must declare `python_distributions`, and its
+prerelease contains only the wheels, sdists, and `checksums.txt`. Every name
+in a non-empty `binaries` list must be a declared release binary.
 
 ## The channel model
 
@@ -127,6 +151,7 @@ Each publish channel — `github_release`, `crates_io`, `pypi`, `npm`, `homebrew
 
 ## Where to look next
 
+- [`docs/getting-started.md`](docs/getting-started.md) — pin, one JSON manifest, optional tag script, then `install.py`.
 - `.claude/skills/publishing/ref/publish-kit-requirements.md` — normative
   requirements for the kit.
 - `.claude/skills/publishing/ref/channel-contracts.md` — per-channel worker
@@ -184,7 +209,7 @@ mocks do not constitute the live release qualification required above.
 
 Existing `python_distributions[].wheels` runner strings retain their matrix and
 native maturin/setuptools behavior. The proven sc-compose ARM runner path uses
-`maturin[zig]==1.9.4` with `--compatibility manylinux2014 --zig`.
+`maturin==1.16.0 ziglang==0.17.1` with `--compatibility manylinux2014 --zig`.
 For explicit maturin platforms, each wheel may instead be an object:
 
 ```json
@@ -197,9 +222,12 @@ Explicit Linux wheels reuse maturin's Zig support with the selected manylinux
 compatibility. macOS objects require `deployment_target` (for example `10.13`
 with `x86_64-apple-darwin` / `macosx_10_13_x86_64`, or `11.0` with
 `aarch64-apple-darwin` / `macosx_11_0_arm64`). Windows uses
-`x86_64-pc-windows-msvc` / `win_amd64`. Explicit platform objects require maturin;
-setuptools keeps the existing runner strings. Build output and collected release
-assets must match every declared platform exactly once.
+`x86_64-pc-windows-msvc` / `win_amd64` or `aarch64-pc-windows-msvc` /
+`win_arm64`. A legacy runner string such as `"windows-11-arm"` mixed with
+explicit wheels still declares no platform, so use the explicit form. Explicit
+platform objects require maturin; setuptools keeps the existing runner strings.
+Build output and collected release assets must match every declared platform
+exactly once.
 
 Crates with their own `[workspace]` may appear in `crates` using an explicit
 `cargo_toml`; their version must equal the release workspace version. Both
@@ -221,7 +249,7 @@ formatting, clippy, workspace tests or sc-lint; those gate every merge in the
 consumer's own CI, with the consumer's own tool bootstrap, before a release
 commit exists. The `setup-lint-toolchain` and `setup-sc-lint` actions remain
 available for consumer CI workflows; `setup-sc-lint` retains its released
-`0.4.0` default.
+`0.8.4` default.
 Consumers can opt into a reviewed source commit through
 `project.sc_lint_source_revision` in `install.json` (rendered into
 `release/publish-artifacts.toml`), or the action's `source-revision` input.
@@ -237,7 +265,7 @@ fresh consumer `.sc-lint/venv`. Python helpers use the current package layout;
 source mode never copies historical `.just` helpers or obtains sc-lint from PyPI.
 Build commands have a 30-minute limit, setup/fetch/pip commands a five-minute
 limit, and version probes a 30-second limit; timeout errors identify the command
-and never select a fallback. Maturin is pinned to 1.9.4; declared third-party Python dependencies may be fetched
+and never select a fallback. Maturin is pinned to 1.16.0; declared third-party Python dependencies may be fetched
 from the configured package index. CLI/backend/Python crate versions must agree
 with Cargo metadata; both installed CLI and Python versions are checked.
 
@@ -315,3 +343,12 @@ Rollout checklist, per consumer (not performed by this change):
   Require a successful immutability check, not merely an admin's earlier result.
 - Review the consumer PR before adoption. Publication is a separate authorization;
   verify final `immutable:true` before authorizing post-release channels.
+
+See [native Go module artifacts](docs/go-modules.md) for optional module bundles,
+native qualification, immutable submodule tags and proxy verification.
+
+See [RC Python compatibility](docs/rc-python-compatibility.md) for an optional
+once-per-candidate interpreter matrix and its required publication evidence.
+
+See [staged archive verification](docs/archive-verification.md) for optional
+consumer checks on each staged release and prerelease CLI archive.

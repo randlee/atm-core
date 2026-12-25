@@ -1,0 +1,10 @@
+# Minimum supported versions for generating release schema documentation.
+sc_docli_min = "0.5.0"
+tbls_min = "1.97.0"
+
+# Checksums of the minimum tbls release archives used by release preflight.
+[tbls_sha256]
+linux_amd64 = "43c81f408495d9b626d0265a6ebb57c6d1c4a5e072d3eecc3e88825cc6c64e9a"
+linux_arm64 = "5fcb86bd466980785c96b41b3d3cf968ec8f6ebeb715511bb7c0b1eb992c0c31"
+darwin_amd64 = "2850623e14a8cbef5557034dee11c24dbb4367dcaf0daf04d816bfcc57bda2d3"
+darwin_arm64 = "b070982d474e84421a2046f45ab67541a0a6df209b2253a7a8f5a6b4b80ad8b9"
