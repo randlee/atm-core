@@ -224,6 +224,22 @@
         }
       }
     },
+    "/members": {
+      "post": {
+        "operation_id": "listMembers",
+        "request_required": true,
+        "responses": {
+          "200": {
+            "error": false,
+            "schema": "#/components/schemas/MembersResponse"
+          },
+          "default": {
+            "error": true,
+            "schema": "#/components/responses/AtmError"
+          }
+        }
+      }
+    },
     "/messages": {
       "delete": {
         "operation_id": "clearMessages",
@@ -909,6 +925,26 @@
         "timestamp"
       ]
     },
+    "MembersQuery": {
+      "properties": [
+        "caller_identity",
+        "live_cwd",
+        "team"
+      ],
+      "required": [
+        "team"
+      ]
+    },
+    "MembersResponse": {
+      "properties": [
+        "members",
+        "runtime_status"
+      ],
+      "required": [
+        "members",
+        "runtime_status"
+      ]
+    },
     "Message": {
       "properties": [
         "acknowledges_message_id",
@@ -1345,5 +1381,5 @@
       ]
     }
   },
-  "version": "1.16.0"
+  "version": "1.19.0"
 }

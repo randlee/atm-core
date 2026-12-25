@@ -29,6 +29,7 @@ use crate::read::{PeekQuery, ReadOutcome, ReadQuery};
 use crate::schema::AtmMessageId;
 use crate::search::{SearchRequest, SearchResponse};
 use crate::send::{SendOutcome, WriteRequest};
+use crate::team_admin::{MembersList, MembersQuery};
 use crate::types::TaskId;
 use crate::types::{AgentName, IsoTimestamp, SessionId, TeamName, deserialize_optional_session_id};
 
@@ -46,6 +47,13 @@ pub use atm_storage::{ToolInstallReceipt, ToolInstallerRequest};
 pub struct GraftReceiverLookupRequest {
     pub team: TeamName,
     pub agent: AgentName,
+}
+
+/// Daemon answer to a roster list request, built from the daemon's in-memory roster only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MembersResponse {
+    pub members: MembersList,
+    pub runtime_status: RuntimeStatusSnapshot,
 }
 
 const DAEMON_SOCKET_FILENAME: &str = "atm-daemon.sock";
@@ -78,6 +86,8 @@ pub enum RequestEnvelope {
     Receive(ReadQuery),
     Clear(ClearQuery),
     Doctor(DoctorQuery),
+    /// Roster list served from the daemon's in-memory roster (ADR-061 1.19.0).
+    Members(MembersQuery),
     Search(Box<SearchRequest>),
     /// Authenticated local control request that reloads the daemon's durable runtime view.
     ReloadRuntimeView,
@@ -109,6 +119,7 @@ pub enum ResponseEnvelope {
     Receive(Box<ReadOutcome>),
     Clear(ClearOutcome),
     Doctor(Box<DoctorReport>),
+    Members(Box<MembersResponse>),
     Search(Box<SearchResponse>),
     RuntimeViewReloaded,
     HookRegistered(HookRegistration),
@@ -125,7 +136,7 @@ pub enum ResponseEnvelope {
 }
 
 pub const CLI_SCHEMA_VERSION: u16 = 1;
-pub const HTTP_API_VERSION: &str = "1.18.0";
+pub const HTTP_API_VERSION: &str = "1.19.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskMoveRequest {
@@ -1041,6 +1052,7 @@ mod tests {
             RequestEnvelope::Receive(_) => "Receive",
             RequestEnvelope::Clear(_) => "Clear",
             RequestEnvelope::Doctor(_) => "Doctor",
+            RequestEnvelope::Members(_) => "Members",
             RequestEnvelope::Search(_) => "Search",
             RequestEnvelope::ReloadRuntimeView => "ReloadRuntimeView",
             RequestEnvelope::HookRegister(_) => "HookRegister",
@@ -1072,6 +1084,7 @@ mod tests {
             ResponseEnvelope::Receive(_) => "Receive",
             ResponseEnvelope::Clear(_) => "Clear",
             ResponseEnvelope::Doctor(_) => "Doctor",
+            ResponseEnvelope::Members(_) => "Members",
             ResponseEnvelope::Search(_) => "Search",
             ResponseEnvelope::RuntimeViewReloaded => "RuntimeViewReloaded",
             ResponseEnvelope::Error(_) => "Error",

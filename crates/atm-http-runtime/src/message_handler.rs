@@ -551,6 +551,7 @@ fn decode_framework_request(
             | HttpRouteKind::Receive
             | HttpRouteKind::Clear
             | HttpRouteKind::Doctor
+            | HttpRouteKind::Members
             | HttpRouteKind::Search),
         ) => decode_framework_message_request(kind, body, &request.path)
             .expect("message route kind must decode to a message request"),
@@ -622,6 +623,11 @@ fn decode_framework_message_request(
         HttpRouteKind::Doctor => serde_json::from_slice::<DoctorQuery>(body)
             .map(ApiRequest::Doctor)
             .map_err(|source| invalid_framework_body("doctor", source)),
+        HttpRouteKind::Members => {
+            serde_json::from_slice::<atm_core::team_admin::MembersQuery>(body)
+                .map(ApiRequest::Members)
+                .map_err(|source| invalid_framework_body("members", source))
+        }
         HttpRouteKind::Search => decode_search_query(path)
             .map(Box::new)
             .map(ApiRequest::Search),
@@ -888,6 +894,7 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmErr
         ResponseEnvelope::Receive(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::Clear(value) => clear_response(&value),
         ResponseEnvelope::Doctor(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::Members(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::Search(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::RuntimeViewReloaded => json_response(StatusCode::OK, &(), None),
         ResponseEnvelope::HookRegistered(value) => json_response(StatusCode::OK, &value, None),

@@ -152,6 +152,9 @@ impl LoopbackClientTransport {
                 doctor::run_doctor(query, self.observability.as_ref())
                     .map(|report| ResponseEnvelope::Doctor(Box::new(report)))
             }
+            RequestEnvelope::Members(_) => Err(AtmError::daemon_unavailable(
+                "loopback members transport is not wired outside the daemon runtime",
+            )),
             RequestEnvelope::Search(_) => Err(AtmError::daemon_unavailable(
                 "loopback search transport is not wired outside the replacement daemon runtime",
             )),

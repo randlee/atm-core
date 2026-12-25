@@ -23,6 +23,7 @@ use crate::protocol::{
 use crate::read::{PeekQuery, ReadQuery};
 use crate::search::SearchRequest;
 use crate::send::WriteRequest;
+use crate::team_admin::MembersQuery;
 use crate::types::HostName;
 use base64::Engine as _;
 
@@ -58,6 +59,7 @@ const CRON_TRIGGER_PATH: &str = "/v1/atm/cron/trigger";
 const CRON_END_PATH: &str = "/v1/atm/cron/end";
 const CRON_LIST_PATH: &str = "/v1/atm/cron/list";
 const TOOL_SENDERS_PATH: &str = "/v1/atm/tool-senders";
+const MEMBERS_PATH: &str = "/v1/atm/members";
 
 /// One registered HTTP route, published from the same constants as request encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +95,7 @@ pub enum HttpRouteKind {
     CronList,
     ToolSenderApply,
     ToolSenderUnregister,
+    Members,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -279,6 +282,13 @@ const HTTP_ROUTE_SPECS: &[HttpRouteSpec] = &[
             path_template: TOOL_SENDERS_PATH,
         },
     },
+    HttpRouteSpec {
+        kind: HttpRouteKind::Members,
+        route: HttpRoute {
+            method: "POST",
+            path_template: MEMBERS_PATH,
+        },
+    },
 ];
 
 /// Registered HTTP route inventory for documentation conformance tests.
@@ -315,6 +325,7 @@ fn route_spec(kind: HttpRouteKind) -> &'static HttpRouteSpec {
         HttpRouteKind::CronTrigger => &HTTP_ROUTE_SPECS[22],
         HttpRouteKind::ToolSenderApply => &HTTP_ROUTE_SPECS[23],
         HttpRouteKind::ToolSenderUnregister => &HTTP_ROUTE_SPECS[24],
+        HttpRouteKind::Members => &HTTP_ROUTE_SPECS[25],
     }
 }
 
@@ -327,6 +338,7 @@ fn route_kind_for_request(request: &RequestEnvelope) -> HttpRouteKind {
         RequestEnvelope::Receive(_) => HttpRouteKind::Receive,
         RequestEnvelope::Clear(_) => HttpRouteKind::Clear,
         RequestEnvelope::Doctor(_) => HttpRouteKind::Doctor,
+        RequestEnvelope::Members(_) => HttpRouteKind::Members,
         RequestEnvelope::Search(_) => HttpRouteKind::Search,
         RequestEnvelope::ReloadRuntimeView => HttpRouteKind::RuntimeReload,
         RequestEnvelope::HookRegister(_) => HttpRouteKind::HookRegister,
@@ -426,6 +438,17 @@ pub fn decode_http_response(
         return decode_no_content_response(request, headers, body);
     }
     if !(200..300).contains(&status) {
+        // A daemon that predates a route has no handler for it and answers
+        // 404/405 with an empty body; that is a version gap, not a bad body.
+        if body.is_empty() && matches!(status, 404 | 405) {
+            let (method, path) = endpoint_for(request);
+            return Ok(ResponseEnvelope::Error(AtmError::new(
+                crate::error::AtmErrorCode::ClientDaemonVersionIncompatible,
+                format!(
+                    "the running daemon does not serve {method} {path} (HTTP {status}); upgrade and restart the daemon, then retry"
+                ),
+            )));
+        }
         return decode_response_body(body, "error").map(ResponseEnvelope::Error);
     }
     if let Some(count) = http_header(headers, HOOK_ACTIONS_HEADER) {
@@ -514,6 +537,7 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, AtmError> {
         RequestEnvelope::Receive(value) => serde_json::to_vec(value),
         RequestEnvelope::Clear(value) => serde_json::to_vec(value),
         RequestEnvelope::Doctor(value) => serde_json::to_vec(value),
+        RequestEnvelope::Members(value) => serde_json::to_vec(value),
         // Search is a bodyless GET. Its typed request is encoded as the
         // URL-safe `request` query value in `encode_http_request`.
         RequestEnvelope::Search(_) => Ok(Vec::new()),
@@ -569,6 +593,7 @@ fn decode_success_response(
         | RequestEnvelope::Receive(_)
         | RequestEnvelope::Clear(_)
         | RequestEnvelope::Doctor(_)
+        | RequestEnvelope::Members(_)
         | RequestEnvelope::Search(_) => decode_read_success_response(body, request),
         RequestEnvelope::TaskMove(_)
         | RequestEnvelope::CompatibilityPreflight(_)
@@ -607,6 +632,9 @@ fn decode_read_success_response(
         RequestEnvelope::Clear(_) => decode_response_as(body, "clear", ResponseEnvelope::Clear),
         RequestEnvelope::Doctor(_) => decode_response_as(body, "doctor", |value| {
             ResponseEnvelope::Doctor(Box::new(value))
+        }),
+        RequestEnvelope::Members(_) => decode_response_as(body, "members", |value| {
+            ResponseEnvelope::Members(Box::new(value))
         }),
         RequestEnvelope::Search(_) => decode_response_as(body, "search", |value| {
             ResponseEnvelope::Search(Box::new(value))
@@ -712,6 +740,7 @@ pub enum ApiRequest {
     TaskMove(TaskMoveRequest),
     Clear(ClearQuery),
     Doctor(DoctorQuery),
+    Members(MembersQuery),
     Search(Box<SearchRequest>),
     CompatibilityPreflight(CompatibilityPreflight),
     Heartbeat(TeamMemberHeartbeatRequest),
@@ -758,6 +787,7 @@ impl ApiRequest {
             Self::TaskMove(request) => RequestEnvelope::TaskMove(request),
             Self::Clear(query) => RequestEnvelope::Clear(query),
             Self::Doctor(query) => RequestEnvelope::Doctor(query),
+            Self::Members(query) => RequestEnvelope::Members(query),
             Self::Search(query) => RequestEnvelope::Search(query),
             Self::CompatibilityPreflight(preflight) => {
                 RequestEnvelope::CompatibilityPreflight(preflight)
@@ -802,6 +832,7 @@ impl From<RequestEnvelope> for ApiRequest {
             }
             RequestEnvelope::Clear(query) => Self::Clear(query),
             RequestEnvelope::Doctor(query) => Self::Doctor(query),
+            RequestEnvelope::Members(query) => Self::Members(query),
             RequestEnvelope::Search(query) => Self::Search(query),
             RequestEnvelope::CompatibilityPreflight(preflight) => {
                 Self::CompatibilityPreflight(preflight)
@@ -1033,6 +1064,83 @@ mod tests {
             serde_json::from_slice(&encoded.body).expect("task move request body");
         assert_eq!(decoded.task_id.as_str(), "T1");
         assert_eq!(decoded.target, MoveTarget::Head);
+    }
+
+    #[test]
+    fn members_route_round_trips_through_the_shared_codec() {
+        use super::decode_http_response;
+        use crate::protocol::{MembersResponse, ResponseEnvelope};
+        use crate::team_admin::MembersQuery;
+
+        let request = RequestEnvelope::Members(MembersQuery {
+            team: TeamName::from_validated("test-team"),
+            caller_identity: Some(AgentName::from_validated("test-agent")),
+            live_cwd: Some("/work".into()),
+        });
+        let encoded = encode_http_request(&request, &[]).expect("members HTTP request");
+        assert_eq!(encoded.method, "POST");
+        assert_eq!(encoded.path, "/v1/atm/members");
+        assert_eq!(
+            http_route_kind(&encoded.method, &encoded.path),
+            Some(HttpRouteKind::Members)
+        );
+        let decoded: MembersQuery =
+            serde_json::from_slice(&encoded.body).expect("members request body");
+        assert_eq!(decoded.team.as_str(), "test-team");
+        assert_eq!(
+            decoded.caller_identity.as_ref().map(AgentName::as_str),
+            Some("test-agent")
+        );
+        assert_eq!(decoded.live_cwd, Some("/work".into()));
+
+        let body = serde_json::to_vec(&serde_json::json!({
+            "members": { "team": "test-team", "members": [] },
+            "runtime_status": { "liveness": "running", "readiness": "ready" },
+        }))
+        .expect("members response body");
+        let ResponseEnvelope::Members(response) =
+            decode_http_response(&request, 200, &[], &body).expect("members response decodes")
+        else {
+            panic!("a members request decodes to a Members response");
+        };
+        let MembersResponse {
+            members,
+            runtime_status,
+        } = *response;
+        assert_eq!(members.team.as_str(), "test-team");
+        assert!(members.members.is_empty());
+        assert_eq!(
+            runtime_status.liveness,
+            crate::protocol::RuntimeLivenessState::Running
+        );
+    }
+
+    #[test]
+    fn an_empty_404_for_a_route_is_a_typed_daemon_version_gap() {
+        use super::decode_http_response;
+        use crate::error::AtmErrorCode;
+        use crate::protocol::ResponseEnvelope;
+        use crate::team_admin::MembersQuery;
+
+        let request = RequestEnvelope::Members(MembersQuery {
+            team: TeamName::from_validated("test-team"),
+            caller_identity: None,
+            live_cwd: None,
+        });
+        for status in [404, 405] {
+            let ResponseEnvelope::Error(error) =
+                decode_http_response(&request, status, &[], &[]).expect("typed error envelope")
+            else {
+                panic!("an empty {status} decodes to an error envelope");
+            };
+            assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+            assert!(error.message().contains("POST /v1/atm/members"), "{error}");
+            assert!(error.message().contains("upgrade and restart"), "{error}");
+        }
+        assert!(
+            decode_http_response(&request, 500, &[], &[]).is_err(),
+            "an empty body on any other failure status stays a decode error"
+        );
     }
 
     #[test]

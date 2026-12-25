@@ -2665,8 +2665,8 @@ Satisfied by:
 
 ### 13.1 Purpose
 
-List the current local team roster for verification, recovery, and restore
-follow-up without depending on daemon-only or hook-only state.
+List the current team roster for verification, recovery, and restore
+follow-up from the daemon's write-through RAM master roster.
 
 ### 13.2 Supported Flags
 
@@ -2677,7 +2677,9 @@ follow-up without depending on daemon-only or hook-only state.
 
 `atm members` must:
 - resolve the effective team using the retained team-resolution rules
-- load the local team roster from canonical ATM roster state
+- read the team roster and each member's runtime state from the daemon's
+  write-through RAM master roster in one daemon request
+- never open SQLite and never run doctor, hook, or backend probes
 - return a structured error when the team is missing from canonical ATM roster
   state
 - show all rostered members deterministically, with `team-lead` first when
@@ -2696,7 +2698,8 @@ follow-up without depending on daemon-only or hook-only state.
   such as `home_dir`, type, harness, model, or pane id, and may overlay
   `live_cwd` for the invoking member only
 - not persist `live_cwd` or `launch_cwd` as canonical member roster metadata
-- remain useful without daemon or hook state
+- when the daemon is not reachable, return a typed error that says how to
+  start it
 
 Richer runtime state, such as live session or activity data, may be layered on
 later, but it is not required for the retained local release surface.
