@@ -8,19 +8,17 @@ if [[ -n "$(git status --porcelain --untracked-files=all -- schema/ site/schema/
   git status --short --untracked-files=all -- schema/ site/schema/ >&2
   exit 1
 fi
-# GitHub release runners do not ship these tools. Bootstrap the pinned floor
-# only when a caller has not supplied a binary or installed one on PATH.
+# Install the pinned floor if docli is absent on the release runner.
 tools_dir="$(mktemp -d "${TMPDIR:-/tmp}/atm-schema-tools.XXXXXXXX")"
 trap 'rm -rf "$tools_dir"' EXIT
 if [[ -z "${DOCLI_BIN:-}" ]] && ! command -v docli >/dev/null; then
-  docli_version="$(python3 -c 'import tomllib; print(tomllib.load(open("release/docli-pin.toml", "rb"))["sc_docli_min"])')"
-  cargo install sc-docli --version "$docli_version" --locked --root "$tools_dir"
+  docli_version="$(sed -n 's/^sc_docli_min = "\([0-9][0-9.]*\)"$/\1/p' release/docli-pin.toml)"
+  if [[ -z "$docli_version" || "$docli_version" == *$'\n'* ]]; then
+    echo 'release/docli-pin.toml must declare one sc_docli_min version.' >&2
+    exit 1
+  fi
+  cargo install sc-docli --version "=$docli_version" --locked --root "$tools_dir"
   export DOCLI_BIN="$tools_dir/bin/docli"
-fi
-if [[ -z "${TBLS_BIN:-}" ]] && ! command -v tbls >/dev/null; then
-  mkdir -p "$tools_dir/bin"
-  python3 scripts/install-schema-tbls.py "$tools_dir/bin/tbls"
-  export TBLS_BIN="$tools_dir/bin/tbls"
 fi
 bash scripts/generate-schema-docs.sh
 if [[ -n "$(git status --porcelain --untracked-files=all -- schema/ site/schema/)" ]]; then

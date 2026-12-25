@@ -211,6 +211,49 @@ def sync_python_version(repo_root: Path, pyproject: Path) -> None:
         raise SystemExit(f"python version sync failed for {pyproject}: {detail}")
 
 
+def sync_workspace_python_dependencies(repo_root: Path, pyproject: Path, version: str) -> None:
+    """Update co-installed workspace package pins without touching third-party requirements."""
+    paths = python_project_paths(repo_root)
+    canonical = lambda name: re.sub(r"[-_.]+", "-", name).lower()
+    workspace_names = {
+        canonical(project["name"])
+        for path in paths
+        if isinstance((project := tomllib.loads(path.read_text(encoding="utf-8")).get("project")), dict)
+        and isinstance(project.get("name"), str)
+    }
+    text = pyproject.read_text(encoding="utf-8")
+    project = tomllib.loads(text).get("project", {})
+    dependencies = project.get("dependencies", [])
+    if not isinstance(dependencies, list) or not all(isinstance(dep, str) for dep in dependencies):
+        raise SystemExit(f"{pyproject}: [project].dependencies must be an array of strings")
+    replacements = {}
+    for dep in dependencies:
+        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$", dep.strip())
+        if match and canonical(match[1]) in workspace_names:
+            if not re.fullmatch(r"\s*(?:[<>=!~][0-9A-Za-z.*+!,<>=~\s-]*)?", match[2]):
+                raise SystemExit(f"{pyproject}: cannot rewrite workspace dependency {dep!r}")
+            replacements[dep] = f"{match[1]}=={version}"
+    if not replacements:
+        return
+    section = re.search(r"(?ms)^\[project\]\s*$.*?(?=^\[|\Z)", text)
+    array = re.search(r"(?ms)^[ \t]*dependencies\s*=\s*\[(.*?)\]", section.group()) if section else None
+    if array is None:
+        raise SystemExit(f"{pyproject}: cannot rewrite [project].dependencies")
+    body = section.group()
+    items = array.group(1)
+    for dep, replacement in replacements.items():
+        literal = re.compile(r"([\"'])" + re.escape(dep) + r"\1")
+        items, count = literal.subn(lambda match: f"{match[1]}{replacement}{match[1]}", items, count=1)
+        if count != 1:
+            raise SystemExit(f"{pyproject}: cannot rewrite workspace dependency {dep!r}")
+    body = body[:array.start(1)] + items + body[array.end(1):]
+    updated = text[:section.start()] + body + text[section.end():]
+    expected = [replacements.get(dep, dep) for dep in dependencies]
+    if tomllib.loads(updated).get("project", {}).get("dependencies", []) != expected:
+        raise SystemExit(f"{pyproject}: cannot safely rewrite [project].dependencies")
+    pyproject.write_text(updated, encoding="utf-8")
+
+
 def update_manifest_versions(repo_root: Path, old: str, new: str) -> dict[Path, str]:
     root_manifest = repo_root / "Cargo.toml"
     python_projects = python_project_paths(repo_root)
@@ -234,6 +277,7 @@ def update_manifest_versions(repo_root: Path, old: str, new: str) -> dict[Path, 
 
     for pyproject in python_projects:
         sync_python_version(repo_root, pyproject)
+        sync_workspace_python_dependencies(repo_root, pyproject, new)
 
     winget_paths = sync_winget_manifests(repo_root, old, new, version_sync_config(repo_root))
 
