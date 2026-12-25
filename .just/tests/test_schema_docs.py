@@ -1,0 +1,123 @@
+"""Tests of ATM's schema export orchestration and release drift guard."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shlex
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('schema_tbls_installer', ROOT / 'scripts/install-schema-tbls.py')
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+
+
+class SchemaDocsTests(unittest.TestCase):
+    def test_installer_selects_platform_and_verifies_archive_before_writing(self):
+        hashes = {'linux_amd64': 'a', 'linux_arm64': 'b', 'darwin_amd64': 'c', 'darwin_arm64': 'd'}
+        self.assertEqual(installer.artifact('Linux', 'x86_64', '1.97.0', hashes),
+                         ('tbls_v1.97.0_linux_amd64.tar.gz', 'a'))
+        self.assertEqual(installer.artifact('Linux', 'aarch64', '1.97.0', hashes),
+                         ('tbls_v1.97.0_linux_arm64.tar.gz', 'b'))
+        self.assertEqual(installer.artifact('Darwin', 'x86_64', '1.97.0', hashes),
+                         ('tbls_v1.97.0_darwin_amd64.zip', 'c'))
+        self.assertEqual(installer.artifact('Darwin', 'arm64', '1.97.0', hashes),
+                         ('tbls_v1.97.0_darwin_arm64.zip', 'd'))
+        with self.assertRaisesRegex(ValueError, 'Unsupported'):
+            installer.artifact('Windows', 'arm64', '1.97.0', hashes)
+        for extension in ('zip', 'tar.gz'):
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as directory:
+                data = io.BytesIO()
+                if extension == 'zip':
+                    with zipfile.ZipFile(data, 'w') as bundle:
+                        bundle.writestr('tbls', b'test executable')
+                else:
+                    with tarfile.open(fileobj=data, mode='w:gz') as bundle:
+                        info = tarfile.TarInfo('tbls')
+                        info.size = len(b'test executable')
+                        bundle.addfile(info, io.BytesIO(b'test executable'))
+                archive = data.getvalue()
+                target = Path(directory) / 'tbls'
+                target.write_bytes(b'existing')
+                with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                    installer.install_archive(archive, '0' * 64, f'tbls.{extension}', target)
+                self.assertEqual(target.read_bytes(), b'existing')
+                installer.install_archive(archive, hashlib.sha256(archive).hexdigest(), f'tbls.{extension}', target)
+                self.assertEqual(target.read_bytes(), b'test executable')
+
+    @unittest.skipUnless(os.name == 'posix', 'shell tool fixture requires POSIX')
+    def test_snapshot_generator_initializes_real_backend(self):
+        # Controlled tbls substitute reads the actual database; this verifies ATM's
+        # orchestration, not tbls's output format or docli rendering.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / 'tbls'
+            worker = root / 'tbls_fixture.py'
+            worker.write_text(
+                'import json, sqlite3, sys\n'
+                'if sys.argv[1] == "version": print("1.97.0"); raise SystemExit(0)\n'
+                'assert sys.argv[1] == "out"\n'
+                'db = sqlite3.connect("file:mail.db?mode=ro", uri=True)\n'
+                'tables = [dict(name=row[0]) for row in db.execute("SELECT name FROM sqlite_master WHERE type=\'table\' ORDER BY name")]\n'
+                'print(json.dumps({"tables": tables}))\n', encoding='utf-8')
+            executable.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(worker))} "$@"\n', encoding='utf-8')
+            executable.chmod(0o755)
+            output = root / 'schema' / 'mail' / 'sqlite.tbls.json'
+            env = os.environ | {'TBLS_BIN': str(executable)}
+            subprocess.run(['bash', 'scripts/generate-schema-docs.sh', '--snapshot-only', str(output)],
+                           cwd=ROOT, env=env, check=True)
+            data = json.loads(output.read_text(encoding='utf-8'))
+            self.assertIn('mail_messages', {table['name'] for table in data['tables']})
+
+    @unittest.skipUnless(os.name == 'posix', 'shell tool fixture requires POSIX')
+    def test_snapshot_generator_rejects_old_tbls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / 'tbls'
+            executable.write_text('#!/bin/sh\necho 1.96.0\n', encoding='utf-8')
+            executable.chmod(0o755)
+            output = Path(directory) / 'sqlite.tbls.json'
+            result = subprocess.run(['bash', 'scripts/generate-schema-docs.sh', '--snapshot-only', str(output)],
+                                    cwd=ROOT, env=os.environ | {'TBLS_BIN': str(executable)},
+                                    text=True, capture_output=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('does not meet required floor', result.stderr)
+            self.assertFalse(output.exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'drift guard uses POSIX shell')
+    def test_drift_guard_rejects_regenerated_changes(self):
+        # A controlled generator creates drift inside an isolated real Git repo.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            (root / 'schema/mail').mkdir(parents=True)
+            (root / 'release').mkdir()
+            shutil.copy(ROOT / 'scripts/check-schema-docs.sh', root / 'scripts/check-schema-docs.sh')
+            (root / 'scripts/generate-schema-docs.sh').write_text(
+                '#!/bin/sh\nprintf changed > schema/mail/sqlite.tbls.json\n', encoding='utf-8')
+            snapshot = root / 'schema/mail/sqlite.tbls.json'
+            snapshot.write_text('committed', encoding='utf-8')
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+            subprocess.run(['git', '-c', 'user.name=Schema Test', '-c', 'user.email=schema@example.invalid',
+                            '-c', 'commit.gpgsign=false', '-c', f'core.hooksPath={os.devnull}',
+                            'commit', '-qm', 'fixture'], cwd=root, check=True)
+            env = os.environ | {'TBLS_BIN': '/usr/bin/true', 'DOCLI_BIN': '/usr/bin/true'}
+            result = subprocess.run(['bash', 'scripts/check-schema-docs.sh'], cwd=root, env=env,
+                                    text=True, capture_output=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('dirty', result.stderr)
+            self.assertEqual(snapshot.read_text(encoding='utf-8'), 'changed')
+
+
+if __name__ == '__main__':
+    unittest.main()

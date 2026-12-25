@@ -244,6 +244,7 @@ class PrereleaseArchiveWorkflowTests(unittest.TestCase):
             "atm_prerelease_skill",
             root / ".claude" / "skills" / "prerelease" / "scripts" / "prerelease.py",
         )
+        activation = load_script("atm_prerelease_activation", root / "scripts/prerelease-activate.py")
         daemon_switch = load_script(
             "atm_daemon_switch_composition",
             root / ".claude" / "skills" / "daemon-switch" / "scripts" / "daemon-switch.py",
@@ -291,6 +292,7 @@ class PrereleaseArchiveWorkflowTests(unittest.TestCase):
                         check=True,
                         text=True,
                         capture_output=True,
+                        cwd=root,
                     )
                 self.assertEqual(
                     command_text,
@@ -308,19 +310,7 @@ class PrereleaseArchiveWorkflowTests(unittest.TestCase):
                 with mock.patch.object(
                     daemon_switch.sys,
                     "argv",
-                    [
-                        "daemon-switch.py",
-                        "switch",
-                        "--prerelease",
-                        "1.5.11",
-                        "--yes",
-                        "--cli-link",
-                        str(private_bin / "atm"),
-                        "--daemon-link",
-                        str(private_bin / "atm-daemon"),
-                        "--discover-managed-service",
-                        "--allow-missing-managed-service",
-                    ],
+                    activation.activation_command(private_bin, "1.5.11")[1:],
                 ):
                     self.assertEqual(daemon_switch.main(), 0)
                 return subprocess.CompletedProcess([], 0, "", "")

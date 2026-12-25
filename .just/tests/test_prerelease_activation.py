@@ -18,6 +18,10 @@ import prerelease_tag
 spec = importlib.util.spec_from_file_location('prerelease_activate', ROOT / 'scripts/prerelease-activate.py')
 activate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(activate)
+switch_path = ROOT / '.claude/skills/daemon-switch/scripts/daemon-switch.py'
+switch_spec = importlib.util.spec_from_file_location('daemon_switch_activation_test', switch_path)
+daemon_switch = importlib.util.module_from_spec(switch_spec)
+switch_spec.loader.exec_module(daemon_switch)
 
 
 class PrereleaseActivationTests(unittest.TestCase):
@@ -28,10 +32,17 @@ class PrereleaseActivationTests(unittest.TestCase):
                   mock.patch.object(activate.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run):
                 self.assertEqual(activate.main(), 0)
             args = run.call_args.args[0]
-            self.assertEqual(args[2:], ['switch', '--prerelease', '1.7.3', '--yes',
+            self.assertTrue(switch_path.is_file())
+            self.assertEqual(args, [sys.executable, str(switch_path), 'switch', '--prerelease', '1.7.3', '--yes',
                 '--cli-link', str(Path(directory) / f'atm{suffix}'),
                 '--daemon-link', str(Path(directory) / f'atm-daemon{suffix}'),
                 '--discover-managed-service', '--allow-missing-managed-service'])
+            parsed = daemon_switch.parser().parse_args(args[2:])
+            self.assertEqual(parsed.command, 'switch')
+            self.assertEqual(parsed.prerelease, '1.7.3')
+            self.assertEqual(parsed.cli_link, str(Path(directory) / f'atm{suffix}'))
+            self.assertEqual(parsed.daemon_link, str(Path(directory) / f'atm-daemon{suffix}'))
+            self.assertTrue(parsed.yes and parsed.discover_managed_service and parsed.allow_missing_managed_service)
 
     def test_verification_runs_selected_cli_and_propagates_failure(self):
         with tempfile.TemporaryDirectory(prefix='atm selectors ') as directory:
