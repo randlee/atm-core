@@ -63,7 +63,7 @@ class PrereleaseActivationTests(unittest.TestCase):
             manifest = dependent / 'pyproject.toml'
             manifest.write_text('[project]\nname = "consumer"\ndependencies = ["ATM_Graft>=1.7,<1.8", "other==1.7.2"]\n')
             prerelease_tag.sync_workspace_python_dependencies(root, manifest, '1.7.3')
-            self.assertIn('"ATM_Graft==1.7.3"', manifest.read_text())
+            self.assertIn('"ATM_Graft>=1.7.3"', manifest.read_text())
             self.assertIn('"other==1.7.2"', manifest.read_text())
 
 

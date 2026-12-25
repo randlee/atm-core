@@ -232,7 +232,7 @@ def sync_workspace_python_dependencies(repo_root: Path, pyproject: Path, version
         if match and canonical(match[1]) in workspace_names:
             if not re.fullmatch(r"\s*(?:[<>=!~][0-9A-Za-z.*+!,<>=~\s-]*)?", match[2]):
                 raise SystemExit(f"{pyproject}: cannot rewrite workspace dependency {dep!r}")
-            replacements[dep] = f"{match[1]}=={version}"
+            replacements[dep] = f"{match[1]}>={version}"
     if not replacements:
         return
     section = re.search(r"(?ms)^\[project\]\s*$.*?(?=^\[|\Z)", text)
