@@ -44,7 +44,11 @@ if [[ "$snapshot_only" == false ]]; then "$docli" --version; fi
 printf '%s\n' "$tbls_version"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/atm-schema.XXXXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
-cargo run --locked --manifest-path "$root/crates/atm-storage-rusqlite/Cargo.toml" --example schema_docs -- "$scratch/mail.db"
+if [[ "$snapshot_only" == true && -n "${SCHEMA_DOCS_BIN:-}" ]]; then
+  "$SCHEMA_DOCS_BIN" "$scratch/mail.db"
+else
+  cargo run --locked --manifest-path "$root/crates/atm-storage-rusqlite/Cargo.toml" --example schema_docs -- "$scratch/mail.db"
+fi
 (cd "$scratch" && "$tbls" out --sort --config "$root/release/tbls-schema.yml") > "$scratch/sqlite.tbls.json"
 mkdir -p "$(dirname "$output")"
 cp "$scratch/sqlite.tbls.json" "$output"
