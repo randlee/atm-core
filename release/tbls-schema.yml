@@ -1,0 +1,3 @@
+# Stable path and name prevent temporary-directory names entering snapshots.
+name: mail
+dsn: sqlite://./mail.db
