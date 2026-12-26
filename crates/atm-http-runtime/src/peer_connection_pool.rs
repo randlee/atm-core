@@ -797,7 +797,7 @@ mod tests {
         PausedClockGuard(Some(release))
     }
     fn test_deadline(duration: std::time::Duration) -> atm_core::api::RequestDeadline {
-        atm_core::api::RequestDeadline::after_at(tokio::time::Instant::now().into_std(), duration)
+        crate::peer_dial::test_after_at(tokio::time::Instant::now().into_std(), duration)
     }
 
     async fn complete_one_request(connection: &mut super::PooledPeerConnection) {
@@ -1285,10 +1285,8 @@ mod tests {
                 let pool = PeerConnectionPool::new(PeerPoolConfig::default(), adapter.clone());
                 let peer = "192.0.2.1".parse().expect("peer authority");
                 let budget = Duration::from_secs(60);
-                let deadline = atm_core::api::RequestDeadline::after_at(
-                    tokio::time::Instant::now().into_std(),
-                    budget,
-                );
+                let deadline =
+                    crate::peer_dial::test_after_at(tokio::time::Instant::now().into_std(), budget);
                 let request =
                     pool.acquire(&peer, std::num::NonZeroU16::new(43_101).unwrap(), deadline);
                 let mut request = std::pin::pin!(request);

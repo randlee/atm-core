@@ -145,7 +145,10 @@ async fn blocking_work_is_bounded_by_the_existing_request_deadline() {
         std::num::NonZeroUsize::new(1).expect("non-zero test bridge capacity"),
         RuntimeHealth::default(),
     );
-    bridge.set_test_clock(test_clock.callback());
+    bridge.set_test_clock(
+        test_clock.callback(),
+        test_clock.now() + HERDR_REQUEST_BUDGET,
+    );
     let operation = tokio::spawn(async move {
         let outcome = bridge
             .run(deadline, move || {
@@ -2622,7 +2625,10 @@ async fn stalled_drop_release_does_not_outlive_the_shutdown_deadline() {
     let release_deadline =
         atm_core::api::RequestDeadline::after_at(test_clock.now(), HERDR_REQUEST_BUDGET);
     let mut release_bridge = pump.blocking_bridge.clone();
-    release_bridge.set_test_clock(test_clock.callback());
+    release_bridge.set_test_clock(
+        test_clock.callback(),
+        test_clock.now() + HERDR_REQUEST_BUDGET,
+    );
     let release_gate = Arc::new(BlockingGate::default());
     let release_guard = BlockingGateReleaseGuard(Arc::clone(&release_gate));
     let store = runtime.pending_nudge_store().expect("pending store");

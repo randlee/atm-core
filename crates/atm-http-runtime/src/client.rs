@@ -1111,16 +1111,16 @@ mod tests {
             Duration::from_millis(1),
         ] {
             assert_eq!(
-                crate::peer_dial::remaining(RequestDeadline::after_at(origin, duration)),
+                crate::peer_dial::remaining(crate::peer_dial::test_after_at(origin, duration)),
                 Some(duration)
             );
         }
         assert_eq!(
-            crate::peer_dial::remaining(RequestDeadline::after_at(origin, Duration::ZERO)),
+            crate::peer_dial::remaining(crate::peer_dial::test_after_at(origin, Duration::ZERO)),
             None
         );
         assert_eq!(
-            crate::peer_dial::remaining(RequestDeadline::after_at(
+            crate::peer_dial::remaining(crate::peer_dial::test_after_at(
                 origin - Duration::from_nanos(1),
                 Duration::ZERO
             )),
@@ -1139,7 +1139,7 @@ mod tests {
             .execute_envelope_with_deadline(
                 request.clone(),
                 request,
-                RequestDeadline::after_at(origin, Duration::ZERO),
+                crate::peer_dial::test_after_at(origin, Duration::ZERO),
                 None,
             )
             .await

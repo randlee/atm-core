@@ -2006,7 +2006,7 @@ pub(crate) mod tests {
                 fixture
                     .router
                     .control_path_sync_bridge
-                    .set_test_clock(Arc::new(move || origin));
+                    .set_test_clock(Arc::new(move || origin), origin + Duration::from_secs(1));
                 let deadline = RequestDeadline::after_at(origin, Duration::from_secs(1));
                 let assembly =
                     open_sqlite_boundary(&fixture.database_path).expect("open roster store");
@@ -2137,7 +2137,7 @@ pub(crate) mod tests {
         fixture
             .router
             .control_path_sync_bridge
-            .set_test_clock(Arc::new(move || origin));
+            .set_test_clock(Arc::new(move || origin), origin);
         let request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
         let error = fixture
             .router
@@ -2224,6 +2224,10 @@ pub(crate) mod tests {
         router_with_timeout(fixture, connector, Duration::from_secs(10))
     }
 
+    fn timeouts(request: Duration) -> RuntimeTimeouts {
+        RuntimeTimeouts::new(NonZeroDuration::new(request).expect("non-zero request timeout"))
+    }
+
     fn router_with_timeout(
         fixture: &Fixture,
         connector: AuthenticatedConnector,
@@ -2236,9 +2240,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(request_timeout).expect("non-zero request timeout"),
-            ),
+            timeouts(request_timeout),
         )
     }
 
@@ -2289,9 +2291,7 @@ pub(crate) mod tests {
                 NonZeroUsize::new(4096).expect("body limit"),
                 NonZeroUsize::new(4).expect("connection limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(Duration::from_secs(5)).expect("request timeout"),
-            ),
+            timeouts(Duration::from_secs(5)),
         );
         let running = HttpRuntimeBuilder::new(config, Arc::new(handler))
             .build()
@@ -2512,10 +2512,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT)
-                    .expect("request timeout"),
-            ),
+            timeouts(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT),
         )
         .with_direct_peer_tcp(direct_peer)
     }
@@ -2605,14 +2602,17 @@ pub(crate) mod tests {
         let advanced = Arc::new(AtomicBool::new(false));
         let clock_state = Arc::clone(&advanced);
         let origin = std::time::Instant::now();
-        admission.set_test_clock(Arc::new(move || {
-            origin
-                + if clock_state.load(Ordering::SeqCst) {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::ZERO
-                }
-        }));
+        admission.set_test_clock(
+            Arc::new(move || {
+                origin
+                    + if clock_state.load(Ordering::SeqCst) {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::ZERO
+                    }
+            }),
+            origin + Duration::from_secs(30),
+        );
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let release_tx = Arc::new(TestSignal::default());
         let release_rx = Arc::clone(&release_tx);
@@ -4502,9 +4502,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(4).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(Duration::from_secs(10)).expect("non-zero request timeout"),
-            ),
+            timeouts(Duration::from_secs(10)),
         );
         let lookup_path = atm_core::api::http_route_surface()
             .find(|route| {
@@ -5679,9 +5677,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )
@@ -5790,9 +5786,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )
@@ -5883,9 +5877,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )

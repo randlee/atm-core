@@ -34,7 +34,9 @@ use tempfile::TempDir;
 const TEST_LOCK_COMPLETION_CEILING: Duration = Duration::from_secs(30);
 const TEST_RESULT_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
-const TEST_SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(60);
+const TEST_SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
+const TEST_LOCK_RESULT_TIMEOUT: Duration = Duration::from_secs(20);
 const TEST_TEAM: &str = "test-team";
 const TEST_SENDER: &str = "sender-a";
 const TEST_RECIPIENT: &str = "recipient";
@@ -99,7 +101,7 @@ fn complete_while_locked<T: Send + 'static>(
     let worker = thread::spawn(move || {
         let _ = tx.send(work());
     });
-    let result = rx.recv_timeout(TEST_RESULT_TIMEOUT);
+    let result = rx.recv_timeout(TEST_LOCK_RESULT_TIMEOUT);
     drop(lock);
     worker.join().expect("mailbox operation worker");
     result.expect("mailbox operation must complete while file lock is held")

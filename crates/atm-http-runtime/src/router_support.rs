@@ -82,7 +82,10 @@ pub struct BoundedBlockingBridge {
     permits: Arc<tokio::sync::Semaphore>,
     runtime_health: RuntimeHealth,
     #[cfg(test)]
-    clock: Option<Arc<dyn Fn() -> std::time::Instant + Send + Sync>>,
+    clock: Option<(
+        Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+        std::time::Instant,
+    )>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +126,7 @@ impl BoundedBlockingBridge {
 
     #[cfg(test)]
     fn now(&self) -> std::time::Instant {
-        if let Some(clock) = &self.clock {
+        if let Some((clock, _)) = &self.clock {
             return clock();
         }
         std::time::Instant::now()
@@ -133,14 +136,23 @@ impl BoundedBlockingBridge {
     pub(crate) fn set_test_clock(
         &mut self,
         clock: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+        deadline_at: std::time::Instant,
     ) {
-        self.clock = Some(clock);
+        self.clock = Some((clock, deadline_at));
     }
 
     #[cfg(test)]
     fn remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
         match &self.clock {
-            Some(clock) => deadline.test_remaining_at(clock()),
+            Some((clock, deadline_at)) => {
+                assert_eq!(
+                    deadline,
+                    RequestDeadline::after_at(*deadline_at, std::time::Duration::ZERO)
+                );
+                deadline_at
+                    .checked_duration_since(clock())
+                    .filter(|duration| !duration.is_zero())
+            }
             None => deadline.remaining(),
         }
     }
@@ -392,8 +404,9 @@ impl ControlPathSyncBridge {
     pub(crate) fn set_test_clock(
         &mut self,
         clock: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+        deadline_at: std::time::Instant,
     ) {
-        self.bridge.set_test_clock(clock);
+        self.bridge.set_test_clock(clock, deadline_at);
     }
 
     #[cfg(test)]
@@ -559,21 +572,23 @@ mod deadline_precision_tests {
         let now = Instant::now();
         let mut bridge =
             BoundedBlockingBridge::new(NonZeroUsize::new(1).unwrap(), RuntimeHealth::default());
-        bridge.set_test_clock(Arc::new(move || now));
         for duration in [
             Duration::from_nanos(1),
             Duration::from_micros(999),
             Duration::from_millis(1),
         ] {
+            bridge.set_test_clock(Arc::new(move || now), now + duration);
             assert_eq!(
                 bridge.remaining(RequestDeadline::after_at(now, duration)),
                 Some(duration)
             );
         }
+        bridge.set_test_clock(Arc::new(move || now), now);
         assert_eq!(
             bridge.remaining(RequestDeadline::after_at(now, Duration::ZERO)),
             None
         );
+        bridge.set_test_clock(Arc::new(move || now), now - Duration::from_nanos(1));
         assert_eq!(
             bridge.remaining(RequestDeadline::after_at(
                 now - Duration::from_nanos(1),
