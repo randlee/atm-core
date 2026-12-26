@@ -54,8 +54,10 @@ fn run_bounded_child(
     match child.wait_timeout(timeout) {
         Ok(Some(status)) => Ok(status),
         Ok(None) => {
-            child.kill()?;
-            child.wait()?;
+            let kill_result = child.kill();
+            let wait_result = child.wait();
+            kill_result?;
+            wait_result?;
             Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "child exceeded failure guard",
