@@ -370,7 +370,10 @@ time. This check does not prove every possible clock rollback.
 
 Rand approved deletion of the unused code and tables in issue #2644; team-lead
 confirmed approval in ATM message `01M92P145HPV6PCQBYRGNJ6FRM`. The routes
-were never wired and the tables were empty on the live database. This approval
-supersedes the BK.10 coexistence requirement for this removal; no coexistence
-window is required. SQLite schema 3.0.0 drops the five signed tool-sender
-tables. Legacy write proof fields remain accepted and ignored.
+were optional, enabled only when a trust-root file existed, and unused on the
+live host. SQLite schema 3.0.0 drops the five signed tool-sender tables; the drop
+is destructive on hosts that used them and is covered by the BW.1 approval.
+This approval supersedes the BK.10 coexistence requirement for this removal; no
+coexistence window is required. Removing `/v1/atm/tool-senders` and its four
+schemas leaves `HTTP_API_VERSION` at 1.18.0 because the endpoints were optional
+and now return 404. Legacy write proof fields remain accepted and ignored.
