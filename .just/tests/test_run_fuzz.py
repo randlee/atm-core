@@ -31,6 +31,12 @@ from run_fuzz import validate_worker_result
 
 class FuzzRunnerTests(unittest.TestCase):
     @staticmethod
+    def temporary_worktree() -> tempfile.TemporaryDirectory:
+        root = Path.cwd() / "target"
+        root.mkdir(exist_ok=True)
+        return tempfile.TemporaryDirectory(dir=root)
+
+    @staticmethod
     def case_shape_evidence(*, distinct_shapes: int = 4) -> str:
         return "\n".join(
             f"AN15_CASE_SHAPE=family-{case_index % distinct_shapes}"
@@ -222,7 +228,7 @@ class FuzzRunnerTests(unittest.TestCase):
         self.assertIn("select exactly one", stderr.getvalue())
 
     def test_checked_emission_executor_runs_only_closed_over_product_commands(self) -> None:
-        with tempfile.TemporaryDirectory(dir=Path.cwd()) as worktree:
+        with self.temporary_worktree() as worktree:
             payload = json.loads((FIXTURES / "an15-checked-emission.json").read_text())
             payload["worktree_path"] = worktree
             payload["campaign_id"] = "unit-checked-emission-v2"
@@ -240,7 +246,7 @@ class FuzzRunnerTests(unittest.TestCase):
             self.assertTrue(all(call.args[0][0] == "cargo" for call in run.call_args_list))
 
     def test_checked_emission_executor_rejects_a_counter_only_corpus(self) -> None:
-        with tempfile.TemporaryDirectory(dir=Path.cwd()) as worktree:
+        with self.temporary_worktree() as worktree:
             payload = json.loads((FIXTURES / "an15-checked-emission.json").read_text())
             payload["worktree_path"] = worktree
             payload["campaign_id"] = "unit-checked-emission-degenerate-v2"
@@ -253,7 +259,7 @@ class FuzzRunnerTests(unittest.TestCase):
                     build_checked_emission_result(campaign)
 
     def test_http_framing_executor_uses_closed_over_http_runtime_commands(self) -> None:
-        with tempfile.TemporaryDirectory(dir=Path.cwd()) as worktree:
+        with self.temporary_worktree() as worktree:
             payload = json.loads((FIXTURES / "an15-http-framing.json").read_text())
             payload["worktree_path"] = worktree
             payload["campaign_id"] = "unit-http-framing-v2"
