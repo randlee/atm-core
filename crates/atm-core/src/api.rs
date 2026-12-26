@@ -1123,10 +1123,17 @@ impl RequestDeadline {
         self.remaining_at(Instant::now())
     }
 
-    pub fn remaining_at(self, now: Instant) -> Option<Duration> {
+    pub(crate) fn remaining_at(self, now: Instant) -> Option<Duration> {
         self.0
             .checked_duration_since(now)
             .filter(|remaining| !remaining.is_zero())
+    }
+
+    /// Computes remaining time against a controlled test clock.
+    #[cfg(feature = "test-utils")]
+    #[doc(hidden)]
+    pub fn test_remaining_at(self, now: Instant) -> Option<Duration> {
+        self.remaining_at(now)
     }
 
     pub fn minus(self, duration: Duration) -> Self {

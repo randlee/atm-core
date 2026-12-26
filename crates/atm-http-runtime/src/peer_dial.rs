@@ -42,7 +42,7 @@ pub(crate) fn after(duration: Duration) -> RequestDeadline {
 pub(crate) fn remaining(deadline: RequestDeadline) -> Option<Duration> {
     #[cfg(test)]
     if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        return deadline.remaining_at(Instant::now().into_std());
+        return deadline.test_remaining_at(Instant::now().into_std());
     }
     deadline.remaining()
 }

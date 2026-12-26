@@ -140,7 +140,7 @@ impl BoundedBlockingBridge {
     #[cfg(test)]
     fn remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
         match &self.clock {
-            Some(clock) => deadline.remaining_at(clock()),
+            Some(clock) => deadline.test_remaining_at(clock()),
             None => deadline.remaining(),
         }
     }

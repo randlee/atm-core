@@ -492,13 +492,7 @@ async fn execute_peer_write<Connector: HttpRuntimeConnector>(
     // transition.
     let mut peer_response_shape = write.clone();
     peer_response_shape.acknowledges_message_id = None;
-    #[cfg(test)]
-    let deadline = match client.test_now {
-        Some(now) => RequestDeadline::after_at(now, client.request_timeout),
-        None => RequestDeadline::after(client.request_timeout),
-    };
-    #[cfg(not(test))]
-    let deadline = RequestDeadline::after(client.request_timeout);
+    let deadline = crate::peer_dial::after(client.request_timeout);
     client
         .execute_envelope_with_deadline(
             RequestEnvelope::Write(Box::new(write)),
@@ -1045,6 +1039,19 @@ mod tests {
         ))
     }
 
+    struct TestPeerClock;
+    impl TestPeerClock {
+        fn new() -> Self {
+            crate::peer_dial::set_test_virtual_time(true);
+            Self
+        }
+    }
+    impl Drop for TestPeerClock {
+        fn drop(&mut self) {
+            crate::peer_dial::set_test_virtual_time(false);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn peer_write_fills_missing_origin_metadata_without_replacing_present_values() {
         let connector = Arc::new(RecordingConnector::default());
@@ -1053,8 +1060,7 @@ mod tests {
             .lock()
             .expect("responses")
             .extend([Ok(sent_response()), Ok(sent_response())]);
-        let mut client = HttpRuntimeClient::new(Arc::clone(&connector), Duration::from_secs(1));
-        client.test_now = Some(std::time::Instant::now());
+        let client = HttpRuntimeClient::new(Arc::clone(&connector), Duration::from_secs(1));
 
         let original_id = atm_core::schema::AtmMessageId::new();
         let mut request = match write_request() {
@@ -1095,28 +1101,26 @@ mod tests {
         assert_eq!(second.origin_timestamp, Some(original_timestamp));
     }
 
-    #[test]
-    fn client_controlled_deadline_preserves_submillisecond_precision() {
-        let origin = std::time::Instant::now();
-        let connector = Arc::new(RecordingConnector::default());
-        let mut client = HttpRuntimeClient::new(connector, Duration::from_secs(1));
-        client.test_now = Some(origin);
+    #[tokio::test(start_paused = true)]
+    async fn client_controlled_deadline_preserves_submillisecond_precision() {
+        let _clock = TestPeerClock::new();
+        let origin = tokio::time::Instant::now().into_std();
         for duration in [
             Duration::from_nanos(1),
             Duration::from_micros(999),
             Duration::from_millis(1),
         ] {
             assert_eq!(
-                client.test_remaining(RequestDeadline::after_at(origin, duration)),
+                crate::peer_dial::remaining(RequestDeadline::after_at(origin, duration)),
                 Some(duration)
             );
         }
         assert_eq!(
-            client.test_remaining(RequestDeadline::after_at(origin, Duration::ZERO)),
+            crate::peer_dial::remaining(RequestDeadline::after_at(origin, Duration::ZERO)),
             None
         );
         assert_eq!(
-            client.test_remaining(RequestDeadline::after_at(
+            crate::peer_dial::remaining(RequestDeadline::after_at(
                 origin - Duration::from_nanos(1),
                 Duration::ZERO
             )),
@@ -1127,9 +1131,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn peer_client_controlled_expired_deadline_never_dispatches() {
         let connector = Arc::new(RecordingConnector::default());
-        let mut client = HttpRuntimeClient::new(Arc::clone(&connector), Duration::from_secs(1));
-        let origin = std::time::Instant::now();
-        client.test_now = Some(origin);
+        let _clock = TestPeerClock::new();
+        let client = HttpRuntimeClient::new(Arc::clone(&connector), Duration::from_secs(1));
+        let origin = tokio::time::Instant::now().into_std();
         let request = write_request();
         let error = client
             .execute_envelope_with_deadline(

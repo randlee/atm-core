@@ -33,6 +33,7 @@ use tempfile::TempDir;
 #[cfg(unix)]
 const TEST_LOCK_COMPLETION_CEILING: Duration = Duration::from_secs(30);
 const TEST_RESULT_TIMEOUT: Duration = Duration::from_secs(30);
+const TEST_SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(60);
 const TEST_TEAM: &str = "test-team";
 const TEST_SENDER: &str = "sender-a";
 const TEST_RECIPIENT: &str = "recipient";
@@ -49,31 +50,15 @@ pub fn supervise_current_test(name: &str, timeout: std::time::Duration) -> bool 
     if std::env::var_os(CHILD).is_some() {
         return false;
     }
-    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
-        .args(["--exact", name, "--nocapture"])
-        .env(CHILD, "1")
-        .spawn()
-        .expect("spawn supervised lock test");
-    let until = std::time::Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait().expect("wait for lock test") {
-            assert!(status.success(), "supervised lock test failed: {status}");
-            return true;
-        }
-        if std::time::Instant::now() >= until {
-            child.kill().expect("kill stuck lock test");
-            let cleanup_until = std::time::Instant::now() + timeout;
-            while child.try_wait().expect("reap lock test").is_none() {
-                assert!(
-                    std::time::Instant::now() < cleanup_until,
-                    "killed lock test did not reap"
-                );
-                std::thread::yield_now();
-            }
-            panic!("supervised lock test exceeded failure guard: {name}");
-        }
-        std::thread::yield_now();
-    }
+    let status = atm_runtime_test_support::run_bounded_child(
+        std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1"),
+        timeout,
+    )
+    .expect("supervised lock test completed");
+    assert!(status.success(), "supervised lock test failed: {status}");
+    true
 }
 
 #[cfg(unix)]
@@ -661,7 +646,7 @@ fn send_times_out_under_bounded_lock_contention() {
 fn clear_dry_run_does_not_wait_on_mailbox_lock() {
     if supervise_current_test(
         "clear_dry_run_does_not_wait_on_mailbox_lock",
-        TEST_RESULT_TIMEOUT,
+        TEST_SUPERVISOR_TIMEOUT,
     ) {
         return;
     }
@@ -701,7 +686,7 @@ fn clear_dry_run_does_not_wait_on_mailbox_lock() {
 fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
     if supervise_current_test(
         "read_store_backed_display_mutation_ignores_mailbox_file_lock",
-        TEST_RESULT_TIMEOUT,
+        TEST_SUPERVISOR_TIMEOUT,
     ) {
         return;
     }

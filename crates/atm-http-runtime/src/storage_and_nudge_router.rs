@@ -2238,7 +2238,6 @@ pub(crate) mod tests {
             ),
             RuntimeTimeouts::new(
                 NonZeroDuration::new(request_timeout).expect("non-zero request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
             ),
         )
     }
@@ -2292,7 +2291,6 @@ pub(crate) mod tests {
             ),
             RuntimeTimeouts::new(
                 NonZeroDuration::new(Duration::from_secs(5)).expect("request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
             ),
         );
         let running = HttpRuntimeBuilder::new(config, Arc::new(handler))
@@ -2517,7 +2515,6 @@ pub(crate) mod tests {
             RuntimeTimeouts::new(
                 NonZeroDuration::new(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT)
                     .expect("request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
             ),
         )
         .with_direct_peer_tcp(direct_peer)
@@ -4507,7 +4504,6 @@ pub(crate) mod tests {
             ),
             RuntimeTimeouts::new(
                 NonZeroDuration::new(Duration::from_secs(10)).expect("non-zero request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
             ),
         );
         let lookup_path = atm_core::api::http_route_surface()
@@ -5685,7 +5681,6 @@ pub(crate) mod tests {
                 ),
                 RuntimeTimeouts::new(
                     NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
                 ),
             ),
             Arc::new(fixture.router.clone()),
@@ -5797,7 +5792,6 @@ pub(crate) mod tests {
                 ),
                 RuntimeTimeouts::new(
                     NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
                 ),
             ),
             Arc::new(fixture.router.clone()),
@@ -5891,7 +5885,6 @@ pub(crate) mod tests {
                 ),
                 RuntimeTimeouts::new(
                     NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
                 ),
             ),
             Arc::new(fixture.router.clone()),

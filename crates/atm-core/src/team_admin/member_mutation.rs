@@ -31,6 +31,19 @@ pub struct BackendOptions<'a> {
     pub clear_alias: bool,
 }
 
+impl<'a> BackendOptions<'a> {
+    /// Selects a tmux pane when one was supplied.
+    pub fn tmux_pane(pane: Option<&'a str>) -> Self {
+        Self {
+            backend: pane.map(|_| "tmux"),
+            target: pane,
+            session: None,
+            alias: None,
+            clear_alias: false,
+        }
+    }
+}
+
 /// Parameters for adding one member to a team roster.
 #[derive(Debug, Clone)]
 pub struct AddMemberRequest {

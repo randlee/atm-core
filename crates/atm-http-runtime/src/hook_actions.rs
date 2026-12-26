@@ -509,11 +509,11 @@ mod tests {
         let deadlines = deadlines.lock().expect("deadline probe mutex poisoned");
         assert_eq!(deadlines.len(), 2);
         assert_eq!(
-            deadlines[0].remaining_at(start),
+            deadlines[0].test_remaining_at(start),
             Some(atm_core::boundary::SERVER_REQUEST_BUDGET)
         );
         assert_eq!(
-            deadlines[1].remaining_at(start),
+            deadlines[1].test_remaining_at(start),
             Some(atm_core::boundary::SERVER_REQUEST_BUDGET + std::time::Duration::from_secs(1))
         );
     }

@@ -45,33 +45,6 @@ impl WorkerStatus {
     }
 }
 
-#[repr(usize)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckpointStatus {
-    Unobserved = 0,
-    Failed = 1,
-    Succeeded = 2,
-}
-
-impl CheckpointStatus {
-    fn load(source: &AtomicUsize) -> Self {
-        match source.load(Ordering::Acquire) {
-            value if value == Self::Unobserved as usize => Self::Unobserved,
-            value if value == Self::Failed as usize => Self::Failed,
-            value if value == Self::Succeeded as usize => Self::Succeeded,
-            value => unreachable!("invalid reader checkpoint status {value}"),
-        }
-    }
-
-    fn as_option(self) -> Option<bool> {
-        match self {
-            Self::Unobserved => None,
-            Self::Failed => Some(false),
-            Self::Succeeded => Some(true),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RequestId(usize);
 
@@ -112,8 +85,6 @@ pub struct ReaderLaneMetricsSnapshot {
     pub retired_replaced_workers: u64,
     pub quarantine_exhausted_rejections: u64,
     pub pool_size: usize,
-    pub last_checkpoint_succeeded: Option<bool>,
-    pub current_wal_frames: Option<u64>,
 }
 
 /// Backend-neutral value export for reader diagnostics. Lanes are keyed by
@@ -158,8 +129,6 @@ struct ReaderLaneMetrics {
     retired_replaced_workers: AtomicU64,
     quarantine_exhausted_rejections: AtomicU64,
     pool_size: AtomicUsize,
-    last_checkpoint_succeeded: AtomicUsize,
-    current_wal_frames: AtomicU64,
 }
 
 impl ReaderLaneMetrics {
@@ -178,13 +147,10 @@ impl ReaderLaneMetrics {
             retired_replaced_workers: AtomicU64::new(0),
             quarantine_exhausted_rejections: AtomicU64::new(0),
             pool_size: AtomicUsize::new(pool_size),
-            last_checkpoint_succeeded: AtomicUsize::new(CheckpointStatus::Unobserved as usize),
-            current_wal_frames: AtomicU64::new(0),
         }
     }
 
     fn snapshot(&self) -> ReaderLaneMetricsSnapshot {
-        let checkpoint = CheckpointStatus::load(&self.last_checkpoint_succeeded);
         ReaderLaneMetricsSnapshot {
             lane: self.lane,
             queue_depth: self.queue_depth.load(Ordering::Relaxed),
@@ -201,10 +167,6 @@ impl ReaderLaneMetrics {
                 .quarantine_exhausted_rejections
                 .load(Ordering::Relaxed),
             pool_size: self.pool_size.load(Ordering::Relaxed),
-            last_checkpoint_succeeded: checkpoint.as_option(),
-            current_wal_frames: checkpoint
-                .as_option()
-                .map(|_| self.current_wal_frames.load(Ordering::Relaxed)),
         }
     }
 }
@@ -1607,16 +1569,6 @@ mod tests {
         assert_eq!(metrics.interrupted_while_active, 1);
         assert_eq!(metrics.current_quarantined_workers, 0);
         assert_eq!(metrics.pool_size, 1);
-    }
-
-    #[test]
-    fn metrics_snapshot_exposes_unobserved_wal_health() {
-        let metrics = super::ReaderLaneMetrics::new("test", 1).snapshot();
-        assert_eq!(metrics.lane, "test");
-        assert_eq!(metrics.last_checkpoint_succeeded, None);
-        assert_eq!(metrics.current_wal_frames, None);
-        assert_eq!(metrics.pool_size, 1);
-        assert_eq!(metrics.in_flight, 0);
     }
 
     async fn wait_for_metrics(

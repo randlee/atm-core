@@ -802,3 +802,45 @@ impl atm_core::boundary::CronModuleMailDelivery for RecordingCronModuleMailDeliv
             })
     }
 }
+
+/// Builds a retained logger for isolated test fixtures with their chosen policy.
+pub fn retained_logger(
+    name: &str,
+    directory: &std::path::Path,
+    policy: atm_observability::RetainedLogPolicy,
+) -> atm_observability::RetainedLogger {
+    atm_observability::build_retained_logger(name, directory, policy, None)
+        .expect("test retained logger")
+}
+
+/// Common retained-log policy for test fixtures.
+pub fn retained_log_policy() -> atm_observability::RetainedLogPolicy {
+    atm_observability::RetainedLogPolicy {
+        rotation_max_bytes: 1024 * 1024,
+        rotation_max_files: 2,
+        retention_max_age: std::time::Duration::from_secs(60),
+        maintenance_cadence: std::time::Duration::from_secs(60),
+        writer_shutdown_timeout: std::time::Duration::from_secs(1),
+        maintenance_max_work_per_pass: Some(2),
+    }
+}
+
+/// Runs a child to completion, killing and reaping it if its failure guard expires.
+pub fn run_bounded_child(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    use wait_timeout::ChildExt;
+    let mut child = command.spawn()?;
+    match child.wait_timeout(timeout)? {
+        Some(status) => Ok(status),
+        None => {
+            child.kill()?;
+            child.wait()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "child exceeded failure guard",
+            ))
+        }
+    }
+}

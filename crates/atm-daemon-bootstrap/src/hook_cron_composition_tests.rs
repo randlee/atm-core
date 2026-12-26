@@ -1661,27 +1661,15 @@ async fn transition_failure_reaches_retained_jsonl() {
 }
 
 fn transition_failure_reaches_retained_jsonl_inner() {
-    use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+    use atm_observability::TracingBridgeLayer;
     use tracing_subscriber::prelude::*;
     let directory = tempfile::tempdir().unwrap();
     let logs = directory.path().join("logs");
-    let duration = Duration::from_secs(60);
-    let logger = Arc::new(
-        build_retained_logger(
-            "atm",
-            &logs,
-            RetainedLogPolicy {
-                rotation_max_bytes: 1024 * 1024,
-                rotation_max_files: 2,
-                retention_max_age: duration,
-                maintenance_cadence: duration,
-                writer_shutdown_timeout: duration,
-                maintenance_max_work_per_pass: Some(2),
-            },
-            None,
-        )
-        .unwrap(),
-    );
+    let logger = Arc::new(atm_runtime_test_support::retained_logger(
+        "atm",
+        &logs,
+        atm_runtime_test_support::retained_log_policy(),
+    ));
     let subscriber = tracing_subscriber::registry().with(TracingBridgeLayer::new(logger.clone()));
     tracing::subscriber::with_default(subscriber, || {
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -571,44 +571,16 @@ mod tests {
         }
     }
 
-    fn seed_roster_sql(path: &std::path::Path, sql: &str) {
-        let python = if cfg!(windows) { "python" } else { "python3" };
-        let mut child = std::process::Command::new(python)
-            .arg("-c")
-            .arg("import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.executescript(sys.argv[2]); db.commit()")
-            .arg(path).arg(sql).spawn().expect("run Python SQLite fixture");
-        let guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("check SQLite fixture") {
-                break status;
-            }
-            if std::time::Instant::now() >= guard {
-                child.kill().expect("kill stuck SQLite fixture");
-                let reap_guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
-                while child.try_wait().expect("reap SQLite fixture").is_none() {
-                    assert!(
-                        std::time::Instant::now() < reap_guard,
-                        "SQLite fixture did not reap"
-                    );
-                    std::thread::yield_now();
-                }
-                panic!("SQLite fixture exceeded failure guard");
-            }
-            std::thread::yield_now();
-        };
-        assert!(status.success());
-    }
-
     #[test]
     fn bootstrap_hydrates_other_teams_and_retains_each_invalid_row_warning() {
-        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
-        use std::{sync::Arc, time::Duration};
+        use atm_observability::TracingBridgeLayer;
+        use std::sync::Arc;
         use tracing_subscriber::prelude::*;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("roster.sqlite");
         drop(atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap());
-        seed_roster_sql(
+        atm_storage_rusqlite::seed_sql_for_test(
             &path,
             r#"
             PRAGMA ignore_check_constraints = ON;
@@ -619,23 +591,12 @@ mod tests {
             ('bad/team', 'bad-one', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
             ('bad/team', 'bad-two', 'permanent', 'codex-cli', 'worker', '', '{}', 'now');
         "#,
-        );
-        let logger = Arc::new(
-            build_retained_logger(
-                "atm",
-                &directory.path().join("logs"),
-                RetainedLogPolicy {
-                    rotation_max_bytes: 1024 * 1024,
-                    rotation_max_files: 2,
-                    retention_max_age: Duration::from_secs(60),
-                    maintenance_cadence: Duration::from_secs(60),
-                    writer_shutdown_timeout: Duration::from_secs(1),
-                    maintenance_max_work_per_pass: Some(2),
-                },
-                None,
-            )
-            .unwrap(),
-        );
+        ).expect("seed roster fixture");
+        let logger = Arc::new(atm_runtime_test_support::retained_logger(
+            "atm",
+            &directory.path().join("logs"),
+            atm_runtime_test_support::retained_log_policy(),
+        ));
         let subscriber =
             tracing_subscriber::Registry::default().with(TracingBridgeLayer::new(logger.clone()));
         let assembly = tracing::subscriber::with_default(subscriber, || {
@@ -690,32 +651,21 @@ mod tests {
 
     #[test]
     fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
-        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
-        use std::{sync::Arc, time::Duration};
+        use atm_observability::TracingBridgeLayer;
+        use std::sync::Arc;
         use tracing_subscriber::prelude::*;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("roster.sqlite");
         let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
-        seed_roster_sql(
+        atm_storage_rusqlite::seed_sql_for_test(
             &path,
             r#"INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', '"PRIVATE_SCALAR_VALUE"', 'now');"#,
-        );
-        let logger = Arc::new(
-            build_retained_logger(
-                "atm",
-                &directory.path().join("logs"),
-                RetainedLogPolicy {
-                    rotation_max_bytes: 1024 * 1024,
-                    rotation_max_files: 2,
-                    retention_max_age: Duration::from_secs(60),
-                    maintenance_cadence: Duration::from_secs(60),
-                    writer_shutdown_timeout: Duration::from_secs(1),
-                    maintenance_max_work_per_pass: Some(2),
-                },
-                None,
-            )
-            .unwrap(),
-        );
+        ).expect("seed roster fixture");
+        let logger = Arc::new(atm_runtime_test_support::retained_logger(
+            "atm",
+            &directory.path().join("logs"),
+            atm_runtime_test_support::retained_log_policy(),
+        ));
         let subscriber =
             tracing_subscriber::Registry::default().with(TracingBridgeLayer::new(logger.clone()));
         tracing::subscriber::with_default(subscriber, || {
@@ -993,15 +943,11 @@ mod tests {
             return;
         }
         let log_dir = tempfile::tempdir().expect("temp log dir");
-        let logger = std::sync::Arc::new(
-            atm_observability::build_retained_logger(
-                "atm-test",
-                log_dir.path(),
-                test_retained_log_policy(),
-                None,
-            )
-            .expect("retained logger builds"),
-        );
+        let logger = std::sync::Arc::new(atm_runtime_test_support::retained_logger(
+            "atm-test",
+            log_dir.path(),
+            test_retained_log_policy(),
+        ));
         let bridge = std::sync::Arc::new(atm_observability::TracingBridgeLayer::new(logger));
         super::register_bridge(std::sync::Arc::clone(&bridge));
 

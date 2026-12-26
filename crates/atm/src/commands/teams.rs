@@ -442,13 +442,7 @@ impl AddMemberCommand {
                 self.agent_type,
                 self.model,
                 member_home_dir,
-                atm_core::team_admin::BackendOptions {
-                    backend: self.pane_id.as_ref().map(|_| "tmux"),
-                    target: self.pane_id.as_deref(),
-                    session: None,
-                    alias: None,
-                    clear_alias: false,
-                },
+                atm_core::team_admin::BackendOptions::tmux_pane(self.pane_id.as_deref()),
             )
         }?;
         request
@@ -592,13 +586,7 @@ impl UpdateMemberCommand {
                 self.harness,
                 self.agent_type,
                 self.model,
-                atm_core::team_admin::BackendOptions {
-                    backend: self.pane_id.as_ref().map(|_| "tmux"),
-                    target: self.pane_id.as_deref(),
-                    session: None,
-                    alias: None,
-                    clear_alias: false,
-                },
+                atm_core::team_admin::BackendOptions::tmux_pane(self.pane_id.as_deref()),
             )
         }?;
         request

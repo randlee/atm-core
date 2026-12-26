@@ -29,7 +29,7 @@ forbidden = []
 
 [contracts]
 request_types = ["HookTarget","HookRequest","RequestDeadline"]
-response_types = ["HookOutcome", "HookDoctorReply", "StopReply"]
+response_types = ["HookOutcome", "HookDoctorReply"]
 error_types = ["AtmError"]
 
 [testing]

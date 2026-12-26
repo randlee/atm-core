@@ -347,7 +347,6 @@ fn replacement_runtime_config_with_direct_peer(
             // busy_timeout are both derived from; do not hardcode a
             // different value here without updating that module's contract.
             NonZeroDuration::new(SERVER_REQUEST_BUDGET).expect("non-zero request timeout"),
-            NonZeroDuration::new(REPLACEMENT_DRAIN_DEADLINE).expect("non-zero shutdown timeout"),
         ),
     )
     .with_direct_peer_tcp(direct_peer_tcp)

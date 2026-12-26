@@ -222,8 +222,10 @@ impl DoctorProjection for StorageDoctorProjection {
 impl StorageDoctorProjection {
     #[cfg(test)]
     fn test_remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
-        self.frozen_clock
-            .map_or_else(|| deadline.remaining(), |now| deadline.remaining_at(now))
+        self.frozen_clock.map_or_else(
+            || deadline.remaining(),
+            |now| deadline.test_remaining_at(now),
+        )
     }
 
     #[cfg(test)]
