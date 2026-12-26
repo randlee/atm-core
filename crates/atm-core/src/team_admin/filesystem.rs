@@ -24,17 +24,18 @@ pub(super) fn backup_team_from_roster_store(
         ))
     })?;
 
+    let mut skipped_entries = 0;
     copy_regular_files(
         &team_dir.join("inboxes"),
         &backup_dir.join("inboxes"),
         |name| !name.starts_with('.') && !name.ends_with(".lock"),
-        &mut 0,
+        &mut skipped_entries,
     )?;
     copy_regular_files(
         &tasks_dir_from_home(&request.home_dir, &request.team)?,
         &backup_dir.join("tasks"),
         |name| name == ".highwatermark" || name.ends_with(".json"),
-        &mut 0,
+        &mut skipped_entries,
     )?;
     write_roster_audit_snapshot(&backup_dir, roster_store, &request.team)?;
 
@@ -42,6 +43,7 @@ pub(super) fn backup_team_from_roster_store(
         action: "backup",
         team: request.team,
         backup_path: backup_dir,
+        skipped_entries,
     })
 }
 

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
@@ -175,6 +176,11 @@ pub(crate) fn parse_peer_wire_mode(
         let Ok(argument) = argument.into_string() else {
             continue;
         };
+        if argument.starts_with("--direct-peer-port") {
+            return Err(AtmError::config(
+                "--direct-peer-port is unsupported; configure `atm peer interface set --bind`",
+            ));
+        }
         let Some(value) =
             take_single_flag_value(&mut arguments, &argument, "--peer-wire-security", || {
                 AtmError::peer_wire_mode_invalid(
@@ -196,7 +202,11 @@ pub(crate) fn parse_peer_wire_mode(
                 ));
             }
         };
-        mode = Some(parsed);
+        if mode.replace(parsed).is_some() {
+            return Err(AtmError::peer_wire_mode_invalid(
+                "--peer-wire-security may be supplied only once",
+            ));
+        }
     }
     Ok(mode.unwrap_or_default())
 }
@@ -324,18 +334,33 @@ mod direct_peer_port_tests {
             OsString::from("atm-daemon"),
             OsString::from("--direct-peer-port=43101"),
         ];
-        assert_eq!(
-            super::parse_peer_wire_mode(retired.clone())
-                .expect("retired flag is ignored")
-                .security()
-                .as_launch_value(),
-            "mutual-tls"
-        );
-        assert_eq!(
-            super::parse_peer_pool_config_with_environment(retired, |_| None)
-                .expect("retired flag is ignored"),
-            atm_http_runtime::PeerPoolConfig::default()
-        );
+        let error = super::parse_peer_wire_mode(retired)
+            .expect_err("retired direct port flag must be rejected");
+        assert!(error.message().contains(
+            "--direct-peer-port is unsupported; configure `atm peer interface set --bind`"
+        ));
+    }
+
+    #[test]
+    fn duplicate_peer_launch_flags_are_refused() {
+        let wire = super::parse_peer_wire_mode([
+            OsString::from("atm-daemon"),
+            OsString::from("--peer-wire-security=mutual-tls"),
+            OsString::from("--peer-wire-security=plaintext-test"),
+        ])
+        .expect_err("duplicate peer-wire mode must be rejected");
+        assert!(wire.message().contains("may be supplied only once"));
+
+        let pool = super::parse_peer_pool_config_with_environment(
+            [
+                OsString::from("atm-daemon"),
+                OsString::from("--peer-pool-max-per-peer=2"),
+                OsString::from("--peer-pool-max-per-peer=3"),
+            ],
+            |_| None,
+        )
+        .expect_err("duplicate peer-pool value must be rejected");
+        assert!(pool.message().contains("may be supplied only once"));
     }
 
     #[test]
@@ -570,10 +595,16 @@ fn apply_peer_pool_launch_overrides(
 ) -> Result<(), AtmError> {
     let mut arguments = arguments.into_iter();
     let _program = arguments.next();
+    let mut seen = HashSet::new();
     while let Some(argument) = arguments.next() {
         let Some((name, value)) = peer_pool_launch_argument(&mut arguments, argument)? else {
             continue;
         };
+        if !seen.insert(name) {
+            return Err(AtmError::config(format!(
+                "{name} may be supplied only once"
+            )));
+        }
         match name {
             "--peer-pool-max-per-peer" => {
                 config.max_per_peer = parse_pool_number(name, value)?;

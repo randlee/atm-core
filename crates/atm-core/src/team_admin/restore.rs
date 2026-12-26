@@ -676,6 +676,35 @@ mod tests {
     }
 
     #[test]
+    fn backup_reports_an_unreadable_entry() {
+        let home = tempdir().expect("temporary home");
+        let store = RecordingRosterStore::default();
+        store.seed_team(TEST_TEAM, vec![roster_member(TEST_TEAM, ROLE_TEAM_LEAD)]);
+        let inboxes = home
+            .path()
+            .join(".claude")
+            .join("teams")
+            .join(TEST_TEAM)
+            .join("inboxes");
+        write_text(&inboxes.join("good.json"), "good");
+        write_text(&inboxes.join("bad.json"), "bad");
+        super::super::filesystem::fail_entry_after_scans(inboxes, "bad.json".into(), 0);
+        let outcome = super::super::backup_team_with_roster_store(
+            &store,
+            super::super::BackupRequest::new(home.path().to_path_buf(), TEST_TEAM)
+                .expect("request"),
+        )
+        .expect("backup succeeds");
+        assert!(outcome.backup_path.join("inboxes/good.json").is_file());
+        assert!(!outcome.backup_path.join("inboxes/bad.json").exists());
+        assert_eq!(outcome.skipped_entries, 1);
+        assert_eq!(
+            serde_json::to_value(outcome).expect("serialize")["skipped_entries"],
+            1
+        );
+    }
+
+    #[test]
     fn skipped_entries_are_reported_in_dry_run_and_applied_results() {
         let tempdir = tempdir().expect("tempdir");
         let team = TEST_TEAM.parse().expect("team");

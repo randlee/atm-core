@@ -465,12 +465,20 @@ impl BackupCommand {
         let outcome = with_retained_roster_store(|roster_store| {
             team_admin::backup_team_with_roster_store(roster_store, request)
         })?;
+        if let Some(warning) = backup_skipped_warning(outcome.skipped_entries, json) {
+            eprintln!("{warning}");
+        }
         output::print_backup_result(&outcome, json)
     }
 
     fn build_request(self, home_dir: PathBuf) -> Result<BackupRequest> {
         BackupRequest::new(home_dir, &self.team).map_err(Into::into)
     }
+}
+
+fn backup_skipped_warning(skipped: usize, json: bool) -> Option<String> {
+    (!json && skipped > 0)
+        .then(|| format!("Warning: skipped {skipped} unreadable directory entries during backup"))
 }
 
 impl SetNudgeTemplateCommand {
@@ -1513,6 +1521,16 @@ mod tests {
                 .block_on(command.run(&CliObservability::fallback()))
                 .expect("teams --members run");
         });
+    }
+
+    #[test]
+    fn backup_cli_reports_skipped_entries_only_for_human_output() {
+        assert_eq!(
+            super::backup_skipped_warning(1, false).as_deref(),
+            Some("Warning: skipped 1 unreadable directory entries during backup")
+        );
+        assert_eq!(super::backup_skipped_warning(0, false), None);
+        assert_eq!(super::backup_skipped_warning(1, true), None);
     }
 
     #[test]
