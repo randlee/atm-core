@@ -33,6 +33,7 @@ use tempfile::TempDir;
 #[cfg(unix)]
 const TEST_LOCK_COMPLETION_CEILING: Duration = Duration::from_secs(30);
 const TEST_RESULT_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
 const TEST_SUPERVISOR_TIMEOUT: Duration = Duration::from_secs(60);
 const TEST_TEAM: &str = "test-team";
 const TEST_SENDER: &str = "sender-a";
