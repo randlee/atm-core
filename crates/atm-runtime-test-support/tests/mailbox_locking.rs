@@ -43,6 +43,32 @@ const PRIMARY_AGENT: &str = TEST_SENDER;
 const SECONDARY_AGENT: &str = TEST_QA;
 const TEAM_LEAD: &str = ROLE_TEAM_LEAD;
 
+/// Runs a child to completion, killing and reaping it if its failure guard expires.
+#[cfg(unix)]
+fn run_bounded_child(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    use wait_timeout::ChildExt;
+    let mut child = command.spawn()?;
+    match child.wait_timeout(timeout) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => {
+            child.kill()?;
+            child.wait()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "child exceeded failure guard",
+            ))
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
 /// Run a real-lock test in an isolated, bounded child process; returns true in the parent.
 #[cfg(unix)]
 pub fn supervise_current_test(name: &str, timeout: std::time::Duration) -> bool {
@@ -50,7 +76,7 @@ pub fn supervise_current_test(name: &str, timeout: std::time::Duration) -> bool 
     if std::env::var_os(CHILD).is_some() {
         return false;
     }
-    let status = atm_runtime_test_support::run_bounded_child(
+    let status = run_bounded_child(
         std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args(["--exact", name, "--nocapture"])
             .env(CHILD, "1"),

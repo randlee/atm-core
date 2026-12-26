@@ -20,10 +20,7 @@ use atm_storage::{
 };
 use atm_storage_rusqlite::SqliteStorageFactory;
 
-mod bounded_child;
 pub mod task_telemetry;
-
-pub use bounded_child::run_bounded_child;
 
 pub use atm_core::boundary::{
     DummyHookRunner, RecordingCronScheduler, RecordingHookActionDispatcher, RecordingTaskCommands,
