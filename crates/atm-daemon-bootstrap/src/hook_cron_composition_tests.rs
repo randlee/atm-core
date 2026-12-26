@@ -1668,7 +1668,10 @@ fn transition_failure_reaches_retained_jsonl_inner() {
     let logger = Arc::new(atm_runtime_test_support::retained_logger(
         "atm",
         &logs,
-        atm_runtime_test_support::retained_log_policy(),
+        atm_observability::RetainedLogPolicy {
+            writer_shutdown_timeout: Duration::from_secs(60),
+            ..atm_runtime_test_support::retained_log_policy()
+        },
     ));
     let subscriber = tracing_subscriber::registry().with(TracingBridgeLayer::new(logger.clone()));
     tracing::subscriber::with_default(subscriber, || {
