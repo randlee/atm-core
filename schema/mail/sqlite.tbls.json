@@ -4,26 +4,31 @@
     {
       "name": "atm_storage_schema_version",
       "type": "table",
+      "comment": "Single-row table holding the SQLite storage schema version that the storage crate installed (STORAGE_SCHEMA_VERSION). It is written on every open and only moves forward.",
       "columns": [
         {
           "name": "major",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Major part of the storage schema version."
         },
         {
           "name": "minor",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Minor part of the storage schema version."
         },
         {
           "name": "patch",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Patch part of the storage schema version."
         },
         {
           "name": "singleton",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Fixed key. Must be 1 (primary key with CHECK singleton = 1)."
         }
       ],
       "constraints": [
@@ -78,52 +83,62 @@
     {
       "name": "cron_delivery_intent",
       "type": "table",
+      "comment": "One row per outbound delivery owed for a cron transition: a lifecycle notice or a module mail output. It is keyed by schedule, generation, transition and output index, is written when a transition commits, has its state updated after each delivery attempt, and pending rows are read as delivery work.",
       "columns": [
         {
           "name": "generation",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Schedule generation of the transition that produced the delivery."
         },
         {
           "name": "kind",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Delivery kind: lifecycle or module_mail."
         },
         {
           "name": "output_index",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Index of the module mail output within the transition, starting at 0. NULL for lifecycle notices."
         },
         {
           "name": "payload",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "JSON text of the delivery. Lifecycle payloads carry team, recipient, name and event. Module mail payloads carry message id, team, recipient, name and output."
         },
         {
           "name": "receipt",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Receipt id for a delivered row. NULL otherwise."
         },
         {
           "name": "retry_cause",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Reason a delivery is unknown and needs reconciliation. Set only when state is unknown. Rows written before this column existed carry a fixed text."
         },
         {
           "name": "schedule_id",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Id of the cron schedule whose transition produced the delivery."
         },
         {
           "name": "state",
           "type": "TEXT",
           "nullable": false,
-          "default": "'pending'"
+          "default": "'pending'",
+          "comment": "Delivery state: pending, delivered, suppressed, recipient_unavailable or unknown. Pending and unknown rows are returned as pending work."
         },
         {
           "name": "transition_seq",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Transition number (cron_transition_event.transition_seq) that produced the delivery."
         }
       ],
       "indexes": [
@@ -206,111 +221,132 @@
     {
       "name": "cron_schedule",
       "type": "table",
+      "comment": "One row per named cron schedule, unique by team, phase and name. It holds the schedule definition and its run state, is written by the cron start, end and transition-commit paths, and is read by the cron scheduler (active rows) and cron list.",
       "columns": [
         {
           "name": "active",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1"
+          "default": "1",
+          "comment": "1 while the schedule is running, 0 after it has ended."
         },
         {
           "name": "args",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "JSON array of string arguments passed to the hook."
         },
         {
           "name": "created_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time the schedule was created, or restarted (a restart overwrites it), as timestamp text."
         },
         {
           "name": "created_by",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent that created the schedule. Lifecycle notices for the schedule go to this agent."
         },
         {
           "name": "cron_expr",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Cron expression that sets when the schedule runs."
         },
         {
           "name": "custom",
           "type": "TEXT",
           "nullable": false,
-          "default": "'{}'"
+          "default": "'{}'",
+          "comment": "JSON object of caller-supplied extra fields, stored as text."
         },
         {
           "name": "cwd",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Working directory sent with each hook request."
         },
         {
           "name": "ended_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Time the schedule ended by end or stop. NULL while active."
         },
         {
           "name": "generation",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1"
+          "default": "1",
+          "comment": "Run generation, starting at 1 and incremented on each restart. Transition commits for a different generation are refused as stale."
         },
         {
           "name": "id",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Integer row id, assigned on insert. Kept when an ended schedule is restarted."
         },
         {
           "name": "jitter_s",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "Jitter window in seconds, applied before and after each scheduled run. Must be 0 or more."
         },
         {
           "name": "last_outcome",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Text summary of the most recent run: ok, actions:N, failure:detail, or stopped: reason."
         },
         {
           "name": "last_run_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Time of the most recent run outcome. NULL after a restart."
         },
         {
           "name": "module_path",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Path of the hook module the scheduler runs on each tick."
         },
         {
           "name": "name",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Schedule name, unique within team and phase."
         },
         {
           "name": "phase",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Phase id the schedule belongs to."
         },
         {
           "name": "stop_hook",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "1 when the schedule stops once the stop hook reports done, 0 for an until-stop schedule. Exactly one of until_at and stop_hook is set."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team the schedule belongs to."
         },
         {
           "name": "timeout_ms",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Hook run timeout in milliseconds. Must be greater than 0."
         },
         {
           "name": "until_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "End time for an until-stop schedule. NULL for a hook-stop schedule."
         }
       ],
       "indexes": [
@@ -417,46 +453,55 @@
     {
       "name": "cron_transition_event",
       "type": "table",
+      "comment": "One row per run transition of a cron schedule generation (success, continue, failure or stopped), numbered by transition_seq. It is the durable record used to suppress repeated failure notices and to build delivery keys, and it is written by the cron transition commit.",
       "columns": [
         {
           "name": "failure_code",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Error code of the failure, when one is set. NULL otherwise."
         },
         {
           "name": "failure_detail",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Single-line diagnostic text for a failure. NULL otherwise. Required when failure_kind is set."
         },
         {
           "name": "failure_kind",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Failure class name for a failure transition: Timeout, MalformedReply, RunnerExit, Refused, ActionFailed, StopCheckFailed or TransitionCommitFailed. NULL otherwise."
         },
         {
           "name": "generation",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Schedule generation the transition belongs to."
         },
         {
           "name": "schedule_id",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Id of the cron schedule (cron_schedule.id) the transition belongs to."
         },
         {
           "name": "transition_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time of the transition, as timestamp text. Unique per schedule generation. Moved 1 ns later when it would not be after the previous transition."
         },
         {
           "name": "transition_kind",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Transition type: success, continue, failure or stopped."
         },
         {
           "name": "transition_seq",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Transition number within one schedule generation, starting at 1."
         }
       ],
       "indexes": [
@@ -578,126 +623,151 @@
     {
       "name": "decomposed_messages",
       "type": "view",
+      "comment": "View with one row per template-backed message (template_sha not NULL), joining mail_messages to its message_templates row and its mail_message_states row. The Rust code only creates it; it is queried with SQL directly.",
       "columns": [
         {
           "name": "acknowledged_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Acknowledgement time from mail_message_states, NULL until acknowledged."
         },
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Recipient agent name, from mail_messages."
         },
         {
           "name": "applied_template_tags_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON array of tags applied by the template workflow, from mail_messages."
         },
         {
           "name": "category",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Message category, from mail_messages."
         },
         {
           "name": "derived_tags_json",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON array of effective tags that are in neither tags_json nor applied_template_tags_json; NULL when there is no workflow scope, '[]' when none remain."
         },
         {
           "name": "effective_tags_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON array of effective workflow tags, from mail_messages."
         },
         {
           "name": "from_agent",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Sender agent name, from mail_messages."
         },
         {
           "name": "instance_tags_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Same value as tags_json; the view exposes it under this name."
         },
         {
           "name": "message_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 envelope timestamp, from mail_messages."
         },
         {
           "name": "message_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "ULID message identifier, from mail_messages; NULL when absent."
         },
         {
           "name": "pending_ack_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Time an acknowledgement was requested, from mail_message_states."
         },
         {
           "name": "read",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Read flag from mail_message_states, 1 or 0; NULL when no state row exists."
         },
         {
           "name": "summary",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Summary, from mail_messages."
         },
         {
           "name": "tags_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON array of the message's own tags, from mail_messages."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Team name, from mail_messages."
         },
         {
           "name": "template_sha",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "SHA identity of the template used, from mail_messages."
         },
         {
           "name": "template_type",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Template type from the template's metadata.type, from message_templates; NULL when the template has none."
         },
         {
           "name": "vars_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON object of template variable values, from mail_messages."
         },
         {
           "name": "workflow_iteration",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow iteration, from mail_messages; NULL when no iteration."
         },
         {
           "name": "workflow_scope_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow scope identifier, from mail_messages; NULL when no workflow."
         },
         {
           "name": "workflow_scope_kind",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow scope kind, from mail_messages; NULL when no workflow."
         },
         {
           "name": "workflow_stage",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow stage, from mail_messages; NULL when no workflow."
         },
         {
           "name": "workflow_state",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow state, from mail_messages; NULL when no workflow."
         },
         {
           "name": "workflow_transition",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow transition, from mail_messages; NULL when no workflow."
         }
       ],
       "def": "CREATE VIEW decomposed_messages AS\nSELECT m.team, m.agent, m.from_agent, m.message_at, m.message_id,\n       m.template_sha, t.template_type, m.vars_json,\n       m.category, m.tags_json, m.tags_json AS instance_tags_json, m.summary,\n       m.workflow_scope_kind, m.workflow_scope_id, m.workflow_state,\n       m.workflow_stage, m.workflow_transition, m.workflow_iteration,\n       m.applied_template_tags_json,\n       CASE WHEN m.workflow_scope_kind IS NULL THEN NULL ELSE COALESCE((\n           SELECT json_group_array(effective.value)\n           FROM json_each(COALESCE(m.effective_tags_json, '[]')) AS effective\n           WHERE NOT EXISTS (\n               SELECT 1 FROM json_each(COALESCE(m.tags_json, '[]')) AS instance\n               WHERE instance.value = effective.value\n           )\n           AND NOT EXISTS (\n               SELECT 1 FROM json_each(COALESCE(m.applied_template_tags_json, '[]')) AS applied\n               WHERE applied.value = effective.value\n           )\n       ), '[]') END AS derived_tags_json,\n       m.effective_tags_json,\n       s.read, s.acknowledged_at, s.pending_ack_at\nFROM mail_messages m\nJOIN message_templates t ON t.template_sha = m.template_sha\nLEFT JOIN mail_message_states s\n  ON (s.team, s.agent, s.message_key) = (m.team, m.agent, m.message_key)\nWHERE m.template_sha IS NOT NULL",
@@ -711,51 +781,61 @@
     {
       "name": "diagnostic_events",
       "type": "table",
+      "comment": "One row per already-redacted diagnostic event recorded to the optional SQLite timeline. Written in batches by the diagnostic writer, queried by diagnostic_timeline.rs and the /v1/diagnostics route, and pruned by age and row count.",
       "columns": [
         {
           "name": "code",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Optional diagnostic code string, such as 'ATM_TEST'. NULL when the event has none."
         },
         {
           "name": "component",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Name of the component that emitted the event. Required; queries filter by prefix."
         },
         {
           "name": "correlation_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Optional correlation identifier that groups related events. NULL when none is set."
         },
         {
           "name": "detail",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Optional compact JSON object holding only the allowlisted fields from the tracing bridge. Truncated to a fixed maximum byte size before storage."
         },
         {
           "name": "id",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "SQLite rowid assigned on insert. Used with ts_unix_ms as the pagination cursor."
         },
         {
           "name": "level",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Event level as given by the caller. Query filtering treats it case-insensitively as trace, debug, info, warn or error."
         },
         {
           "name": "message",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Human-readable event text. Required."
         },
         {
           "name": "origin",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Where the event came from. The tracing bridge sets it to 'tracing'. Required."
         },
         {
           "name": "ts_unix_ms",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Event time as milliseconds since the Unix epoch. Rows older than 7 days are pruned, and the table is capped at 20,000 rows."
         }
       ],
       "indexes": [
@@ -793,21 +873,25 @@
     {
       "name": "escalation_recipients",
       "type": "table",
+      "comment": "One row per address that receives escalations for a scope, either the daemon-wide scope or one team. Read by task_store.rs and the effective-recipient lookup, which falls back to the daemon scope when a team has no rows.",
       "columns": [
         {
           "name": "added_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of when the recipient was added."
         },
         {
           "name": "address",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Recipient address in the AgentAddress text form (agent, optional chat id, then @team and optional .host). Part of the primary key; duplicates for the same scope are ignored on insert."
         },
         {
           "name": "scope_key",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Scope the recipient belongs to: 'daemon' for the daemon-wide list or 'team:\u003cteam name\u003e' for a team list. Part of the primary key."
         }
       ],
       "indexes": [
@@ -838,46 +922,55 @@
     {
       "name": "graft_receiver_endpoints",
       "type": "table",
+      "comment": "One row per team and agent holding the current durable receiver lease for a graft endpoint. Written and read by graft_receiver_endpoint_store.rs; a lease is taken with register, checked by owner generation on refresh and unregister, and marked unreachable on failure.",
       "columns": [
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent name of the receiver. Part of the primary key."
         },
         {
           "name": "capability",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Local capability token stored as base64url text, decoded to LocalCapability on read."
         },
         {
           "name": "endpoint",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Socket address (host:port) where the receiver listens, stored as text and parsed as a socket address on read."
         },
         {
           "name": "last_seen_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of the last register or refresh of the lease."
         },
         {
           "name": "owner_generation",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Identifier of the process generation that owns the lease. Refresh, mark_unreachable and unregister act only when it matches the stored value."
         },
         {
           "name": "registered_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of when the lease was last registered."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team name of the receiver. Part of the primary key."
         },
         {
           "name": "unreachable_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 UTC timestamp of the first mark_unreachable since the last register or refresh. NULL when the endpoint is not marked unreachable."
         }
       ],
       "indexes": [
@@ -908,63 +1001,75 @@
     {
       "name": "hook_registration",
       "type": "table",
+      "comment": "One row per hook registered for a team and phase, keyed by team, phase and hook name. A disabled registration keeps its row with disabled_at set. Written by the hook register and disable paths and read by the hook dispatch and hook registry routes.",
       "columns": [
         {
           "name": "active",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1"
+          "default": "1",
+          "comment": "1 while the registration is active, 0 after it is disabled."
         },
         {
           "name": "custom",
           "type": "TEXT",
           "nullable": false,
-          "default": "'{}'"
+          "default": "'{}'",
+          "comment": "JSON object of extra fields supplied at registration, stored as text."
         },
         {
           "name": "cwd",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Working directory sent with each hook request."
         },
         {
           "name": "disabled_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Time the hook was disabled. NULL while active."
         },
         {
           "name": "hook",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Hook name: task.assign, task.start, task.close, task.move, task.list, task.events, cron.tick or cron.stop."
         },
         {
           "name": "module_path",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Path of the hook module to run."
         },
         {
           "name": "phase",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Phase id the registration applies to."
         },
         {
           "name": "registered_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time the hook was registered, as timestamp text. Kept while the registration stays active. Replaced when a disabled hook is registered again."
         },
         {
           "name": "registered_by",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent that registered the hook."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team that owns the registration (primary key with phase and hook)."
         },
         {
           "name": "timeout_ms",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Hook run timeout in milliseconds. Must be greater than 0."
         }
       ],
       "indexes": [
@@ -1025,64 +1130,76 @@
     {
       "name": "mail_message_search_documents",
       "type": "table",
+      "comment": "One row per searchable mailbox message copy, holding the text and flattened tag and variable values that mail_messages_fts indexes. Written in the same transaction as the mail_messages row, and kept in step with mail_messages_fts by triggers.",
       "columns": [
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent name of the mailbox that holds this copy; part of the unique key."
         },
         {
           "name": "body_text",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Indexed message text; empty for template-backed messages, whose text is indexed through message_templates_fts."
         },
         {
           "name": "from_agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Sender agent name indexed for search; empty string when absent."
         },
         {
           "name": "message_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 envelope timestamp copied from mail_messages; empty string when no value was available."
         },
         {
           "name": "message_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "ULID message identifier copied from mail_messages, NULL when the message has none."
         },
         {
           "name": "message_key",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Message key of the mail_messages row this document mirrors; part of the unique key."
         },
         {
           "name": "search_rowid",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Integer primary key; the rowid used to link this row to mail_messages_fts."
         },
         {
           "name": "summary",
           "type": "TEXT",
           "nullable": false,
-          "default": "''"
+          "default": "''",
+          "comment": "Indexed summary text; empty string when the message has none."
         },
         {
           "name": "tags",
           "type": "TEXT",
           "nullable": false,
-          "default": "''"
+          "default": "''",
+          "comment": "Space-separated values flattened from tags_json, with keys sorted; empty string when there are no tags."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team name of the mailbox that holds this copy; part of the unique key."
         },
         {
           "name": "var_values",
           "type": "TEXT",
           "nullable": false,
-          "default": "''"
+          "default": "''",
+          "comment": "Space-separated values flattened from vars_json; empty for ordinary messages, which store no variables."
         }
       ],
       "indexes": [
@@ -1138,63 +1255,75 @@
     {
       "name": "mail_message_states",
       "type": "table",
+      "comment": "One row per mailbox message copy holding its mutable state (read flag, acknowledgement, expiry, soft delete and nudge schedule), keyed like mail_messages. Written by the writer on insert, read, acknowledge, clear and nudge updates; read by mailbox filters, the nudge store and the decomposed_messages view.",
       "columns": [
         {
           "name": "acknowledged_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 time the message was acknowledged, NULL until then."
         },
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent name of the mailbox; part of the primary key and the foreign key to mail_messages."
         },
         {
           "name": "deleted_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 time the message was soft-deleted by a clear operation; read filters hide rows where this is set."
         },
         {
           "name": "expires_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 expiry time; read filters hide the message once this time has passed."
         },
         {
           "name": "message_key",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Message key of the mail_messages row this state belongs to; part of the primary key."
         },
         {
           "name": "nudge_attempts",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "Count of failed automatic nudge deliveries for the current nudge, 0 to 5; reset to 0 when it reaches the limit of 5 and the nudge is rescheduled."
         },
         {
           "name": "nudge_pending_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 time the pending nudge for this message is next due; NULL when no nudge is pending."
         },
         {
           "name": "pending_ack_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 time the message was flagged as needing acknowledgement, NULL when it does not."
         },
         {
           "name": "read",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "Read flag, 1 when read and 0 when unread; CHECK allows only 0 or 1."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team name; part of the primary key and the foreign key to mail_messages."
         },
         {
           "name": "updated_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 time of the last write to this state row, NULL when never set."
         }
       ],
       "indexes": [
@@ -1272,142 +1401,170 @@
     {
       "name": "mail_messages",
       "type": "table",
+      "comment": "One row per message copy in one agent's mailbox, keyed by team, agent and message_key. Written by the SQLite writer when a message is admitted and when a template-backed message is decomposed; read by mailbox listing, read, search and the decomposed_messages view.",
       "columns": [
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Recipient agent name whose mailbox holds this copy."
         },
         {
           "name": "applied_template_tags_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON array of tags applied by the template's workflow; NULL when no workflow."
         },
         {
           "name": "category",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Message category from the message's 'category' metadata, or from the template admission; NULL when unset."
         },
         {
           "name": "content_format",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Content format from the message's 'content_format' metadata, or from the template admission; NULL when unset."
         },
         {
           "name": "destination_chat_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Destination chat identifier from the envelope, NULL when absent."
         },
         {
           "name": "effective_tags_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON array of effective workflow tags; NULL when no workflow."
         },
         {
           "name": "envelope_json",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Serialized message envelope as JSON (sender, text, timestamps, read flag, thread and task fields, and extra metadata); not NULL."
         },
         {
           "name": "from_agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Sender agent name from the envelope."
         },
         {
           "name": "message_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Envelope timestamp in RFC 3339 format, UTC."
         },
         {
           "name": "message_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "ULID message identifier from the envelope, NULL when absent; unique per mailbox when present."
         },
         {
           "name": "message_key",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Immutable message key, 'atm:\u003cmessage id\u003e' or 'ext:\u003cvalue\u003e'; the table CHECK requires one of those prefixes."
         },
         {
           "name": "message_text",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Message body text; NULL for template-backed messages, whose body is rendered from template_sha and vars_json."
         },
         {
           "name": "parent_message_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "message_id of the message this one follows, NULL when not threaded; at most one row per mailbox may name a given parent."
         },
         {
           "name": "recorded_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 UTC time the store recorded this row, set by the writer at insert."
         },
         {
           "name": "source_chat_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Source chat identifier from the envelope, NULL when absent."
         },
         {
           "name": "summary",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Summary from the envelope; NULL when absent."
         },
         {
           "name": "tags_json",
           "type": "TEXT",
           "nullable": false,
-          "default": "'[]'"
+          "default": "'[]'",
+          "comment": "JSON array of string tags on this message; '[]' when there are none."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team name of the mailbox that holds this copy."
         },
         {
           "name": "template_sha",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "SHA identity of the template used to decompose this message (joins message_templates.template_sha); NULL for ordinary messages."
         },
         {
           "name": "thread_mode",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Thread behaviour, 'add-details' or 'supersede', NULL when not set."
         },
         {
           "name": "vars_json",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "JSON object of template variable values for a template-backed message; NULL for ordinary messages."
         },
         {
           "name": "workflow_iteration",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow iteration value from the template workflow declaration; NULL when there is no iteration or no workflow."
         },
         {
           "name": "workflow_scope_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow scope identifier from the template workflow declaration; NULL when no workflow."
         },
         {
           "name": "workflow_scope_kind",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow scope kind from the template workflow declaration; NULL when the message has no workflow."
         },
         {
           "name": "workflow_stage",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow stage from the template workflow declaration; NULL when no workflow."
         },
         {
           "name": "workflow_state",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow state from the template workflow declaration; NULL when no workflow."
         },
         {
           "name": "workflow_transition",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Workflow transition from the template workflow declaration; NULL when no workflow."
         }
       ],
       "indexes": [
@@ -1495,31 +1652,37 @@
     {
       "name": "mail_messages_fts",
       "type": "virtual table",
+      "comment": "External-content FTS5 full-text index over mail_message_search_documents, used by message search with MATCH and snippet. It has no rows of its own; its columns read the content table, and triggers on that table keep the index in step.",
       "columns": [
         {
           "name": "body_text",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.body_text."
         },
         {
           "name": "from_agent",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.from_agent."
         },
         {
           "name": "summary",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.summary."
         },
         {
           "name": "tags",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.tags."
         },
         {
           "name": "var_values",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.var_values."
         }
       ],
       "def": "CREATE VIRTUAL TABLE mail_messages_fts USING fts5(\n    body_text, summary, tags, var_values, from_agent,\n    content='mail_message_search_documents',\n    content_rowid='search_rowid',\n    tokenize='unicode61 remove_diacritics 2',\n    columnsize=0\n)"
@@ -1527,21 +1690,25 @@
     {
       "name": "mail_seen_watermarks",
       "type": "table",
+      "comment": "One row per agent mailbox holding the last-seen timestamp recorded for it. Written by the writer when read display state is applied and read by the mailbox reader for seen-state selection.",
       "columns": [
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent name of the mailbox; part of the primary key."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team name; part of the primary key."
         },
         {
           "name": "watermark",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 timestamp of the last-seen point; an upsert keeps the later of the stored and new values."
         }
       ],
       "indexes": [
@@ -1572,21 +1739,25 @@
     {
       "name": "message_template_search_documents",
       "type": "table",
+      "comment": "One row per registered template, holding the text that message_templates_fts indexes. Written with each template registration and rebuilt from message_templates during schema migration.",
       "columns": [
         {
           "name": "content_text",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Template text copied from message_templates.content_text, as indexed."
         },
         {
           "name": "search_rowid",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Integer primary key; the rowid used to link this row to message_templates_fts."
         },
         {
           "name": "template_sha",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Template SHA copied from message_templates; unique."
         }
       ],
       "indexes": [
@@ -1638,52 +1809,62 @@
     {
       "name": "message_templates",
       "type": "table",
+      "comment": "One row per immutable message template, keyed by its content SHA. Written once when a template is first admitted, with the raw bytes, the decoded text and the frontmatter; read when a template is loaded for send, render and search.",
       "columns": [
         {
           "name": "content_bytes",
           "type": "BLOB",
-          "nullable": false
+          "nullable": false,
+          "comment": "Raw bytes of the template file as admitted."
         },
         {
           "name": "content_text",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "UTF-8 text decoded from content_bytes; must equal the decoded bytes at admission."
         },
         {
           "name": "first_seen_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 time the template was first registered."
         },
         {
           "name": "first_seen_by",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent name of the sender that first registered the template."
         },
         {
           "name": "output_format",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Output contract, 'text' or 'json'; NULL for rows admitted before this column existed."
         },
         {
           "name": "schema_json",
           "type": "TEXT",
           "nullable": false,
-          "default": "'{}'"
+          "default": "'{}'",
+          "comment": "JSON of the template frontmatter (required variables, defaults, metadata, tags and workflow declaration); '{}' when not set."
         },
         {
           "name": "template_name",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Value of the template's metadata.name key, NULL when the template declares none."
         },
         {
           "name": "template_sha",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Content identity of the template, a 64-character lowercase SHA-256 hex value computed by the sc-sha crate; primary key."
         },
         {
           "name": "template_type",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Value of the template's metadata.type key, NULL when the template declares none."
         }
       ],
       "indexes": [
@@ -1720,11 +1901,13 @@
     {
       "name": "message_templates_fts",
       "type": "virtual table",
+      "comment": "External-content FTS5 full-text index over message_template_search_documents.content_text, used for template search. It has no rows of its own; triggers on the content table keep it in step.",
       "columns": [
         {
           "name": "content_text",
           "type": "",
-          "nullable": true
+          "nullable": true,
+          "comment": "Full-text index of message_template_search_documents.content_text."
         }
       ],
       "def": "CREATE VIRTUAL TABLE message_templates_fts USING fts5(\n    content_text,\n    content='message_template_search_documents',\n    content_rowid='search_rowid',\n    tokenize='unicode61 remove_diacritics 2'\n)"
@@ -1732,21 +1915,25 @@
     {
       "name": "peer_https_interfaces",
       "type": "table",
+      "comment": "One row per HTTPS listener configuration for cross-host peer traffic. Written by save_interface and removed by remove_interface in peer_config_store.rs; read to list configured listeners.",
       "columns": [
         {
           "name": "advertise_host",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Host name advertised to peers for reaching this listener. Parsed as a host name on read."
         },
         {
           "name": "bind_addr",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Local socket address the listener binds to, such as 127.0.0.1:43101. Primary key."
         },
         {
           "name": "enabled",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Whether the listener is enabled: 1 for enabled, 0 for disabled. Constrained by CHECK to 0 or 1."
         }
       ],
       "indexes": [
@@ -1792,21 +1979,25 @@
     {
       "name": "peer_local_certificate",
       "type": "table",
+      "comment": "Single row holding the identity of this host's TLS certificate for the HTTPS peer listener. Written by save_local_certificate and read by local_certificate in peer_config_store.rs; the TLS loader in atm-storage tls.rs uses the reference to load the certificate.",
       "columns": [
         {
           "name": "fingerprint",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Public fingerprint of the local certificate as a non-blank string. Stored and returned without parsing beyond the non-blank check."
         },
         {
           "name": "private_key_ref",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Reference to the private key material as a non-blank string. TlsIdentity::load in atm-storage tls.rs opens this value as a file path to a PEM bundle, so it is a file path in practice."
         },
         {
           "name": "singleton",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Fixed key that must be 1; the CHECK and primary key allow at most one row."
         }
       ],
       "constraints": [
@@ -1834,27 +2025,32 @@
     {
       "name": "peer_trusted_peers",
       "type": "table",
+      "comment": "One row per remote peer host pinned as trusted for the cross-host HTTPS listener. Written by save_trusted_peer and removed by remove_trusted_peer in peer_config_store.rs; read to list peers or look one up by host.",
       "columns": [
         {
           "name": "enabled",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Whether the peer is enabled: 1 for enabled, 0 for disabled. Constrained by CHECK to 0 or 1."
         },
         {
           "name": "fingerprint",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Pinned certificate fingerprint expected from this peer as a non-blank string."
         },
         {
           "name": "host",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Host name of the trusted peer, parsed as a host name on read. Primary key."
         },
         {
           "name": "https_port",
           "type": "INTEGER",
           "nullable": false,
-          "default": "43101"
+          "default": "43101",
+          "comment": "TCP port of the peer's HTTPS listener, from 1 to 65535. Defaults to 43101. Read as a non-zero port; a stored zero is reported as a validation error."
         }
       ],
       "indexes": [
@@ -1909,47 +2105,56 @@
     {
       "name": "prompt_handoffs",
       "type": "table",
+      "comment": "One row per prompt or nudge handed to an agent for a task, deduplicated by team, agent, message, kind and attempt. Written when a handoff is recorded; a repeated insert returns the existing row. Read by list_prompt_handoffs.",
       "columns": [
         {
           "name": "agent",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent that received the prompt."
         },
         {
           "name": "at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time the handoff was recorded, as timestamp text. For steer, this is the triggering message's timestamp."
         },
         {
           "name": "attempt",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "Reminder attempt number. 0 for prompts that are not reminders."
         },
         {
           "name": "kind",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Built-in nudge template kind, stored as its snake_case name: delivery, delivery_ack, queue, queue_ack, acknowledge, task_queued, task_ready, task_reminder, task_started, task_complete, task_closed or cron."
         },
         {
           "name": "message_key",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Message id of the message that triggered the prompt."
         },
         {
           "name": "task_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Task the prompt concerns."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team of the receiving agent."
         },
         {
           "name": "trigger",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "What caused the handoff: steer (received-message hook) or task_pass."
         }
       ],
       "indexes": [
@@ -2015,16 +2220,19 @@
     {
       "name": "search_projection_schema",
       "type": "table",
+      "comment": "Single-row table recording the schema version of the search projection tables. Read at startup to decide whether the search tables need migration or a rebuild.",
       "columns": [
         {
           "name": "singleton",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "Always 1; primary key with a CHECK that allows only 1."
         },
         {
           "name": "version",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Search projection schema version; the code currently writes 2."
         }
       ],
       "constraints": [
@@ -2052,76 +2260,91 @@
     {
       "name": "task_events",
       "type": "table",
+      "comment": "One row per event in a task's history, numbered by seq within each task, so it is an append-only audit trail. Written by the task writers and the reminder and lead-notification paths; read by atm task events and task history.",
       "columns": [
         {
           "name": "actor",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Who caused the event: an agent name, or atm-daemon for daemon-written events."
         },
         {
           "name": "assignee",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Assignee of the task at the time of the event."
         },
         {
           "name": "at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time the event was recorded, as timestamp text."
         },
         {
           "name": "close_outcome",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Close result for a close event: completed, refused or cancelled. NULL otherwise."
         },
         {
           "name": "detail",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Free text: a close reason, a from-to queue position for a move, or an error code and message for a failed write."
         },
         {
           "name": "event",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Event kind: assigned, acked, started, completed, refused, cancelled, reassigned, reopened, rejected, reminded, lead_notified, moved, migrated or reminders_reset."
         },
         {
           "name": "from_state",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Task state before the event (assigned, active or complete). NULL when the event does not record one."
         },
         {
           "name": "marker",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Optional reminder marker: resend or assignment_missing. The production writers currently leave it NULL."
         },
         {
           "name": "message_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Message id linked to the event, when there is one."
         },
         {
           "name": "outcome",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Result of a reminder event: emitted, unrenderable or blocked."
         },
         {
           "name": "seq",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Event number within one task, starting at 1 and incremented for each event."
         },
         {
           "name": "task_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Task the event belongs to."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team that owns the task (primary key with task_id and seq)."
         },
         {
           "name": "to_state",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Task state after the event, with the same allowed values as from_state."
         }
       ],
       "indexes": [
@@ -2182,78 +2405,93 @@
     {
       "name": "tasks",
       "type": "table",
+      "comment": "One row per task assigned to a team member, keyed by team and task_id, holding the task's current state. Written by the task assign, start, move, close and reminder writers and read by the task list, history and open-task queries.",
       "columns": [
         {
           "name": "assigned_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time of the current assignment or reassignment, as timestamp text. Orders the open-task and history queries."
         },
         {
           "name": "assignee",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent the task is currently assigned to. Changes on reassignment."
         },
         {
           "name": "assigner",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Sender of the assignment message that created or last reassigned the task."
         },
         {
           "name": "assignment_message_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Message id of the assignment message the current assignment came from."
         },
         {
           "name": "close_outcome",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Close result, set only when state is complete: completed, refused or cancelled. NULL otherwise."
         },
         {
           "name": "description",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Text of the assignment message."
         },
         {
           "name": "last_reminded_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Time of the most recent reminder for the current assignment. NULL when none has been sent or after a reminder reset."
         },
         {
           "name": "lead_notified_count",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "Number of times the lead was notified about this task. Set to 0 on assignment and on start."
         },
         {
           "name": "position",
           "type": "INTEGER",
-          "nullable": true
+          "nullable": true,
+          "comment": "1-based queue position among the assignee's open tasks, where 1 is the head. NULL once the task is complete. Unique per assignee among open tasks."
         },
         {
           "name": "reminder_count",
           "type": "INTEGER",
           "nullable": false,
-          "default": "0"
+          "default": "0",
+          "comment": "Number of reminders sent for the current assignment. Set to 0 on assignment and by a reminder reset."
         },
         {
           "name": "state",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Task state: assigned, active or complete."
         },
         {
           "name": "task_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Task identifier, unique within the team (primary key with team)."
         },
         {
           "name": "team",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Team that owns the task."
         },
         {
           "name": "updated_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Time of the last change to the row, as timestamp text."
         }
       ],
       "indexes": [
@@ -2351,32 +2589,38 @@
     {
       "name": "team_nudge_template_overrides",
       "type": "table",
+      "comment": "One row per team and built-in nudge template kind that overrides or disables the default nudge text. Written and read by nudge_template_override_store.rs and used when the daemon builds nudges for a team.",
       "columns": [
         {
           "name": "mode",
           "type": "TEXT",
           "nullable": false,
-          "default": "'override'"
+          "default": "'override'",
+          "comment": "Either 'override' (use template_body in place of the default) or 'disabled' (do not send this nudge). Constrained by CHECK. Defaults to 'override'."
         },
         {
           "name": "team_name",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Name of the team the override applies to. Part of the primary key."
         },
         {
           "name": "template_body",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Replacement nudge template text. Must be non-blank for mode 'override'; written as empty string for mode 'disabled'."
         },
         {
           "name": "template_kind",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Built-in nudge template kind in snake_case, such as 'delivery', 'queue_ack', 'task_ready' or 'cron'. Part of the primary key."
         },
         {
           "name": "updated_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of when the override was last set or disabled."
         }
       ],
       "indexes": [
@@ -2424,59 +2668,70 @@
     {
       "name": "team_roster",
       "type": "table",
+      "comment": "One row per agent member of a team, as the roster snapshot the daemon keeps. Read and replaced by the roster store in atm-storage-rusqlite (roster_store.rs, roster_runtime.rs) and used by atm-core team admin, doctor and send/read paths.",
       "columns": [
         {
           "name": "agent_name",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Name of the agent within the team. Part of the primary key."
         },
         {
           "name": "agent_type",
           "type": "TEXT",
           "nullable": false,
-          "default": "''"
+          "default": "''",
+          "comment": "Agent type label as a string. Defaults to empty string; the code writes the AgentType value."
         },
         {
           "name": "harness",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Agent runtime that hosts the member. Constrained by CHECK to 'claude-code', 'codex-cli', 'gemini-cli', 'opencode', 'hermes' or 'python-graft'."
         },
         {
           "name": "member_kind",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Whether the member is permanent or ephemeral. Constrained by CHECK to 'permanent' or 'ephemeral'."
         },
         {
           "name": "metadata_json",
           "type": "TEXT",
           "nullable": false,
-          "default": "'{}'"
+          "default": "'{}'",
+          "comment": "JSON object of extra member fields, stored as text. Defaults to '{}'. The code reads an 'alias' key from it for display."
         },
         {
           "name": "model",
           "type": "TEXT",
           "nullable": false,
-          "default": "''"
+          "default": "''",
+          "comment": "Model name as a string. Defaults to empty string."
         },
         {
           "name": "recipient_pane_id",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Terminal pane identifier used to deliver to the member. NULL when none is set."
         },
         {
           "name": "source",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Source label for the member. The canonical replace path writes NULL and no reader in roster_store.rs uses it."
         },
         {
           "name": "team_name",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Name of the team the member belongs to. Part of the primary key."
         },
         {
           "name": "updated_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of the last write to the row."
         }
       ],
       "indexes": [
@@ -2533,16 +2788,19 @@
     {
       "name": "tool_sender_install_receipt",
       "type": "table",
+      "comment": "One row per signed installer request nonce, storing the JSON receipt returned for that operation so an exact replay returns the same result. Written in the installer apply transaction in crates/atm-storage-rusqlite/src/tool_sender_registry.rs and read on replay.",
       "columns": [
         {
           "name": "nonce",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Nonce of the signed installer request and primary key; the replay lookup key."
         },
         {
           "name": "result_json",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "JSON of the install receipt (sender, registration_generation, applied_at) returned for this nonce."
         }
       ],
       "indexes": [
@@ -2571,31 +2829,37 @@
     {
       "name": "tool_sender_nonce_ledger",
       "type": "table",
+      "comment": "One row per consumed nonce from a signed installer or runtime operation, recording which sender used it and digests of the signed bytes and stored result. Written by persist_nonce in crates/atm-storage-rusqlite/src/tool_sender_registry.rs and checked before replay to reject a nonce reused with different bytes.",
       "columns": [
         {
           "name": "consumed_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 timestamp when the nonce was consumed."
         },
         {
           "name": "nonce",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Nonce of the signed installer or runtime request and primary key."
         },
         {
           "name": "operation_digest",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Digest of the canonical signing bytes plus signature of the signed request, compared on replay."
         },
         {
           "name": "result_digest",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Digest of result_json in the matching receipt or binding table (sha256 prefix plus hex); written on every insert."
         },
         {
           "name": "sender",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Plugin sender id the nonce was consumed for."
         }
       ],
       "indexes": [
@@ -2624,46 +2888,55 @@
     {
       "name": "tool_sender_peer_binding",
       "type": "table",
+      "comment": "One row per admitted origin-daemon attestation, keyed by origin host, sender and attestation nonce, so a peer attestation cannot be replayed with different message bytes. Written by admit_attestation in crates/atm-storage-rusqlite/src/tool_sender_peer_admission.rs.",
       "columns": [
         {
           "name": "admitted_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 timestamp when the attestation was admitted."
         },
         {
           "name": "message_digest",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Digest of the canonical message body the attestation binds (sha256 prefix plus hex)."
         },
         {
           "name": "message_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Id of the canonical message the attestation binds."
         },
         {
           "name": "nonce",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Nonce from the attestation; part of the primary key."
         },
         {
           "name": "origin_host",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Host name authenticated for the peer link that sent the attestation; part of the primary key."
         },
         {
           "name": "registration_generation",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Registration generation from the attestation, an integer of at least 1."
         },
         {
           "name": "sender",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Plugin sender id named by the attestation; part of the primary key."
         },
         {
           "name": "signature",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Ed25519 signature from the attestation, stored as received (base64 text)."
         }
       ],
       "indexes": [
@@ -2705,57 +2978,68 @@
     {
       "name": "tool_sender_registry",
       "type": "table",
+      "comment": "One row per virtual tool sender, keyed by sender, holding its current registration: the installer that owns it, the local host, and the runtime key used to verify its signed messages. Written by installer register, rotate and unregister operations in crates/atm-storage-rusqlite/src/tool_sender_registry.rs; read by sender resolution and runtime proof admission.",
       "columns": [
         {
           "name": "active",
           "type": "INTEGER",
           "nullable": false,
-          "default": "1"
+          "default": "1",
+          "comment": "1 while the sender is registered, 0 after unregister; sender resolution accepts only 1."
         },
         {
           "name": "host_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Local host name the registration is bound to; runtime proofs must name the same host."
         },
         {
           "name": "installed_at",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "RFC 3339 timestamp of the last register or rotate that set this row."
         },
         {
           "name": "installer_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Id of the installer that owns this sender; only this installer may change the row."
         },
         {
           "name": "installer_key_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Key id of the trusted installer key that signed the last operation on this sender."
         },
         {
           "name": "registration_generation",
           "type": "INTEGER",
-          "nullable": false
+          "nullable": false,
+          "comment": "Integer of at least 1, incremented by each register, rotate or unregister; runtime proofs must carry the current value."
         },
         {
           "name": "revoked_at",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "RFC 3339 timestamp set by unregister; NULL while the sender is active."
         },
         {
           "name": "runtime_key_id",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Id of the runtime signing key currently registered for this sender."
         },
         {
           "name": "runtime_public_key",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "Standard base64 Ed25519 public key (32 bytes) used to verify runtime proofs for this sender."
         },
         {
           "name": "sender",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Plugin sender id and primary key; one registration per sender."
         }
       ],
       "indexes": [
@@ -2802,16 +3086,19 @@
     {
       "name": "tool_sender_runtime_binding",
       "type": "table",
+      "comment": "One row per runtime proof nonce, storing the JSON record of the sender, key, generation, host, message and digest that the proof bound. Written by persist_runtime_binding in crates/atm-storage-rusqlite/src/tool_sender_registry.rs and read on exact replay of the same proof.",
       "columns": [
         {
           "name": "nonce",
           "type": "TEXT",
-          "nullable": true
+          "nullable": true,
+          "comment": "Nonce of the runtime proof and primary key; the replay lookup key."
         },
         {
           "name": "result_json",
           "type": "TEXT",
-          "nullable": false
+          "nullable": false,
+          "comment": "JSON of the runtime binding record (sender, runtime_key_id, generation, host_id, message_id, digest, admitted_at)."
         }
       ],
       "indexes": [
