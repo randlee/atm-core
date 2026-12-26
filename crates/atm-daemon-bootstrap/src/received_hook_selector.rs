@@ -1390,6 +1390,10 @@ mod tests {
         let root = tempfile::tempdir().expect("temporary runtime root");
         let (runtime, endpoint_store, team, recipient) = queue_graft_runtime(root.path());
         register_test_graft(&endpoint_store, &team, &recipient);
+        let pending = Arc::new(DummyPendingNudgeStore::delegating(
+            runtime.pending_nudge_store().expect("pending store"),
+        ));
+        let runtime = runtime.with_pending_nudge_store(pending.clone());
         let message_id = queue_write(root.path(), &runtime, &team);
         let other_message_id = queue_write(root.path(), &runtime, &team);
         let member = MemberKey::new(team.clone(), recipient.clone());
@@ -1403,7 +1407,6 @@ mod tests {
             )
             .expect("pending marker")
         };
-        let before_handed = marker(message_id);
         let before_other = marker(other_message_id);
         let dispatch = rebuilt_queue_dispatch(&runtime, &member, message_id);
         let health = RuntimeHealth::default();
@@ -1432,12 +1435,11 @@ mod tests {
         assert!(target.rendered_nudge.contains("queued graft body"));
         assert_eq!(health.snapshot().graft_queue_handoff_failures_total, 0);
         assert_eq!(health.snapshot().graft_queue_marker_clear_failures_total, 0);
-        let after_handed = marker(message_id);
-        assert!(
-            after_handed.0 > before_handed.0,
-            "handoff advances the reminder deadline"
-        );
-        assert_eq!(after_handed.1, before_handed.1);
+        let calls = pending.rearm_arguments();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, member);
+        assert_eq!(calls[0].1, message_id);
+        assert_eq!(marker(message_id).0, Some(calls[0].2.to_string()));
         assert_eq!(
             marker(other_message_id),
             before_other,
