@@ -14,6 +14,7 @@ name = "atm_runtime_test_support"
 
 [dependencies]
 atm-core = { workspace = true, features = ["test-utils"] }
+atm-observability.workspace = true
 atm-runtime.workspace = true
 atm-storage = { workspace = true, features = ["test-utils"] }
 atm-storage-rusqlite = { workspace = true, features = ["test-support"] }
@@ -22,6 +23,7 @@ async-trait.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+wait-timeout.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 fs4 = "0.13"
 serde_json.workspace = true

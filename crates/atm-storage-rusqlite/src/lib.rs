@@ -123,7 +123,7 @@ pub use test_support::{
     TemplateAdmissionMessage, TemplateAdmissionSnapshot, create_legacy_cron_table_for_test,
     cron_failure_code_for_test, cron_transition_kinds_for_test, diagnostic_queue_batches_for_test,
     inspect_mail_message_state_columns_for_test, inspect_message_ack_state_for_test,
-    inspect_pending_marker_state_for_test, inspect_template_admission_for_test,
+    inspect_pending_marker_state_for_test, inspect_template_admission_for_test, seed_sql_for_test,
 };
 pub use writer::DiagnosticTimelinePersistenceStats;
 
@@ -428,8 +428,6 @@ impl StorageFactory for SqliteStorageFactory {
                         retired_replaced_workers: lane.retired_replaced_workers,
                         quarantine_exhausted_rejections: lane.quarantine_exhausted_rejections,
                         pool_size: lane.pool_size,
-                        last_checkpoint_succeeded: lane.last_checkpoint_succeeded,
-                        current_wal_frames: lane.current_wal_frames,
                     })
             });
         // The write-through roster seam hydrates its RAM mirror here, fail

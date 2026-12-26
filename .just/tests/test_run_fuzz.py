@@ -5,7 +5,7 @@ from copy import deepcopy
 import io
 import json
 from pathlib import Path
-from shutil import rmtree
+import tempfile
 import sys
 import unittest
 from unittest import mock
@@ -30,6 +30,12 @@ from run_fuzz import validate_worker_result
 
 
 class FuzzRunnerTests(unittest.TestCase):
+    @staticmethod
+    def temporary_worktree() -> tempfile.TemporaryDirectory:
+        root = Path.cwd() / "target"
+        root.mkdir(exist_ok=True)
+        return tempfile.TemporaryDirectory(dir=root)
+
     @staticmethod
     def case_shape_evidence(*, distinct_shapes: int = 4) -> str:
         return "\n".join(
@@ -222,12 +228,11 @@ class FuzzRunnerTests(unittest.TestCase):
         self.assertIn("select exactly one", stderr.getvalue())
 
     def test_checked_emission_executor_runs_only_closed_over_product_commands(self) -> None:
-        payload = json.loads((FIXTURES / "an15-checked-emission.json").read_text())
-        payload["worktree_path"] = str(Path.cwd())
-        payload["campaign_id"] = "unit-checked-emission-v2"
-        campaign = validate_campaign(payload, Path.cwd(), require_campaign_id=True)
-        report_dir = Path.cwd() / "site/reports/fuzz/unit-checked-emission-v2-v2"
-        try:
+        with self.temporary_worktree() as worktree:
+            payload = json.loads((FIXTURES / "an15-checked-emission.json").read_text())
+            payload["worktree_path"] = worktree
+            payload["campaign_id"] = "unit-checked-emission-v2"
+            campaign = validate_campaign(payload, Path.cwd(), require_campaign_id=True)
             with mock.patch(
                 "run_fuzz.subprocess.run",
                 return_value=mock.Mock(returncode=0, stdout=self.case_shape_evidence(), stderr=""),
@@ -239,31 +244,26 @@ class FuzzRunnerTests(unittest.TestCase):
             self.assertTrue(all(worker["target_invocation"]["proofs"][0]["mechanism"] == "coverage" for worker in report["workers"]))
             self.assertEqual(run.call_count, 4)
             self.assertTrue(all(call.args[0][0] == "cargo" for call in run.call_args_list))
-        finally:
-            rmtree(report_dir, ignore_errors=True)
 
     def test_checked_emission_executor_rejects_a_counter_only_corpus(self) -> None:
-        payload = json.loads((FIXTURES / "an15-checked-emission.json").read_text())
-        payload["worktree_path"] = str(Path.cwd())
-        payload["campaign_id"] = "unit-checked-emission-degenerate-v2"
-        campaign = validate_campaign(payload, Path.cwd(), require_campaign_id=True)
-        try:
+        with self.temporary_worktree() as worktree:
+            payload = json.loads((FIXTURES / "an15-checked-emission.json").read_text())
+            payload["worktree_path"] = worktree
+            payload["campaign_id"] = "unit-checked-emission-degenerate-v2"
+            campaign = validate_campaign(payload, Path.cwd(), require_campaign_id=True)
             with mock.patch(
                 "run_fuzz.subprocess.run",
                 return_value=mock.Mock(returncode=0, stdout=self.case_shape_evidence(distinct_shapes=1), stderr=""),
             ):
                 with self.assertRaisesRegex(FuzzInputError, "case diversity is degenerate"):
                     build_checked_emission_result(campaign)
-        finally:
-            rmtree(Path.cwd() / "site/reports/fuzz/unit-checked-emission-degenerate-v2-v2", ignore_errors=True)
 
     def test_http_framing_executor_uses_closed_over_http_runtime_commands(self) -> None:
-        payload = json.loads((FIXTURES / "an15-http-framing.json").read_text())
-        payload["worktree_path"] = str(Path.cwd())
-        payload["campaign_id"] = "unit-http-framing-v2"
-        campaign = validate_campaign(payload, Path.cwd(), require_campaign_id=True)
-        report_dir = Path.cwd() / "site/reports/fuzz/unit-http-framing-v2-v2"
-        try:
+        with self.temporary_worktree() as worktree:
+            payload = json.loads((FIXTURES / "an15-http-framing.json").read_text())
+            payload["worktree_path"] = worktree
+            payload["campaign_id"] = "unit-http-framing-v2"
+            campaign = validate_campaign(payload, Path.cwd(), require_campaign_id=True)
             with mock.patch(
                 "run_fuzz.subprocess.run",
                 return_value=mock.Mock(returncode=0, stdout=self.case_shape_evidence(), stderr=""),
@@ -271,8 +271,6 @@ class FuzzRunnerTests(unittest.TestCase):
                 report = build_executed_product_result(campaign)
             self.assertEqual(report["campaign"]["target"], "local-http-framing")
             self.assertTrue(all("atm-http-runtime" in call.args[0] for call in run.call_args_list))
-        finally:
-            rmtree(report_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

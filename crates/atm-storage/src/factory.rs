@@ -37,8 +37,6 @@ pub struct EffectiveReaderPoolMetrics {
     pub retired_replaced_workers: u64,
     pub quarantine_exhausted_rejections: u64,
     pub pool_size: usize,
-    pub last_checkpoint_succeeded: Option<bool>,
-    pub current_wal_frames: Option<u64>,
 }
 
 /// A roster [`RosterStore`] handle proven, *by type*, to be the

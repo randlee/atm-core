@@ -112,8 +112,7 @@ fn build_restore_execution_plan(
         .collect::<Vec<_>>();
     let inboxes_to_restore =
         filter_restore_inboxes(&backup_dir, &members_to_restore, &mut skipped_entries)?;
-    let tasks_to_restore =
-        count_numeric_task_files(&backup_dir.join("tasks"), &mut skipped_entries)?;
+    let tasks_to_restore = numeric_task_ids(&backup_dir.join("tasks"), &mut skipped_entries)?.len();
 
     Ok(RestoreExecutionPlan {
         team_dir,
@@ -288,10 +287,6 @@ fn numeric_task_ids(tasks_dir: &Path, skipped: &mut usize) -> Result<Vec<u64>, A
         .filter_map(|path| numeric_task_id(&path))
         .collect(),
     )
-}
-
-fn count_numeric_task_files(tasks_dir: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
-    Ok(numeric_task_ids(tasks_dir, skipped)?.len())
 }
 
 fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<usize, AtmError> {

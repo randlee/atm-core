@@ -5,6 +5,14 @@ use std::path::Path;
 use atm_storage::AtmError;
 use rusqlite::{Connection, params};
 
+/// Executes SQL to seed an isolated SQLite test fixture.
+#[doc(hidden)]
+pub fn seed_sql_for_test(path: &Path, sql: &str) -> Result<(), AtmError> {
+    Connection::open(path)
+        .and_then(|connection| connection.execute_batch(sql))
+        .map_err(|error| AtmError::mailbox_read(format!("seed SQLite fixture: {error}")))
+}
+
 /// Creates the frozen pre-retry-cause table in an isolated test database.
 #[doc(hidden)]
 pub fn create_legacy_cron_table_for_test(path: &Path) -> Result<(), AtmError> {
