@@ -20,7 +20,10 @@ use atm_storage::{
 };
 use atm_storage_rusqlite::SqliteStorageFactory;
 
+mod bounded_child;
 pub mod task_telemetry;
+
+pub use bounded_child::run_bounded_child;
 
 pub use atm_core::boundary::{
     DummyHookRunner, RecordingCronScheduler, RecordingHookActionDispatcher, RecordingTaskCommands,
@@ -822,30 +825,5 @@ pub fn retained_log_policy() -> atm_observability::RetainedLogPolicy {
         maintenance_cadence: std::time::Duration::from_secs(60),
         writer_shutdown_timeout: std::time::Duration::from_secs(1),
         maintenance_max_work_per_pass: Some(2),
-    }
-}
-
-/// Runs a child to completion, killing and reaping it if its failure guard expires.
-pub fn run_bounded_child(
-    command: &mut std::process::Command,
-    timeout: std::time::Duration,
-) -> std::io::Result<std::process::ExitStatus> {
-    use wait_timeout::ChildExt;
-    let mut child = command.spawn()?;
-    match child.wait_timeout(timeout) {
-        Ok(Some(status)) => Ok(status),
-        Ok(None) => {
-            child.kill()?;
-            child.wait()?;
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "child exceeded failure guard",
-            ))
-        }
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(error)
-        }
     }
 }
