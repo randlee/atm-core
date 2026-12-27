@@ -65,17 +65,14 @@ use herdr_config::{DaemonHerdrConfig, daemon_herdr_config};
 use replacement_handler::{
     ReplacementHandlerConfig, SelectedPeerAdapterSelection, build_replacement_handler,
 };
-use singleton_guard::SingletonGuards;
 
 use daemon_observability::DaemonObservability;
 pub use owner_gate::DaemonOwnerGuard;
 pub use peer_launch_config::{
     configured_direct_peer_port, parse_peer_pool_config, parse_peer_wire_mode,
 };
-pub use received_hook_selector::active_received_hook_selector;
-pub use received_hook_selector::active_received_hook_selector_with_health;
 #[cfg(feature = "benchmark-harness")]
-pub use received_hook_selector::{BenchmarkHookMode, benchmark_received_hook_selector};
+pub use received_hook_selector::BenchmarkHookMode;
 
 static INSTALL_RETAINED_RUNTIME_FACTORY: Once = Once::new();
 /// Architecture §21.6.4's single replacement-daemon drain deadline.
@@ -439,7 +436,7 @@ async fn run_replacement_daemon_with_selector(
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
 ) -> Result<(), AtmError> {
     let observability = observability_port(obs_owner.as_ref());
-    let (scope, owner, singleton_guards) = acquire_verified_singleton_scope()?;
+    let (scope, owner) = acquire_verified_singleton_scope()?;
     let runtime_health = RuntimeHealth::with_owner(std::process::id());
     let bare_cli = BareCliRuntime::default();
     let atm_temp_sweeper =
@@ -497,7 +494,7 @@ async fn run_replacement_daemon_with_selector(
         let _ = shutdown_replacement_daemon(running, handler.as_ref(), workers).await;
         return Err(error);
     }
-    run_until_shutdown(running, handler, workers, owner, singleton_guards).await
+    run_until_shutdown(running, handler, workers, owner).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -615,22 +612,15 @@ impl DaemonWorkers {
     }
 }
 
-fn acquire_verified_singleton_scope() -> Result<
-    (
-        atm_core::home::HostRuntimeScope,
-        DaemonOwnerGuard,
-        SingletonGuards,
-    ),
-    AtmError,
-> {
+fn acquire_verified_singleton_scope()
+-> Result<(atm_core::home::HostRuntimeScope, DaemonOwnerGuard), AtmError> {
     install_sqlite_retained_runtime_factory();
     let scope = current_host_runtime_scope()?;
     let owner = acquire_singleton_owner(scope.owner_lock.clone());
-    let singleton_guards = SingletonGuards::new();
-    singleton_guards
-        .verify_startup(&owner)
+    owner
+        .verify_ownership()
         .unwrap_or_else(|violation| singleton_guard::abort_for_singleton_violation(violation));
-    Ok((scope, owner, singleton_guards))
+    Ok((scope, owner))
 }
 
 fn acquire_singleton_owner(owner_lock: PathBuf) -> DaemonOwnerGuard {
@@ -678,7 +668,6 @@ async fn run_until_shutdown(
     handler: Arc<StorageAndNudgeRouter>,
     workers: DaemonWorkers,
     owner: DaemonOwnerGuard,
-    singleton_guards: SingletonGuards,
 ) -> Result<(), AtmError> {
     if let Err(error) = emit_ready_signal_if_requested() {
         // The process has not advertised readiness, so it must not retain an
@@ -686,14 +675,7 @@ async fn run_until_shutdown(
         let _ = shutdown_replacement_daemon(running, handler.as_ref(), workers).await;
         return Err(error);
     }
-    await_runtime_or_shutdown(
-        running,
-        handler.as_ref(),
-        workers,
-        &owner,
-        &singleton_guards,
-    )
-    .await
+    await_runtime_or_shutdown(running, handler.as_ref(), workers, &owner).await
 }
 
 #[cfg(test)]
@@ -757,15 +739,14 @@ async fn await_runtime_or_shutdown(
     handler: &StorageAndNudgeRouter,
     workers: DaemonWorkers,
     owner: &DaemonOwnerGuard,
-    singleton_guards: &SingletonGuards,
 ) -> Result<(), AtmError> {
     let mut singleton_recheck = tokio::time::interval(Duration::from_secs(1));
     singleton_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = singleton_recheck.tick() => {
-                singleton_guards
-                    .verify_while_serving(owner)
+                owner
+                    .verify_ownership()
                     .unwrap_or_else(|violation| singleton_guard::abort_for_singleton_violation(violation));
             }
             signal = wait_for_shutdown_signal() => {
@@ -1219,15 +1200,15 @@ mod replacement_runtime_tests {
     }
 
     #[test]
-    fn peer_wire_mode_rejects_duplicate_launch_values() {
-        let error = parse_peer_wire_mode([
+    fn peer_wire_mode_uses_the_last_launch_value() {
+        let mode = parse_peer_wire_mode([
             OsString::from("atm-daemon"),
             OsString::from("--peer-wire-security"),
             OsString::from("mutual-tls"),
             OsString::from("--peer-wire-security=plaintext-test"),
         ])
-        .expect_err("one launch mode must select the whole runtime");
-        assert!(error.message().contains("only once"));
+        .expect("last launch mode wins");
+        assert_eq!(mode.security().as_launch_value(), "plaintext-test");
     }
 
     #[test]
@@ -1271,7 +1252,7 @@ mod replacement_runtime_tests {
     }
 
     #[test]
-    fn peer_pool_launch_flags_override_environment_and_duplicates_fail() {
+    fn peer_pool_launch_flags_override_environment_and_last_duplicate_wins() {
         let environment = HashMap::from([
             (
                 String::from("ATM_PEER_POOL_MAX_PER_PEER"),
@@ -1306,8 +1287,8 @@ mod replacement_runtime_tests {
             ],
             |name| environment.get(name).cloned(),
         )
-        .expect_err("one launch value must control each pool setting");
-        assert!(duplicate.message().contains("only once"));
+        .expect("last launch value wins");
+        assert_eq!(duplicate.max_per_peer, 3);
     }
 
     #[test]

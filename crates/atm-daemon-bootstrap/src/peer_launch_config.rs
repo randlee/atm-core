@@ -172,9 +172,9 @@ pub fn parse_peer_wire_mode(
     let _program = arguments.next();
     let mut mode = None;
     while let Some(argument) = arguments.next() {
-        let argument = argument.into_string().map_err(|_| {
-            AtmError::peer_wire_mode_invalid("daemon launch arguments must be valid UTF-8")
-        })?;
+        let Ok(argument) = argument.into_string() else {
+            continue;
+        };
         let Some(value) =
             take_single_flag_value(&mut arguments, &argument, "--peer-wire-security", || {
                 AtmError::peer_wire_mode_invalid(
@@ -196,11 +196,7 @@ pub fn parse_peer_wire_mode(
                 ));
             }
         };
-        if mode.replace(parsed).is_some() {
-            return Err(AtmError::peer_wire_mode_invalid(
-                "--peer-wire-security may be supplied only once",
-            ));
-        }
+        mode = Some(parsed);
     }
     Ok(mode.unwrap_or_default())
 }
@@ -217,17 +213,10 @@ pub fn configured_direct_peer_port(
 
 fn configured_direct_peer_port_with(
     store: &(dyn PeerConfigStore + Send + Sync),
-    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+    _arguments: impl IntoIterator<Item = std::ffi::OsString>,
     claims_dir: &Path,
     is_free: impl Fn(NonZeroU16) -> bool,
 ) -> Result<NonZeroU16, AtmError> {
-    for argument in arguments.into_iter().skip(1) {
-        if argument.to_string_lossy().starts_with("--direct-peer-port") {
-            return Err(AtmError::config(
-                "--direct-peer-port is unsupported; configure `atm peer interface set --bind`",
-            ));
-        }
-    }
     let interfaces = store.list_interfaces()?;
     let mut selected = None;
     for interface in interfaces.iter().filter(|item| item.enabled) {
@@ -338,7 +327,7 @@ mod direct_peer_port_tests {
             .expect("port survives a new runtime assembly"),
             NonZeroU16::new(43201).expect("non-zero port"),
         );
-        assert!(
+        assert_eq!(
             configured_direct_peer_port_with(
                 store.as_ref(),
                 [
@@ -348,7 +337,9 @@ mod direct_peer_port_tests {
                 &claims,
                 |_| true,
             )
-            .is_err()
+            .expect("retired flag is ignored")
+            .get(),
+            43201
         );
     }
 
@@ -576,14 +567,14 @@ fn apply_peer_pool_environment(
     environment: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<(), AtmError> {
     if let Some(value) = environment("ATM_PEER_POOL_MAX_PER_PEER") {
-        config.max_per_peer = parse_pool_usize("ATM_PEER_POOL_MAX_PER_PEER", value)?;
+        config.max_per_peer = parse_pool_number("ATM_PEER_POOL_MAX_PER_PEER", value)?;
     }
     if let Some(value) = environment("ATM_PEER_POOL_MAX_POOLED_TOTAL") {
-        config.max_pooled_total = parse_pool_usize("ATM_PEER_POOL_MAX_POOLED_TOTAL", value)?;
+        config.max_pooled_total = parse_pool_number("ATM_PEER_POOL_MAX_POOLED_TOTAL", value)?;
     }
     if let Some(value) = environment("ATM_PEER_POOL_IDLE_TIMEOUT_MS") {
         config.idle_timeout =
-            Duration::from_millis(parse_pool_u64("ATM_PEER_POOL_IDLE_TIMEOUT_MS", value)?);
+            Duration::from_millis(parse_pool_number("ATM_PEER_POOL_IDLE_TIMEOUT_MS", value)?);
     }
     Ok(())
 }
@@ -594,40 +585,19 @@ fn apply_peer_pool_launch_overrides(
 ) -> Result<(), AtmError> {
     let mut arguments = arguments.into_iter();
     let _program = arguments.next();
-    let mut max_per_peer_seen = false;
-    let mut max_total_seen = false;
-    let mut idle_timeout_seen = false;
     while let Some(argument) = arguments.next() {
         let Some((name, value)) = peer_pool_launch_argument(&mut arguments, argument)? else {
             continue;
         };
         match name {
             "--peer-pool-max-per-peer" => {
-                if max_per_peer_seen {
-                    return Err(AtmError::config(
-                        "--peer-pool-max-per-peer may be supplied only once",
-                    ));
-                }
-                max_per_peer_seen = true;
-                config.max_per_peer = parse_pool_usize(name, value)?;
+                config.max_per_peer = parse_pool_number(name, value)?;
             }
             "--peer-pool-max-pooled-total" => {
-                if max_total_seen {
-                    return Err(AtmError::config(
-                        "--peer-pool-max-pooled-total may be supplied only once",
-                    ));
-                }
-                max_total_seen = true;
-                config.max_pooled_total = parse_pool_usize(name, value)?;
+                config.max_pooled_total = parse_pool_number(name, value)?;
             }
             "--peer-pool-idle-timeout-ms" => {
-                if idle_timeout_seen {
-                    return Err(AtmError::config(
-                        "--peer-pool-idle-timeout-ms may be supplied only once",
-                    ));
-                }
-                idle_timeout_seen = true;
-                config.idle_timeout = Duration::from_millis(parse_pool_u64(name, value)?);
+                config.idle_timeout = Duration::from_millis(parse_pool_number(name, value)?);
             }
             _ => unreachable!("selected flag name is exhaustive"),
         }
@@ -639,9 +609,9 @@ fn peer_pool_launch_argument(
     arguments: &mut impl Iterator<Item = std::ffi::OsString>,
     argument: std::ffi::OsString,
 ) -> Result<Option<(&'static str, std::ffi::OsString)>, AtmError> {
-    let argument = argument
-        .into_string()
-        .map_err(|_| AtmError::config("peer-pool launch arguments must be valid UTF-8"))?;
+    let Ok(argument) = argument.into_string() else {
+        return Ok(None);
+    };
     for flag in [
         "--peer-pool-max-per-peer",
         "--peer-pool-max-pooled-total",
@@ -656,25 +626,17 @@ fn peer_pool_launch_argument(
     Ok(None)
 }
 
-fn parse_pool_usize(name: &str, value: std::ffi::OsString) -> Result<usize, AtmError> {
+fn parse_pool_number<T>(name: &str, value: std::ffi::OsString) -> Result<T, AtmError>
+where
+    T: std::str::FromStr + PartialOrd + From<u8>,
+{
     let value = value
         .into_string()
         .map_err(|_| AtmError::config(format!("{name} must be valid UTF-8")))?;
     value
-        .parse::<usize>()
+        .parse::<T>()
         .ok()
-        .filter(|value| *value > 0)
-        .ok_or_else(|| AtmError::config(format!("{name} requires a positive integer")))
-}
-
-fn parse_pool_u64(name: &str, value: std::ffi::OsString) -> Result<u64, AtmError> {
-    let value = value
-        .into_string()
-        .map_err(|_| AtmError::config(format!("{name} must be valid UTF-8")))?;
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|value| *value > 0)
+        .filter(|value| *value > T::from(0))
         .ok_or_else(|| AtmError::config(format!("{name} requires a positive integer")))
 }
 
@@ -782,6 +744,28 @@ mod take_single_flag_value_tests {
         assert!(value.into_string().is_err(), "value remains non-UTF-8");
     }
 
+    #[test]
+    fn unrelated_non_utf8_arguments_do_not_block_peer_configuration() {
+        let args = [
+            OsString::from("atm-daemon"),
+            non_utf8_os_string(),
+            OsString::from("--peer-wire-security=mutual-tls"),
+        ];
+        let mode =
+            super::parse_peer_wire_mode(args).expect("unrelated non-UTF-8 argument is ignored");
+        assert_eq!(mode.security().as_launch_value(), "mutual-tls");
+        let pool = super::parse_peer_pool_config_with_environment(
+            [
+                OsString::from("atm-daemon"),
+                non_utf8_os_string(),
+                OsString::from("--peer-pool-max-per-peer=5"),
+            ],
+            |_| None,
+        )
+        .expect("unrelated non-UTF-8 argument is ignored");
+        assert_eq!(pool.max_per_peer, 5);
+    }
+
     #[cfg(unix)]
     fn non_utf8_os_string() -> OsString {
         use std::os::unix::ffi::OsStringExt;
@@ -794,46 +778,5 @@ mod take_single_flag_value_tests {
         // An unpaired surrogate is valid `OsString` on Windows but not valid
         // UTF-8.
         OsString::from_wide(&[0xd800])
-    }
-
-    #[test]
-    fn duplicate_rejection_is_the_callers_responsibility() {
-        // The helper only decides whether one argument names the flag; each
-        // call site composes it with its own "supplied only once" tracking,
-        // the same way `parse_peer_wire_mode` does.
-        fn parse_with_duplicate_guard(
-            arguments: impl IntoIterator<Item = OsString>,
-        ) -> Result<OsString, AtmError> {
-            let mut arguments = arguments.into_iter();
-            let mut seen = None;
-            while let Some(argument) = arguments.next() {
-                let argument = argument.into_string().expect("test arguments are UTF-8");
-                let Some(value) = take_single_flag_value(
-                    &mut arguments,
-                    &argument,
-                    "--flag",
-                    unreachable_missing_value,
-                )?
-                else {
-                    continue;
-                };
-                if seen.replace(value).is_some() {
-                    return Err(AtmError::config("--flag may be supplied only once"));
-                }
-            }
-            Ok(seen.expect("fixture always supplies --flag at least once"))
-        }
-
-        let error = parse_with_duplicate_guard([
-            OsString::from("--flag"),
-            OsString::from("first"),
-            OsString::from("--flag=second"),
-        ])
-        .expect_err("second match must be rejected by the caller's duplicate guard");
-        assert!(error.message().contains("only once"));
-
-        let value = parse_with_duplicate_guard([OsString::from("--flag"), OsString::from("only")])
-            .expect("a single match is accepted");
-        assert_eq!(value, OsString::from("only"));
     }
 }
