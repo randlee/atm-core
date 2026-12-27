@@ -310,15 +310,23 @@ async fn start_persists_row_with_args_and_timeout() {
 }
 
 #[tokio::test]
-async fn list_shows_last_run_and_outcome_after_record_run() {
+async fn list_shows_last_run_and_outcome_after_transition() {
     let world = World::new();
     let cron = world.cron(Arc::new(ManualClock::new(now())));
     let row = cron.start(world.spec()).await.unwrap();
     world
         .runtime
-        .cron_schedule_store()
+        .cron_transition_store()
         .unwrap()
-        .record_run(row.id, row.generation, now().into(), "ok")
+        .commit(atm_storage::CronTransitionWrite {
+            id: row.id,
+            generation: row.generation,
+            at: now().into(),
+            transition: atm_storage::CronRunTransition::Success {
+                outcome: atm_storage::CronSuccess::Ok,
+            },
+            outputs: vec![],
+        })
         .unwrap();
     let rows = cron.list(None, None).await.unwrap();
     assert_eq!(rows[0].last_run_at, Some(now().into()));

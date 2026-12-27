@@ -1,7 +1,7 @@
 //! In-memory `CronScheduleStore` double (feature `test-utils`).
 //!
 //! `calls` counts every trait call and `writes` counts `start`, `end`,
-//! `record_run` and `record_stop` calls that update at least one row. `fail_active_all`
+//! calls that update at least one row. `fail_active_all`
 //! and `fail_writes` make those calls return an internal error, for the bk-4
 //! store-error and bk-5 initial-load tests.
 
@@ -11,7 +11,6 @@ use std::sync::{Mutex, MutexGuard};
 use crate::contract::sealed;
 use crate::cron_schedule_store::{
     CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule,
-    stopped_outcome,
 };
 use crate::error::AtmError;
 use crate::error_codes::AtmErrorCode;
@@ -64,10 +63,6 @@ fn injected_failure() -> AtmError {
         AtmErrorCode::InternalError,
         "injected cron schedule store failure",
     )
-}
-
-fn fenced(row: &CronSchedule, id: CronScheduleId, generation: CronGeneration) -> bool {
-    row.id == id && row.generation == generation && row.active
 }
 
 fn ordered_for_listing(rows: &mut [CronSchedule]) {
@@ -206,54 +201,5 @@ impl CronScheduleStore for InMemoryCronScheduleStore {
             rows.iter().filter(|row| row.active).cloned().collect();
         ordered_for_listing(&mut selected);
         Ok(selected)
-    }
-
-    fn record_run(
-        &self,
-        id: CronScheduleId,
-        generation: CronGeneration,
-        at: IsoTimestamp,
-        outcome: &str,
-    ) -> Result<bool, AtmError> {
-        self.record_call();
-        self.check_writes()?;
-        let mut rows = self.lock()?;
-        let changed = match rows.iter_mut().find(|row| fenced(row, id, generation)) {
-            Some(row) => {
-                row.last_run_at = Some(at);
-                row.last_outcome = Some(outcome.to_owned());
-                true
-            }
-            None => false,
-        };
-        if changed {
-            self.record_write();
-        }
-        Ok(changed)
-    }
-
-    fn record_stop(
-        &self,
-        id: CronScheduleId,
-        generation: CronGeneration,
-        at: IsoTimestamp,
-        reason: &str,
-    ) -> Result<bool, AtmError> {
-        self.record_call();
-        self.check_writes()?;
-        let mut rows = self.lock()?;
-        let changed = match rows.iter_mut().find(|row| fenced(row, id, generation)) {
-            Some(row) => {
-                row.active = false;
-                row.ended_at = Some(at);
-                row.last_outcome = Some(stopped_outcome(reason));
-                true
-            }
-            None => false,
-        };
-        if changed {
-            self.record_write();
-        }
-        Ok(changed)
     }
 }

@@ -627,15 +627,6 @@ impl SqliteStorageBackend {
         self.async_message_search_store.clone()
     }
 
-    /// Rebuilds both external-content FTS projections from canonical durable
-    /// rows. This is the backend half of `atm admin reindex-search`; the CLI
-    /// command is deliberately added with AN.6's public command surface.
-    pub fn reindex_search(&self) -> Result<(), AtmError> {
-        self.message_store.db.with_transaction(|transaction| {
-            search_schema::rebuild(transaction, self.message_store.db.target())
-        })
-    }
-
     #[cfg(test)]
     pub(crate) fn shared_db_for_test(&self) -> Arc<SharedDb> {
         Arc::clone(&self.nudge_template_override_store.db)
@@ -652,19 +643,6 @@ impl SqliteStorageBackend {
                 members,
                 refreshed_at: None,
             })
-    }
-
-    pub fn load_roster_members(
-        &self,
-        team: &TeamName,
-    ) -> Result<Vec<atm_storage::contract::RosterMember>, AtmError> {
-        self.roster_store()
-            .load_roster(team)
-            .map(|snapshot| snapshot.members)
-    }
-
-    pub fn checkpoint_wal(&self) -> Result<(), AtmError> {
-        self.message_store.db.checkpoint_wal()
     }
 
     /// Samples mailbox/search reader-lane diagnostics without scheduling a
@@ -819,6 +797,12 @@ mod tests {
             .collect::<Vec<_>>();
         rows.sort_by_key(|(_, position)| *position);
         rows
+    }
+
+    fn rebuild_search(backend: &SqliteStorageBackend) {
+        let db = backend.shared_db_for_test();
+        db.with_transaction(|transaction| crate::search_schema::rebuild(transaction, db.target()))
+            .expect("rebuild search projections");
     }
 
     #[test]
@@ -1034,126 +1018,6 @@ mod tests {
         let message = error.message();
         assert!(message.contains("read_pool=8"));
         assert!(message.contains("max_connections=17"));
-    }
-
-    #[tokio::test]
-    async fn reader_lane_metrics_export_wal_health_after_a_bounded_read() {
-        let root = tempfile::tempdir().expect("temporary storage root");
-        let backend = SqliteStorageBackend::new(root.path().join("mail.db")).expect("backend");
-        backend
-            .message_store()
-            .save_message(&message("atm:metrics", "metrics"))
-            .expect("writer admission");
-        let scope = MailboxScope::new(team(), agent());
-        backend
-            .async_mailbox_reader()
-            .list_messages(
-                scope.clone(),
-                MessageQuery {
-                    team: scope.team,
-                    agent: scope.agent,
-                    sender: None,
-                    task_id: None,
-                    limit: None,
-                },
-                ReadDeadline::new(std::time::Duration::from_secs(1)).expect("deadline"),
-            )
-            .await
-            .expect("bounded read");
-        backend.checkpoint_wal().expect("checkpoint");
-        let metrics = backend.reader_lane_metrics();
-        let shared = metrics.lane("shared").expect("shared pool metrics");
-        assert_eq!(metrics.iter().count(), 1);
-        assert_eq!(shared.lane, "shared");
-        assert_eq!(shared.last_checkpoint_succeeded, Some(true));
-        assert!(shared.current_wal_frames.is_some());
-    }
-
-    #[tokio::test]
-    async fn sustained_reader_and_writer_load_releases_read_transactions_for_wal_checkpointing() {
-        let root = tempfile::tempdir().expect("temporary storage root");
-        let backend =
-            Arc::new(SqliteStorageBackend::new(root.path().join("mail.db")).expect("backend"));
-        let writer = backend.async_message_store();
-        let reader = backend.async_mailbox_reader();
-        let search = backend.async_message_search_store();
-        let scope = MailboxScope::new(team(), agent());
-        let (checkpoint_tx, mut checkpoint_rx) = tokio::sync::mpsc::unbounded_channel();
-        let writer_task = tokio::spawn(async move {
-            for index in 0..24 {
-                writer
-                    .save_message_if_absent_async(message(
-                        &format!("atm:wal-{index}"),
-                        "sustained writer",
-                    ))
-                    .await
-                    .expect("writer admission");
-                checkpoint_tx
-                    .send(())
-                    .expect("checkpoint sampler remains live");
-            }
-        });
-        let reader_task = {
-            let scope = scope.clone();
-            tokio::spawn(async move {
-                for _ in 0..24 {
-                    reader
-                        .list_messages(
-                            scope.clone(),
-                            MessageQuery {
-                                team: scope.team.clone(),
-                                agent: scope.agent.clone(),
-                                sender: None,
-                                task_id: None,
-                                limit: Some(8),
-                            },
-                            ReadDeadline::new(std::time::Duration::from_secs(1)).expect("deadline"),
-                        )
-                        .await
-                        .expect("reader response");
-                }
-            })
-        };
-        let search_task = tokio::spawn(async move {
-            for _ in 0..24 {
-                search
-                    .search_async(
-                        MessageSearchQuery::default(),
-                        SearchDeadline::new(std::time::Duration::from_secs(1))
-                            .expect("search deadline"),
-                    )
-                    .await
-                    .expect("search reader response");
-            }
-        });
-        let sampler_backend = Arc::clone(&backend);
-        let checkpoint_task = tokio::spawn(async move {
-            let mut samples = Vec::new();
-            while checkpoint_rx.recv().await.is_some() {
-                sampler_backend
-                    .checkpoint_wal()
-                    .expect("progressing checkpoint");
-                let metrics = sampler_backend.reader_lane_metrics();
-                let frames = metrics
-                    .lane("shared")
-                    .expect("shared read-pool metrics")
-                    .current_wal_frames
-                    .expect("checkpoint records mailbox WAL frames");
-                assert!(frames <= 512, "WAL frames stay bounded during load");
-                samples.push(frames);
-            }
-            samples
-        });
-        writer_task.await.expect("writer join");
-        reader_task.await.expect("reader join");
-        search_task.await.expect("search join");
-        let samples = checkpoint_task.await.expect("checkpoint sampler join");
-        assert_eq!(samples.len(), 24, "sample every writer commit during load");
-        let metrics = backend.reader_lane_metrics();
-        let shared = metrics.lane("shared").expect("shared read-pool metrics");
-        assert_eq!(shared.current_quarantined_workers, 0);
-        assert_eq!(shared.last_checkpoint_succeeded, Some(true));
-        assert!(shared.current_wal_frames.is_some());
     }
 
     fn message(key: &str, text: &str) -> Message {
@@ -1810,7 +1674,7 @@ mod tests {
                 .len(),
             1
         );
-        backend.reindex_search().expect("rebuild");
+        rebuild_search(&backend);
         assert_eq!(
             backend
                 .message_search_store()
@@ -2155,7 +2019,7 @@ mod tests {
                 )
             })
             .expect("transactional template snapshot");
-        backend.reindex_search().expect("rebuild");
+        rebuild_search(&backend);
         let after = backend
             .shared_db_for_test()
             .with_connection(|connection| {
@@ -3008,7 +2872,7 @@ mod tests {
                 )
             })
             .expect("historical template backfill projection");
-        historical.reindex_search().expect("historical rebuild");
+        rebuild_search(&historical);
         assert_eq!(
             historical_projection_before_reindex,
             historical

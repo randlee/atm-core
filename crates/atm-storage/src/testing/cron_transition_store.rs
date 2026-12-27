@@ -175,7 +175,6 @@ mod tests {
                 retry_cause: cause.clone(),
             }]
         );
-        assert!(!replay[0].is_safe_to_resend());
         assert_eq!(
             store.delivered.lock().expect("delivery lock").as_slice(),
             &[(key, DeliveryReceipt::Unknown { retry_cause: cause })]

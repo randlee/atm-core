@@ -1,13 +1,16 @@
 //! SQLite cron schedule store: the bk-1 contract cases with fixed timestamps,
 //! generation fencing, the stop-condition encoding and reopen durability.
 
+#[path = "common/transition_support.rs"]
+mod transition_support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
-    AtmErrorCode, CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule,
-    PhaseId, StopCondition, stopped_outcome,
+    AtmErrorCode, CronCommitResult, CronDiagnosticDetail, CronRunTransition, CronSchedule,
+    CronScheduleStore, CronSuccess, NewCronSchedule, PhaseId, StopCondition,
 };
 use atm_storage_rusqlite::SqliteStorageBackend;
 use chrono::{TimeZone, Utc};
@@ -112,21 +115,6 @@ fn assert_check_violation(result: rusqlite::Result<usize>, case: &str) {
         message.contains("CHECK constraint failed"),
         "{case}: expected a CHECK constraint violation, got: {message}"
     );
-}
-
-fn stored_last_outcome(path: &Path, name: &str) -> Option<String> {
-    Connection::open(path)
-        .expect("connection")
-        .query_row(
-            "SELECT last_outcome FROM cron_schedule WHERE name = ?1",
-            [name],
-            |row| row.get(0),
-        )
-        .expect("stored row")
-}
-
-fn generation(value: u32) -> CronGeneration {
-    CronGeneration::new(value).expect("generation")
 }
 
 #[test]
@@ -295,11 +283,18 @@ fn start_after_end_updates_in_place_and_bumps_generation() {
     let first = store
         .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
         .expect("start");
-    assert!(
-        store
-            .record_run(first.id, generation(1), stamp(4), "exit 0")
-            .expect("record run")
-    );
+    assert!(matches!(
+        transition_support::commit(
+            &h.backend,
+            first.id,
+            first.generation,
+            stamp(4),
+            CronRunTransition::Success {
+                outcome: CronSuccess::Ok
+            }
+        ),
+        CronCommitResult::Applied { .. }
+    ));
     assert_eq!(
         store
             .end(&team(), &phase(), Some("nightly"), stamp(4))
@@ -380,7 +375,7 @@ fn zero_timeout_fails_the_check() {
 }
 
 #[test]
-fn record_with_stale_generation_changes_nothing() {
+fn committed_transitions_fence_old_and_stopped_generations() {
     let h = Harness::new();
     let store = h.store();
     let first = store
@@ -389,88 +384,60 @@ fn record_with_stale_generation_changes_nothing() {
     store
         .end(&team(), &phase(), Some("nightly"), stamp(4))
         .expect("end");
-    store
+    let current = store
         .start(cron_spec("nightly", StopCondition::Hook, stamp(6)))
         .expect("restart");
-    assert!(
-        !store
-            .record_run(first.id, generation(1), stamp(7), "stale")
-            .expect("stale run")
+    let success = || CronRunTransition::Success {
+        outcome: CronSuccess::Ok,
+    };
+    assert_eq!(
+        transition_support::commit(&h.backend, first.id, first.generation, stamp(7), success()),
+        CronCommitResult::StaleGeneration
     );
-    assert!(
-        !store
-            .record_stop(first.id, generation(1), stamp(7), "stale")
-            .expect("stale stop")
-    );
-    assert_eq!(stored_last_outcome(&h.path, "nightly"), None);
-    assert!(
-        store
-            .record_run(first.id, generation(2), stamp(8), "fresh")
-            .expect("current run")
+    assert_eq!(store.list(None, None).expect("list")[0].last_outcome, None);
+    assert!(matches!(
+        transition_support::commit(
+            &h.backend,
+            current.id,
+            current.generation,
+            stamp(8),
+            success()
+        ),
+        CronCommitResult::Applied { .. }
+    ));
+    let run = store.list(None, None).expect("list").remove(0);
+    assert_eq!(run.last_run_at, Some(stamp(8)));
+    assert_eq!(run.last_outcome.as_deref(), Some("ok"));
+    assert!(matches!(
+        transition_support::commit(
+            &h.backend,
+            current.id,
+            current.generation,
+            stamp(9),
+            CronRunTransition::Stopped {
+                reason: CronDiagnosticDetail::parse("phase bead closed".into()).unwrap()
+            }
+        ),
+        CronCommitResult::Applied { .. }
+    ));
+    let stopped = store.list(None, None).expect("list").remove(0);
+    assert!(!stopped.active);
+    assert_eq!(stopped.ended_at, Some(stamp(9)));
+    assert_eq!(
+        stopped.last_outcome.as_deref(),
+        Some("stopped: phase bead closed")
     );
     assert_eq!(
-        stored_last_outcome(&h.path, "nightly").as_deref(),
-        Some("fresh")
+        transition_support::commit(
+            &h.backend,
+            current.id,
+            current.generation,
+            stamp(10),
+            success()
+        ),
+        CronCommitResult::StaleGeneration
     );
-}
-
-#[test]
-fn record_stop_ends_the_row_once() {
-    let h = Harness::new();
-    let store = h.store();
-    let row = store
-        .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
-        .expect("start");
-    assert!(
-        store
-            .record_stop(row.id, generation(1), stamp(4), "phase bead closed")
-            .expect("stop")
-    );
-    assert!(
-        !store
-            .record_stop(row.id, generation(1), stamp(5), "again")
-            .expect("second stop")
-    );
-    let ended = store.list(None, None).expect("list");
-    assert!(!ended[0].active);
-    assert_eq!(ended[0].ended_at, Some(stamp(4)));
-    let expected_outcome = stopped_outcome("phase bead closed");
-    assert_eq!(
-        ended[0].last_outcome.as_deref(),
-        Some(expected_outcome.as_str())
-    );
-    assert!(store.active_all().expect("active").is_empty());
-}
-
-#[test]
-fn record_run_on_ended_row_changes_nothing() {
-    let h = Harness::new();
-    let store = h.store();
-    let row = store
-        .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
-        .expect("start");
-    store.end(&team(), &phase(), None, stamp(4)).expect("end");
-    assert!(
-        !store
-            .record_run(row.id, generation(1), stamp(5), "late")
-            .expect("late run")
-    );
-    assert_eq!(stored_last_outcome(&h.path, "nightly"), None);
-}
-
-#[test]
-fn record_with_unstorable_id_changes_nothing() {
-    let h = Harness::new();
-    let changed = h
-        .store()
-        .record_run(
-            CronScheduleId::new(u64::MAX),
-            generation(1),
-            stamp(4),
-            "none",
-        )
-        .expect("no row can carry this id");
-    assert!(!changed);
+    assert_eq!(store.list(None, None).expect("list")[0], stopped);
 }
 
 #[test]

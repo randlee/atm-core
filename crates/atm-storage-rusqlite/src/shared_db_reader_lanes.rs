@@ -33,7 +33,6 @@ pub(crate) struct SharedDb {
     pub(crate) search_reader: Arc<SearchReader>,
     pub(crate) mailbox_reader: Arc<dyn AsyncMailboxReader + Send + Sync>,
     pub(crate) task_ledger_reader: Arc<dyn AsyncTaskLedgerReader + Send + Sync>,
-    pub(crate) observability: Arc<dyn SqliteObservability>,
 }
 
 impl SharedDb {
@@ -126,7 +125,6 @@ impl SharedDb {
             search_reader,
             mailbox_reader,
             task_ledger_reader,
-            observability,
         })
     }
 }

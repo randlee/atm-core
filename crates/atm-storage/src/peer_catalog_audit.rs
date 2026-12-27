@@ -16,7 +16,8 @@ use crate::types::HostName;
 /// use atm_storage::TrustedPeerCatalogAudit;
 ///
 /// let audit = TrustedPeerCatalogAudit::from_peers(&[]);
-/// assert!(!audit.has_legacy_literal_ip_rows());
+/// assert!(audit.legacy_literal_enabled_hosts().is_empty());
+/// assert!(audit.legacy_literal_disabled_hosts().is_empty());
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedPeerCatalogAudit {
@@ -62,13 +63,6 @@ impl TrustedPeerCatalogAudit {
     #[must_use]
     pub fn legacy_literal_disabled_hosts(&self) -> &[HostName] {
         &self.legacy_literal_disabled
-    }
-
-    /// True when the catalog contains any legacy literal-IP row, enabled or
-    /// disabled.
-    #[must_use]
-    pub fn has_legacy_literal_ip_rows(&self) -> bool {
-        !self.legacy_literal_enabled.is_empty() || !self.legacy_literal_disabled.is_empty()
     }
 
     /// The exact, safe command that converts `host` (a legacy literal-IP
@@ -127,7 +121,8 @@ mod tests {
     #[test]
     fn empty_catalog_has_no_legacy_rows() {
         let audit = TrustedPeerCatalogAudit::from_peers(&[]);
-        assert!(!audit.has_legacy_literal_ip_rows());
+        assert!(audit.legacy_literal_enabled_hosts().is_empty());
+        assert!(audit.legacy_literal_disabled_hosts().is_empty());
         assert_eq!(audit.remediation_text(), "");
     }
 
@@ -153,7 +148,6 @@ mod tests {
             audit.legacy_literal_disabled_hosts(),
             &["10.0.0.5".parse::<HostName>().expect("host")]
         );
-        assert!(audit.has_legacy_literal_ip_rows());
     }
 
     #[test]

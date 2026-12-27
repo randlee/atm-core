@@ -402,14 +402,6 @@ impl ReadDeadline {
 mod roster;
 pub use roster::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MessageReceivedEvent {
-    pub team: TeamName,
-    pub agent: AgentName,
-    pub message_key: MessageKey,
-    pub timestamp: IsoTimestamp,
-}
-
 /// Identifies the pending source record that an acknowledgement admission
 /// must resolve inside the writer transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,13 +424,6 @@ pub trait AcknowledgementReplyBuilder: Send + Sync {
 pub struct AcknowledgementCommit {
     pub reply: Message,
     pub source: Message,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RosterChangedEvent {
-    pub team: TeamName,
-    pub member_count: usize,
-    pub timestamp: IsoTimestamp,
 }
 
 pub trait MessageStore: sealed::Sealed + Send + Sync {
@@ -970,11 +955,6 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
     fn reload_from_durable(&self) -> Result<(), AtmError>;
 }
 
-pub trait StorageNotifier: sealed::Sealed + Send + Sync {
-    fn message_received(&self, event: &MessageReceivedEvent) -> Result<(), AtmError>;
-    fn roster_changed(&self, event: &RosterChangedEvent) -> Result<(), AtmError>;
-}
-
 pub trait NudgeTemplateOverrideStore: sealed::Sealed + Send + Sync {
     fn list_stale_template_override_kinds(
         &self,
@@ -1189,10 +1169,9 @@ mod tests {
     use super::{
         AckRequirementState, AtmMessageId, BuiltInNudgeTemplateKind, CertificateFingerprint,
         GraftReceiverEndpointStore, GraftReceiverRegistration, Message, MessageKey, MessageQuery,
-        MessageReceivedEvent, MessageStore, NudgeClaim, NudgeTemplateOverrideStore,
-        PendingNudgeStore, PrivateKeyRef, RosterChangedEvent, RosterHarness, RosterMember,
-        RosterMemberKind, RosterSnapshot, RosterStore, RosterUniqueName,
-        StaleNudgeTemplateOverrideKind, StorageNotifier, TeamNudgeTemplateOverrideMode,
+        MessageStore, NudgeClaim, NudgeTemplateOverrideStore, PendingNudgeStore, PrivateKeyRef,
+        RosterHarness, RosterMember, RosterMemberKind, RosterSnapshot, RosterStore,
+        RosterUniqueName, StaleNudgeTemplateOverrideKind, TeamNudgeTemplateOverrideMode,
         TeamNudgeTemplateOverrideRow, derive_ack_requirement, roster_write_delta, sealed,
     };
     use crate::ROLE_WORKER;
@@ -1292,16 +1271,6 @@ mod tests {
         }
     }
 
-    impl StorageNotifier for DummyStore {
-        fn message_received(&self, _event: &MessageReceivedEvent) -> Result<(), AtmError> {
-            Ok(())
-        }
-
-        fn roster_changed(&self, _event: &RosterChangedEvent) -> Result<(), AtmError> {
-            Ok(())
-        }
-    }
-
     impl sealed::Sealed for DummyNudgeTemplateOverrideStore {}
 
     impl NudgeTemplateOverrideStore for DummyNudgeTemplateOverrideStore {
@@ -1366,7 +1335,6 @@ mod tests {
         let store = DummyStore;
         let message_store: &dyn MessageStore = &store;
         let roster_store: &dyn RosterStore = &store;
-        let notifier: &dyn StorageNotifier = &store;
         let pending_nudge_store: &dyn PendingNudgeStore =
             &crate::testing::DummyPendingNudgeStore::default();
         let override_store: &dyn NudgeTemplateOverrideStore = &DummyNudgeTemplateOverrideStore;
@@ -1446,22 +1414,6 @@ mod tests {
             team
         );
         assert!(roster_store.list_teams().expect("list teams").is_empty());
-
-        notifier
-            .message_received(&MessageReceivedEvent {
-                team: team.clone(),
-                agent: agent.clone(),
-                message_key: key,
-                timestamp: IsoTimestamp::from_datetime(Utc::now()),
-            })
-            .expect("message notification");
-        notifier
-            .roster_changed(&RosterChangedEvent {
-                team,
-                member_count: 1,
-                timestamp: IsoTimestamp::from_datetime(Utc::now()),
-            })
-            .expect("roster notification");
 
         let override_row = override_store
             .save_template_override(
@@ -1563,7 +1515,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_kinds_parse_to_hint_naming_the_six() {
+    fn retired_kinds_use_generic_unsupported_error() {
         for retired in [
             "task",
             "acknowledge_task",
@@ -1573,16 +1525,13 @@ mod tests {
             let error = retired
                 .parse::<BuiltInNudgeTemplateKind>()
                 .expect_err("retired kind");
-            for replacement in [
-                "task_queued",
-                "task_ready",
-                "task_reminder",
-                "task_started",
-                "task_complete",
-                "task_closed",
-            ] {
-                assert!(error.message().contains(replacement));
-            }
+            assert_eq!(
+                error.message(),
+                crate::AtmError::validation(format!(
+                    "unsupported built-in nudge template kind `{retired}`"
+                ))
+                .message()
+            );
         }
     }
 

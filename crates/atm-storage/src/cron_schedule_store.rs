@@ -174,28 +174,6 @@ pub trait CronScheduleStore: sealed::Sealed + Send + Sync {
 
     /// Every active row, for the daemon's start (ANC-020).
     fn active_all(&self) -> Result<Vec<CronSchedule>, AtmError>;
-
-    /// `UPDATE .. WHERE id = ? AND generation = ? AND active = 1`: returns
-    /// `Ok(false)` when the row was ended or restarted since the run began,
-    /// so a run that outlives its slot never writes the restarted row.
-    fn record_run(
-        &self,
-        id: CronScheduleId,
-        generation: CronGeneration,
-        at: IsoTimestamp,
-        outcome: &str,
-    ) -> Result<bool, AtmError>;
-
-    /// The stop condition fired (ADR-069 D4): `active = 0`, `ended_at = at`,
-    /// `last_outcome = stopped_outcome(reason)`, under the same `WHERE` clause as
-    /// [`CronScheduleStore::record_run`].
-    fn record_stop(
-        &self,
-        id: CronScheduleId,
-        generation: CronGeneration,
-        at: IsoTimestamp,
-        reason: &str,
-    ) -> Result<bool, AtmError>;
 }
 
 #[cfg(test)]
