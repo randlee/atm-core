@@ -267,14 +267,12 @@ impl StorageAndNudgeRouter {
                 port,
                 remaining,
                 pool.clone(),
-            )?,
+            ),
             None => match self.shared_direct_peer_client.as_ref() {
-                Some(client) => crate::client::direct_peer_tcp_client_with_shared_client(
-                    host.clone(),
-                    port,
+                Some(client) => crate::client::peer_write_client(
+                    crate::client::DirectPeerTcpConnector::new(client.clone(), host.clone(), port),
                     remaining,
-                    client.clone(),
-                )?,
+                ),
                 None => crate::client::direct_peer_tcp_client(host.clone(), port, remaining)?,
             },
         };
@@ -650,21 +648,47 @@ impl StorageAndNudgeRouter {
             .await
     }
 
-    async fn graft_receiver_register(
+    async fn update_graft_receiver(
         &self,
-        request: GraftReceiverRegistration,
+        team: atm_core::types::TeamName,
+        agent: atm_core::types::AgentName,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
+        response: ResponseEnvelope,
+        update: impl FnOnce() -> Result<(), AtmError> + Send + 'static,
     ) -> Result<ApiResponse, AtmError> {
         require_local_ingress(
             ingress,
             "graft receiver registration is available only through authenticated local HTTP adapters",
         )?;
         let runtime = self.service_runtime.clone();
-        let store = runtime.graft_receiver_endpoint_store()?;
         self.control_path_sync_bridge
             .run(deadline, move || {
-                validate_roster_member(&runtime, &request.team, &request.agent)?;
+                validate_roster_member(&runtime, &team, &agent)?;
+                update()?;
+                runtime.invalidate_graft_receiver_lease(&team, &agent);
+                Ok(ApiResponse::new(response))
+            })
+            .await
+    }
+
+    async fn graft_receiver_register(
+        &self,
+        request: GraftReceiverRegistration,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+    ) -> Result<ApiResponse, AtmError> {
+        let runtime = self.service_runtime.clone();
+        let store = runtime.graft_receiver_endpoint_store()?;
+        let team = request.team.clone();
+        let agent = request.agent.clone();
+        self.update_graft_receiver(
+            team,
+            agent,
+            ingress,
+            deadline,
+            ResponseEnvelope::GraftReceiverRegister,
+            move || {
                 let local_endpoint = match request.endpoint.ip() {
                     IpAddr::V4(address) => address == Ipv4Addr::LOCALHOST,
                     IpAddr::V6(address) => address == Ipv6Addr::LOCALHOST,
@@ -676,11 +700,10 @@ impl StorageAndNudgeRouter {
                 }
                 store
                     .register(&request, atm_core::types::IsoTimestamp::now().into_inner())
-                    .map_err(graft_store_error)?;
-                runtime.invalidate_graft_receiver_lease(&request.team, &request.agent);
-                Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverRegister))
-            })
-            .await
+                    .map_err(graft_store_error)
+            },
+        )
+        .await
     }
 
     /// Owner-checked liveness keepalive per ADR-056: unlike `register`, this
@@ -694,15 +717,17 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_ingress(
-            ingress,
-            "graft receiver registration is available only through authenticated local HTTP adapters",
-        )?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
-        self.control_path_sync_bridge
-            .run(deadline, move || {
-                validate_roster_member(&runtime, &request.team, &request.agent)?;
+        let team = request.team.clone();
+        let agent = request.agent.clone();
+        self.update_graft_receiver(
+            team,
+            agent,
+            ingress,
+            deadline,
+            ResponseEnvelope::GraftReceiverRefresh,
+            move || {
                 store
                     .refresh(
                         &request.team,
@@ -710,11 +735,10 @@ impl StorageAndNudgeRouter {
                         &request.owner_generation,
                         atm_core::types::IsoTimestamp::now().into_inner(),
                     )
-                    .map_err(graft_store_error)?;
-                runtime.invalidate_graft_receiver_lease(&request.team, &request.agent);
-                Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverRefresh))
-            })
-            .await
+                    .map_err(graft_store_error)
+            },
+        )
+        .await
     }
 
     async fn graft_receiver_unregister(
@@ -723,22 +747,23 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_ingress(
-            ingress,
-            "graft receiver registration is available only through authenticated local HTTP adapters",
-        )?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
-        self.control_path_sync_bridge
-            .run(deadline, move || {
-                validate_roster_member(&runtime, &request.team, &request.agent)?;
+        let team = request.team.clone();
+        let agent = request.agent.clone();
+        self.update_graft_receiver(
+            team,
+            agent,
+            ingress,
+            deadline,
+            ResponseEnvelope::GraftReceiverUnregister,
+            move || {
                 store
                     .unregister(&request.team, &request.agent, &request.owner_generation)
-                    .map_err(graft_store_error)?;
-                runtime.invalidate_graft_receiver_lease(&request.team, &request.agent);
-                Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverUnregister))
-            })
-            .await
+                    .map_err(graft_store_error)
+            },
+        )
+        .await
     }
 
     async fn graft_receiver_lookup(

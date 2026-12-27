@@ -571,7 +571,11 @@ impl PrivateStagingDirectory {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
         if let Err(error) = reclaim_orphaned_staging_directories(parent, owner_uid) {
-            tracing::warn!(%error, "could not reclaim orphaned Unix socket staging directories");
+            tracing::warn!(
+                code = error.code().as_str(),
+                action = "reclaim_orphaned_staging_directories",
+                "could not reclaim orphaned Unix socket staging directories"
+            );
         }
         let (path, ()) = super::private_staging::allocate(parent, "uds", |path| {
             fs::DirBuilder::new().mode(0o700).create(path)
@@ -657,49 +661,91 @@ fn remove_owned_path(
 
 #[cfg(unix)]
 fn reclaim_orphaned_staging_directories(parent: &Path, owner_uid: u32) -> Result<(), AtmError> {
+    reclaim_orphaned_staging_directories_with(parent, owner_uid, |path| {
+        std::fs::remove_dir_all(path)
+    })
+}
+
+#[cfg(unix)]
+fn reclaim_orphaned_staging_directories_with(
+    parent: &Path,
+    owner_uid: u32,
+    mut remove_directory: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<(), AtmError> {
     use std::fs;
     // Runtime composition holds UnixSocketStartupLock while it calls the
     // listener binder.  Thus a matching old directory cannot belong to a
     // concurrently-starting daemon.  Require both our private name and owner
     // before reclaiming crash leftovers.
     let now = std::time::SystemTime::now();
-    for entry in fs::read_dir(parent).map_err(|source| {
+    let entries = fs::read_dir(parent).map_err(|source| {
         AtmError::daemon_unavailable("failed to scan Unix HTTP socket staging directories")
             .with_cause(source)
-    })? {
-        let entry = entry.map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
-                .with_cause(source)
-        })?;
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with(".atm-uds-") {
-            continue;
+    })?;
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_by_key(|entry| {
+        entry
+            .as_ref()
+            .map(|entry| entry.file_name())
+            .unwrap_or_default()
+    });
+    for entry in entries {
+        let result = entry
+            .map_err(|source| {
+                AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
+                    .with_cause(source)
+            })
+            .and_then(|entry| {
+                reclaim_orphaned_staging_entry(&entry, owner_uid, now, &mut remove_directory)
+            });
+        if let Err(error) = result {
+            tracing::warn!(
+                code = error.code().as_str(),
+                action = "reclaim_orphaned_staging_directory",
+                "could not reclaim orphaned Unix socket staging directory"
+            );
         }
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
-                .with_cause(source)
-        })?;
-        if !metadata.file_type().is_dir() || !is_owned_by(&metadata, owner_uid) {
-            continue;
-        }
-        let Ok(age) = now.duration_since(metadata.modified().map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging age")
-                .with_cause(source)
-        })?) else {
-            continue;
-        };
-        if age < ORPHAN_STAGING_MIN_AGE {
-            continue;
-        }
-        fs::remove_dir_all(&path).map_err(|source| {
-            AtmError::daemon_unavailable(
-                "failed to reclaim orphaned Unix HTTP socket staging directory",
-            )
-            .with_cause(source)
-        })?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn reclaim_orphaned_staging_entry(
+    entry: &std::fs::DirEntry,
+    owner_uid: u32,
+    now: std::time::SystemTime,
+    remove_directory: &mut impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<(), AtmError> {
+    use std::fs;
+
+    let name = entry.file_name();
+    if !name.to_string_lossy().starts_with(".atm-uds-") {
+        return Ok(());
+    }
+    let path = entry.path();
+    let metadata = fs::symlink_metadata(&path).map_err(|source| {
+        AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
+            .with_cause(source)
+    })?;
+    if !metadata.file_type().is_dir() || !is_owned_by(&metadata, owner_uid) {
+        return Ok(());
+    }
+    let modified = metadata.modified().map_err(|source| {
+        AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging age")
+            .with_cause(source)
+    })?;
+    let Ok(age) = now.duration_since(modified) else {
+        return Ok(());
+    };
+    if age < ORPHAN_STAGING_MIN_AGE {
+        return Ok(());
+    }
+    remove_directory(&path).map_err(|source| {
+        AtmError::daemon_unavailable(
+            "failed to reclaim orphaned Unix HTTP socket staging directory",
+        )
+        .with_cause(source)
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -710,8 +756,8 @@ mod tests {
     use super::{
         ORPHAN_STAGING_MIN_AGE, PrivateStagingDirectory, SocketLiveness, UNIX_SOCKET_PATH_CAPACITY,
         UnixSocketStartupLock, bind_unix_listener, inspect_recovery_target,
-        probe_unix_socket_liveness, reclaim_stale_unix_socket, remove_stale_socket_path,
-        validate_unix_socket_path_length,
+        probe_unix_socket_liveness, reclaim_orphaned_staging_directories_with,
+        reclaim_stale_unix_socket, remove_stale_socket_path, validate_unix_socket_path_length,
     };
     use crate::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
 
@@ -929,10 +975,11 @@ mod tests {
         std::fs::create_dir(&orphan).expect("create orphan staging directory");
         let orphan_handle = std::fs::File::open(&orphan).expect("open orphan staging directory");
         orphan_handle
-            .set_times(
-                std::fs::FileTimes::new()
-                    .set_modified(std::time::SystemTime::now() - ORPHAN_STAGING_MIN_AGE),
-            )
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::SystemTime::now()
+                    - ORPHAN_STAGING_MIN_AGE
+                    - std::time::Duration::from_secs(60),
+            ))
             .expect("age orphan staging directory");
 
         let staging = PrivateStagingDirectory::create(directory.path(), owner_uid)
@@ -942,6 +989,77 @@ mod tests {
             "a sufficiently old, owner-owned staging directory left by a crash is reclaimed"
         );
         drop(staging);
+    }
+
+    #[test]
+    fn failed_orphan_reclamation_warns_and_continues_to_the_next_entry() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+        use serde_json::Value;
+        use tracing_subscriber::prelude::*;
+
+        let directory = tempfile::tempdir().expect("temporary UDS parent");
+        let owner_uid = std::fs::metadata(directory.path())
+            .expect("temporary UDS parent metadata")
+            .uid();
+        let first = directory.path().join(".atm-uds-01-unremovable");
+        let second = directory.path().join(".atm-uds-02-reclaimable");
+        for orphan in [&first, &second] {
+            std::fs::create_dir(orphan).expect("create orphan staging directory");
+            std::fs::File::open(orphan)
+                .expect("open orphan staging directory")
+                .set_times(std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now() - ORPHAN_STAGING_MIN_AGE - Duration::from_secs(60),
+                ))
+                .expect("age orphan staging directory");
+        }
+
+        let logger = Arc::new(
+            build_retained_logger(
+                "atm",
+                &directory.path().join("logs"),
+                RetainedLogPolicy {
+                    rotation_max_bytes: 1024 * 1024,
+                    rotation_max_files: 2,
+                    retention_max_age: Duration::from_secs(60),
+                    maintenance_cadence: Duration::from_secs(60),
+                    writer_shutdown_timeout: Duration::from_secs(1),
+                    maintenance_max_work_per_pass: Some(2),
+                },
+                None,
+            )
+            .expect("retained logger"),
+        );
+        let bridge = TracingBridgeLayer::new(logger.clone());
+        let subscriber = tracing_subscriber::Registry::default().with(bridge);
+        tracing::subscriber::with_default(subscriber, || {
+            reclaim_orphaned_staging_directories_with(directory.path(), owner_uid, |path| {
+                if path == first {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "controlled removal failure",
+                    ))
+                } else {
+                    std::fs::remove_dir_all(path)
+                }
+            })
+            .expect("one failed entry does not fail the scan");
+        });
+
+        logger.flush().expect("flush retained logger");
+        assert!(first.exists(), "unremovable leftover is retained");
+        assert!(!second.exists(), "later removable leftover is reclaimed");
+        let log = std::fs::read_to_string(directory.path().join("logs/atm.log.jsonl"))
+            .expect("retained warning log");
+        let event: Value =
+            serde_json::from_str(log.lines().next().expect("warning event")).expect("warning JSON");
+        assert_eq!(
+            event["fields"]["action"],
+            "reclaim_orphaned_staging_directory"
+        );
+        assert_eq!(event["fields"]["code"], "ATM_DAEMON_UNAVAILABLE");
     }
 
     #[tokio::test(flavor = "current_thread")]

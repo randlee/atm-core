@@ -86,7 +86,9 @@ impl StorageAndNudgeRouter {
                 "cron module mail intent does not match its run permit",
             ));
         }
-        if let Err(error) = self.check_roster_member(&intent.team, &intent.recipient) {
+        if let Err(error) =
+            validate_roster_member(&self.service_runtime, &intent.team, &intent.recipient)
+        {
             if error.code() == atm_core::error::AtmErrorCode::AgentNotFound {
                 return Ok(atm_core::boundary::DeliveryReceipt::RecipientUnavailable);
             }

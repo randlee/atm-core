@@ -17,6 +17,7 @@ use atm_core::protocol::next_request_id;
 
 use crate::CanonicalWriteHandler;
 use crate::hook_filter::elapsed_ms;
+use crate::router_support::validate_roster_member;
 use crate::storage_and_nudge_router::StorageAndNudgeRouter;
 
 /// A router clone with no task filter; built only by `StorageAndNudgeRouter::unhooked`.
@@ -106,14 +107,14 @@ impl HookActionDispatcher for UnhookedRouter {
         for action in &actions {
             let request = action.into_api_request(&spec.team, &spec.default_as)?;
             let identity = action.run_as.as_ref().unwrap_or(&spec.default_as);
-            self.router
-                .check_roster_member(&spec.team, identity)
-                .map_err(|_| {
+            validate_roster_member(&self.router.service_runtime, &spec.team, identity).map_err(
+                |_| {
                     AtmError::hook_malformed(&format!(
                         "action {}: run_as {identity} is not on the roster",
                         action.command
                     ))
-                })?;
+                },
+            )?;
             requests.push((action.command, identity.clone(), request));
         }
         if spec.dry_run {
@@ -157,14 +158,14 @@ impl HookActionDispatcher for UnhookedRouter {
         for action in &actions {
             let (identity, cron_sender) = cron_action_identity(action, &spec)?;
             let request = action.into_cron_api_request(&spec.team, identity)?;
-            self.router
-                .check_roster_member(&spec.team, identity)
-                .map_err(|_| {
+            validate_roster_member(&self.router.service_runtime, &spec.team, identity).map_err(
+                |_| {
                     AtmError::hook_malformed(&format!(
                         "action {}: run_as {identity} is not on the roster",
                         action.command
                     ))
-                })?;
+                },
+            )?;
             requests.push((action.command, identity.clone(), request, cron_sender));
         }
         // Validate the permit before a dry-run reports a valid action set.

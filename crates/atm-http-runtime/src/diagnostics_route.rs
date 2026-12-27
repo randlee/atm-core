@@ -422,7 +422,7 @@ mod tests {
             .collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore { rows, gate: None });
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), atm_core::test_support::HANG_GUARD, 8);
         for (requested, expected) in [
             (0, 1),
             (DIAGNOSTIC_QUERY_MAX_LIMIT + 1, DIAGNOSTIC_QUERY_MAX_LIMIT),
