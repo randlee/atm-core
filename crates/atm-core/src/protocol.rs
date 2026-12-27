@@ -1,10 +1,8 @@
 //! Shared protocol DTOs for the core transport boundary family.
 
-use std::env;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use atm_storage::{CronSchedule, HookRegistration};
@@ -19,7 +17,6 @@ use crate::clear::{ClearOutcome, ClearQuery};
 use crate::doctor::{DoctorQuery, DoctorReport};
 use crate::error::AtmError;
 use crate::error_codes::AtmErrorCode;
-use crate::home;
 use crate::hook::{
     CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, CronTriggerResponse,
     HookActionsResponse, HookDisableRequest, HookListQuery, HookRegisterRequest,
@@ -47,7 +44,6 @@ pub struct GraftReceiverLookupRequest {
     pub agent: AgentName,
 }
 
-const DAEMON_SOCKET_FILENAME: &str = "atm-daemon.sock";
 const MAX_VERSION_LENGTH: usize = 256;
 
 /// Shared protocol send-shaped response envelope.
@@ -286,46 +282,6 @@ pub fn next_request_id() -> RequestId {
     }
 }
 
-/// Resolve the active daemon socket path for the ATM request transport.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] when the accepted ATM runtime root cannot be resolved.
-pub fn daemon_socket_path() -> Result<PathBuf, AtmError> {
-    if env::var_os("ATM_DAEMON_SOCKET").is_some_and(|value| !value.is_empty()) {
-        return Err(AtmError::socket_override_forbidden(
-            "ATM_DAEMON_SOCKET cannot override the host singleton endpoint",
-        ));
-    }
-    Ok(home::current_host_runtime_scope()?.socket)
-}
-
-/// Resolve the canonical daemon socket path for one accepted ATM home root.
-pub fn daemon_socket_path_from_home(home_dir: &Path) -> PathBuf {
-    home::host_runtime_dir_from_home(home_dir).join(DAEMON_SOCKET_FILENAME)
-}
-
-/// Resolve the active local IPC name for the ATM request transport.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] when the active endpoint cannot be mapped to a valid
-/// platform-local IPC name.
-#[cfg(not(windows))]
-pub fn daemon_local_ipc_name() -> Result<Name<'static>, AtmError> {
-    daemon_local_ipc_name_from_path(&daemon_socket_path()?)
-}
-
-/// Windows has no local IPC endpoint. Local clients discover the daemon's
-/// loopback HTTP record instead. Retaining this symbol only keeps legacy
-/// callers buildable until they migrate; it never constructs a fallback.
-#[cfg(windows)]
-pub fn daemon_local_ipc_name() -> Result<Name<'static>, AtmError> {
-    Err(AtmError::daemon_unavailable(
-        "Windows local IPC is retired; use the local HTTP endpoint record",
-    ))
-}
-
 /// Convert one daemon endpoint path into the concrete platform-local IPC name
 /// used by the same-host transport.
 ///
@@ -350,7 +306,9 @@ pub fn daemon_local_ipc_name_from_path(endpoint_path: &Path) -> Result<Name<'sta
 
 #[cfg(windows)]
 pub fn daemon_local_ipc_name_from_path(_endpoint_path: &Path) -> Result<Name<'static>, AtmError> {
-    daemon_local_ipc_name()
+    Err(AtmError::daemon_unavailable(
+        "Windows local IPC is retired; use the local HTTP endpoint record",
+    ))
 }
 
 /// Shared notification event payload.
@@ -584,11 +542,11 @@ mod tests {
         SendResponseEnvelope, TaskMoveOutcome,
     };
     use super::{
-        DAEMON_SOCKET_FILENAME, HeartbeatActivity, QueueGetNextRequest, RequestEnvelope,
-        ResponseEnvelope, RosterStateRevision, RuntimeLivenessState, RuntimeMemberObservation,
-        RuntimeMemberState, RuntimeObservationAvailability, RuntimeReadinessState,
-        RuntimeStatusCounts, RuntimeStatusSnapshot, TaskMoveRequest, TeamMemberHeartbeatRequest,
-        TeamMemberHeartbeatResponse, daemon_socket_path, daemon_socket_path_from_home,
+        HeartbeatActivity, QueueGetNextRequest, RequestEnvelope, ResponseEnvelope,
+        RosterStateRevision, RuntimeLivenessState, RuntimeMemberObservation, RuntimeMemberState,
+        RuntimeObservationAvailability, RuntimeReadinessState, RuntimeStatusCounts,
+        RuntimeStatusSnapshot, TaskMoveRequest, TeamMemberHeartbeatRequest,
+        TeamMemberHeartbeatResponse,
     };
     use crate::boundary::NudgeKind;
     use crate::clear::{ClearOutcome, ClearQuery, RemovedByClass};
@@ -601,14 +559,12 @@ mod tests {
     use crate::send::{
         SendCommandOutcome, SendMessageSource, SendOutcome, SendRequest, WriteRequest,
     };
-    use crate::test_support::{EnvGuard, TEST_SENDER, TEST_TEAM};
+    use crate::test_support::{TEST_SENDER, TEST_TEAM};
     use crate::types::{
         AgentName, CommandAction, IsoTimestamp, ReadSelection, SessionId, TeamName,
     };
     use atm_storage::{AtmMessageId, LocalCapability, MoveTarget, OwnerGeneration, QueuePosition};
     use serde::{Deserialize, Serialize};
-    use serial_test::serial;
-    use tempfile::TempDir;
 
     // Frozen copies of the 1.12 envelope declarations from git b2726d423^.
     // Keep these independent of the current envelope enums so wire changes
@@ -887,45 +843,6 @@ mod tests {
                 member_counts: RuntimeStatusCounts::default(),
             }
         );
-    }
-
-    #[test]
-    fn daemon_socket_path_from_home_uses_atm_home_runtime_subtree() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let logical_endpoint =
-            crate::home::host_runtime_dir_from_home(tempdir.path()).join(DAEMON_SOCKET_FILENAME);
-
-        assert_eq!(
-            daemon_socket_path_from_home(tempdir.path()),
-            logical_endpoint
-        );
-    }
-
-    #[test]
-    #[serial(env)]
-    fn daemon_socket_path_ignores_atm_home() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let atm_home = tempdir.path().join("atm-home");
-        let os_home = tempdir.path().join("os-home");
-        let _env = EnvGuard::set_many([
-            ("ATM_HOME", Some(atm_home.to_str().expect("utf8 atm home"))),
-            ("ATM_DAEMON_SOCKET", None),
-            ("HOME", Some(os_home.to_str().expect("utf8 os home"))),
-        ]);
-
-        assert_eq!(
-            daemon_socket_path().expect("daemon socket path"),
-            crate::home::current_host_runtime_scope()
-                .expect("host scope")
-                .socket
-        );
-    }
-
-    #[test]
-    #[serial(env)]
-    fn daemon_socket_path_rejects_override() {
-        let _env = EnvGuard::set_many([("ATM_DAEMON_SOCKET", Some("alternate.sock"))]);
-        assert!(daemon_socket_path().is_err());
     }
 
     #[test]

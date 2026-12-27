@@ -19,7 +19,7 @@ use atm_core::graft::{
     GraftReceiverRequest,
 };
 use atm_core::protocol::LocalCapability;
-use atm_core::types::{AgentName, ChatId, TeamName};
+use atm_core::types::{AgentName, TeamName};
 
 use crate::nudge_sink::GraftReceiveHook;
 use crate::{
@@ -773,7 +773,6 @@ pub(crate) struct GraftReceiverLoopContext {
     pub(crate) graft_root: PathBuf,
     pub(crate) team: TeamName,
     pub(crate) agent: AgentName,
-    pub(crate) owner_chat_id: Option<ChatId>,
     pub(crate) client: Option<Arc<dyn GraftReceiverLeaseClient>>,
     pub(crate) snapshot: SharedSessionSnapshot,
     pub(crate) injector: Arc<dyn HostNudgeInjector>,
@@ -969,12 +968,7 @@ fn publish_receiver_target(ctx: &GraftReceiverLoopContext, listener: &GraftRecei
 fn activate_graft_receiver(
     ctx: &GraftReceiverLoopContext,
 ) -> Result<RegisteredGraftReceiver, AtmError> {
-    match GraftReceiverListener::bind(
-        &ctx.graft_root,
-        &ctx.team,
-        &ctx.agent,
-        ctx.owner_chat_id.clone(),
-    ) {
+    match GraftReceiverListener::bind(&ctx.graft_root, &ctx.team, &ctx.agent) {
         Ok(listener) => {
             let mut receiver = RegisteredGraftReceiver::new(listener, ctx);
             if let Err(error) = receiver.announce() {
@@ -1096,12 +1090,7 @@ fn rebind_graft_receiver(
 ) -> Result<Option<RegisteredGraftReceiver>, AtmError> {
     let mut last_error = None;
     for attempt in 1..=GRAFT_RECEIVER_REBIND_MAX_ATTEMPTS {
-        match GraftReceiverListener::bind(
-            &ctx.graft_root,
-            &ctx.team,
-            &ctx.agent,
-            ctx.owner_chat_id.clone(),
-        ) {
+        match GraftReceiverListener::bind(&ctx.graft_root, &ctx.team, &ctx.agent) {
             Ok(listener) => {
                 let mut receiver = RegisteredGraftReceiver::new(listener, ctx);
                 publish_receiver_target(ctx, &receiver.listener);
@@ -1197,7 +1186,7 @@ mod tests {
     use atm_core::schema::AtmMessageId;
     use atm_core::test_support::{TEST_LEAD, TEST_QA, TEST_TEAM};
     use atm_core::transport::testing::FakeClientTransport;
-    use atm_core::types::{AgentName, ChatId, TeamName};
+    use atm_core::types::{AgentName, TeamName};
     use std::collections::HashMap;
     use std::fs;
     use std::io::Write;
@@ -1470,15 +1459,11 @@ mod tests {
             .join(format!("{TEST_QA}.json"))
     }
 
-    fn bind_receiver(
-        paths: &TestPaths,
-        owner_chat_id: Option<ChatId>,
-    ) -> Result<GraftReceiverListener, AtmError> {
+    fn bind_receiver(paths: &TestPaths) -> Result<GraftReceiverListener, AtmError> {
         GraftReceiverListener::bind(
             &paths.workspace_root,
             &TeamName::from_validated(TEST_TEAM),
             &AgentName::from_validated(TEST_QA),
-            owner_chat_id,
         )
     }
 
@@ -1616,7 +1601,6 @@ mod tests {
             graft_root,
             team: TeamName::from_validated(TEST_TEAM),
             agent: AgentName::from_validated(TEST_QA),
-            owner_chat_id: None,
             client: client.map(|client| Arc::new(client) as Arc<dyn GraftReceiverLeaseClient>),
             snapshot: Arc::clone(&snapshot),
             injector,
@@ -1721,7 +1705,6 @@ mod tests {
             graft_root,
             team: TeamName::from_validated(TEST_TEAM),
             agent: AgentName::from_validated(TEST_QA),
-            owner_chat_id: None,
             client: Some(Arc::new(client)),
             snapshot: Arc::clone(&snapshot),
             injector,
@@ -1837,7 +1820,7 @@ mod tests {
         fs::create_dir_all(endpoint_path.parent().expect("legacy endpoint parent"))
             .expect("create legacy endpoint parent");
         fs::write(&endpoint_path, b"stale endpoint").expect("write stale endpoint");
-        let listener = bind_receiver(&paths, None).expect("bind listener");
+        let listener = bind_receiver(&paths).expect("bind listener");
         assert!(
             !endpoint_path.exists(),
             "bind should remove an obsolete endpoint artifact"
@@ -2136,7 +2119,6 @@ mod tests {
             graft_root: paths.workspace_root.clone(),
             team: TeamName::from_validated(TEST_TEAM),
             agent: AgentName::from_validated(TEST_QA),
-            owner_chat_id: None,
             client: None,
             snapshot: Arc::clone(&snapshot),
             injector: injector.clone() as Arc<dyn HostNudgeInjector>,
@@ -2145,7 +2127,7 @@ mod tests {
             ready_tx: None,
             receiver_target_tx: None,
         };
-        let listener = bind_receiver(&paths, None).expect("bind initial listener");
+        let listener = bind_receiver(&paths).expect("bind initial listener");
         let listener = RegisteredGraftReceiver::new(listener, &ctx);
 
         let listener = recover_after_poll_accept_error(
@@ -2198,7 +2180,6 @@ mod tests {
             graft_root: paths.workspace_root,
             team: TeamName::from_validated(TEST_TEAM),
             agent: AgentName::from_validated(TEST_QA),
-            owner_chat_id: None,
             client: None,
             snapshot: Arc::clone(&snapshot),
             injector: Arc::new(RecordingInjector::default()),
@@ -2477,7 +2458,7 @@ mod tests {
             agent: agent.clone(),
             state: GraftSessionState::Listening,
         }));
-        let listener = bind_receiver(&paths, None).expect("bind listener");
+        let listener = bind_receiver(&paths).expect("bind listener");
         let expected_endpoint = listener.local_addr().expect("bound endpoint");
         let expected_capability = listener.capability().clone();
         let expected_generation = listener.owner_generation().clone();
@@ -2486,7 +2467,6 @@ mod tests {
             graft_root: paths.workspace_root.clone(),
             team: team.clone(),
             agent: agent.clone(),
-            owner_chat_id: None,
             client: Some(Arc::new(registry.client()) as Arc<dyn GraftReceiverLeaseClient>),
             snapshot,
             injector: Arc::new(RecordingInjector::default()) as Arc<dyn HostNudgeInjector>,
@@ -2699,7 +2679,6 @@ mod tests {
             graft_root: paths.workspace_root.clone(),
             team: team.clone(),
             agent: agent.clone(),
-            owner_chat_id: None,
             client: Some(Arc::new(registry.client()) as Arc<dyn GraftReceiverLeaseClient>),
             snapshot: Arc::new(RwLock::new(SessionSnapshot {
                 team: team.clone(),
@@ -2712,7 +2691,7 @@ mod tests {
             ready_tx: None,
             receiver_target_tx: None,
         };
-        let listener = bind_receiver(&paths, None).expect("bind listener");
+        let listener = bind_receiver(&paths).expect("bind listener");
         let mut receiver = RegisteredGraftReceiver::new(listener, &ctx);
         receiver.announce().expect("announce receiver");
         let foreign_generation =
@@ -3112,7 +3091,6 @@ mod tests {
             graft_root: paths.workspace_root.clone(),
             team: team.clone(),
             agent: agent.clone(),
-            owner_chat_id: None,
             client: Some(Arc::new(registry.client()) as Arc<dyn GraftReceiverLeaseClient>),
             snapshot,
             injector: Arc::new(RecordingInjector::default()) as Arc<dyn HostNudgeInjector>,
@@ -3121,7 +3099,7 @@ mod tests {
             ready_tx: None,
             receiver_target_tx: None,
         };
-        let listener = bind_receiver(&paths, None).expect("bind listener");
+        let listener = bind_receiver(&paths).expect("bind listener");
         let mut receiver = RegisteredGraftReceiver::new(listener, &ctx);
         receiver.announce().expect("announce this generation");
         let own_generation = registry

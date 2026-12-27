@@ -186,10 +186,6 @@ impl GraftSessionOptions {
     pub(crate) fn agent(&self) -> &AgentName {
         &self.agent
     }
-
-    pub(crate) fn owner_chat_id(&self) -> Option<ChatId> {
-        self.owner_chat_id.clone()
-    }
 }
 
 /// Thin daemon-backed same-host client for embedded graft consumers.
@@ -744,7 +740,6 @@ fn spawn_graft_receive_loop(
                 graft_root,
                 team: options.team().clone(),
                 agent: options.agent().clone(),
-                owner_chat_id: options.owner_chat_id(),
                 client,
                 snapshot: worker_snapshot,
                 injector,
