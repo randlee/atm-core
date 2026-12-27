@@ -154,12 +154,12 @@ Purpose:
 
 ## BK-9 additive schema
 
-BK-9 recorded `STORAGE_SCHEMA_VERSION` as `2.1.0`; the current version is
-`3.0.0` and is persisted in
+BK-9 added `hook_registration`, `cron_schedule` and
+`cron_delivery_intent` as an additive minor at `STORAGE_SCHEMA_VERSION` `2.1.0`.
+BW.1 raises the schema version to the major `3.0.0` and removes the five
+retired signed tool-sender tables. The schema version is persisted in
 `atm_storage_schema_version` by the SQLite migration path after the schema
-ensure functions run. This additive minor covers `hook_registration`,
-`cron_schedule` and
-`cron_delivery_intent`. The deterministic previous-consumer proof is
+ensure functions run. The deterministic previous-consumer proof is
 `crates/atm-storage-rusqlite/tests/hook_schema.rs::pre_bk_ddl_set_reads_and_writes_after_hook_tables_created`:
 the frozen pre-BK consumer continues reading and writing its old column set
-after these tables and the version record are installed. BW.1 removes the five retired signed tool-sender tables.
+after these tables and the version record are installed.
