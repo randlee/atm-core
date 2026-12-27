@@ -29,9 +29,11 @@ pub use crate::contract::DummyPendingNudgeStore;
 
 pub mod cron_schedule_store;
 pub mod cron_transition_store;
+mod graft;
 pub mod hook_registration_store;
 pub use cron_schedule_store::InMemoryCronScheduleStore;
 pub use cron_transition_store::{InMemoryCommittedCronNoticeRecord, InMemoryCronTransitionStore};
+pub use graft::InMemoryGraftReceiverEndpointStore;
 pub use hook_registration_store::{ActiveAllPause, InMemoryHookRegistrationStore};
 
 /// A `GraftReceiverEndpointStore` that accepts every write and reports no
