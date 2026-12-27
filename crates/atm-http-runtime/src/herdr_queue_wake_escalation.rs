@@ -19,11 +19,6 @@ use crate::herdr_task_disposition::{EpisodeKind, escalation_due};
 const TASK_READ_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_BLOCKED_MAIL_BODY_BYTES: usize = 4_096;
 
-pub(crate) struct TaskReminderContext<'a> {
-    pub(crate) task_store: &'a Arc<dyn atm_core::boundary::TaskStore + Send + Sync>,
-    pub(crate) member: &'a MemberKey,
-}
-
 pub(crate) async fn escalate_stalled_task(
     pump: &HerdrQueueWakePump,
     reader: &(dyn AsyncTaskLedgerReader + Send + Sync),
@@ -71,7 +66,7 @@ pub(crate) async fn escalate_stalled_task(
     else {
         return;
     };
-    record_escalation_stats(stats, &outcome);
+    record_escalation_stats(stats, &outcome, false);
     let (audit_actor, message_id) = outcome.audit_delivery.unwrap_or_else(|| {
         (
             atm_core::types::AgentName::from_validated(atm_core::boundary::DAEMON_ACTOR_NAME),
@@ -107,18 +102,16 @@ async fn current_stalled_task(
 async fn reminder_events(
     reader: &(dyn AsyncTaskLedgerReader + Send + Sync),
     row: &TaskRow,
-) -> Result<Vec<TaskEventRow>, atm_core::error::AtmError> {
-    let deadline = ReadDeadline::new(TASK_READ_DEADLINE)
-        .map_err(|error| atm_core::error::AtmError::daemon_unavailable(error.to_string()))?;
-    reader
+) -> Result<Vec<TaskEventRow>, Box<dyn std::error::Error + Send + Sync>> {
+    let deadline = ReadDeadline::new(TASK_READ_DEADLINE)?;
+    Ok(reader
         .list_task_events(
             row.team.clone(),
             row.task_id.clone(),
             Some(row.assignee.clone()),
             deadline,
         )
-        .await
-        .map_err(|error| atm_core::error::AtmError::daemon_unavailable(error.to_string()))
+        .await?)
 }
 
 fn task_escalation_body(row: &TaskRow, now: IsoTimestamp, events: &[TaskEventRow]) -> String {
@@ -187,7 +180,11 @@ async fn record_stall_audit(
 fn record_escalation_stats(
     stats: &mut HerdrQueueWakeStats,
     outcome: &crate::herdr_escalation::EscalationOutcome,
+    episode: bool,
 ) {
+    if episode {
+        stats.blocked_escalations += usize::from(outcome.reached_anyone());
+    }
     stats.escalation_writes_failed = stats
         .escalation_writes_failed
         .saturating_add(outcome.recipients_failed as usize);
@@ -217,27 +214,23 @@ pub(crate) async fn escalate_episode(
     if !task.state.is_open() || task.assignee != *member.agent() {
         return;
     }
-    let body = episode_body(member, kind, since);
-    let Ok(outcome) = escalate_mail(
-        &pump.blocking_bridge,
-        &pump.service_runtime,
-        Some(task_store),
+    if !record_blocked(
+        pump,
+        task_store,
+        member,
         &task,
-        Some((kind.runtime_state(), since)),
-        &pump.daemon_home,
-        member.team(),
-        &escalation_summary(kind.into(), member, None),
-        &body,
-        kind.into(),
-        Some(since),
+        since,
+        (
+            kind.into(),
+            episode_body(member, kind, since),
+            Some(kind.runtime_state()),
+        ),
+        stats,
     )
     .await
-    else {
+    {
         pump.escalation_state.hold_targets_unavailable(member);
-        return;
-    };
-    record_escalation_stats(stats, &outcome);
-    stats.blocked_escalations += usize::from(outcome.reached_anyone());
+    }
 }
 
 fn episode_is_current(
@@ -272,25 +265,51 @@ pub(crate) async fn escalate_refusals(
         since,
         member.agent(),
     );
+    record_blocked(
+        pump,
+        task_store,
+        member,
+        source_task,
+        since,
+        (EscalationKind::RefusalsEscalated, body, None),
+        stats,
+    )
+    .await;
+}
+
+async fn record_blocked(
+    pump: &HerdrQueueWakePump,
+    task_store: &Arc<dyn atm_core::boundary::TaskStore + Send + Sync>,
+    member: &MemberKey,
+    task: &TaskRow,
+    since: IsoTimestamp,
+    escalation: (
+        EscalationKind,
+        String,
+        Option<atm_core::protocol::RuntimeMemberState>,
+    ),
+    stats: &mut HerdrQueueWakeStats,
+) -> bool {
+    let (kind, body, state) = escalation;
     let Ok(outcome) = escalate_mail(
         &pump.blocking_bridge,
         &pump.service_runtime,
         Some(task_store),
-        source_task,
-        None,
+        task,
+        state.map(|state| (state, since)),
         &pump.daemon_home,
         member.team(),
-        &escalation_summary(EscalationKind::RefusalsEscalated, member, None),
+        &escalation_summary(kind, member, None),
         &body,
-        EscalationKind::RefusalsEscalated,
+        kind,
         Some(since),
     )
     .await
     else {
-        return;
+        return false;
     };
-    record_escalation_stats(stats, &outcome);
-    stats.blocked_escalations += usize::from(outcome.reached_anyone());
+    record_escalation_stats(stats, &outcome, true);
+    true
 }
 
 fn episode_body(member: &MemberKey, kind: EpisodeKind, since: IsoTimestamp) -> String {

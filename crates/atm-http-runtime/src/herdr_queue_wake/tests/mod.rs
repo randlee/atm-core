@@ -2846,19 +2846,19 @@ async fn ac12_cursor_contract_is_rotation_not_reordering() {
 #[test]
 fn herdr_statuses_project_to_runtime_states() {
     assert_eq!(
-        runtime_state(Some(HerdrAgentStatus::Idle)),
+        runtime_state(HerdrAgentStatus::Idle),
         RuntimeMemberState::Idle
     );
     assert_eq!(
-        runtime_state(Some(HerdrAgentStatus::Done)),
+        runtime_state(HerdrAgentStatus::Done),
         RuntimeMemberState::Idle
     );
     assert_eq!(
-        runtime_state(Some(HerdrAgentStatus::Working)),
+        runtime_state(HerdrAgentStatus::Working),
         RuntimeMemberState::Active
     );
     assert_eq!(
-        runtime_state(Some(HerdrAgentStatus::Unknown)),
+        runtime_state(HerdrAgentStatus::Unknown),
         RuntimeMemberState::Unknown
     );
 }
