@@ -414,17 +414,6 @@ impl ControlPathSyncBridge {
         self.bridge.remaining(deadline).is_none()
     }
 
-    pub(crate) fn remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
-        #[cfg(test)]
-        {
-            self.bridge.remaining(deadline)
-        }
-        #[cfg(not(test))]
-        {
-            deadline.remaining()
-        }
-    }
-
     pub(crate) fn blocking_bridge(&self) -> &BoundedBlockingBridge {
         &self.bridge
     }

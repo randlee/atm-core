@@ -747,9 +747,7 @@ impl StorageAndNudgeRouter {
             "graft receiver registration is available only through authenticated local HTTP adapters",
         )?;
         validate_roster_member(&self.service_runtime, &team, &agent)?;
-        let remaining = self
-            .control_path_sync_bridge
-            .remaining(deadline)
+        let remaining = crate::peer_dial::remaining(deadline)
             .ok_or_else(|| AtmError::daemon_unavailable(GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED))?;
         let store = self.service_runtime.graft_receiver_endpoint_store()?;
         let lease = store
@@ -1025,6 +1023,7 @@ pub(crate) mod tests {
         StorageDoctorProjection,
     };
     use atm_runtime_test_support::{RecordedWriterOutcome, mailbox_runtime_with_recording_ingress};
+
     use atm_runtime_test_support::{
         inspect_template_admission_for_test, install_sqlite_message_write_failure,
         open_graft_receiver_endpoint_store, open_sqlite_boundary,
@@ -1053,6 +1052,21 @@ pub(crate) mod tests {
     };
     #[cfg(unix)]
     use crate::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
+
+    struct TestPeerClock;
+
+    impl TestPeerClock {
+        fn new() -> Self {
+            crate::peer_dial::set_test_virtual_time(true);
+            Self
+        }
+    }
+
+    impl Drop for TestPeerClock {
+        fn drop(&mut self) {
+            crate::peer_dial::set_test_virtual_time(false);
+        }
+    }
 
     struct RecordingReceivedHook {
         message_store: Arc<dyn MessageStore + Send + Sync>,
@@ -4760,10 +4774,10 @@ pub(crate) mod tests {
 
     // AC 6: `GraftReceiverLookup` round-trips: hit, miss (`Ok(None)`, not an
     // error), and non-local ingress rejected.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn graft_receiver_lookup_round_trips_hit_miss_and_rejects_non_local_ingress() {
+        let _clock = TestPeerClock::new();
         let mut fixture = fixture(true, None, None);
-        let request_origin = std::time::Instant::now() - Duration::from_secs(2);
         fixture.router.service_runtime = fixture
             .router
             .service_runtime
@@ -4771,11 +4785,8 @@ pub(crate) mod tests {
             .with_graft_receiver_endpoint_store(Arc::new(
                 atm_storage::testing::InMemoryGraftReceiverEndpointStore::default(),
             ));
-        fixture
-            .router
-            .control_path_sync_bridge
-            .set_test_clock(Arc::new(move || request_origin));
-        let deadline = RequestDeadline::after_at(request_origin, Duration::from_secs(1));
+        let request_origin = tokio::time::Instant::now().into_std();
+        let deadline = crate::peer_dial::test_after_at(request_origin, Duration::from_secs(1));
         let team: TeamName = "test-team".parse().expect("team");
         let registered_agent: AgentName = "recipient".parse().expect("agent");
         let unleased_agent: AgentName = "sender".parse().expect("agent");
