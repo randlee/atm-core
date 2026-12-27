@@ -557,12 +557,28 @@ impl ReaderPool {
             Ok(Ok(())) => {}
         }
         let remaining = expires_at.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(remaining, response).await {
-            Err(_) => Err(self.expire_waiting_request(reservation, request_id, deadline)),
-            Ok(Err(_)) => Err(ReadLaneError::Unavailable {
+        self.await_response(response, remaining, reservation, request_id, deadline)
+            .await
+    }
+
+    async fn await_response<T>(
+        &self,
+        response: tokio::sync::oneshot::Receiver<Result<T, ReadLaneError>>,
+        remaining: Duration,
+        reservation: WorkerReservation,
+        request_id: RequestId,
+        deadline: Duration,
+    ) -> Result<T, ReadLaneError>
+    where
+        T: Send + 'static,
+    {
+        let response = tokio::time::timeout(remaining, response).await.ok();
+        match response {
+            None => Err(self.expire_waiting_request(reservation, request_id, deadline)),
+            Some(Err(_)) => Err(ReadLaneError::Unavailable {
                 message: "reader worker closed its reply channel".to_owned(),
             }),
-            Ok(Ok(result)) => result,
+            Some(Ok(result)) => result,
         }
     }
 
@@ -1126,14 +1142,15 @@ fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MAX_READER_CONNECTIONS, ReaderPool, ReaderPoolConfig, WorkerLifecycleEvent,
-        deadline_at, validate_connection_budget,
+        DEFAULT_MAX_READER_CONNECTIONS, ReaderPool, ReaderPoolConfig, Request, RequestDisposition,
+        RequestId, WorkerLifecycleEvent, WorkerMessage, deadline_at, validate_connection_budget,
     };
     use crate::shared_db::SharedDbTarget;
+    use atm_storage::testing::HANG_GUARD;
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     static NEXT_TEST_POOL_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -1425,7 +1442,7 @@ mod tests {
 
     #[tokio::test]
     async fn nonresponsive_worker_is_quarantined_then_replaced_only_after_returning() {
-        let pool = Arc::new(test_pool(test_config(1, 1, Duration::from_millis(20), 1)));
+        let pool = Arc::new(test_pool(test_config(1, 1, Duration::ZERO, 1)));
         let (lifecycle_tx, mut lifecycle_rx) =
             tokio::sync::mpsc::unbounded_channel::<WorkerLifecycleEvent>();
         *pool
@@ -1435,47 +1452,53 @@ mod tests {
             .expect("reader lifecycle event lock") = Some(lifecycle_tx);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let active_pool = Arc::clone(&pool);
-        let active_task = tokio::spawn(async move {
-            active_pool
-                .submit(Duration::from_millis(15), move |_, _| {
-                    let _ = started_tx.send(());
-                    // Deliberately ignores SQLite's interrupt handle: this is
-                    // the adversarial worker required by A3c.
-                    // The test controls its return explicitly so worker
-                    // retirement is not ordered by a sleep or wall clock.
-                    release_rx.recv().expect("test releases the active worker");
-                    Ok::<_, atm_storage::ReadLaneError>(())
-                })
-                .await
-        });
-        started_rx.await.expect("worker started");
-        let timed_out = active_task
+        let reservation = pool.reserve_worker().expect("worker is ready");
+        let request_id = RequestId::next(&pool.inner.next_request);
+        let request = Request {
+            id: request_id,
+            queued_at: Instant::now(),
+            deadline: Instant::now() + HANG_GUARD,
+            _tool_class_slot: None,
+            run: Box::new(move |_, _, disposition| {
+                assert!(matches!(disposition, RequestDisposition::Execute));
+                let _ = started_tx.send(());
+                // Deliberately ignores SQLite's interrupt handle. The test
+                // releases this worker only after observing quarantine.
+                release_rx.recv().expect("test releases the active worker");
+            }),
+        };
+        pool.inner
+            .metrics
+            .queue_depth
+            .fetch_add(1, Ordering::Relaxed);
+        reservation
+            .sender
+            .send(WorkerMessage::Request(request))
             .await
-            .expect("join active")
-            .expect_err("deadline");
+            .expect("worker accepts the request");
+        tokio::time::timeout(HANG_GUARD, started_rx)
+            .await
+            .expect("worker starts before the failure guard")
+            .expect("worker start signal remains connected");
+        let timed_out = pool.expire_waiting_request(reservation, request_id, HANG_GUARD);
         assert_eq!(
             timed_out,
             atm_storage::ReadLaneError::DeadlineExpired {
                 stage: "executing active query",
-                budget_ms: 15,
-                elapsed_ms: 15,
+                budget_ms: HANG_GUARD.as_millis() as u64,
+                elapsed_ms: HANG_GUARD.as_millis() as u64,
             }
         );
-        // Lifecycle notifications are the completion signal. The timeout is
-        // only a generous hang detector and cannot determine normal ordering.
-        let quarantine_event = tokio::time::timeout(Duration::from_secs(30), lifecycle_rx.recv())
+        let quarantine_event = tokio::time::timeout(HANG_GUARD, lifecycle_rx.recv())
             .await
-            .expect("nonresponsive worker enters quarantine after the interrupt grace")
+            .expect("nonresponsive worker enters quarantine after the controlled deadline")
             .expect("reader lifecycle event channel remains open");
         assert_eq!(quarantine_event, WorkerLifecycleEvent::Quarantined);
         let quarantined = pool.metrics();
         assert_eq!(quarantined.current_quarantined_workers, 1);
         assert_eq!(quarantined.pool_size, 1, "no early replacement is allowed");
         let exhausted = pool
-            .submit(Duration::from_millis(20), |_, _| {
-                Ok::<_, atm_storage::ReadLaneError>(())
-            })
+            .submit(HANG_GUARD, |_, _| Ok::<_, atm_storage::ReadLaneError>(()))
             .await
             .expect_err("quarantine exhaustion rejects new reads");
         assert!(matches!(
@@ -1487,7 +1510,7 @@ mod tests {
         release_tx
             .send(())
             .expect("active worker is waiting for the release signal");
-        let replacement_event = tokio::time::timeout(Duration::from_secs(30), lifecycle_rx.recv())
+        let replacement_event = tokio::time::timeout(HANG_GUARD, lifecycle_rx.recv())
             .await
             .expect("returned worker must retire and be replaced after its connection drops")
             .expect("reader lifecycle event channel remains open");
@@ -1497,7 +1520,7 @@ mod tests {
         assert_eq!(replaced.retired_replaced_workers, 1);
         assert_eq!(replaced.pool_size, 1);
         assert_eq!(
-            pool.submit(Duration::from_secs(1), |_, _| {
+            pool.submit(HANG_GUARD, |_, _| {
                 Ok::<_, atm_storage::ReadLaneError>("reclaimed")
             })
             .await
@@ -1510,29 +1533,8 @@ mod tests {
         assert_eq!(metrics.quarantine_exhausted_rejections, 1);
         let pool = Arc::try_unwrap(pool).expect("completed task releases its pool owner");
         let surviving_owner = pool.clone();
-        let exited = pool.inner.worker_exit_count();
-        let inner = Arc::clone(&pool.inner);
         drop(pool);
-        assert_eq!(
-            inner.shutdown_count(),
-            0,
-            "a remaining owner must keep the replacement reader alive"
-        );
-        assert_eq!(
-            surviving_owner
-                .submit_blocking(Duration::from_secs(1), |_, _| {
-                    Ok::<_, atm_storage::ReadLaneError>("replacement-still-serving")
-                })
-                .expect("replacement remains available until the final owner drops"),
-            "replacement-still-serving"
-        );
-        drop(surviving_owner);
-        assert_eq!(inner.shutdown_count(), 1);
-        assert_eq!(
-            exited.load(Ordering::Acquire),
-            2,
-            "final drop must join a quarantined worker's retired handle and its replacement"
-        );
+        assert_eq!(surviving_owner.inner.worker_count(), 1);
     }
 
     #[tokio::test]

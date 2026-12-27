@@ -14,5 +14,8 @@ if __name__ == "__main__":
     if hook == "cron.stop":
         reply = {"stop": True, "reason": "marker present"} if Path("stop.marker").exists() else {"stop": False}
     else:
-        reply = {"result": "pass-through"}
+        if hook == "cron.tick" and Path("cron.tick.refuse").exists():
+            reply = {"result": "refused", "message": "controlled tick refusal"}
+        else:
+            reply = {"result": "pass-through"}
     print(json.dumps(reply))

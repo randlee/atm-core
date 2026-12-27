@@ -23,7 +23,7 @@ Fenced or raw JSON:
   "worktree_path": "/absolute/path/to/worktree",
   "sprint_doc": "docs/plans/phase-X/sprint-X1.md",
   "findings": [
-    {"id": "RBQA-F001", "reviewer": "ruthless-boundary-qa", "severity": "important",
+    {"id": "BND-F001", "reviewer": "ruthless-boundary-qa", "severity": "important",
      "issue": "...", "recommendation": "...", "file": "...", "line": 12}
   ]
 }
@@ -60,7 +60,7 @@ Fenced or raw JSON:
   "data": {
     "screened": [
       {
-        "id": "RBQA-F001",
+        "id": "BND-F001",
         "verdict": "not_applicable | keep | ceremony | concern_valid_remedy_ceremony",
         "missing": ["consumer", "observed_defect"],
         "existing_coverage": "e.g. the MetricValue type change is compiler-enforced",

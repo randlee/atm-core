@@ -125,7 +125,7 @@ When `findings_scope_locked` is absent or `false`, this restriction does not app
     "review_mode": "sprint_review",
     "findings": [
       {
-        "id": "RBQA-F001",
+        "id": "BND-F001",
         "severity": "critical | important | minor",
         "class": "boundary_violation | boundary_tightening | lint_gap | doc_gap",
         "file": "crates/example/src/lib.rs",
@@ -159,6 +159,8 @@ When `findings_scope_locked` is absent or `false`, this restriction does not app
   "error": null
 }
 ```
+
+Every finding `id` is `BND-F<NNN>` (global prefix `BND`), stable across rounds so carried ids match.
 
 ## Error Handling
 

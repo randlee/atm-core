@@ -22,6 +22,9 @@ use crate::schema::{AtmMessageId, MessageEnvelope};
 use crate::task_state::{PromptHandoff, TaskEventRow, TaskRow};
 use crate::types::{AgentName, IsoTimestamp, MemberKey, OwnerGeneration, TaskId, TeamName};
 
+/// Diagnostic backstop for a hung test, never a behavioral timing assertion.
+pub const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(1800);
+
 pub use crate::contract::DummyPendingNudgeStore;
 
 pub mod cron_schedule_store;

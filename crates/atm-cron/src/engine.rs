@@ -1183,6 +1183,20 @@ mod tests {
         );
     }
 
+    fn assert_failure_notice(
+        lifecycle: &RecordingCronLifecycleNudger,
+        message: &str,
+        stderr: &str,
+    ) {
+        let notices = lifecycle.fallback_delivered.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        let failure = &notices[0].2;
+        assert_eq!(failure.kind, CronFailureKind::TransitionCommitFailed);
+        assert_eq!(failure.code, Some(AtmErrorCode::StoreQueryFailed));
+        assert!(failure.detail.as_str().contains(message));
+        assert!(failure.detail.as_str().contains(stderr));
+    }
+
     #[tokio::test]
     async fn successful_module_stderr_survives_transition_commit_failure() {
         let runner = Arc::new(ScriptedCronHookRunner::default());
@@ -1233,6 +1247,13 @@ mod tests {
         let notices = lifecycle.fallback_delivered.lock().unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].2.code, Some(AtmErrorCode::StoreQueryFailed));
+        drop(notices);
+        drop(captured);
+        assert_failure_notice(
+            &lifecycle,
+            "controlled transition write failure",
+            "successful module stderr marker",
+        );
     }
 
     #[tokio::test]
@@ -1273,6 +1294,12 @@ mod tests {
         assert!(event["cron_diagnostic"].contains("controlled stop write failure"));
         assert!(event["cron_diagnostic"].contains("successful stop stderr marker"));
         assert_eq!(lifecycle.fallback_delivered.lock().unwrap().len(), 1);
+        drop(captured);
+        assert_failure_notice(
+            &lifecycle,
+            "controlled stop write failure",
+            "successful stop stderr marker",
+        );
     }
 
     #[tokio::test]

@@ -18,6 +18,10 @@ their own prompts. The orchestration templates name this file as
 - Team protocol: `docs/team-protocol.md`
 - Developer roster: `.atm.toml` and the ATM roster (`atm members`) are
   authoritative for live identities; there is no roster file.
+- Daemon logging: any `warn!` or `error!` emitted inside `atm-daemon`
+  includes `subsystem=`, `action=` and `outcome=` structured fields so
+  retained-log and doctor projections keep subsystem context (moved here from
+  the shared sc-rust `guidelines.txt`).
 
 ## Reviewer Policy
 
