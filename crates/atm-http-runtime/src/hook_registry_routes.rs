@@ -25,6 +25,15 @@ use crate::storage_and_nudge_router::StorageAndNudgeRouter;
 const SNAPSHOT_REFRESH_FAILED: &str =
     "registration committed; snapshot refresh failed; the next hooked call reloads it";
 
+fn check_timeout(timeout_ms: u32, max: u32, name: &str) -> Result<(), AtmError> {
+    if timeout_ms == 0 || timeout_ms > max {
+        return Err(AtmError::hook_module_invalid(&format!(
+            "{name}={timeout_ms} is outside 1..={max} milliseconds; set it from 1 through {max} milliseconds and retry"
+        )));
+    }
+    Ok(())
+}
+
 fn cron_scheduler_budget(deadline: RequestDeadline, operation: &str) -> Result<Duration, AtmError> {
     deadline.remaining().ok_or_else(|| {
         AtmError::daemon_unavailable(format!("request deadline expired before {operation}"))
@@ -64,6 +73,11 @@ impl StorageAndNudgeRouter {
             "hook registry routes require authenticated local ingress",
         )?;
         let hook = HookName::parse_task_hook(&request.hook)?;
+        check_timeout(
+            request.timeout_ms,
+            atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
+            "timeout_ms",
+        )?;
 
         let custom = request.check_limits()?;
         validate_roster_member(
@@ -79,9 +93,7 @@ impl StorageAndNudgeRouter {
             hook,
             module_path: request.module_path,
             cwd: request.cwd,
-            timeout_ms: request
-                .timeout_ms
-                .clamp(1, atm_core::boundary::HOOK_TIMEOUT_MAX_MS),
+            timeout_ms: request.timeout_ms,
             custom,
             active: true,
             registered_by: request.caller_identity,
@@ -172,10 +184,11 @@ impl StorageAndNudgeRouter {
             ingress,
             "hook registry routes require authenticated local ingress",
         )?;
-        let mut request = request;
-        request.timeout_ms = request
-            .timeout_ms
-            .clamp(1, atm_core::boundary::CRON_TIMEOUT_MAX_MS);
+        check_timeout(
+            request.timeout_ms,
+            atm_core::boundary::CRON_TIMEOUT_MAX_MS,
+            "timeout_ms",
+        )?;
         let spec = request.into_spec()?;
         validate_roster_member(&self.service_runtime, &spec.team, &spec.created_by)?;
         let scheduler = self.cron_scheduler()?;
@@ -843,7 +856,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_refuses_cron_tick_and_unknown_name_and_clamps_timeout() {
+    async fn register_refuses_cron_tick_unknown_name_and_over_cap_timeout() {
         let routes = routes();
         let tick = register(&routes, register_request("sender", "cron.tick", "bk"))
             .await
@@ -863,17 +876,26 @@ mod tests {
         );
         let mut over = register_request("sender", "task.assign", "bk");
         over.timeout_ms = atm_core::boundary::HOOK_TIMEOUT_MAX_MS + 1;
-        register(&routes, over).await.expect("over cap is clamped");
-        let rows = routes.hooks.active_all().expect("rows");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].timeout_ms, atm_core::boundary::HOOK_TIMEOUT_MAX_MS);
+        let refused = register(&routes, over)
+            .await
+            .expect_err("over cap timeout is refused");
+        assert_refusal(
+            &refused,
+            AtmErrorCode::HookModuleInvalid,
+            &format!(
+                "timeout_ms={} is outside 1..={} milliseconds; set it from 1 through {} milliseconds and retry",
+                atm_core::boundary::HOOK_TIMEOUT_MAX_MS + 1,
+                atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
+                atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
+            ),
+        );
+        assert!(routes.hooks.active_all().expect("rows").is_empty());
         let mut zero = register_request("sender", "task.start", "bk");
         zero.timeout_ms = 0;
         register(&routes, zero)
             .await
-            .expect("zero timeout is clamped");
-        let rows = routes.hooks.active_all().expect("rows");
-        assert!(rows.iter().any(|row| row.timeout_ms == 1));
+            .expect_err("zero timeout is refused");
+        assert!(routes.hooks.active_all().expect("rows").is_empty());
     }
 
     #[tokio::test]
@@ -1243,29 +1265,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cron_start_clamps_timeout_to_supported_range() {
+    async fn cron_start_refuses_timeout_outside_supported_range() {
         let routes = routes();
-        for (name, timeout, expected) in [
-            ("minimum", 0, 1),
-            (
-                "maximum",
-                atm_core::boundary::CRON_TIMEOUT_MAX_MS + 1,
-                atm_core::boundary::CRON_TIMEOUT_MAX_MS,
-            ),
+        for (name, timeout) in [
+            ("minimum", 0),
+            ("maximum", atm_core::boundary::CRON_TIMEOUT_MAX_MS + 1),
         ] {
             let mut request = cron_request("sender", timeout, json!({}));
             request.name = name.to_owned();
-            let response = routes
+            let error = routes
                 .router
                 .cron_start(request, AuthenticatedIngress::Local, deadline())
                 .await
-                .expect("timeout is clamped")
-                .into_inner();
-            let ResponseEnvelope::CronStarted(schedule) = response else {
-                panic!("expected schedule")
-            };
-            assert_eq!(schedule.timeout_ms, expected);
+                .expect_err("timeout outside supported range is refused");
+            assert_refusal(
+                &error,
+                AtmErrorCode::HookModuleInvalid,
+                &format!(
+                    "timeout_ms={timeout} is outside 1..={} milliseconds; set it from 1 through {} milliseconds and retry",
+                    atm_core::boundary::CRON_TIMEOUT_MAX_MS,
+                    atm_core::boundary::CRON_TIMEOUT_MAX_MS,
+                ),
+            );
         }
+        assert!(routes.cron.calls.lock().expect("calls").is_empty());
     }
 
     #[tokio::test]
