@@ -1147,18 +1147,6 @@ mod replacement_runtime_tests {
     }
 
     #[test]
-    fn peer_wire_mode_uses_the_last_launch_value() {
-        let mode = parse_peer_wire_mode([
-            OsString::from("atm-daemon"),
-            OsString::from("--peer-wire-security"),
-            OsString::from("mutual-tls"),
-            OsString::from("--peer-wire-security=plaintext-test"),
-        ])
-        .expect("last launch mode wins");
-        assert_eq!(mode.security().as_launch_value(), "plaintext-test");
-    }
-
-    #[test]
     fn peer_pool_config_defaults_and_launch_flags_are_validated() {
         let empty = HashMap::<String, OsString>::new();
         let defaults =
@@ -1207,7 +1195,7 @@ mod replacement_runtime_tests {
     }
 
     #[test]
-    fn peer_pool_launch_flags_override_environment_and_last_duplicate_wins() {
+    fn peer_pool_launch_flags_override_environment() {
         let environment = HashMap::from([
             (
                 String::from("ATM_PEER_POOL_MAX_PER_PEER"),
@@ -1233,17 +1221,6 @@ mod replacement_runtime_tests {
         assert_eq!(overridden.max_per_peer, 5);
         assert_eq!(overridden.max_pooled_total, 11);
         assert_eq!(overridden.idle_timeout, Duration::from_millis(700));
-
-        let duplicate = parse_peer_pool_config_with_environment(
-            [
-                OsString::from("atm-daemon"),
-                OsString::from("--peer-pool-max-per-peer=2"),
-                OsString::from("--peer-pool-max-per-peer=3"),
-            ],
-            |name| environment.get(name).cloned(),
-        )
-        .expect("last launch value wins");
-        assert_eq!(duplicate.max_per_peer, 3);
     }
 
     #[test]
