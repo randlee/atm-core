@@ -54,10 +54,10 @@ the daemon is started by hand. Set it up as follows:
    - `atm peer interface set --bind 0.0.0.0:43201 --advertise-host rand-m5.local --enabled`
    - `atm peer trust add --host localhost --fingerprint <sha256> --https-port 43201 --yes`
 4. **Start:**
-   `env -u ATM_TEAM -u ATM_IDENTITY -u ATM_ENVIRONMENT ~/.atm-builds/selectors/darwin/atm-daemon --direct-peer-port 43201`
+   `env -u ATM_TEAM -u ATM_IDENTITY -u ATM_ENVIRONMENT ~/.atm-builds/selectors/darwin/atm-daemon`
    (nohup, logs in `~/.atm/daemon/`), then confirm `atm doctor --json` is
-   healthy. If the daemon aborts with no output (exit 134), another listener
-   holds its direct-peer port.
+   healthy. If the daemon aborts with no output (exit 134), another process
+   is already using the configured peer interface.
 5. **Run:**
    `ATM_TEAM=atmbench-smoke ATM_IDENTITY=smoke-lead ATM_SMOKE_DIRECT_PEER_PORT=43201 just smoke localhost`
 6. **Stop** the daemon afterwards (`pkill -TERM -u atmbench -f atm-daemon`).
