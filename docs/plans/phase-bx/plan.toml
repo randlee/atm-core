@@ -1,0 +1,63 @@
+# Phase bx plan. Evidence (authoritative, not restated here):
+#   anchors.md / anchors.json      ANC-001..006 (Rand's words)
+#   upstream-and-scope.md           pyr rulings, sc-error 0.2.2 API, REQ-SEP-0005 shape, wave order, out of scope
+#   error-classification.md/.json   154 codes, 15 classes, ATM_EXIT / ATM_STATUS, 70 approved value changes
+#   dependency-bumps.md/.json       57 deps, breaking set, toolchain 1.101.0 warnings
+#   sc-runtime-map.md/.json         candidates and "Not now"
+phase = "bx"
+epic = "atm-phase-bx"
+phase-lead = "team-lead"
+architect = "fenix"
+integration_branch = "integrate/phase-bx"
+base = "develop"
+base_commit = "dc42cc5a5643e720f74edc008b601753aab95418"
+release = "atm 1.9.0"
+profile = "hexide-bd-lite"
+hexide_root = "/Users/randlee/github/hexide"
+records_root = "docs"
+
+[review]
+ceiling = "aggressive"
+# Rand (15 Dec): "conservative is used on last round or two to allow phase to close.  aggressive on first round (possibly 2 when 3+ are planned)."
+modes = { "1" = "aggressive", "2" = "normal", "3" = "conservative" }
+
+[reduce]
+crates = ["atm-error", "atm-storage", "atm", "atm-http-runtime", "atm-query-python", "atm-graft-python"]
+targets = ["atm-storage:src/error_catalog.rs", "atm-error:src/error_codes.rs"]
+
+[decisions]
+# Rand, verbatim: "wave 1" -- pyo3 0.30.1 lands with the other dependency bumps (bead atm-phase-bx.decision-pyo3-wave).
+pyo3_wave = "1"
+
+# Common to every bead: base_commit above; commands always include the crate's
+# cargo clippy --all-targets -- -D warnings and cargo test; floors only, never '=' pins.
+
+[[wave]]
+n = 1
+slug = "dependency-bumps"
+branch = "wave/phase-bx-1"
+mode = "aggressive"
+anchors = ["ANC-004", "ANC-005"]
+records = ["ADR-061"]
+evidence = "dependency-bumps.md"
+blocked_on = []
+
+[[wave]]
+n = 2
+slug = "sc-error-migration"
+branch = "wave/phase-bx-2"
+mode = "normal"
+anchors = ["ANC-001", "ANC-002", "ANC-003", "ANC-004"]
+records = ["ADR-061"]
+evidence = "error-classification.md; upstream-and-scope.md 'Accepted for sc-error 0.2.2'"
+blocked_on = ["sc-error >= 0.2.2 (with sc-error-cli, sc-error-http) published on crates.io"]
+
+[[wave]]
+n = 3
+slug = "python-sc-error-py"
+branch = "wave/phase-bx-3"
+mode = "conservative"
+anchors = ["ANC-004", "ANC-006"]
+records = ["REQ-SEP-0005"]
+evidence = "upstream-and-scope.md 'sc-error-py', 'Python helpers'"
+blocked_on = ["sc-runtime run-phase-m.6 landed", "sc-error release containing IntoPyReturn/assert_sc_error published"]

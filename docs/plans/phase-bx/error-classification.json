@@ -1,0 +1,1739 @@
+{
+ "source_revision": "dbf2e93de",
+ "code_count": 154,
+ "classes": {
+  "ARGUMENT": {
+   "origin": "sc-error standard",
+   "meaning": "Caller input (argument, env value, request field, schedule, template variable value) does not satisfy its stated contract.",
+   "exit": 3,
+   "http_status": 400
+  },
+  "NOT_FOUND": {
+   "origin": "atm-core",
+   "meaning": "A named entity (team, member, agent, task, session, sender, topic) does not exist.",
+   "exit": 3,
+   "http_status": 400
+  },
+  "CONFLICT": {
+   "origin": "atm-core",
+   "meaning": "The request is well formed but conflicts with current durable state (already exists/active/closed, stale generation, replayed nonce, limit reached).",
+   "exit": 3,
+   "http_status": 400
+  },
+  "PERMISSION": {
+   "origin": "atm-core",
+   "meaning": "The caller is not authenticated or not allowed to do this (bad/revoked capability or key, wrong host, not the counterparty, refused by policy or a hook).",
+   "exit": 3,
+   "http_status": 400
+  },
+  "CONFIG": {
+   "origin": "atm-core",
+   "meaning": "Operator-owned configuration or catalog content (config files, peer config, certificates, bind addresses, templates, telemetry config) is missing, unreadable or invalid.",
+   "exit": 2,
+   "http_status": 503
+  },
+  "RUNTIME": {
+   "origin": "atm-core",
+   "meaning": "The local ATM runtime (daemon, runtime root, local HTTP endpoint, connection capacity) cannot serve the request.",
+   "exit": 4,
+   "http_status": 503
+  },
+  "STORE": {
+   "origin": "atm-core",
+   "meaning": "Reading, writing or locking the durable store (mailbox rows, store queries) failed.",
+   "exit": 5,
+   "http_status": 503
+  },
+  "FILE_REFERENCE": {
+   "origin": "atm-core",
+   "meaning": "A file reference in a message was refused by file policy or could not be rewritten.",
+   "exit": 6,
+   "http_status": 503
+  },
+  "OBSERVABILITY": {
+   "origin": "atm-core",
+   "meaning": "The observability subsystem failed to emit, query, follow, bootstrap or report health.",
+   "exit": 7,
+   "http_status": 503
+  },
+  "SERIALIZATION": {
+   "origin": "atm-core",
+   "meaning": "Encoding or decoding a record failed.",
+   "exit": 8,
+   "http_status": 503
+  },
+  "TIMEOUT": {
+   "origin": "atm-core",
+   "meaning": "A bounded operation did not finish before its deadline.",
+   "exit": 9,
+   "http_status": 503
+  },
+  "OUTCOME_UNKNOWN": {
+   "origin": "atm-core",
+   "meaning": "The operation may or may not have taken effect; reconcile before retrying.",
+   "exit": 1,
+   "http_status": 503
+  },
+  "DEPENDENCY": {
+   "origin": "atm-core",
+   "meaning": "An external process or backend ATM drives (Herdr, tmux, graft receiver, hook process, peer transport) failed, is missing, or replied unusably.",
+   "exit": 1,
+   "http_status": 503
+  },
+  "ADVISORY": {
+   "origin": "atm-core",
+   "meaning": "A reported condition that is not itself a failed request: warnings, health/status reports, dropped best-effort telemetry, doctor findings.",
+   "exit": 1,
+   "http_status": 503
+  },
+  "INTERNAL": {
+   "origin": "sc-error standard",
+   "meaning": "An unexpected internal failure; a bug in ATM, not in the input.",
+   "exit": 1,
+   "http_status": 503
+  }
+ },
+ "exit_table": {
+  "default": 1,
+  "rows": {
+   "ARGUMENT": 3,
+   "NOT_FOUND": 3,
+   "CONFLICT": 3,
+   "PERMISSION": 3,
+   "CONFIG": 2,
+   "RUNTIME": 4,
+   "STORE": 5,
+   "FILE_REFERENCE": 6,
+   "OBSERVABILITY": 7,
+   "SERIALIZATION": 8,
+   "TIMEOUT": 9
+  }
+ },
+ "status_table": {
+  "default": 503,
+  "rows": {
+   "ARGUMENT": 400,
+   "NOT_FOUND": 400,
+   "CONFLICT": 400,
+   "PERMISSION": 400
+  }
+ },
+ "exit_changes": 53,
+ "status_changes": 38,
+ "codes": [
+  {
+   "variant": "ConfigHomeUnavailable",
+   "wire": "ATM_CONFIG_HOME_UNAVAILABLE",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "AtmHomeUnresolved",
+   "wire": "ATM_HOME_UNRESOLVED",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "ConfigParseFailed",
+   "wire": "ATM_CONFIG_PARSE_FAILED",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "ConfigRetiredHookMembersKey",
+   "wire": "ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "ConfigRetiredLegacyHookKeys",
+   "wire": "ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "ConfigTeamParseFailed",
+   "wire": "ATM_CONFIG_TEAM_PARSE_FAILED",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "ConfigTeamMissing",
+   "wire": "ATM_CONFIG_TEAM_MISSING",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "IdentityUnavailable",
+   "wire": "ATM_IDENTITY_UNAVAILABLE",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "IdentityInvalid",
+   "wire": "ATM_IDENTITY_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "IdentityConflict",
+   "wire": "ATM_IDENTITY_CONFLICT",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "MemberAlreadyExists",
+   "wire": "ATM_MEMBER_ALREADY_EXISTS",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "MemberNotFound",
+   "wire": "ATM_MEMBER_NOT_FOUND",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "DaemonUnavailable",
+   "wire": "ATM_DAEMON_UNAVAILABLE",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "RuntimeRootInvalid",
+   "wire": "ATM_RUNTIME_ROOT_INVALID",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "RuntimeBootstrapRefused",
+   "wire": "ATM_RUNTIME_BOOTSTRAP_REFUSED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "SocketOverrideForbidden",
+   "wire": "ATM_SOCKET_OVERRIDE_FORBIDDEN",
+   "exit_old": 4,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "A forbidden socket-override source is a configuration refusal, not daemon unavailability (old exit 4 bucket, main.rs:147)."
+  },
+  {
+   "variant": "DaemonMayHaveExecuted",
+   "wire": "ATM_DAEMON_MAY_HAVE_EXECUTED",
+   "exit_old": 4,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OUTCOME_UNKNOWN",
+   "changed": true,
+   "reason": "Outcome is unknown, the same meaning as REMOTE_DELIVERY_UNCONFIRMED and ATM_TOOL_COMMIT_UNCERTAIN (both exit 1); exit 4 says 'daemon unavailable', which hides that the request may have run."
+  },
+  {
+   "variant": "DaemonLifecycleWedge",
+   "wire": "ATM_DAEMON_LIFECYCLE_WEDGE",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "DaemonLaunchGateRejected",
+   "wire": "ATM_DAEMON_LAUNCH_GATE_REJECTED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "DaemonServingStateRejected",
+   "wire": "ATM_DAEMON_SERVING_STATE_REJECTED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "DaemonStaleOwnerRecoveryFailed",
+   "wire": "ATM_DAEMON_STALE_OWNER_RECOVERY_FAILED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "DaemonAutoStartFailed",
+   "wire": "ATM_DAEMON_AUTO_START_FAILED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "DaemonConnectionSaturated",
+   "wire": "ATM_DAEMON_CONNECTION_SATURATED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "BlockingBridgeDeadlineBeforeStart",
+   "wire": "ATM_BLOCKING_BRIDGE_DEADLINE_BEFORE_START",
+   "exit_old": 1,
+   "exit_new": 9,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "TIMEOUT",
+   "changed": true,
+   "reason": "Deadline expired; TIMEOUT (exit 9, today only ATM_WAIT_TIMEOUT). Old 1 was the default arm (main.rs:174)."
+  },
+  {
+   "variant": "BlockingBridgeDeadlineAfterStart",
+   "wire": "ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START",
+   "exit_old": 1,
+   "exit_new": 9,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "TIMEOUT",
+   "changed": true,
+   "reason": "As above."
+  },
+  {
+   "variant": "RemoteDeliveryUnconfirmed",
+   "wire": "REMOTE_DELIVERY_UNCONFIRMED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OUTCOME_UNKNOWN",
+   "changed": false
+  },
+  {
+   "variant": "PeerWireModeInvalid",
+   "wire": "ATM_PEER_WIRE_MODE_INVALID",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Invalid launch argument; already HTTP 400. Old exit 1 is the default arm: it was in is_validation but not in exit bucket 3."
+  },
+  {
+   "variant": "PeerWireModeSourceForbidden",
+   "wire": "ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Input contract violation (mode may only come from the launch argument); already 400; exit default 1 -> 3."
+  },
+  {
+   "variant": "PeerWirePlaintextAuthenticationRequired",
+   "wire": "ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication required; already 400; exit default 1 -> 3."
+  },
+  {
+   "variant": "PeerConfigValidationFailed",
+   "wire": "ATM_PEER_CONFIG_VALIDATION_FAILED",
+   "exit_old": 3,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Peer configuration invalid is CONFIG (exit 2); old exit 3 grouped it with caller validation (main.rs:114)."
+  },
+  {
+   "variant": "CertificateOperationFailed",
+   "wire": "ATM_CERTIFICATE_OPERATION_FAILED",
+   "exit_old": 3,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Certificate material is operator configuration (CONFIG, exit 2); old exit 3 from main.rs:114."
+  },
+  {
+   "variant": "PeerAuthenticationFailed",
+   "wire": "ATM_PEER_AUTHENTICATION_FAILED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Peer failed mTLS/pin authentication: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "TransportTimeout",
+   "wire": "ATM_TRANSPORT_TIMEOUT",
+   "exit_old": 1,
+   "exit_new": 9,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "TIMEOUT",
+   "changed": true,
+   "reason": "Deadline expired: TIMEOUT (exit 9). Old 1 was the default arm."
+  },
+  {
+   "variant": "TransportProtocolFailed",
+   "wire": "ATM_TRANSPORT_PROTOCOL_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "BindPreflightFailed",
+   "wire": "ATM_BIND_PREFLIGHT_FAILED",
+   "exit_old": 3,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Configured bind address cannot bind (atm-runtime/src/composition.rs:234-238): CONFIG, exit 2; old 3 from main.rs:114."
+  },
+  {
+   "variant": "ClientDaemonVersionIncompatible",
+   "wire": "ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "DaemonAdvisorySessionAlreadyRegistered",
+   "wire": "ATM_DAEMON_ADVISORY_SESSION_ALREADY_REGISTERED",
+   "exit_old": 4,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "State conflict, not daemon unavailability: exit 4 -> 3, 503 -> 400."
+  },
+  {
+   "variant": "DaemonAdvisorySessionNotRegistered",
+   "wire": "ATM_DAEMON_ADVISORY_SESSION_NOT_REGISTERED",
+   "exit_old": 4,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "Named session does not exist: exit 4 -> 3, 503 -> 400."
+  },
+  {
+   "variant": "DaemonAdvisorySessionCleanupFailed",
+   "wire": "ATM_DAEMON_ADVISORY_SESSION_CLEANUP_FAILED",
+   "exit_old": 4,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": false
+  },
+  {
+   "variant": "AddressParseFailed",
+   "wire": "ATM_ADDRESS_PARSE_FAILED",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "TeamUnavailable",
+   "wire": "ATM_TEAM_UNAVAILABLE",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "TeamInvalid",
+   "wire": "ATM_TEAM_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "TeamNotFound",
+   "wire": "ATM_TEAM_NOT_FOUND",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "AgentNotFound",
+   "wire": "ATM_AGENT_NOT_FOUND",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "MailboxReadFailed",
+   "wire": "ATM_MAILBOX_READ_FAILED",
+   "exit_old": 5,
+   "exit_new": 5,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "STORE",
+   "changed": false
+  },
+  {
+   "variant": "MailboxWriteFailed",
+   "wire": "ATM_MAILBOX_WRITE_FAILED",
+   "exit_old": 5,
+   "exit_new": 5,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "STORE",
+   "changed": false
+  },
+  {
+   "variant": "MailboxLockFailed",
+   "wire": "ATM_MAILBOX_LOCK_FAILED",
+   "exit_old": 5,
+   "exit_new": 5,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "STORE",
+   "changed": false
+  },
+  {
+   "variant": "MailboxLockReadOnlyFilesystem",
+   "wire": "ATM_MAILBOX_LOCK_READ_ONLY_FILESYSTEM",
+   "exit_old": 5,
+   "exit_new": 5,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "STORE",
+   "changed": false
+  },
+  {
+   "variant": "MailboxLockTimeout",
+   "wire": "ATM_MAILBOX_LOCK_TIMEOUT",
+   "exit_old": 5,
+   "exit_new": 9,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "TIMEOUT",
+   "changed": true,
+   "reason": "Lock wait hit its deadline: TIMEOUT. Exit 5 -> 9; HTTP stays 503."
+  },
+  {
+   "variant": "InternalError",
+   "wire": "ATM_INTERNAL_ERROR",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "INTERNAL",
+   "changed": false
+  },
+  {
+   "variant": "MessageValidationFailed",
+   "wire": "ATM_MESSAGE_VALIDATION_FAILED",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": false
+  },
+  {
+   "variant": "TaskNotFound",
+   "wire": "ATM_TASK_NOT_FOUND",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": false
+  },
+  {
+   "variant": "TaskAlreadyActive",
+   "wire": "ATM_TASK_ALREADY_ACTIVE",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "State conflict like TASK_ALREADY_CLOSED (exit 3). Old exit 1: in is_validation but missing from exit bucket 3; main.rs:1428-1434 pins 1.",
+   "pinned_by": "crates/atm/src/main.rs:1428-1434 (exit 1)"
+  },
+  {
+   "variant": "TaskAlreadyClosed",
+   "wire": "ATM_TASK_ALREADY_CLOSED",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": false
+  },
+  {
+   "variant": "TaskNotCounterparty",
+   "wire": "ATM_TASK_NOT_COUNTERPARTY",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": false
+  },
+  {
+   "variant": "TaskStaleCounterparty",
+   "wire": "ATM_TASK_STALE_COUNTERPARTY",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": false
+  },
+  {
+   "variant": "TaskMoveInvalid",
+   "wire": "ATM_TASK_MOVE_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": false
+  },
+  {
+   "variant": "TaskMaxActiveReached",
+   "wire": "ATM_TASK_MAX_ACTIVE_REACHED",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": false
+  },
+  {
+   "variant": "SearchLocalOnly",
+   "wire": "ATM_SEARCH_LOCAL_ONLY",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Request asks for an unsupported (peer) search scope: ARGUMENT (3/400)."
+  },
+  {
+   "variant": "LocalHttpCapabilityInvalid",
+   "wire": "ATM_LOCAL_HTTP_CAPABILITY_INVALID",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Invalid capability token is an authentication failure: PERMISSION. Already 400; exit default 1 -> 3."
+  },
+  {
+   "variant": "LocalHttpEndpointSchemaUnsupported",
+   "wire": "ATM_LOCAL_HTTP_ENDPOINT_SCHEMA_UNSUPPORTED",
+   "exit_old": 1,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": true,
+   "reason": "Client cannot reach the local daemon endpoint: RUNTIME, exit 4 like ATM_DAEMON_UNAVAILABLE."
+  },
+  {
+   "variant": "LocalHttpEndpointMissing",
+   "wire": "ATM_LOCAL_HTTP_ENDPOINT_MISSING",
+   "exit_old": 1,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": true,
+   "reason": "As above."
+  },
+  {
+   "variant": "LocalHttpEndpointNonLoopback",
+   "wire": "ATM_LOCAL_HTTP_ENDPOINT_NON_LOOPBACK",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Fail-closed refusal of a non-loopback endpoint: PERMISSION. Already 400; exit 1 -> 3."
+  },
+  {
+   "variant": "LocalHttpRuntimeDirectoryMissing",
+   "wire": "ATM_LOCAL_HTTP_RUNTIME_DIRECTORY_MISSING",
+   "exit_old": 1,
+   "exit_new": 4,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "RUNTIME",
+   "changed": true,
+   "reason": "As above."
+  },
+  {
+   "variant": "LocalHttpCapabilityRevoked",
+   "wire": "ATM_LOCAL_HTTP_CAPABILITY_REVOKED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Revoked capability: PERMISSION (3/400)."
+  },
+  {
+   "variant": "MessageIdConflict",
+   "wire": "ATM_MESSAGE_ID_CONFLICT",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "SelfAddressedSendInvalid",
+   "wire": "ATM_SELF_ADDRESSED_SEND_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "EmptyNudgeTemplateBody",
+   "wire": "ATM_NUDGE_TEMPLATE_BODY_EMPTY",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "CallerContextRequestInvalid",
+   "wire": "ATM_CALLER_CONTEXT_REQUEST_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "TemplateContentNotUtf8",
+   "wire": "TEMPLATE_CONTENT_NOT_UTF8",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "DecomposedTemplateIncludeForbidden",
+   "wire": "DECOMPOSED_TEMPLATE_INCLUDE_FORBIDDEN",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "TemplateLoadFailed",
+   "wire": "TEMPLATE_LOAD_FAILED",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "TemplateHashApiFailed",
+   "wire": "TEMPLATE_HASH_API_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "INTERNAL",
+   "changed": false
+  },
+  {
+   "variant": "TemplateInspectionParseFailed",
+   "wire": "TEMPLATE_INSPECTION_PARSE_FAILED",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "TemplateRequiredVariableMissing",
+   "wire": "TEMPLATE_REQUIRED_VARIABLE_MISSING",
+   "exit_old": 2,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Catalog guidance: 'provide values for required or referenced variables' (atm-storage/src/error_catalog.rs:279-282), so the caller's input is missing: ARGUMENT. Old exit 2 from is_configuration_error (main.rs:187); main.rs:1457-1465 pins 2.",
+   "pinned_by": "crates/atm/src/main.rs:1457-1465 (exit 2)"
+  },
+  {
+   "variant": "TemplateVariableResolutionFailed",
+   "wire": "TEMPLATE_VARIABLE_RESOLUTION_FAILED",
+   "exit_old": 2,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Same catalog guidance as above: ARGUMENT. main.rs:1457-1465 pins 2.",
+   "pinned_by": "crates/atm/src/main.rs:1457-1465 (exit 2)"
+  },
+  {
+   "variant": "TemplateRenderVerificationFailed",
+   "wire": "TEMPLATE_RENDER_VERIFICATION_FAILED",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "TemplateIncludeUnresolved",
+   "wire": "TEMPLATE_INCLUDE_UNRESOLVED",
+   "exit_old": 2,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": false
+  },
+  {
+   "variant": "TemplateClassificationInvalid",
+   "wire": "TEMPLATE_CLASSIFICATION_INVALID",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "TemplateWorkflowInvalid",
+   "wire": "TEMPLATE_WORKFLOW_INVALID",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "TemplateWorkflowValueInvalid",
+   "wire": "TEMPLATE_WORKFLOW_VALUE_INVALID",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "TemplateTagReserved",
+   "wire": "TEMPLATE_TAG_RESERVED",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Template catalog content invalid: CONFIG, exit 2 like TEMPLATE_LOAD_FAILED and TEMPLATE_INCLUDE_UNRESOLVED (main.rs:178-193). Old 1 was the default arm."
+  },
+  {
+   "variant": "WorkflowQueryInvalid",
+   "wire": "ATM_WORKFLOW_QUERY_INVALID",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": true,
+   "reason": "Invalid caller query: ARGUMENT (3/400). Old values were defaults."
+  },
+  {
+   "variant": "WorkflowTelemetryConfigInvalid",
+   "wire": "ATM_WORKFLOW_TELEMETRY_CONFIG_INVALID",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Configuration invalid: CONFIG (exit 2). Doc comment says the error is reported and telemetry disabled, so it may never reach an exit path; not verified."
+  },
+  {
+   "variant": "TelemetryExportConfigInvalid",
+   "wire": "ATM_TELEMETRY_EXPORT_CONFIG_INVALID",
+   "exit_old": 1,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "As above."
+  },
+  {
+   "variant": "WorkflowTelemetryDropped",
+   "wire": "ATM_WORKFLOW_TELEMETRY_DROPPED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "SerializationFailed",
+   "wire": "ATM_SERIALIZATION_FAILED",
+   "exit_old": 8,
+   "exit_new": 8,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "SERIALIZATION",
+   "changed": false
+  },
+  {
+   "variant": "FilePolicyRejected",
+   "wire": "ATM_FILE_POLICY_REJECTED",
+   "exit_old": 6,
+   "exit_new": 6,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "FILE_REFERENCE",
+   "changed": false
+  },
+  {
+   "variant": "FileReferenceRewriteFailed",
+   "wire": "ATM_FILE_REFERENCE_REWRITE_FAILED",
+   "exit_old": 6,
+   "exit_new": 6,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "FILE_REFERENCE",
+   "changed": false
+  },
+  {
+   "variant": "WaitTimeout",
+   "wire": "ATM_WAIT_TIMEOUT",
+   "exit_old": 9,
+   "exit_new": 9,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "TIMEOUT",
+   "changed": false
+  },
+  {
+   "variant": "AckInvalidState",
+   "wire": "ATM_ACK_INVALID_STATE",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "ClearInvalidState",
+   "wire": "ATM_CLEAR_INVALID_STATE",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "ObservabilityEmitFailed",
+   "wire": "ATM_OBSERVABILITY_EMIT_FAILED",
+   "exit_old": 7,
+   "exit_new": 7,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OBSERVABILITY",
+   "changed": false
+  },
+  {
+   "variant": "ObservabilityQueryFailed",
+   "wire": "ATM_OBSERVABILITY_QUERY_FAILED",
+   "exit_old": 7,
+   "exit_new": 7,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OBSERVABILITY",
+   "changed": false
+  },
+  {
+   "variant": "ObservabilityFollowFailed",
+   "wire": "ATM_OBSERVABILITY_FOLLOW_FAILED",
+   "exit_old": 7,
+   "exit_new": 7,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OBSERVABILITY",
+   "changed": false
+  },
+  {
+   "variant": "ObservabilityHealthFailed",
+   "wire": "ATM_OBSERVABILITY_HEALTH_FAILED",
+   "exit_old": 7,
+   "exit_new": 7,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OBSERVABILITY",
+   "changed": false
+  },
+  {
+   "variant": "ObservabilityBootstrapFailed",
+   "wire": "ATM_OBSERVABILITY_BOOTSTRAP_FAILED",
+   "exit_old": 7,
+   "exit_new": 7,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OBSERVABILITY",
+   "changed": false
+  },
+  {
+   "variant": "ObservabilityHealthOk",
+   "wire": "ATM_OBSERVABILITY_HEALTH_OK",
+   "exit_old": 7,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": true,
+   "reason": "A success report, not a failure: ADVISORY. Exit 7 -> 1 (main.rs:171). Not verified whether any exit path returns this code."
+  },
+  {
+   "variant": "RetainedDiagnosticsHealthOk",
+   "wire": "ATM_RETAINED_DIAGNOSTICS_HEALTH_OK",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningInvalidTeamMemberSkipped",
+   "wire": "ATM_WARNING_INVALID_TEAM_MEMBER_SKIPPED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningMailboxRecordSkipped",
+   "wire": "ATM_WARNING_MAILBOX_RECORD_SKIPPED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningMalformedAtmFieldIgnored",
+   "wire": "ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningObservabilityHealthDegraded",
+   "wire": "ATM_WARNING_OBSERVABILITY_HEALTH_DEGRADED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningRetainedDiagnosticsDegraded",
+   "wire": "ATM_WARNING_RETAINED_DIAGNOSTICS_DEGRADED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningSqliteHealthDegraded",
+   "wire": "ATM_WARNING_SQLITE_HEALTH_DEGRADED",
+   "exit_old": 4,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": true,
+   "reason": "Warning code: ADVISORY, exit 1 like every other ATM_WARNING_*. Old exit 4 from main.rs:159. Keeping it in RUNTIME would claim the daemon is unavailable when the code reports degraded health."
+  },
+  {
+   "variant": "WarningOriginInboxEntrySkipped",
+   "wire": "ATM_WARNING_ORIGIN_INBOX_ENTRY_SKIPPED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningMissingTeamConfigFallback",
+   "wire": "ATM_WARNING_MISSING_TEAM_CONFIG_FALLBACK",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningSendAlertStateDegraded",
+   "wire": "ATM_WARNING_SEND_ALERT_STATE_DEGRADED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningIdentityDrift",
+   "wire": "ATM_WARNING_IDENTITY_DRIFT",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningRosterDrift",
+   "wire": "ATM_WARNING_ROSTER_DRIFT",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningHerdrUnnamedAgentTarget",
+   "wire": "ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningBaselineMemberMissing",
+   "wire": "ATM_WARNING_BASELINE_MEMBER_MISSING",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningRestoreInProgress",
+   "wire": "ATM_WARNING_RESTORE_IN_PROGRESS",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningStaleMailboxLock",
+   "wire": "ATM_WARNING_STALE_MAILBOX_LOCK",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningHookSkipped",
+   "wire": "ATM_WARNING_HOOK_SKIPPED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "WarningHookExecutionFailed",
+   "wire": "ATM_WARNING_HOOK_EXECUTION_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "RosterNoLead",
+   "wire": "ATM_ROSTER_NO_LEAD",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "RosterMultipleLeads",
+   "wire": "ATM_ROSTER_MULTIPLE_LEADS",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "RosterReservedName",
+   "wire": "ATM_ROSTER_RESERVED_NAME",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "TaskStalled",
+   "wire": "ATM_TASK_STALLED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "MemberBlocked",
+   "wire": "ATM_MEMBER_BLOCKED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "RosterMixedLocalBackend",
+   "wire": "ATM_ROSTER_MIXED_LOCAL_BACKEND",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "HerdrAgentNotVisible",
+   "wire": "ATM_HERDR_AGENT_NOT_VISIBLE",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "ADVISORY",
+   "changed": false
+  },
+  {
+   "variant": "PostSendPaneMissing",
+   "wire": "ATM_POST_SEND_PANE_MISSING",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "PostSendTmuxSendFailed",
+   "wire": "ATM_POST_SEND_TMUX_SEND_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "PostSendHerdrPromptFailed",
+   "wire": "ATM_POST_SEND_HERDR_PROMPT_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "HerdrPromptFailed",
+   "wire": "ATM_HERDR_PROMPT_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "HerdrUnavailable",
+   "wire": "ATM_HERDR_UNAVAILABLE",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "PostSendGraftUnavailable",
+   "wire": "ATM_POST_SEND_GRAFT_UNAVAILABLE",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "GraftReceiverAlreadyActive",
+   "wire": "ATM_GRAFT_RECEIVER_ALREADY_ACTIVE",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Lease conflict: CONFLICT (3/400)."
+  },
+  {
+   "variant": "GraftReceiverNotOwner",
+   "wire": "ATM_GRAFT_RECEIVER_NOT_OWNER",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Another generation owns the lease: CONFLICT (3/400)."
+  },
+  {
+   "variant": "GraftReceiverNotRegistered",
+   "wire": "ATM_GRAFT_RECEIVER_NOT_REGISTERED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "No lease row exists: NOT_FOUND (3/400)."
+  },
+  {
+   "variant": "PostSendAdvisoryDeliveryFailed",
+   "wire": "ATM_POST_SEND_ADVISORY_DELIVERY_FAILED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "TestFakeTransportInjectionFailed",
+   "wire": "ATM_TEST_FAKE_TRANSPORT_INJECTION_FAILED",
+   "exit_old": 3,
+   "exit_new": 2,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "CONFIG",
+   "changed": true,
+   "reason": "Catalog: 'Repair the test transport fixture' (error_catalog.rs:75-77), a fixture (configuration) defect: CONFIG, exit 3 -> 2. The constructor at atm-storage/src/error.rs:339 has no non-test caller found by grep."
+  },
+  {
+   "variant": "HelpTopicNotFound",
+   "wire": "ATM_HELP_TOPIC_NOT_FOUND",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "Exit already 3. Caller-side rejection; 503 says 'retry later', which is false. Old 503 came from is_validation() not listing it (atm-storage/src/error.rs:102-121)."
+  },
+  {
+   "variant": "HookModuleInvalid",
+   "wire": "ATM_HOOK_MODULE_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": false
+  },
+  {
+   "variant": "CronExprInvalid",
+   "wire": "ATM_CRON_EXPR_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": false
+  },
+  {
+   "variant": "CronTriggerDelayInvalid",
+   "wire": "ATM_CRON_TRIGGER_DELAY_INVALID",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "ARGUMENT",
+   "changed": false
+  },
+  {
+   "variant": "HookRefused",
+   "wire": "ATM_HOOK_REFUSED",
+   "exit_old": 3,
+   "exit_new": 3,
+   "status_old": 400,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": false
+  },
+  {
+   "variant": "HookExit",
+   "wire": "ATM_HOOK_EXIT",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "HookTimeout",
+   "wire": "ATM_HOOK_TIMEOUT",
+   "exit_old": 1,
+   "exit_new": 9,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "TIMEOUT",
+   "changed": true,
+   "reason": "Deadline expired: TIMEOUT, exit 1 -> 9. HTTP stays 503. Pinned at main.rs:1061; documented exit 1 at docs/atm-error-codes.md:550.",
+   "pinned_by": "crates/atm/src/main.rs:1061 (exit 1)"
+  },
+  {
+   "variant": "HookMalformed",
+   "wire": "ATM_HOOK_MALFORMED",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "DEPENDENCY",
+   "changed": false
+  },
+  {
+   "variant": "StoreQueryFailed",
+   "wire": "ATM_STORE_QUERY_FAILED",
+   "exit_old": 1,
+   "exit_new": 5,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "STORE",
+   "changed": true,
+   "reason": "Durable store failure: STORE, exit 5 like the mailbox codes (old default 1)."
+  },
+  {
+   "variant": "ToolSenderUnregistered",
+   "wire": "ATM_TOOL_SENDER_UNREGISTERED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "NOT_FOUND",
+   "changed": true,
+   "reason": "Sender has no registration: NOT_FOUND (3/400)."
+  },
+  {
+   "variant": "ToolSenderReserved",
+   "wire": "ATM_TOOL_SENDER_RESERVED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolSenderUnauthorized",
+   "wire": "ATM_TOOL_SENDER_UNAUTHORIZED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolKeyUnknown",
+   "wire": "ATM_TOOL_KEY_UNKNOWN",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolKeyRevoked",
+   "wire": "ATM_TOOL_KEY_REVOKED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolNonceReplay",
+   "wire": "ATM_TOOL_NONCE_REPLAY",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Nonce already consumed: CONFLICT (3/400)."
+  },
+  {
+   "variant": "ToolHostMismatch",
+   "wire": "ATM_TOOL_HOST_MISMATCH",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolGenerationConflict",
+   "wire": "ATM_TOOL_GENERATION_CONFLICT",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "CONFLICT",
+   "changed": true,
+   "reason": "Stale generation: CONFLICT (3/400)."
+  },
+  {
+   "variant": "ToolSignatureInvalid",
+   "wire": "ATM_TOOL_SIGNATURE_INVALID",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolRequestExpired",
+   "wire": "ATM_TOOL_REQUEST_EXPIRED",
+   "exit_old": 1,
+   "exit_new": 3,
+   "status_old": 503,
+   "status_new": 400,
+   "class": "PERMISSION",
+   "changed": true,
+   "reason": "Authentication or authorization refusal: PERMISSION (3/400). Old values were defaults."
+  },
+  {
+   "variant": "ToolCommitUncertain",
+   "wire": "ATM_TOOL_COMMIT_UNCERTAIN",
+   "exit_old": 1,
+   "exit_new": 1,
+   "status_old": 503,
+   "status_new": 503,
+   "class": "OUTCOME_UNKNOWN",
+   "changed": false
+  }
+ ]
+}

@@ -1,0 +1,12 @@
+# Phase bx anchors
+
+Locked by Rand in the 2026-12-27 intake with fenix. Ids renumbered from the scratch ANC-BX-nnn to ANC-nnn (same order). Evidence beside this file.
+
+- ANC-001 All atm-core crates move to sc-error: AtmErrorCode becomes one sc_error::error_codes! table (wire strings verbatim) and AtmError becomes the sc-error value. Rand: "we are pursuing a clean maintainable architecture ... what should we do today that is not a redesign of the daemon/database/http routes that move us closer to the sc-runtime design and use of sc-error?"; "we can make minor changes as appropriate."
+- ANC-002 Error classes name what a failure means; CLI exit codes and HTTP statuses come from atm-core's class->exit and class->status tables (sc_error_cli::report_exit, sc_error_http::status_for_class_or with default 503). The 70 value changes in error-classification.md are approved as an ADR-061 interface change. Rand: "is option 1 recommended? is so option 1."
+- ANC-003 No redesign of the daemon, database or HTTP routes; HTTP error body stays {code,message}; sc-error-http body, sc-error-cli rendering beyond exit codes, sc-runtime daemon/cron/sqlite replacement are out of scope. Rand: "I expect we will replace daemon, cron and sqlite w/ sc-runtime in the future, not today, not in this phase."
+- ANC-004 Bump the versions listed: pyo3 "0.30.1" in both wheels, sc-composer >= 1.11.0, sc-error >= 0.2.2. Rand: "we should upgrade to latest py03"; "yes, we should bump the versions listed."
+- ANC-005 Every crates.io dependency bumps to latest unless there is a reason not to; toolchain and rust-version to 1.101.0. Floors only. Done as its own wave, with a ulid stored-ID compatibility test and a schema-reviewer pass on rusqlite. Rand: "we should also review all dependencies from crates.io and bump them as well unless there is a reason not to. cargo up to 1.101+"; "2. yes".
+- ANC-006 Python wheels return ScError values via sc-error-py; atm-core contributes IntoPyReturn and assert_sc_error upstream (REQ-SEP-0005, pyr D67) and defines no local conversion. Rand: "I expect you will want to use/contribute to sc-error-py"; "I would expect that we have macros and/or helper functions defined that support py03 interop with sc-error"; "if there are any gaps you need for atm-core that make sense in the shared library please identify and request."
+
+Evidence: sc-runtime-map.md, error-classification.md, dependency-bumps.md, upstream-and-scope.md.
