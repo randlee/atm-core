@@ -267,14 +267,32 @@ struct PoolInner {
     next_request: AtomicUsize,
     tool_class_slots: Arc<Semaphore>,
     metrics: Arc<ReaderLaneMetrics>,
+    deadline_policy: Mutex<DeadlinePolicy>,
     #[cfg(test)]
     lifecycle_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<WorkerLifecycleEvent>>>,
     #[cfg(test)]
     worker_exit_count: Arc<AtomicUsize>,
     #[cfg(test)]
     shutdown_count: AtomicUsize,
+}
+
+#[derive(Clone, Copy)]
+enum DeadlinePolicy {
+    WallClock,
     #[cfg(test)]
-    complete_requests_without_wall_clock_deadline: Arc<AtomicBool>,
+    CompletionGuard(Duration),
+}
+
+impl DeadlinePolicy {
+    fn budget(self, requested: Duration) -> Duration {
+        match self {
+            Self::WallClock => requested,
+            #[cfg(test)]
+            Self::CompletionGuard(guard) if !requested.is_zero() => guard,
+            #[cfg(test)]
+            Self::CompletionGuard(_) => Duration::ZERO,
+        }
+    }
 }
 
 struct PoolShutdownGuard {
@@ -390,14 +408,13 @@ impl ReaderPool {
             next_request: AtomicUsize::new(0),
             tool_class_slots: Arc::new(Semaphore::new(config.tool_class_max_in_flight)),
             metrics: Arc::new(ReaderLaneMetrics::new(lane, config.pool_size.get())),
+            deadline_policy: Mutex::new(DeadlinePolicy::WallClock),
             #[cfg(test)]
             lifecycle_events: Mutex::new(None),
             #[cfg(test)]
             worker_exit_count: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             shutdown_count: AtomicUsize::new(0),
-            #[cfg(test)]
-            complete_requests_without_wall_clock_deadline: Arc::new(AtomicBool::new(false)),
         });
         let pool = Self {
             _ownership: Arc::new(PoolShutdownGuard {
@@ -436,6 +453,7 @@ impl ReaderPool {
         T: Send + 'static,
         F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError> + Send + 'static,
     {
+        let deadline = self.deadline_budget(deadline);
         let expires_at = deadline_at(deadline)?;
         let remaining = expires_at.saturating_duration_since(Instant::now());
         let permit = tokio::time::timeout(
@@ -461,6 +479,7 @@ impl ReaderPool {
         T: Send + 'static,
         F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError> + Send + 'static,
     {
+        let deadline = self.deadline_budget(deadline);
         self.submit_with_class_at(deadline_at(deadline)?, deadline, tool_class_slot, operation)
             .await
     }
@@ -476,15 +495,6 @@ impl ReaderPool {
         T: Send + 'static,
         F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError> + Send + 'static,
     {
-        #[cfg(test)]
-        if self
-            .inner
-            .complete_requests_without_wall_clock_deadline
-            .load(Ordering::Acquire)
-            && deadline.is_zero()
-        {
-            return Err(deadline_expired("waiting in queue", deadline));
-        }
         let reservation = self.reserve_worker()?;
         let request_id = RequestId::next(&self.inner.next_request);
         let (reply, response) = tokio::sync::oneshot::channel();
@@ -503,20 +513,12 @@ impl ReaderPool {
             .queue_depth
             .fetch_add(1, Ordering::Relaxed);
         let remaining = expires_at.saturating_duration_since(Instant::now());
-        #[cfg(test)]
-        let sent = self
-            .timeout_for_test(
-                remaining,
-                reservation.sender.send(WorkerMessage::Request(request)),
-            )
-            .await;
-        #[cfg(not(test))]
-        let sent = tokio::time::timeout(
+        match tokio::time::timeout(
             remaining,
             reservation.sender.send(WorkerMessage::Request(request)),
         )
-        .await;
-        match sent {
+        .await
+        {
             Err(_) => {
                 self.inner
                     .metrics
@@ -555,9 +557,6 @@ impl ReaderPool {
     where
         T: Send + 'static,
     {
-        #[cfg(test)]
-        let response = self.timeout_for_test(remaining, response).await.ok();
-        #[cfg(not(test))]
         let response = tokio::time::timeout(remaining, response).await.ok();
         match response {
             None => Err(self.expire_waiting_request(reservation, request_id, deadline)),
@@ -577,6 +576,7 @@ impl ReaderPool {
         T: Send + 'static,
         F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError> + Send + 'static,
     {
+        let deadline = self.deadline_budget(deadline);
         let expires_at = deadline_at(deadline)?;
         let permit = loop {
             match Arc::clone(&self.inner.tool_class_slots).try_acquire_owned() {
@@ -611,6 +611,7 @@ impl ReaderPool {
         T: Send + 'static,
         F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError> + Send + 'static,
     {
+        let deadline = self.deadline_budget(deadline);
         self.submit_blocking_with_class_at(deadline_at(deadline)?, deadline, None, operation)
     }
 
@@ -619,26 +620,21 @@ impl ReaderPool {
     }
 
     #[cfg(test)]
-    pub(crate) fn complete_requests_without_wall_clock_deadline_for_test(&self) {
-        self.inner
-            .complete_requests_without_wall_clock_deadline
-            .store(true, Ordering::Release);
+    pub(crate) fn use_completion_guard_for_test(&self) {
+        *self
+            .inner
+            .deadline_policy
+            .lock()
+            .expect("reader deadline policy lock") =
+            DeadlinePolicy::CompletionGuard(atm_storage::testing::HANG_GUARD);
     }
 
-    #[cfg(test)]
-    async fn timeout_for_test<T>(
-        &self,
-        duration: Duration,
-        future: impl std::future::Future<Output = T>,
-    ) -> Result<T, tokio::time::error::Elapsed> {
-        if self
-            .inner
-            .complete_requests_without_wall_clock_deadline
-            .load(Ordering::Acquire)
-        {
-            return Ok(future.await);
-        }
-        tokio::time::timeout(duration, future).await
+    fn deadline_budget(&self, requested: Duration) -> Duration {
+        self.inner
+            .deadline_policy
+            .lock()
+            .expect("reader deadline policy lock")
+            .budget(requested)
     }
 
     fn submit_blocking_with_class_at<T, F>(
@@ -816,9 +812,6 @@ impl PoolInner {
         let lane = self.lane;
         #[cfg(test)]
         let worker_exit_count = Arc::clone(&self.worker_exit_count);
-        #[cfg(test)]
-        let complete_requests_without_wall_clock_deadline =
-            Arc::clone(&self.complete_requests_without_wall_clock_deadline);
         let handle = thread::Builder::new()
             .name(format!("atm-sqlite-{lane}-reader-{id}"))
             .spawn(move || {
@@ -828,8 +821,6 @@ impl PoolInner {
                     receiver,
                     worker_state,
                     worker_metrics,
-                    #[cfg(test)]
-                    complete_requests_without_wall_clock_deadline,
                 );
                 // The SQLite connection has to be dropped before a replacement
                 // exists; this is the quarantine lifecycle's hard resource cap.
@@ -1098,7 +1089,6 @@ fn run_worker(
     mut receiver: tokio::sync::mpsc::Receiver<WorkerMessage>,
     state: Arc<WorkerState>,
     metrics: Arc<ReaderLaneMetrics>,
-    #[cfg(test)] complete_requests_without_wall_clock_deadline: Arc<AtomicBool>,
 ) -> bool {
     while let Some(message) = receiver.blocking_recv() {
         let WorkerMessage::Request(request) = message else {
@@ -1126,19 +1116,6 @@ fn run_worker(
             );
             continue;
         }
-        #[cfg(test)]
-        if !complete_requests_without_wall_clock_deadline.load(Ordering::Acquire)
-            && now >= request.deadline
-        {
-            metrics.expired_in_queue.fetch_add(1, Ordering::Relaxed);
-            (request.run)(
-                &connection,
-                target.as_ref(),
-                RequestDisposition::ExpiredInQueue,
-            );
-            continue;
-        }
-        #[cfg(not(test))]
         if now >= request.deadline {
             metrics.expired_in_queue.fetch_add(1, Ordering::Relaxed);
             (request.run)(
