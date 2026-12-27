@@ -594,7 +594,7 @@ pub(crate) async fn execute_opaque_peer_request_with_sender(
         .ok_or(HttpRuntimeClientFailure::Cancelled)?;
     #[cfg(test)]
     let remaining =
-        crate::peer_dial::test_remaining(deadline).ok_or(HttpRuntimeClientFailure::Cancelled)?;
+        crate::peer_dial::remaining(deadline).ok_or(HttpRuntimeClientFailure::Cancelled)?;
     let response = tokio::time::timeout(remaining, sender.send_request(request))
         .await
         .map_err(|_| HttpRuntimeClientFailure::Timeout)?

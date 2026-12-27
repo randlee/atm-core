@@ -33,21 +33,6 @@ pub fn read_message_from_stdin_with_limit(max_message_bytes: usize) -> Result<St
     read_message_from_reader_with_limit(std::io::stdin(), max_message_bytes)
 }
 
-/// Validate that a message body is non-empty after trimming.
-///
-/// ATM uses one size limit for inline and stdin-backed message bodies so the
-/// synchronous send path has a bounded memory contract regardless of input mode.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::MessageValidationFailed`] when the
-/// message body is empty, whitespace-only, or exceeds the inline/stdin byte
-/// limit.
-pub fn validate_message_text(message: impl Into<String>) -> Result<String, AtmError> {
-    validate_message_text_with_limit(message, DEFAULT_MESSAGE_MAX_BYTES)
-}
-
 /// Validate one inline or stdin message under the shared configured limit.
 pub fn validate_message_text_with_limit(
     message: impl Into<String>,
@@ -146,7 +131,8 @@ mod tests {
     fn validate_message_text_rejects_oversized_inline_input() {
         let oversized = "a".repeat(DEFAULT_MESSAGE_MAX_BYTES + 1);
 
-        let error = super::validate_message_text(oversized).expect_err("oversized inline message");
+        let error = super::validate_message_text_with_limit(oversized, DEFAULT_MESSAGE_MAX_BYTES)
+            .expect_err("oversized inline message");
 
         assert!(error.message().contains("message text exceeds"));
     }

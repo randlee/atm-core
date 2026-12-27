@@ -195,6 +195,18 @@ impl DaemonHookRunner {
         }
     }
 
+    async fn execute_cron(
+        &self,
+        target: &HookTarget,
+        request: &HookRequest,
+        deadline: RequestDeadline,
+    ) -> Result<SpawnedOutput, AtmError> {
+        let stdin = serde_json::to_vec(request)
+            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
+        self.execute(target, request.hook.as_str(), stdin, deadline, false)
+            .await
+    }
+
     async fn execute(
         &self,
         target: &HookTarget,
@@ -399,11 +411,7 @@ impl CronHookRunner for DaemonHookRunner {
         request: &HookRequest,
         deadline: RequestDeadline,
     ) -> Result<CronHookOutcome, AtmError> {
-        let stdin = serde_json::to_vec(request)
-            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
-        let output = self
-            .execute(target, request.hook.as_str(), stdin, deadline, false)
-            .await?;
+        let output = self.execute_cron(target, request, deadline).await?;
         let reply = parse_cron_tick_reply(&output.stdout)
             .map_err(|error| with_stderr_tail(error, &output.stderr))?;
         Ok(CronHookOutcome {
@@ -419,11 +427,7 @@ impl CronHookRunner for DaemonHookRunner {
         request: &HookRequest,
         deadline: RequestDeadline,
     ) -> Result<CronStopReply, AtmError> {
-        let stdin = serde_json::to_vec(request)
-            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
-        let output = self
-            .execute(target, request.hook.as_str(), stdin, deadline, false)
-            .await?;
+        let output = self.execute_cron(target, request, deadline).await?;
         let mut reply = parse_cron_stop_reply(&output.stdout)
             .map_err(|error| with_stderr_tail(error, &output.stderr))?;
         reply.stderr_tail = String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned();

@@ -8,13 +8,25 @@ use atm_runtime_test_support::{InMemoryCronScheduleStore, RecordingHookActionDis
 
 async fn parse(expression: &str) -> Result<(), atm_core::error::AtmError> {
     let now = "2026-10-19T00:00:00Z".parse().unwrap();
-    let cron = AtmCron::new(AtmCronDeps {
-        store: Arc::new(InMemoryCronScheduleStore::new()),
-        dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
-        clock: Arc::new(ManualClock::new(now)),
-        host: None,
-        jitter: Arc::new(SeqJitter::default()),
-    });
+    let cron = AtmCron::new(
+        AtmCronDeps {
+            store: Arc::new(InMemoryCronScheduleStore::new()),
+            dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
+            clock: Arc::new(ManualClock::new(now)),
+            host: None,
+            jitter: Arc::new(SeqJitter::default()),
+        },
+        atm_cron::CronEngineDeps {
+            runner: Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default()),
+            transitions: Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default()),
+            lifecycle_delivery: Arc::new(
+                atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+            ),
+            module_mail_delivery: Arc::new(
+                atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+            ),
+        },
+    );
     cron.start(CronStartSpec {
         team: "test-team".parse().unwrap(),
         phase: PhaseId::parse("bk").unwrap(),

@@ -9,11 +9,6 @@ use atm_core::protocol::{RequestId, ResponseEnvelope};
 
 use super::{StorageAndNudgeRouter, compatibility_verdict};
 
-enum TaskCommandRoute {
-    Continue(ApiRequest),
-    Complete(ApiResponse),
-}
-
 impl StorageAndNudgeRouter {
     pub(super) async fn dispatch_non_write(
         &self,
@@ -27,37 +22,19 @@ impl StorageAndNudgeRouter {
                 "request deadline expired before replacement route dispatch",
             ));
         }
-        let request = match self
-            .task_command_route(request, ingress.clone(), deadline, request_id)
-            .await?
-        {
-            TaskCommandRoute::Continue(request) => request,
-            TaskCommandRoute::Complete(response) => return Ok(response),
-        };
-        self.dispatch_standard_non_write(request, ingress, deadline)
-            .await
-    }
-
-    async fn task_command_route(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Result<TaskCommandRoute, AtmError> {
         let request = match self.hooks.task_commands.clone() {
             None => request,
             Some(commands) => match TaskCommand::classify(request) {
                 Ok(command) => {
-                    let response = self
+                    return self
                         .call_task_command(&*commands, command, ingress, deadline, request_id)
-                        .await?;
-                    return Ok(TaskCommandRoute::Complete(response));
+                        .await;
                 }
                 Err(request) => request,
             },
         };
-        Ok(TaskCommandRoute::Continue(request))
+        self.dispatch_standard_non_write(request, ingress, deadline)
+            .await
     }
 
     async fn dispatch_standard_non_write(
@@ -68,17 +45,16 @@ impl StorageAndNudgeRouter {
     ) -> Result<ApiResponse, AtmError> {
         match request {
             ApiRequest::Write(_) => unreachable!("writes use the canonical write path"),
-            ApiRequest::Messages(request) => match *request {
-                atm_core::api::MessageCollectionRequest::List(query) => {
-                    self.list_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Peek(query) => {
-                    self.peek_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Receive(query) => {
-                    self.receive_messages(query, deadline).await
-                }
-            },
+            ApiRequest::List(query) => self.list_messages(query, deadline).await,
+            ApiRequest::Peek(query) => self.peek_messages(query, deadline).await,
+            ApiRequest::Receive(query) => {
+                self.receive_messages_with_origin(
+                    query,
+                    deadline,
+                    atm_core::send::MessageWriteOrigin::Local,
+                )
+                .await
+            }
             ApiRequest::Clear(query) => {
                 self.clear_messages(query, deadline, atm_core::send::MessageWriteOrigin::Local)
                     .await
@@ -122,7 +98,7 @@ impl StorageAndNudgeRouter {
         }
     }
 
-    pub(super) fn reload_runtime_view_impl(
+    pub(super) fn reload_runtime_view(
         &self,
         ingress: AuthenticatedIngress,
     ) -> Result<ApiResponse, AtmError> {

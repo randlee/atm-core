@@ -20,14 +20,12 @@ use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
 use atm_core::error::AtmError;
 use atm_core::graft_store_error;
-use atm_core::list::ListQuery;
 use atm_core::observability::ObservabilityPort;
 use atm_core::observability_counters::{DiagnosticCounters, DiagnosticCountersSource};
 use atm_core::protocol::{
     CompatibilityVerdict, GraftReceiverRegistration, GraftReceiverUnregistration, ReleaseVersion,
     RequestEnvelope, RequestId, ResponseEnvelope, SendResponseEnvelope, TaskMoveOutcome,
 };
-use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
@@ -71,7 +69,6 @@ pub struct StorageAndNudgeRouter {
     doctor_projection: Option<Arc<dyn DoctorProjection>>,
     daemon_home: PathBuf,
     runtime_health: RuntimeHealth,
-    doctor_ports: Option<atm_core::doctor::RuntimeDoctorPorts>,
     daemon_context: Option<atm_core::doctor::DoctorExecutionContext>,
     diagnostic_counters: Option<Arc<dyn DiagnosticCountersSource>>,
     peer_port_resolver: Option<PeerPortResolver>,
@@ -104,30 +101,6 @@ impl StorageAndNudgeRouter {
             deadline,
             atm_core::protocol::next_request_id(),
         )
-    }
-
-    pub(super) async fn peek_messages(
-        &self,
-        query: PeekQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.peek_messages_impl(query, deadline).await
-    }
-
-    pub(super) async fn receive_messages(
-        &self,
-        query: ReadQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.receive_messages_impl(query, deadline).await
-    }
-
-    pub(crate) async fn list_messages(
-        &self,
-        query: ListQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.list_messages_impl(query, deadline).await
     }
 
     async fn prepare_and_commit_write(
@@ -248,7 +221,6 @@ impl StorageAndNudgeRouter {
         message_id: atm_core::schema::AtmMessageId,
         timestamp: atm_core::types::IsoTimestamp,
         deadline: RequestDeadline,
-        _request_id: RequestId,
     ) -> Result<WriteOutcome, AtmError> {
         let Some(host) = request.to.as_ref().and_then(|recipient| recipient.host()) else {
             return Err(AtmError::validation(
@@ -324,7 +296,6 @@ impl StorageAndNudgeRouter {
         request: &atm_core::send::WriteRequest,
         ingress: &AuthenticatedIngress,
         deadline: RequestDeadline,
-        request_id: RequestId,
     ) -> Result<Option<WriteOutcome>, AtmError> {
         if *ingress != AuthenticatedIngress::Local
             || request
@@ -336,7 +307,7 @@ impl StorageAndNudgeRouter {
             return Ok(None);
         }
         let (message_id, timestamp) = atm_core::schema::AtmMessageId::new_with_timestamp();
-        self.dispatch_resolved_peer_write(request, message_id, timestamp, deadline, request_id)
+        self.dispatch_resolved_peer_write(request, message_id, timestamp, deadline)
             .await
             .map(Some)
     }
@@ -351,11 +322,6 @@ impl StorageAndNudgeRouter {
                 "received-message hook was skipped to reserve the durable write response handoff",
             ))];
         };
-        if deadline.expired() {
-            return vec![hook_warning(AtmError::daemon_unavailable(
-                "received-message hook was skipped because the request deadline was exhausted after persistence",
-            ))];
-        }
         let dispatches = match dispatches {
             Ok(dispatches) => dispatches,
             Err(error) => return vec![hook_warning(error)],
@@ -792,10 +758,6 @@ impl StorageAndNudgeRouter {
             lease,
         )))
     }
-
-    fn reload_runtime_view(&self, ingress: AuthenticatedIngress) -> Result<ApiResponse, AtmError> {
-        self.reload_runtime_view_impl(ingress)
-    }
 }
 
 pub(crate) struct CronPermitContext<'a> {
@@ -915,9 +877,7 @@ impl StorageAndNudgeRouter {
             request.current_dir = self.daemon_home.clone();
             if cron_permit.is_none()
                 && let Some(outcome) = self
-                    .dispatch_raw_host_qualified_local_write(
-                        &request, &ingress, deadline, request_id,
-                    )
+                    .dispatch_raw_host_qualified_local_write(&request, &ingress, deadline)
                     .await?
             {
                 return Ok(ApiResponse::new(write_response(outcome)));
@@ -960,17 +920,16 @@ impl StorageAndNudgeRouter {
                     committed.message_id,
                     committed.persisted_timestamp,
                     deadline,
-                    request_id,
                 )
                 .await?;
         }
+        let mut outcome = committed.outcome.clone();
+        let task_rejection = committed.task_rejection.take();
         if committed.newly_persisted && !is_remote_recipient {
             // A host-qualified local admission has already been handed to
             // its peer above. Its receiver hook belongs to that peer's
             // ingress, not to this sender's local roster.
             let hook = self.clone();
-            let mut outcome = committed.outcome.clone();
-            let task_rejection = committed.task_rejection.take();
             let hook_task = async move {
                 hook.emit_received_hook(committed.received_hook_dispatches, deadline)
                     .await
@@ -985,14 +944,12 @@ impl StorageAndNudgeRouter {
                     request_id,
                     hook_task,
                 );
-                return Ok((outcome, task_rejection));
             } else {
                 let warnings = hook_task.await;
                 append_warnings(&mut outcome, warnings);
-                return Ok((outcome, task_rejection));
             }
         }
-        Ok((committed.outcome, committed.task_rejection))
+        Ok((outcome, task_rejection))
     }
 }
 
@@ -1780,8 +1737,8 @@ pub(crate) mod tests {
             Arc::new(NullObservability),
             select(received_hook.clone()),
             home_dir.clone(),
-        )
-        .with_runtime_health(health.clone(), assembly.doctor_ports);
+            health.clone(),
+        );
         Fixture {
             _temporary_root: temporary_root,
             router,
@@ -2305,6 +2262,7 @@ pub(crate) mod tests {
                 emitter: fixture.received_hook.clone(),
             }),
             fixture.home_dir.clone(),
+            RuntimeHealth::default(),
         )
         .with_async_mailbox_runtime(Arc::new(mailbox_runtime));
         let endpoint_record = fixture
@@ -2326,6 +2284,7 @@ pub(crate) mod tests {
                 endpoint_record.clone(),
                 daemon_instance_id,
             ),
+            #[cfg(unix)]
             None,
             RuntimeLimits::new(
                 NonZeroUsize::new(4096).expect("body limit"),
@@ -2407,16 +2366,8 @@ pub(crate) mod tests {
                 member: None,
             },
         );
-        serde_json::to_value(
-            daemon_request(
-                client,
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
-            )
-            .await,
-        )
-        .expect("serialize task events")
+        serde_json::to_value(daemon_request(client, ApiRequest::List(query)).await)
+            .expect("serialize task events")
     }
 
     async fn mailbox_via_daemon(
@@ -2425,16 +2376,8 @@ pub(crate) mod tests {
         member: &str,
     ) -> serde_json::Value {
         let query = lifecycle_list_query(fixture, member, Some(member));
-        serde_json::to_value(
-            daemon_request(
-                client,
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
-            )
-            .await,
-        )
-        .expect("serialize mailbox")
+        serde_json::to_value(daemon_request(client, ApiRequest::List(query)).await)
+            .expect("serialize mailbox")
     }
 
     async fn non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon_body(
@@ -2565,6 +2508,7 @@ pub(crate) mod tests {
                 fixture._temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             RuntimeLimits::new(
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
@@ -3493,7 +3437,7 @@ pub(crate) mod tests {
             .clone()
             .with_doctor_projection(Arc::new(doctor_projection))
             .with_daemon_context(daemon_context.clone())
-            .with_diagnostic_counters(Arc::new(CounterFixture(counters)))
+            .with_diagnostic_counters_option(Some(Arc::new(CounterFixture(counters))))
             .dispatch(
                 ApiRequest::new(atm_core::protocol::RequestEnvelope::Doctor(
                     atm_core::doctor::DoctorQuery::default(),
@@ -3719,9 +3663,7 @@ pub(crate) mod tests {
         let listed = fixture
             .router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
+                ApiRequest::List(query),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3782,9 +3724,7 @@ pub(crate) mod tests {
         .expect("list query");
         let listed = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list,
-                ))),
+                ApiRequest::List(list),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3811,9 +3751,7 @@ pub(crate) mod tests {
         .expect("peek query");
         let peeked = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                    peek,
-                ))),
+                ApiRequest::Peek(peek),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3841,9 +3779,7 @@ pub(crate) mod tests {
         .expect("read query");
         let read = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read,
-                ))),
+                ApiRequest::Receive(read),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3946,12 +3882,8 @@ pub(crate) mod tests {
         .expect("read query");
 
         for request in [
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                list,
-            ))),
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                peek,
-            ))),
+            ApiRequest::List(list),
+            ApiRequest::Peek(peek),
             ApiRequest::Doctor(atm_core::doctor::DoctorQuery::default()),
         ] {
             router
@@ -3970,9 +3902,7 @@ pub(crate) mod tests {
 
         router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read.clone(),
-                ))),
+                ApiRequest::Receive(read.clone()),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3990,9 +3920,7 @@ pub(crate) mod tests {
         ingress.set_rejecting(true);
         router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read,
-                ))),
+                ApiRequest::Receive(read),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -4107,15 +4035,9 @@ pub(crate) mod tests {
         for index in 0..12 {
             let router = router.clone();
             let request = match index % 4 {
-                0 => ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list.clone(),
-                ))),
-                1 => ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                    peek.clone(),
-                ))),
-                2 => ApiRequest::Messages(Box::new(
-                    atm_core::api::MessageCollectionRequest::Receive(read.clone()),
-                )),
+                0 => ApiRequest::List(list.clone()),
+                1 => ApiRequest::Peek(peek.clone()),
+                2 => ApiRequest::Receive(read.clone()),
                 _ => ApiRequest::Doctor(atm_core::doctor::DoctorQuery::default()),
             };
             calls.push(tokio::spawn(async move {
@@ -4228,9 +4150,7 @@ pub(crate) mod tests {
         let listed = fixture
             .router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list,
-                ))),
+                ApiRequest::List(list),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(deadline),
             )
@@ -5753,6 +5673,7 @@ pub(crate) mod tests {
                     fixture._temporary_root.path().join("local-http.json"),
                     ulid::Ulid::new(),
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5864,6 +5785,7 @@ pub(crate) mod tests {
                     endpoint_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5957,6 +5879,7 @@ pub(crate) mod tests {
                         .join("template-local-http.json"),
                     ulid::Ulid::new(),
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),

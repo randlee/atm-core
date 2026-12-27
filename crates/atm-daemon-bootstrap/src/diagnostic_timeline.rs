@@ -572,6 +572,68 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
+        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+        use std::{sync::Arc, time::Duration};
+        use tracing_subscriber::prelude::*;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roster.sqlite");
+        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let mut child = std::process::Command::new(python).arg("-c").arg(r#"
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', ?, 'now')", ('"PRIVATE_SCALAR_VALUE"',))
+"#).arg(&path).spawn().expect("run Python SQLite fixture");
+        let guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("check SQLite fixture") {
+                break status;
+            }
+            if std::time::Instant::now() >= guard {
+                child.kill().expect("kill stuck SQLite fixture");
+                let reap_guard = std::time::Instant::now() + atm_storage::testing::HANG_GUARD;
+                while child.try_wait().expect("reap SQLite fixture").is_none() {
+                    assert!(
+                        std::time::Instant::now() < reap_guard,
+                        "SQLite fixture did not reap"
+                    );
+                    std::thread::yield_now();
+                }
+                panic!("SQLite fixture exceeded failure guard");
+            }
+            std::thread::yield_now();
+        };
+        assert!(status.success());
+        let logger = Arc::new(
+            build_retained_logger(
+                "atm",
+                &directory.path().join("logs"),
+                RetainedLogPolicy {
+                    rotation_max_bytes: 1024 * 1024,
+                    rotation_max_files: 2,
+                    retention_max_age: Duration::from_secs(60),
+                    maintenance_cadence: Duration::from_secs(60),
+                    writer_shutdown_timeout: Duration::from_secs(1),
+                    maintenance_max_work_per_pass: Some(2),
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        let subscriber =
+            tracing_subscriber::Registry::default().with(TracingBridgeLayer::new(logger.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(backend.roster_store().unique_names().unwrap().is_empty())
+        });
+        logger.flush().unwrap();
+        let log = std::fs::read_to_string(directory.path().join("logs/atm.log.jsonl")).unwrap();
+        assert!(log.contains("column=metadata_json"));
+        assert!(log.contains("invalid metadata object"));
+        assert!(!log.contains("PRIVATE_SCALAR_VALUE"));
+    }
+
+    #[test]
     fn ac2_policy_selected_info_rows_reach_the_timeline() {
         let store = std::sync::Arc::new(FixtureTimeline::default());
         let writer = fixture_writer(std::sync::Arc::clone(&store));

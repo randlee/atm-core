@@ -1,8 +1,7 @@
 //! Typed cron execution composition.
 //!
-//! This is deliberately separate from the legacy hook runner path while the
-//! scheduler wiring migrates.  It persists each typed transition before it
-//! attempts lifecycle nudges and canonical module-mail delivery.
+//! It persists each typed transition before attempting lifecycle nudges and
+//! canonical module-mail delivery.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,9 +29,7 @@ use crate::{
 
 /// Ports needed by the typed cron engine.
 ///
-/// Action-bearing replies intentionally fail closed until the separately
-/// owned canonical `CronRunPermit` admission port is available.  This avoids
-/// dispatching an action through the old unfenced dispatcher.
+/// Action-bearing replies use the canonical `CronRunPermit` admission port.
 pub struct CronEngineDeps {
     pub runner: Arc<dyn CronHookRunner>,
     pub transitions: Arc<dyn CronTransitionStore>,
@@ -244,7 +241,7 @@ impl CronEngine {
         &self,
         cron: &AtmCron,
         schedule: &CronSchedule,
-    ) -> tick::CronRunOutcome {
+    ) -> CronRunTransition {
         let started = cron.deps.clock.now();
         let target = HookTarget::from(schedule);
         if let Some(outcome) = self.run_until_stop(cron, schedule, started).await {
@@ -267,8 +264,8 @@ impl CronEngine {
         execution: Execution,
         action: &str,
         started: chrono::DateTime<chrono::Utc>,
-    ) -> tick::CronRunOutcome {
-        let outcome = outcome_for(&execution.transition);
+    ) -> CronRunTransition {
+        let outcome = execution.transition.clone();
         let result = self
             .commit_or_report(cron, schedule, execution)
             .await
@@ -283,7 +280,7 @@ impl CronEngine {
         cron: &AtmCron,
         schedule: &CronSchedule,
         started: chrono::DateTime<chrono::Utc>,
-    ) -> Option<tick::CronRunOutcome> {
+    ) -> Option<CronRunTransition> {
         if !tick::stop_due(&schedule.stop, started) {
             return None;
         }
@@ -305,7 +302,7 @@ impl CronEngine {
         schedule: &CronSchedule,
         target: &HookTarget,
         started: chrono::DateTime<chrono::Utc>,
-    ) -> Option<tick::CronRunOutcome> {
+    ) -> Option<CronRunTransition> {
         match self.stop(cron, schedule, target).await {
             Ok(stop) if !stop.stop => {
                 let execution = Execution {
@@ -315,7 +312,7 @@ impl CronEngine {
                 };
                 match self.commit_or_report(cron, schedule, execution).await {
                     Ok(true) => None,
-                    Ok(false) => Some(tick::CronRunOutcome::SkippedInFlight),
+                    Ok(false) => Some(CronRunTransition::SkippedInFlight),
                     Err(outcome) => {
                         tick::log(schedule, "stop_check", &outcome, elapsed(cron, started));
                         Some(outcome)
@@ -355,7 +352,7 @@ impl CronEngine {
         cron: &AtmCron,
         schedule: &CronSchedule,
         execution: Execution,
-    ) -> Result<bool, tick::CronRunOutcome> {
+    ) -> Result<bool, CronRunTransition> {
         if let CronRunTransition::Failure(failure) = &execution.transition {
             log_failure(schedule, "failure", failure);
         }
@@ -421,11 +418,7 @@ impl CronEngine {
                         "cron transition and fallback error notice failed"
                     ),
                 }
-                Err(tick::CronRunOutcome::TransitionFailed(
-                    transition_failure
-                        .code
-                        .unwrap_or(AtmErrorCode::InternalError),
-                ))
+                Err(CronRunTransition::Failure(transition_failure))
             }
         }
     }
@@ -666,41 +659,6 @@ fn elapsed(cron: &AtmCron, started: chrono::DateTime<chrono::Utc>) -> i64 {
     (cron.deps.clock.now() - started).num_milliseconds()
 }
 
-pub(crate) fn outcome_for(transition: &CronRunTransition) -> tick::CronRunOutcome {
-    match transition {
-        CronRunTransition::Success {
-            outcome: CronSuccess::Ok,
-        } => tick::CronRunOutcome::Ok,
-        CronRunTransition::Success {
-            outcome: CronSuccess::Actions { count },
-        } => tick::CronRunOutcome::Actions(*count),
-        CronRunTransition::StopCheckContinues => tick::CronRunOutcome::Ok,
-        CronRunTransition::Stopped { reason } => {
-            tick::CronRunOutcome::Stopped(reason.as_str().to_owned())
-        }
-        CronRunTransition::SkippedInFlight => tick::CronRunOutcome::SkippedInFlight,
-        CronRunTransition::Failure(failure) => match failure.kind {
-            CronFailureKind::Timeout => tick::CronRunOutcome::Timeout,
-            CronFailureKind::MalformedReply => tick::CronRunOutcome::Malformed,
-            CronFailureKind::TransitionCommitFailed => tick::CronRunOutcome::TransitionFailed(
-                failure.code.unwrap_or(AtmErrorCode::InternalError),
-            ),
-            CronFailureKind::ActionFailed => {
-                tick::CronRunOutcome::ActionErr(failure.code.unwrap_or(AtmErrorCode::InternalError))
-            }
-            CronFailureKind::StopCheckFailed => tick::CronRunOutcome::StopCheckFailed(
-                failure.code.unwrap_or(AtmErrorCode::InternalError),
-            ),
-            CronFailureKind::Refused => {
-                tick::CronRunOutcome::Refused(failure.detail.as_str().to_owned())
-            }
-            CronFailureKind::RunnerExit => {
-                tick::CronRunOutcome::Exit(failure.detail.as_str().to_owned())
-            }
-        },
-    }
-}
-
 #[cfg(all(test, feature = "test-utils"))]
 mod tests {
     use super::*;
@@ -743,21 +701,23 @@ mod tests {
             .push_back(Ok(atm_storage::DeliveryReceipt::Accepted {
                 receipt_id: "recorded".to_owned(),
             }));
-        let cron = AtmCron::new(crate::AtmCronDeps {
-            store: Arc::new(InMemoryCronScheduleStore::new()),
-            dispatcher: dispatcher.clone(),
-            clock: Arc::new(crate::ManualClock::new(
-                "2026-10-19T00:00:00Z".parse().expect("timestamp"),
-            )),
-            host: None,
-            jitter: Arc::new(crate::SeqJitter::default()),
-        })
-        .with_typed_execution(CronEngineDeps {
-            runner,
-            transitions,
-            lifecycle_delivery: lifecycle.clone(),
-            module_mail_delivery: module_mail.clone(),
-        });
+        let cron = AtmCron::new(
+            crate::AtmCronDeps {
+                store: Arc::new(InMemoryCronScheduleStore::new()),
+                dispatcher: dispatcher.clone(),
+                clock: Arc::new(crate::ManualClock::new(
+                    "2026-10-19T00:00:00Z".parse().expect("timestamp"),
+                )),
+                host: None,
+                jitter: Arc::new(crate::SeqJitter::default()),
+            },
+            CronEngineDeps {
+                runner,
+                transitions,
+                lifecycle_delivery: lifecycle.clone(),
+                module_mail_delivery: module_mail.clone(),
+            },
+        );
         let schedule = cron
             .start(CronStartSpec {
                 team: "test-team".parse().expect("team"),
@@ -827,8 +787,10 @@ mod tests {
             ]);
 
         assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::Ok
+            cron.typed_engine.run_one(&cron, &schedule).await,
+            CronRunTransition::Success {
+                outcome: CronSuccess::Ok
+            }
         );
         let writes = transitions.writes.lock().expect("writes");
         assert_eq!(writes.len(), 2);
@@ -867,9 +829,8 @@ mod tests {
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         let (cron, schedule, _, _, _) = typed_cron(runner, transitions.clone()).await;
 
-        assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::Malformed
+        assert!(
+            matches!(cron.typed_engine.run_one(&cron, &schedule).await, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::MalformedReply)
         );
         let observed = cron
             .original_runner_failure(&schedule)
@@ -949,9 +910,8 @@ mod tests {
                 }),
             ]);
 
-        assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::Malformed
+        assert!(
+            matches!(cron.typed_engine.run_one(&cron, &schedule).await, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::MalformedReply)
         );
         let writes = transitions.writes.lock().expect("writes");
         assert!(matches!(
@@ -984,7 +944,6 @@ mod tests {
                 CronFailureKind::Timeout,
                 AtmErrorCode::HookTimeout,
                 "timeout diagnostic marker",
-                tick::CronRunOutcome::Timeout,
             ),
             (
                 AtmError::hook_exit(atm_core::boundary::HookExitCause::Missing(
@@ -994,11 +953,10 @@ mod tests {
                 CronFailureKind::RunnerExit,
                 AtmErrorCode::HookExit,
                 "exit diagnostic marker",
-                tick::CronRunOutcome::Exit("controlled cron runner exit".to_owned()),
             ),
         ];
 
-        for (error, kind, code, detail, expected_outcome) in cases {
+        for (error, kind, code, detail) in cases {
             let runner = Arc::new(ScriptedCronHookRunner::default());
             runner
                 .stop_replies
@@ -1016,19 +974,9 @@ mod tests {
                 Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
             let (cron, schedule, _, _, _) = typed_cron(runner, transitions.clone()).await;
 
-            let outcome = tick::run_one(&cron, &schedule).await;
-            match expected_outcome {
-                tick::CronRunOutcome::Timeout => {
-                    assert_eq!(outcome, tick::CronRunOutcome::Timeout);
-                }
-                tick::CronRunOutcome::Exit(_) => assert!(matches!(
-                    outcome,
-                    tick::CronRunOutcome::Exit(ref message)
-                        if message.contains("controlled cron runner exit")
-                            && message.contains("exit diagnostic marker")
-                )),
-                _ => panic!("unexpected test outcome expectation: {expected_outcome:?}"),
-            }
+            let outcome = cron.typed_engine.run_one(&cron, &schedule).await;
+            assert!(matches!(outcome, CronRunTransition::Failure(ref failure)
+                if failure.kind == kind && failure.code == Some(code) && failure.detail.as_str().contains(detail)));
             let writes = transitions.writes.lock().expect("writes");
             let persisted = &writes.last().expect("run failure transition").transition;
             assert!(
@@ -1039,7 +987,7 @@ mod tests {
                             && actual.code == Some(code)
                             && actual.detail.as_str().contains(detail)
                 ),
-                "unexpected persisted failure for {expected_outcome:?}: {persisted:?}"
+                "unexpected persisted failure for {kind:?}: {persisted:?}"
             );
         }
     }
@@ -1138,9 +1086,8 @@ mod tests {
             ]);
 
         let events = captured_events();
-        assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        assert!(
+            matches!(cron.typed_engine.run_one(&cron, &schedule).await, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::TransitionCommitFailed && failure.code == Some(AtmErrorCode::StoreQueryFailed))
         );
         let captured = events.0.lock().unwrap();
         let event = captured
@@ -1225,9 +1172,8 @@ mod tests {
             )),
         ]);
         let events = captured_events();
-        assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        assert!(
+            matches!(cron.typed_engine.run_one(&cron, &schedule).await, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::TransitionCommitFailed && failure.code == Some(AtmErrorCode::StoreQueryFailed))
         );
         let captured = events.0.lock().unwrap();
         let event = captured
@@ -1274,9 +1220,8 @@ mod tests {
                 "controlled stop write failure",
             )));
         let events = captured_events();
-        assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        assert!(
+            matches!(cron.typed_engine.run_one(&cron, &schedule).await, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::TransitionCommitFailed && failure.code == Some(AtmErrorCode::StoreQueryFailed))
         );
         let captured = events.0.lock().unwrap();
         let event = captured
@@ -1367,20 +1312,18 @@ mod tests {
         let (first_outcome, second_outcome, ()) =
             tokio::time::timeout(atm_core::test_support::HANG_GUARD, async {
                 tokio::join!(
-                    tick::run_one(&first, &first_schedule),
-                    tick::run_one(&second, &second_schedule),
+                    first.typed_engine.run_one(&first, &first_schedule),
+                    second.typed_engine.run_one(&second, &second_schedule),
                     control
                 )
             })
             .await
             .expect("both controlled operations complete");
-        assert_eq!(
-            first_outcome,
-            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        assert!(
+            matches!(first_outcome, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::TransitionCommitFailed && failure.code == Some(AtmErrorCode::StoreQueryFailed))
         );
-        assert_eq!(
-            second_outcome,
-            tick::CronRunOutcome::TransitionFailed(AtmErrorCode::StoreQueryFailed)
+        assert!(
+            matches!(second_outcome, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::TransitionCommitFailed && failure.code == Some(AtmErrorCode::StoreQueryFailed))
         );
         let captured = events.0.lock().unwrap();
         for (schedule, marker) in [
@@ -1417,9 +1360,8 @@ mod tests {
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         let (cron, schedule, _, _, _) = typed_cron(runner, transitions.clone()).await;
 
-        assert_eq!(
-            tick::run_one(&cron, &schedule).await,
-            tick::CronRunOutcome::StopCheckFailed(AtmErrorCode::HookTimeout)
+        assert!(
+            matches!(cron.typed_engine.run_one(&cron, &schedule).await, CronRunTransition::Failure(failure) if failure.kind == CronFailureKind::StopCheckFailed && failure.code == Some(AtmErrorCode::HookTimeout))
         );
         let writes = transitions.writes.lock().expect("writes");
         assert!(matches!(
@@ -1465,7 +1407,7 @@ mod tests {
             });
         }
 
-        let engine = cron.typed_engine.as_ref().expect("typed engine");
+        let engine = &cron.typed_engine;
         assert!(
             engine
                 .commit(
@@ -1524,8 +1466,13 @@ mod tests {
         let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         let (cron, schedule, dispatcher, _, _) = typed_cron(runner, transitions.clone()).await;
 
-        let outcome = tick::run_one(&cron, &schedule).await;
-        assert_eq!(outcome, tick::CronRunOutcome::Actions(1));
+        let outcome = cron.typed_engine.run_one(&cron, &schedule).await;
+        assert_eq!(
+            outcome,
+            CronRunTransition::Success {
+                outcome: CronSuccess::Actions { count: 1 }
+            }
+        );
         let calls = dispatcher.calls.lock().expect("dispatch calls");
         assert_eq!(calls.len(), 1);
         assert_eq!(

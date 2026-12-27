@@ -709,6 +709,7 @@ pub(crate) mod tests {
                     observability,
                     Arc::new(atm_core::boundary::NoopMessageReceivedHookSelector),
                     self.home_dir.clone(),
+                    atm_http_runtime::RuntimeHealth::default(),
                 )
                 .with_async_mailbox_runtime(Arc::new(runtime.async_mailbox_runtime)),
             )

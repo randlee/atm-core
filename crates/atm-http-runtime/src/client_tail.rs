@@ -60,11 +60,6 @@ pub fn unix_socket_client(
     socket_path: impl AsRef<Path>,
     request_timeout: Duration,
 ) -> Result<Arc<dyn DaemonApiClient>, AtmError> {
-    if request_timeout.is_zero() {
-        return Err(AtmError::config(
-            "Unix HTTP client request timeout must be greater than zero",
-        ));
-    }
     crate::validate_unix_socket_path(socket_path.as_ref())?;
     let connector = UnixSocketConnector::new(socket_path.as_ref())?;
     Ok(Arc::new(HttpRuntimeClient::new(
@@ -88,8 +83,6 @@ pub(crate) struct UnixSocketConnector {
 #[cfg(unix)]
 impl UnixSocketConnector {
     pub(super) fn new(socket_path: &Path) -> Result<Self, AtmError> {
-        build_unix_socket_reqwest_client(socket_path)
-            .map_err(HttpRuntimeClientFailure::into_atm_error)?;
         Ok(Self {
             socket_path: socket_path.to_path_buf(),
             transport: RwLock::new(None),
@@ -176,23 +169,6 @@ impl HttpRuntimeConnector for UnixSocketConnector {
         request: HttpRequest,
         deadline: RequestDeadline,
     ) -> Result<axum::http::Response<Vec<u8>>, HttpRuntimeClientFailure> {
-        self.exchange_once(request, deadline).await
-    }
-
-    async fn prepare_pre_send_reconnect(&self) -> Result<bool, HttpRuntimeClientFailure> {
-        let generation = self.socket_generation()?;
-        self.transport_for_generation(generation)?;
-        Ok(true)
-    }
-}
-
-#[cfg(unix)]
-impl UnixSocketConnector {
-    async fn exchange_once(
-        &self,
-        request: HttpRequest,
-        deadline: RequestDeadline,
-    ) -> Result<axum::http::Response<Vec<u8>>, HttpRuntimeClientFailure> {
         let generation = self.socket_generation()?;
         let transport = self.transport_for_generation(generation)?;
         let url = reqwest::Url::parse(&format!("http://localhost{}", request.path)).map_err(
@@ -204,6 +180,12 @@ impl UnixSocketConnector {
             },
         )?;
         execute_reqwest_request(&transport.client, url, request, deadline, None).await
+    }
+
+    async fn prepare_pre_send_reconnect(&self) -> Result<bool, HttpRuntimeClientFailure> {
+        let generation = self.socket_generation()?;
+        self.transport_for_generation(generation)?;
+        Ok(true)
     }
 }
 
@@ -354,24 +336,6 @@ impl<Connector> HttpRuntimeClient<Connector> {
             .map_or_else(|| deadline.remaining(), |now| deadline.remaining_at(now))
     }
 
-    #[tracing::instrument(
-        name = "atm_http_runtime.client.execute",
-        skip(self, request),
-        fields(deadline_remaining_ms = ?deadline.remaining().map(|duration| duration.as_millis()))
-    )]
-    async fn execute_with_deadline(
-        &self,
-        request: ApiRequest,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError>
-    where
-        Connector: HttpRuntimeConnector,
-    {
-        let request = request.into_inner();
-        self.execute_envelope_with_deadline(request.clone(), request, deadline, None)
-            .await
-    }
-
     /// Executes one encoded request while decoding its response according to
     /// the receiving operation's response shape.
     ///
@@ -451,7 +415,13 @@ where
     Connector: HttpRuntimeConnector + 'static,
 {
     async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
-        self.execute_with_deadline(request, RequestDeadline::after(self.request_timeout))
-            .await
+        let request = request.into_inner();
+        self.execute_envelope_with_deadline(
+            request.clone(),
+            request,
+            RequestDeadline::after(self.request_timeout),
+            None,
+        )
+        .await
     }
 }

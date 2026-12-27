@@ -567,10 +567,18 @@ pub(super) struct PrivateStagingDirectory {
 #[cfg(unix)]
 impl PrivateStagingDirectory {
     pub(super) fn create(parent: &Path, owner_uid: u32) -> Result<Self, AtmError> {
+        Self::create_with_reclaimer(parent, owner_uid, reclaim_orphaned_staging_directories)
+    }
+
+    fn create_with_reclaimer(
+        parent: &Path,
+        owner_uid: u32,
+        reclaim: impl FnOnce(&Path, u32) -> Result<(), AtmError>,
+    ) -> Result<Self, AtmError> {
         use std::fs;
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-        if let Err(error) = reclaim_orphaned_staging_directories(parent, owner_uid) {
+        if let Err(error) = reclaim(parent, owner_uid) {
             tracing::warn!(
                 code = error.code().as_str(),
                 action = "reclaim_orphaned_staging_directories",
@@ -988,6 +996,52 @@ mod tests {
             "a sufficiently old, owner-owned staging directory left by a crash is reclaimed"
         );
         drop(staging);
+    }
+
+    #[test]
+    fn top_level_orphan_scan_failure_is_retained_and_creation_continues() {
+        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+        use std::{sync::Arc, time::Duration};
+        use tracing_subscriber::prelude::*;
+        let directory = tempfile::tempdir().unwrap();
+        let owner_uid = std::fs::metadata(directory.path()).unwrap().uid();
+        let logger = Arc::new(
+            build_retained_logger(
+                "atm",
+                &directory.path().join("logs"),
+                RetainedLogPolicy {
+                    rotation_max_bytes: 1024 * 1024,
+                    rotation_max_files: 2,
+                    retention_max_age: Duration::from_secs(60),
+                    maintenance_cadence: Duration::from_secs(60),
+                    writer_shutdown_timeout: Duration::from_secs(1),
+                    maintenance_max_work_per_pass: Some(2),
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        let bridge = TracingBridgeLayer::new(logger.clone());
+        let subscriber = tracing_subscriber::Registry::default().with(bridge);
+        let staging = tracing::subscriber::with_default(subscriber, || {
+            PrivateStagingDirectory::create_with_reclaimer(
+                directory.path(),
+                owner_uid,
+                |parent, uid| {
+                    super::reclaim_orphaned_staging_directories(&parent.join("missing"), uid)
+                },
+            )
+            .expect("scan failure is advisory")
+        });
+        assert!(staging.path().is_dir());
+        logger.flush().unwrap();
+        let log = std::fs::read_to_string(directory.path().join("logs/atm.log.jsonl")).unwrap();
+        let event: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            event["fields"]["action"],
+            "reclaim_orphaned_staging_directories"
+        );
+        assert_eq!(event["fields"]["code"], "ATM_DAEMON_UNAVAILABLE");
     }
 
     #[test]

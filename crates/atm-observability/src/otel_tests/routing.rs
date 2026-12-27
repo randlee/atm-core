@@ -29,6 +29,132 @@ pub(super) fn policy() -> RetainedLogPolicy {
 }
 
 #[test]
+fn roster_diagnostic_otel_fanout_revalidates_context() {
+    let capture = Capture::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_log_processor(SimpleLogProcessor::new(TestExporters(capture.clone())))
+        .build();
+    let root = tempfile::tempdir().unwrap();
+    let logger = Arc::new(
+        build_routed_retained_logger(
+            "atm",
+            &root.path().join("logs"),
+            policy(),
+            Some(RetainedLogLevel::Info),
+            LogDestination::Otel,
+            Some(provider.logger("atm.roster")),
+        )
+        .unwrap(),
+    );
+    let bridge = TracingBridgeLayer::new(logger.clone());
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(bridge), || {
+        tracing::warn!(target: "atm_storage_rusqlite::roster_store", roster_diagnostic = "table=team_roster team=alpha agent=bad column=metadata_json error=token=secret");
+        tracing::warn!(target: "elsewhere", roster_diagnostic = "UNRELATED_OTEL");
+        tracing::warn!(target: "atm_storage_rusqlite::pending_nudge_store", roster_diagnostic = 9_u64);
+    });
+    logger.flush().unwrap();
+    let logs = capture.logs.lock().unwrap();
+    let text = format!("{logs:?}");
+    assert!(text.contains("table=team_roster"));
+    assert!(!text.contains("secret"));
+    assert!(!text.contains("UNRELATED_OTEL"));
+    assert_eq!(text.matches("roster_diagnostic").count(), 1);
+}
+
+#[test]
+fn roster_diagnostic_direct_and_otel_bypass_are_filtered() {
+    use sc_observability::v2::LogSink;
+    use sc_observability_types::{
+        ActionName, Level, LogEvent, ProcessIdentity, SchemaVersion, ServiceName, TargetCategory,
+        Timestamp,
+    };
+    let capture = Capture::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_log_processor(SimpleLogProcessor::new(TestExporters(capture.clone())))
+        .build();
+    let sink = crate::otel_logs::OtelLogSink::new(provider.logger("atm.roster.direct"));
+    let event = |target: &str, level: Level, component: &str, value: serde_json::Value| {
+        let mut fields = serde_json::Map::new();
+        fields.insert("component".into(), component.into());
+        fields.insert("roster_diagnostic".into(), value);
+        LogEvent {
+            version: SchemaVersion::new(sc_observability_types::OBSERVATION_ENVELOPE_VERSION)
+                .unwrap(),
+            timestamp: Timestamp::now_utc(),
+            level,
+            service: ServiceName::new("atm").unwrap(),
+            target: TargetCategory::new(target).unwrap(),
+            action: ActionName::new("tracing.event").unwrap(),
+            message: None,
+            identity: ProcessIdentity::default(),
+            trace: None,
+            request_id: None,
+            correlation_id: None,
+            outcome: None,
+            diagnostic: None,
+            state_transition: None,
+            fields,
+        }
+    };
+    for invalid in [
+        event(
+            "not.tracing",
+            Level::Warn,
+            "atm_storage_rusqlite::roster_store",
+            "BAD_TARGET".into(),
+        ),
+        event(
+            "atm.tracing",
+            Level::Info,
+            "atm_storage_rusqlite::roster_store",
+            "BAD_LEVEL".into(),
+        ),
+        event(
+            "atm.tracing",
+            Level::Warn,
+            "elsewhere",
+            "BAD_COMPONENT".into(),
+        ),
+        event(
+            "atm.tracing",
+            Level::Warn,
+            "atm_storage_rusqlite::roster_store",
+            7.into(),
+        ),
+    ] {
+        sink.write(&invalid).unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let logger = build_routed_retained_logger(
+        "atm",
+        &root.path().join("logs"),
+        policy(),
+        Some(RetainedLogLevel::Info),
+        LogDestination::Otel,
+        Some(provider.logger("atm.direct")),
+    )
+    .unwrap();
+    let direct = event(
+        "atm.tracing",
+        Level::Warn,
+        "atm_storage_rusqlite::roster_store",
+        "BAD_DIRECT".into(),
+    );
+    let _ = logger.try_log(direct);
+    logger.flush().unwrap();
+    let text = format!("{:?}", capture.logs.lock().unwrap());
+    for value in [
+        "BAD_TARGET",
+        "BAD_LEVEL",
+        "BAD_COMPONENT",
+        "BAD_DIRECT",
+        "roster_diagnostic",
+    ] {
+        assert!(!text.contains(value), "unexpected {value}: {text}");
+    }
+}
+
+#[test]
 fn otel_and_both_routes_require_an_sdk_logger() {
     for destination in [LogDestination::Otel, LogDestination::Both] {
         let root = tempfile::tempdir().unwrap();

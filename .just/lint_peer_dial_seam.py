@@ -30,6 +30,7 @@ from sc_lint.lint_common import iter_workspace_rust_files
 from sc_lint.lint_common import monotonic_now
 from sc_lint.lint_common import print_report
 from atm_lint_test_scope import rust_file_test_scope
+from rust_source import code_mask, extract_fn_body
 from sc_lint.lint_common import workspace_crate_section_lines
 
 LINT_NAME = "peer-dial-seam"
@@ -50,7 +51,8 @@ LOCKED_LINES: dict[str, tuple[str, ...]] = {
         "pub(crate) const DIAL_REPORT_GRACE: Duration = Duration::from_millis(250);",
         "pub(crate) const STALE_ADDRESS_DIAL_CAP: Duration = Duration::from_millis(500);",
         # Rule 5: cached dial bounded by min(half remaining, cap).
-        "RequestDeadline::after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))",
+        "after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))",
+        "RequestDeadline::after(duration)",
         "let name = peer.as_str().to_ascii_lowercase();",
         '.strip_suffix(".local")',
         "address.ip().is_unicast_link_local() && address.scope_id() == 0",
@@ -108,8 +110,23 @@ def collect_lock_findings(repo_root: Path) -> list[str]:
     return findings
 
 
+def collect_deadline_relationship_findings(repo_root: Path) -> list[str]:
+    text = (repo_root / SEAM).read_text(encoding="utf-8")
+    try:
+        helper = code_mask(extract_fn_body(text, "after"))
+        caller = code_mask(extract_fn_body(text, "connect"))
+    except ValueError as error:
+        return [f"{SEAM}: ADR-060 deadline function missing: {error}"]
+    findings = []
+    if "RequestDeadline::after(duration)" not in helper:
+        findings.append(f"{SEAM}: after helper must construct the deadline from its duration")
+    if "after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))" not in caller:
+        findings.append(f"{SEAM}: connect must apply the bounded cached-address deadline")
+    return findings
+
+
 def collect_findings(repo_root: Path) -> list[str]:
-    return [*collect_seam_findings(repo_root), *collect_lock_findings(repo_root)]
+    return [*collect_seam_findings(repo_root), *collect_lock_findings(repo_root), *collect_deadline_relationship_findings(repo_root)]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

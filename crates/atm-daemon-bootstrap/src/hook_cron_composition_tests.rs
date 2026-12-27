@@ -1717,20 +1717,19 @@ fn transition_failure_reaches_retained_jsonl_inner() {
                     "controlled transition failure",
                 )),
             ]);
-            let cron = Arc::new(
-                AtmCron::new(world.deps(clock.clone())).with_typed_execution(
-                    atm_cron::CronEngineDeps {
-                        runner,
-                        transitions,
-                        lifecycle_delivery: Arc::new(
-                            atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
-                        ),
-                        module_mail_delivery: Arc::new(
-                            atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
-                        ),
-                    },
-                ),
-            );
+            let cron = Arc::new(AtmCron::new(
+                world.deps(clock.clone()),
+                atm_cron::CronEngineDeps {
+                    runner,
+                    transitions,
+                    lifecycle_delivery: Arc::new(
+                        atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+                    ),
+                    module_mail_delivery: Arc::new(
+                        atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+                    ),
+                },
+            ));
             let schedule = cron.start(world.spec()).await.unwrap();
             let completion = cron.register_run_completion(&schedule);
             let worker = cron.start_worker().await.unwrap();

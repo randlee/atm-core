@@ -426,6 +426,11 @@ dependencies = [
  "atm-runtime",
  "atm-storage",
  "atm-storage-rusqlite",
+ "chrono",
+ "fs4",
+ "serde_json",
+ "serial_test",
+ "tempfile",
  "tokio",
 ]
 

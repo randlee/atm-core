@@ -1,13 +1,8 @@
-use atm_core::{
-    boundary::{
-        CronGeneration, CronRunPermitIssuer, CronSchedule, CronScheduleId, HookName, StopCondition,
-        sealed,
-    },
-    error_codes::AtmErrorCode,
+use atm_core::boundary::{
+    CronGeneration, CronRunPermitIssuer, CronSchedule, CronScheduleId, HookName, StopCondition,
+    sealed,
 };
 use chrono::{DateTime, Utc};
-
-use crate::AtmCron;
 
 /// Private scheduler-owned source for the opaque generation fence.
 pub(crate) struct SchedulePermitIssuer {
@@ -36,37 +31,40 @@ impl SchedulePermitIssuer {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CronRunOutcome {
-    Ok,
-    Refused(String),
-    Actions(usize),
-    SkippedInFlight,
-    Exit(String),
-    Timeout,
-    Malformed,
-    ActionErr(AtmErrorCode),
-    TransitionFailed(AtmErrorCode),
-    Stopped(String),
-    StopCheckFailed(AtmErrorCode),
-}
-
-impl CronRunOutcome {
-    pub(crate) fn as_str(&self) -> String {
-        match self {
-            Self::Ok => "ok".into(),
-            Self::Refused(message) => format!("refused: {message}"),
-            Self::Actions(count) => format!("actions: {count}"),
-            Self::SkippedInFlight => "skipped_in_flight".into(),
-            Self::Exit(message) if !message.is_empty() => format!("exit: {message}"),
-            Self::Exit(_) => "exit".into(),
-            Self::Timeout => "timeout".into(),
-            Self::Malformed => "malformed".into(),
-            Self::ActionErr(code) => format!("action_err: {code}"),
-            Self::TransitionFailed(code) => format!("transition_failed: {code}"),
-            Self::Stopped(reason) => atm_core::boundary::stopped_outcome(reason),
-            Self::StopCheckFailed(code) => format!("stop_check_failed: {code}"),
+fn outcome_text(transition: &atm_core::boundary::CronRunTransition) -> String {
+    use atm_core::boundary::{CronFailureKind, CronRunTransition, CronSuccess};
+    use atm_core::error_codes::AtmErrorCode;
+    match transition {
+        CronRunTransition::Success {
+            outcome: CronSuccess::Ok,
         }
+        | CronRunTransition::StopCheckContinues => "ok".into(),
+        CronRunTransition::Success {
+            outcome: CronSuccess::Actions { count },
+        } => format!("actions: {count}"),
+        CronRunTransition::SkippedInFlight => "skipped_in_flight".into(),
+        CronRunTransition::Stopped { reason } => {
+            atm_core::boundary::stopped_outcome(reason.as_str())
+        }
+        CronRunTransition::Failure(failure) => match failure.kind {
+            CronFailureKind::Timeout => "timeout".into(),
+            CronFailureKind::MalformedReply => "malformed".into(),
+            CronFailureKind::RunnerExit if failure.detail.as_str().is_empty() => "exit".into(),
+            CronFailureKind::RunnerExit => format!("exit: {}", failure.detail.as_str()),
+            CronFailureKind::Refused => format!("refused: {}", failure.detail.as_str()),
+            CronFailureKind::ActionFailed => format!(
+                "action_err: {}",
+                failure.code.unwrap_or(AtmErrorCode::InternalError)
+            ),
+            CronFailureKind::TransitionCommitFailed => format!(
+                "transition_failed: {}",
+                failure.code.unwrap_or(AtmErrorCode::InternalError)
+            ),
+            CronFailureKind::StopCheckFailed => format!(
+                "stop_check_failed: {}",
+                failure.code.unwrap_or(AtmErrorCode::InternalError)
+            ),
+        },
     }
 }
 
@@ -77,12 +75,12 @@ pub(crate) fn stop_due(stop: &StopCondition, now: DateTime<Utc>) -> bool {
 pub(crate) fn log(
     schedule: &CronSchedule,
     action: &str,
-    outcome: &CronRunOutcome,
+    outcome: &atm_core::boundary::CronRunTransition,
     elapsed_ms: i64,
 ) {
-    let text = outcome.as_str();
+    let text = outcome_text(outcome);
     let class = text.split(':').next().unwrap_or(&text);
-    let reason = if let CronRunOutcome::Stopped(reason) = outcome {
+    let reason = if let atm_core::boundary::CronRunTransition::Stopped { reason } = outcome {
         reason.as_str()
     } else {
         ""
@@ -90,26 +88,6 @@ pub(crate) fn log(
     tracing::info!(subsystem = "atm_cron", action, outcome = class, team = %schedule.team,
         phase = %schedule.phase, hook = if action == "stop_check" { HookName::CRON_STOP } else { HookName::CRON_TICK },
         schedule = %schedule.id, elapsed_ms = elapsed_ms.max(0), reason, "cron {action}: {text}");
-}
-
-pub(crate) async fn record(
-    cron: &AtmCron,
-    schedule: &CronSchedule,
-    transition: atm_core::boundary::CronRunTransition,
-) {
-    let engine = cron
-        .typed_engine
-        .as_ref()
-        .expect("cron worker requires typed engine");
-    let _ = engine.record(cron, schedule, transition).await;
-}
-
-pub(crate) async fn run_one(cron: &AtmCron, schedule: &CronSchedule) -> CronRunOutcome {
-    cron.typed_engine
-        .as_ref()
-        .expect("cron worker requires typed engine")
-        .run_one(cron, schedule)
-        .await
 }
 
 #[cfg(test)]

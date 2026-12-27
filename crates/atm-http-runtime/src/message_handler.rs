@@ -10,8 +10,7 @@ use std::sync::Arc;
 
 use atm_core::api::{
     ApiRequest, ApiResponse, AuthenticatedIngress, CLEAR_OUTCOME_HEADER, HttpRequest,
-    HttpRouteKind, MessageCollectionRequest, RequestDeadline, UntrustedSmokeProvenance,
-    http_route_kind, http_route_surface,
+    HttpRouteKind, RequestDeadline, UntrustedSmokeProvenance, http_route_kind, http_route_surface,
 };
 use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
@@ -449,13 +448,13 @@ fn decode_framework_message_request(
             .map(|value| ApiRequest::Write(Box::new(value)))
             .map_err(|source| invalid_framework_body("write", source)),
         HttpRouteKind::List => serde_json::from_slice(body)
-            .map(|value| ApiRequest::Messages(Box::new(MessageCollectionRequest::List(value))))
+            .map(ApiRequest::List)
             .map_err(|source| invalid_framework_body("messages list", source)),
         HttpRouteKind::Inspect => serde_json::from_slice::<PeekQuery>(body)
-            .map(|value| ApiRequest::Messages(Box::new(MessageCollectionRequest::Peek(value))))
+            .map(ApiRequest::Peek)
             .map_err(|source| invalid_framework_body("message inspect", source)),
         HttpRouteKind::Receive => serde_json::from_slice::<ReadQuery>(body)
-            .map(|value| ApiRequest::Messages(Box::new(MessageCollectionRequest::Receive(value))))
+            .map(ApiRequest::Receive)
             .map_err(|source| invalid_framework_body("message read", source)),
         HttpRouteKind::Clear => serde_json::from_slice::<ClearQuery>(body)
             .map(ApiRequest::Clear)
@@ -2317,9 +2316,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn hook_and_cron_routes_round_trip_through_the_handler_and_client_decoder() {
         use super::map_api_response;
-        use atm_core::api::{
-            ApiRequest, MessageCollectionRequest, decode_http_response, encode_http_request,
-        };
+        use atm_core::api::{ApiRequest, decode_http_response, encode_http_request};
         use atm_core::boundary::{
             CronGeneration, CronSchedule, CronScheduleId, HookName, HookRegistration, PhaseId,
             StopCondition,
@@ -2481,10 +2478,7 @@ mod tests {
                 ApiRequest::HookDisable(value) => serde_json::to_value(value),
                 ApiRequest::HookList(value) => serde_json::to_value(value),
                 ApiRequest::TaskMove(value) => serde_json::to_value(value),
-                ApiRequest::Messages(value) => match *value {
-                    MessageCollectionRequest::List(value) => serde_json::to_value(value),
-                    _ => panic!("{route} decoded to a different message route"),
-                },
+                ApiRequest::List(value) => serde_json::to_value(value),
                 ApiRequest::CronStart(value) => serde_json::to_value(value),
                 ApiRequest::CronTrigger(value) => serde_json::to_value(value),
                 ApiRequest::CronEnd(value) => serde_json::to_value(value),

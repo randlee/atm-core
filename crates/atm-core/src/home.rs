@@ -123,37 +123,6 @@ pub fn host_runtime_lock_path_from_home(home_dir: &Path, file_name: &str) -> Pat
     host_runtime_dir_from_home(home_dir).join(file_name)
 }
 
-/// Resolve the host-scoped ATM durable-state directory from the accepted ATM home.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] when the accepted ATM home directory cannot be resolved.
-pub fn host_db_dir() -> Result<PathBuf, AtmError> {
-    Ok(current_host_runtime_scope()?.durable_state_root.0)
-}
-
-/// Resolve the host-scoped ATM durable-state directory from an explicit ATM home root.
-pub fn host_db_dir_from_home(home_dir: &Path) -> PathBuf {
-    home_dir.join(".atm").join("db")
-}
-
-/// Resolve the host-scoped ATM durable mailbox database path from the accepted ATM home.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] when the accepted ATM home directory cannot be resolved.
-pub fn host_mail_db_path() -> Result<PathBuf, AtmError> {
-    Ok(current_host_runtime_scope()?
-        .durable_state_root
-        .as_ref()
-        .join("mail.db"))
-}
-
-/// Resolve the host-scoped ATM durable mailbox database path from an explicit ATM home root.
-pub fn host_mail_db_path_from_home(home_dir: &Path) -> PathBuf {
-    host_db_dir_from_home(home_dir).join("mail.db")
-}
-
 /// Resolve the host-scoped ATM retained log directory from the accepted ATM home.
 ///
 /// # Errors
@@ -379,15 +348,14 @@ mod tests {
     #[cfg(unix)]
     use super::MAX_HOST_LOG_DIR_UTF8_BYTES;
     #[cfg(unix)]
+    use super::host_runtime_dir;
+    #[cfg(unix)]
     use super::os_account_home;
     use super::{
-        atm_home, command_invocation_dir, host_db_dir_from_home, host_log_dir,
-        host_log_dir_from_home, host_mail_db_path_from_home, host_runtime_dir_from_home,
-        host_runtime_lock_path_from_home, host_runtime_scope_from_home, inbox_path,
-        inbox_path_from_home, team_dir, team_dir_from_home,
+        atm_home, command_invocation_dir, host_log_dir, host_log_dir_from_home,
+        host_runtime_dir_from_home, host_runtime_lock_path_from_home, host_runtime_scope_from_home,
+        inbox_path, inbox_path_from_home, team_dir, team_dir_from_home,
     };
-    #[cfg(unix)]
-    use super::{host_db_dir, host_mail_db_path, host_runtime_dir};
     use crate::test_support::{
         EnvLockGuard, TEST_SENDER, TEST_TEAM, lock_env, remove_env_var, set_env_var,
     };
@@ -622,79 +590,6 @@ mod tests {
         assert_eq!(
             host_runtime_dir_from_home(tempdir.path()),
             tempdir.path().join(".atm").join("daemon")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[serial_test::serial(env)]
-    fn host_db_dir_ignores_atm_home() {
-        let atm_home_dir = TempDir::new().expect("atm home");
-        let os_home_dir = TempDir::new().expect("os home");
-        let _env = LocalEnvGuard::set_many([
-            (
-                "ATM_HOME",
-                Some(atm_home_dir.path().to_str().expect("utf8 path")),
-            ),
-            (
-                "HOME",
-                Some(os_home_dir.path().to_str().expect("utf8 path")),
-            ),
-        ]);
-
-        let resolved = host_db_dir().expect("host db dir");
-        assert_eq!(
-            resolved,
-            os_account_home()
-                .expect("account home")
-                .join(".atm")
-                .join("db")
-        );
-    }
-
-    #[test]
-    fn host_db_dir_from_home_uses_fixed_atm_db_subtree() {
-        let tempdir = TempDir::new().expect("tempdir");
-        assert_eq!(
-            host_db_dir_from_home(tempdir.path()),
-            tempdir.path().join(".atm").join("db")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[serial_test::serial(env)]
-    fn host_mail_db_path_ignores_atm_home() {
-        let atm_home_dir = TempDir::new().expect("atm home");
-        let os_home_dir = TempDir::new().expect("os home");
-        let _env = LocalEnvGuard::set_many([
-            (
-                "ATM_HOME",
-                Some(atm_home_dir.path().to_str().expect("utf8 path")),
-            ),
-            (
-                "HOME",
-                Some(os_home_dir.path().to_str().expect("utf8 path")),
-            ),
-        ]);
-
-        let resolved = host_mail_db_path().expect("host mail db path");
-        assert_eq!(
-            resolved,
-            os_account_home()
-                .expect("account home")
-                .join(".atm")
-                .join("db")
-                .join("mail.db")
-        );
-    }
-
-    #[test]
-    fn host_mail_db_path_from_home_uses_mail_db_filename() {
-        let tempdir = TempDir::new().expect("tempdir");
-        assert_eq!(
-            host_mail_db_path_from_home(tempdir.path()),
-            tempdir.path().join(".atm").join("db").join("mail.db")
         );
     }
 

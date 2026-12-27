@@ -300,7 +300,20 @@ fn replacement_runtime_config(
     );
     Ok(replacement_runtime_config_with_direct_peer(
         loopback,
-        unix_socket_config(scope)?,
+        #[cfg(unix)]
+        {
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::fs::metadata(scope.runtime_root.as_ref())
+                .map_err(|source| {
+                    AtmError::daemon_unavailable(
+                        "failed to inspect daemon runtime directory ownership",
+                    )
+                    .with_cause(source)
+                })?
+                .uid();
+            unix_socket_config_for_uid(scope.runtime_root.as_ref(), uid)
+        },
         direct_peer_tcp,
         peer_stream_adapter,
         peer_pool_config,
@@ -313,13 +326,14 @@ fn replacement_runtime_config(
 /// composition path.
 fn replacement_runtime_config_with_direct_peer(
     loopback: LoopbackTcpConfig,
-    unix_socket: Option<atm_http_runtime::UnixSocketConfig>,
+    #[cfg(unix)] unix_socket: Option<atm_http_runtime::UnixSocketConfig>,
     direct_peer_tcp: DirectPeerTcpConfig,
     peer_stream_adapter: &Option<Arc<dyn PeerStreamAdapter>>,
     peer_pool_config: PeerPoolConfig,
 ) -> HttpRuntimeConfig {
     let config = HttpRuntimeConfig::new(
         loopback,
+        #[cfg(unix)]
         unix_socket,
         RuntimeLimits::new(
             NonZeroUsize::new(DEFAULT_MESSAGE_MAX_BYTES + CANONICAL_WRITE_ENVELOPE_OVERHEAD_BYTES)
@@ -898,21 +912,6 @@ fn write_ready_signal_if_requested(
     })
 }
 
-#[cfg(unix)]
-fn unix_socket_config(
-    scope: &atm_core::home::HostRuntimeScope,
-) -> Result<Option<atm_http_runtime::UnixSocketConfig>, AtmError> {
-    use std::os::unix::fs::MetadataExt;
-
-    let uid = std::fs::metadata(scope.runtime_root.as_ref())
-        .map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect daemon runtime directory ownership")
-                .with_cause(source)
-        })?
-        .uid();
-    Ok(unix_socket_config_for_uid(scope.runtime_root.as_ref(), uid))
-}
-
 #[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix configures a uid-owned socket; Windows bind_loopback_listener uses TCP (crates/atm-http-runtime/src/runtime_listener.rs).")]
 #[cfg(unix)]
 fn unix_socket_config_for_uid(
@@ -930,13 +929,6 @@ fn unix_socket_config_for_uid(
         atm_http_runtime::UnixSocketOwnerUid::new(uid),
         atm_http_runtime::UnixSocketMode::new(mode),
     ))
-}
-
-#[cfg(not(unix))]
-fn unix_socket_config(
-    _scope: &atm_core::home::HostRuntimeScope,
-) -> Result<Option<atm_http_runtime::UnixSocketConfig>, AtmError> {
-    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1192,8 +1184,16 @@ mod replacement_runtime_tests {
         assert_eq!(explicit.max_pooled_total, 19);
         assert_eq!(explicit.idle_timeout, Duration::from_millis(250));
 
+        let zero = parse_peer_pool_config_with_environment(
+            [
+                OsString::from("atm-daemon"),
+                OsString::from("--peer-pool-max-per-peer=0"),
+            ],
+            |name| empty.get(name).cloned(),
+        )
+        .expect("zero is normalized by the pool");
+        assert_eq!(zero.max_per_peer, 0);
         for argument in [
-            "--peer-pool-max-per-peer=0",
             "--peer-pool-max-pooled-total=-1",
             "--peer-pool-idle-timeout-ms=garbage",
         ] {
@@ -1325,6 +1325,7 @@ mod replacement_runtime_tests {
                 temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             DirectPeerTcpConfig::ephemeral_for_test(),
             &peer_stream_adapter,
@@ -1535,6 +1536,7 @@ mod replacement_runtime_tests {
                 temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             DirectPeerTcpConfig::ephemeral_for_test(),
             &peer_stream_adapter,
