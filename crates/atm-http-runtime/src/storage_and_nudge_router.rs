@@ -4786,7 +4786,13 @@ pub(crate) mod tests {
                 atm_storage::testing::InMemoryGraftReceiverEndpointStore::default(),
             ));
         let request_origin = tokio::time::Instant::now().into_std();
-        let deadline = crate::peer_dial::test_after_at(request_origin, Duration::from_secs(1));
+        let deadline_budget = Duration::from_secs(1);
+        let deadline_at = request_origin + deadline_budget;
+        let deadline = crate::peer_dial::test_after_at(request_origin, deadline_budget);
+        fixture
+            .router
+            .control_path_sync_bridge
+            .set_test_clock(Arc::new(move || request_origin), deadline_at);
         let team: TeamName = "test-team".parse().expect("team");
         let registered_agent: AgentName = "recipient".parse().expect("agent");
         let unleased_agent: AgentName = "sender".parse().expect("agent");
