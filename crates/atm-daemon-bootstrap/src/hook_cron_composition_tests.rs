@@ -230,11 +230,12 @@ impl World {
         request: ApiRequest,
         request_deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        CanonicalWriteHandler::dispatch(
+        CanonicalWriteHandler::dispatch_with_request_id(
             self.handler.as_ref(),
             request,
             AuthenticatedIngress::Local,
             request_deadline,
+            atm_core::protocol::next_request_id(),
         )
         .await
     }

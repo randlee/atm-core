@@ -5453,36 +5453,17 @@ ADR-065, ADR-067.
 
 Product requirement IDs:
 
-- `REQ-P-TOOL-IDENTITY-001` reserves `tool` as a virtual core namespace.
-  Ordinary team/member administration, agent launch, CLI caller context, hook
-  JSON, and peer request bodies cannot create or impersonate `<agent>@tool`.
-  `cron@tool` is daemon-owned. A plug-in sender is available only after an
-  authenticated, fixed registration; historical rows remain readable after
-  retirement.
+- `REQ-P-TOOL-IDENTITY-001` permits a tool to send as `<name>@tool` using
+  ordinary roster membership. `cron@tool` remains reserved for the daemon.
 - `REQ-P-CRON-003` defines cron-only output and lifecycle replies.
 - `REQ-P-CRON-004` persists one logical delivery intent per cron transition.
 - `REQ-P-CRON-005` defines the cron lifecycle nudge template family.
 
 ### 25.1 Tool sender admission (`REQ-P-TOOL-IDENTITY-001`)
 
-- A virtual plug-in sender is registered only by a local-only signed
-  `ToolInstallerRequest`. Its canonical signing input is the UTF-8,
-  length-prefixed field order in ADR-066, domain separated as
-  `ATM-TOOL-INSTALL-v1`; `signature` is excluded. The trust root is an
-  administrator-owned, daemon-read-only allowlist. A roster member, process
-  environment, repository configuration, `--as`, `--from`, or peer-authenticated
-  hostname is never proof of a virtual sender.
-- A message from a registered plug-in carries a signed `ToolRuntimeProof`
-  (`ATM-TOOL-MESSAGE-v1`) binding sender, active registration generation,
-  origin host, message id, message digest, runtime key and nonce. The registry
-  atomically checks key, host, generation, expiry and nonce before the daemon
-  creates its non-serializable emission capability. Exact replay returns the
-  prior result; nonce reuse with different bytes is refused.
-- Cross-host forwarding additionally requires an origin-host signed
-  `ToolSenderAttestation` bound to the same sender, generation, message digest
-  and nonce. mTLS identifies the peer host but does not by itself authorize a
-  virtual sender. Receiving hosts verify the attestation and their sender-host
-  allowlist and refuse bare `@tool` strings.
+- Tool senders use ordinary roster membership. Signed registration, runtime
+  proofs and peer attestations are retired. Legacy `tool_runtime_proof` and
+  `tool_sender_attestation` write fields are accepted and ignored.
 - The shipped `atm send` CLI has no `--from` option. Consequently neither
   `--from <name>` nor `--from <agent>@<team>` is a current caller-context
   source; both are rejected before dispatch. If a compatible send-time form

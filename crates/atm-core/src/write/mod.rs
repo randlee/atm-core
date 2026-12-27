@@ -9,7 +9,6 @@
 pub(crate) use pipeline::has_authenticated_peer_provenance;
 
 struct AsyncAdmission {
-    tool_capability: Option<crate::boundary::ToolSenderCapability>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<crate::schema::AtmMessageId>,
     cron_sender: bool,
@@ -73,8 +72,6 @@ impl AckRequest {
             authenticated_source_host: None,
             peer_http_api_version: None,
             peer_wire_security: None,
-            tool_runtime_proof: None,
-            tool_sender_attestation: None,
             origin_message_id: None,
             origin_timestamp: None,
             to: None,
@@ -206,9 +203,9 @@ mod pipeline_terminal_escalation;
 pub use pipeline::{
     PreparedWrite, WriteOutcome, cron_run_message_write_origin,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
-    prepare_write_with_preflight_async_runtime, prepare_write_with_runtime,
-    prepare_write_with_tool_capability_async_runtime, send_mail, send_mail_with_runtime,
-    write_current_herdr_terminal_escalation_with_runtime, write_mail, write_mail_with_runtime,
+    prepare_write_with_preflight_async_runtime, prepare_write_with_runtime, send_mail,
+    send_mail_with_runtime, write_current_herdr_terminal_escalation_with_runtime, write_mail,
+    write_mail_with_runtime,
 };
 
 #[cfg(test)]

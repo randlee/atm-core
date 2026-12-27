@@ -688,23 +688,23 @@ async fn offline_member_gets_one_message_zero_nudges_per_episode() {
         root.path().join("home"),
     );
     let observed_at = *now.lock().expect("clock");
-    crate::CanonicalWriteHandler::dispatch(
-        &router,
-        atm_core::api::ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(
-            atm_core::protocol::TeamMemberHeartbeatRequest {
-                team: keys[0].team().clone(),
-                member: keys[0].agent().clone(),
-                pid: 73,
-                observed_at,
-                activity: atm_core::protocol::HeartbeatActivity::SessionEnded,
-                session_id: None,
-            },
-        )),
-        atm_core::AuthenticatedIngress::Local,
-        RequestDeadline::after(Duration::from_secs(1)),
-    )
-    .await
-    .expect("offline heartbeat ingress");
+    router
+        .dispatch(
+            atm_core::api::ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(
+                atm_core::protocol::TeamMemberHeartbeatRequest {
+                    team: keys[0].team().clone(),
+                    member: keys[0].agent().clone(),
+                    pid: 73,
+                    observed_at,
+                    activity: atm_core::protocol::HeartbeatActivity::SessionEnded,
+                    session_id: None,
+                },
+            )),
+            atm_core::AuthenticatedIngress::Local,
+            RequestDeadline::after(Duration::from_secs(1)),
+        )
+        .await
+        .expect("offline heartbeat ingress");
     let fake = Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default());
     let pump = pump_with_selector(
         runtime.clone(),

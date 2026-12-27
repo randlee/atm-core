@@ -131,19 +131,10 @@ async fn query_diagnostics(
     State(state): State<DiagnosticsState>,
     Query(query): Query<DiagnosticsQuery>,
 ) -> Result<Json<DiagnosticTimelineResponse>, axum::response::Response> {
-    let limit = query.limit.unwrap_or(DEFAULT_DIAGNOSTICS_LIMIT);
-    if limit == 0 {
-        return Err(diagnostics_error(
-            StatusCode::BAD_REQUEST,
-            "limit must be greater than zero",
-        ));
-    }
-    if limit > MAX_DIAGNOSTICS_LIMIT {
-        return Err(diagnostics_error(
-            StatusCode::BAD_REQUEST,
-            format!("limit must be at most {MAX_DIAGNOSTICS_LIMIT}"),
-        ));
-    }
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_DIAGNOSTICS_LIMIT)
+        .clamp(1, MAX_DIAGNOSTICS_LIMIT);
     let cursor = query
         .cursor
         .as_deref()
@@ -425,16 +416,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_a_limit_above_the_shared_max_cap() {
+    async fn limits_are_clamped_to_the_shared_bounds() {
+        let rows = (0..=DIAGNOSTIC_QUERY_MAX_LIMIT)
+            .map(|id| fixture_event(id as i64, id as i64))
+            .collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
-            std::sync::Arc::new(FixtureStore::default());
+            std::sync::Arc::new(FixtureStore { rows, gate: None });
         let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
-        let (status, _) = get(
-            router,
-            &format!("/v1/diagnostics?limit={}", DIAGNOSTIC_QUERY_MAX_LIMIT + 1),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        for (requested, expected) in [
+            (0, 1),
+            (DIAGNOSTIC_QUERY_MAX_LIMIT + 1, DIAGNOSTIC_QUERY_MAX_LIMIT),
+        ] {
+            let (status, body) = get(
+                router.clone(),
+                &format!("/v1/diagnostics?limit={requested}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let page: DiagnosticTimelineResponse =
+                serde_json::from_slice(&body).expect("page JSON");
+            assert_eq!(page.records.len(), expected);
+        }
     }
 
     #[tokio::test]

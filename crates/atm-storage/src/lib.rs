@@ -30,7 +30,6 @@ pub mod template_workflow;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod testing;
 pub mod tls;
-pub mod tool_sender;
 pub mod types;
 mod validation;
 
@@ -129,13 +128,6 @@ pub use template_workflow::{
 pub use tls::{
     PinnedClientVerifier, TlsIdentity, certificate_fingerprint, certificate_valid_now,
     install_tls_provider, normalize_fingerprint,
-};
-pub use tool_sender::{
-    InstallerId, MessageDigest, PluginSenderId, RegisteredToolSender, RegisteredToolSenderIssuer,
-    ToolInstallReceipt, ToolInstallerOperation, ToolInstallerRequest, ToolKeyId, ToolNonce,
-    ToolPeerAdmission, ToolPeerAdmissionIssuer, ToolPrincipal, ToolRuntimeAdmission,
-    ToolRuntimeAdmissionIssuer, ToolRuntimeProof, ToolSenderAttestation, ToolSenderFailure,
-    ToolSenderPeerAdmissionStore, ToolSenderRegistry,
 };
 pub use types::{
     AgentId, AgentIdentity, AgentName, ChatId, HostName, IsoTimestamp, LOCAL_CAPABILITY_BYTES,

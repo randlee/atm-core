@@ -1,5 +1,5 @@
 {
-  "review": "Reviewed OpenAPI removals and changed values for the BB.7 message-body documentation correction, BK.7 HTTP API 1.13.0 minor bump (additive six hook/cron routes, schemas, X-ATM-Hook-Actions header, DoctorReport.hooks), and BK.8 HTTP API 1.14.0 minor bump (ATM_TASK_MAX_ACTIVE_REACHED; ADR-061 D5).",
+  "review": "Reviewed OpenAPI removals and changed values for the BB.7 message-body documentation correction, BK.7 HTTP API 1.13.0 minor bump (additive six hook/cron routes, schemas, X-ATM-Hook-Actions header, DoctorReport.hooks), and BK.8 HTTP API 1.14.0 minor bump (ATM_TASK_MAX_ACTIVE_REACHED; ADR-061 D5). BW.1: Rand approved deleting the unused tool sender code in issue #2644; team-lead confirmed routes were never wired and no coexistence window is required (ATM 01M92P145HPV6PCQBYRGNJ6FRM).",
   "changes": [
     "openapi/version",
     "openapi/paths//messages/get/responses/200/schema",
@@ -17,6 +17,11 @@
     "openapi/paths//peers/{peer}/sync",
     "openapi/schemas/PeerSyncOutcome",
     "openapi/schemas/PeerSyncRequest",
-    "openapi/schemas/MessageList"
+    "openapi/schemas/MessageList",
+    "openapi/paths//tool-senders",
+    "openapi/schemas/ToolInstallReceipt",
+    "openapi/schemas/ToolInstallerRequest",
+    "openapi/schemas/ToolRuntimeProof",
+    "openapi/schemas/ToolSenderAttestation"
   ]
 }

@@ -113,7 +113,6 @@ impl StorageAndNudgeRouter {
             .prepare_and_commit_write(
                 request,
                 deadline,
-                None,
                 Some(permit),
                 Some(intent.message_id),
                 false,

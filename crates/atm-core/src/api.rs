@@ -57,7 +57,6 @@ const CRON_START_PATH: &str = "/v1/atm/cron/start";
 const CRON_TRIGGER_PATH: &str = "/v1/atm/cron/trigger";
 const CRON_END_PATH: &str = "/v1/atm/cron/end";
 const CRON_LIST_PATH: &str = "/v1/atm/cron/list";
-const TOOL_SENDERS_PATH: &str = "/v1/atm/tool-senders";
 
 /// One registered HTTP route, published from the same constants as request encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,8 +90,6 @@ pub enum HttpRouteKind {
     CronTrigger,
     CronEnd,
     CronList,
-    ToolSenderApply,
-    ToolSenderUnregister,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -265,20 +262,6 @@ const HTTP_ROUTE_SPECS: &[HttpRouteSpec] = &[
             path_template: CRON_TRIGGER_PATH,
         },
     },
-    HttpRouteSpec {
-        kind: HttpRouteKind::ToolSenderApply,
-        route: HttpRoute {
-            method: "POST",
-            path_template: TOOL_SENDERS_PATH,
-        },
-    },
-    HttpRouteSpec {
-        kind: HttpRouteKind::ToolSenderUnregister,
-        route: HttpRoute {
-            method: "DELETE",
-            path_template: TOOL_SENDERS_PATH,
-        },
-    },
 ];
 
 /// Registered HTTP route inventory for documentation conformance tests.
@@ -313,8 +296,6 @@ fn route_spec(kind: HttpRouteKind) -> &'static HttpRouteSpec {
         HttpRouteKind::CronEnd => &HTTP_ROUTE_SPECS[20],
         HttpRouteKind::CronList => &HTTP_ROUTE_SPECS[21],
         HttpRouteKind::CronTrigger => &HTTP_ROUTE_SPECS[22],
-        HttpRouteKind::ToolSenderApply => &HTTP_ROUTE_SPECS[23],
-        HttpRouteKind::ToolSenderUnregister => &HTTP_ROUTE_SPECS[24],
     }
 }
 
@@ -336,8 +317,6 @@ fn route_kind_for_request(request: &RequestEnvelope) -> HttpRouteKind {
         RequestEnvelope::CronTrigger(_) => HttpRouteKind::CronTrigger,
         RequestEnvelope::CronEnd(_) => HttpRouteKind::CronEnd,
         RequestEnvelope::CronList(_) => HttpRouteKind::CronList,
-        RequestEnvelope::ToolSenderApply(_) => HttpRouteKind::ToolSenderApply,
-        RequestEnvelope::ToolSenderUnregister(_) => HttpRouteKind::ToolSenderUnregister,
         RequestEnvelope::CompatibilityPreflight(_) => HttpRouteKind::Compatibility,
         RequestEnvelope::Heartbeat(_) => HttpRouteKind::Heartbeat,
         RequestEnvelope::QueueGetNext(_) => HttpRouteKind::QueueGetNext,
@@ -525,8 +504,6 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, AtmError> {
         RequestEnvelope::CronTrigger(value) => serde_json::to_vec(value),
         RequestEnvelope::CronEnd(value) => serde_json::to_vec(value),
         RequestEnvelope::CronList(value) => serde_json::to_vec(value),
-        RequestEnvelope::ToolSenderApply(value) => serde_json::to_vec(value),
-        RequestEnvelope::ToolSenderUnregister(value) => serde_json::to_vec(value),
     }
     .map_err(AtmError::from)
 }
@@ -586,9 +563,6 @@ fn decode_success_response(
         | RequestEnvelope::CronTrigger(_)
         | RequestEnvelope::CronEnd(_)
         | RequestEnvelope::CronList(_) => decode_control_success_response(body, request),
-        RequestEnvelope::ToolSenderApply(_) | RequestEnvelope::ToolSenderUnregister(_) => {
-            decode_control_success_response(body, request)
-        }
     }
 }
 
@@ -677,13 +651,6 @@ fn decode_control_success_response(
         RequestEnvelope::CronList(_) => {
             decode_response_as(body, "cron list", ResponseEnvelope::CronList)
         }
-        RequestEnvelope::ToolSenderApply(_) | RequestEnvelope::ToolSenderUnregister(_) => {
-            decode_response_as(
-                body,
-                "tool sender operation",
-                ResponseEnvelope::ToolSenderApplied,
-            )
-        }
         _ => unreachable!("control response helper only receives control requests"),
     }
 }
@@ -731,8 +698,6 @@ pub enum ApiRequest {
     CronTrigger(CronTriggerRequest),
     CronEnd(CronEndRequest),
     CronList(CronListQuery),
-    ToolSenderApply(crate::protocol::ToolInstallerRequest),
-    ToolSenderUnregister(crate::protocol::ToolInstallerRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -780,8 +745,6 @@ impl ApiRequest {
             Self::CronTrigger(request) => RequestEnvelope::CronTrigger(request),
             Self::CronEnd(request) => RequestEnvelope::CronEnd(request),
             Self::CronList(query) => RequestEnvelope::CronList(query),
-            Self::ToolSenderApply(request) => RequestEnvelope::ToolSenderApply(request),
-            Self::ToolSenderUnregister(request) => RequestEnvelope::ToolSenderUnregister(request),
         }
     }
 }
@@ -824,8 +787,6 @@ impl From<RequestEnvelope> for ApiRequest {
             RequestEnvelope::CronTrigger(request) => Self::CronTrigger(request),
             RequestEnvelope::CronEnd(request) => Self::CronEnd(request),
             RequestEnvelope::CronList(query) => Self::CronList(query),
-            RequestEnvelope::ToolSenderApply(request) => Self::ToolSenderApply(request),
-            RequestEnvelope::ToolSenderUnregister(request) => Self::ToolSenderUnregister(request),
         }
     }
 }

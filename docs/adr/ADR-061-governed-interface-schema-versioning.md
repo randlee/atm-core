@@ -365,3 +365,12 @@ time. This check does not prove every possible clock rollback.
   rejection of newly supplied bare `@tool` addresses require recorded approval,
   inventory-backed coexistence, and a migration window; this record does not
   approve cutover.
+
+### 2026-12-05 — BW.1 signed tool-sender removal
+
+Rand approved deletion of the unused code and tables in issue #2644; team-lead
+confirmed approval in ATM message `01M92P145HPV6PCQBYRGNJ6FRM`. The routes
+were never wired and the tables were empty on the live database. This approval
+supersedes the BK.10 coexistence requirement for this removal; no coexistence
+window is required. SQLite schema 3.0.0 drops the five signed tool-sender
+tables. Legacy write proof fields remain accepted and ignored.

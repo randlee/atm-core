@@ -211,51 +211,38 @@ pub async fn diagnostics_query(
     query: atm_core::observability_counters::DiagnosticTimelineQuery,
     request_timeout: Duration,
 ) -> Result<atm_core::observability_counters::DiagnosticTimelineResponse, AtmError> {
-    let mut params = vec![format!(
-        "limit={}",
-        query
-            .limit
-            .unwrap_or(atm_core::observability_counters::DIAGNOSTIC_QUERY_MAX_LIMIT)
-    )];
-    if let Some(since) = query.since_unix_ms {
-        params.push(format!("since={since}"));
+    let mut url = reqwest::Url::parse("http://localhost/v1/diagnostics").expect("constant URL");
+    {
+        let mut params = url.query_pairs_mut();
+        params.append_pair(
+            "limit",
+            &query
+                .limit
+                .unwrap_or(atm_core::observability_counters::DIAGNOSTIC_QUERY_MAX_LIMIT)
+                .to_string(),
+        );
+        if let Some(since) = query.since_unix_ms {
+            params.append_pair("since", &since.to_string());
+        }
+        if let Some(until) = query.until_unix_ms {
+            params.append_pair("until", &until.to_string());
+        }
+        if let Some(level) = query.level_at_least.as_deref() {
+            params.append_pair("level", level);
+        }
+        if let Some(component) = query.component_prefix.as_deref() {
+            params.append_pair("component", component);
+        }
+        if let Some(cursor) = query.cursor.as_deref() {
+            params.append_pair("cursor", cursor);
+        }
     }
-    if let Some(until) = query.until_unix_ms {
-        params.push(format!("until={until}"));
-    }
-    if let Some(level) = query.level_at_least.as_deref() {
-        params.push(format!("level={}", percent_encode_query_value(level)));
-    }
-    if let Some(component) = query.component_prefix.as_deref() {
-        params.push(format!(
-            "component={}",
-            percent_encode_query_value(component)
-        ));
-    }
-    if let Some(cursor) = query.cursor.as_deref() {
-        params.push(format!("cursor={}", percent_encode_query_value(cursor)));
-    }
-    loopback_tcp_get_diagnostics(
-        endpoint_record_path,
-        &format!("/v1/diagnostics?{}", params.join("&")),
-        request_timeout,
-    )
-    .await
-}
-
-/// Percent-encodes one query-string value using the unreserved set from
-/// RFC 3986 section 2.3; every other byte is escaped, which is always safe
-/// even though it is stricter than required for values that never carry
-/// `&`, `=`, or `%` (component names, cursor tokens, level names).
-fn percent_encode_query_value(raw: &str) -> String {
-    raw.bytes()
-        .flat_map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                vec![char::from(byte)]
-            }
-            _ => format!("%{byte:02X}").chars().collect(),
-        })
-        .collect()
+    let path = format!(
+        "{}?{}",
+        url.path(),
+        url.query().expect("limit is always present")
+    );
+    loopback_tcp_get_diagnostics(endpoint_record_path, &path, request_timeout).await
 }
 
 /// Builds the shared typed client for one explicitly configured direct peer.
@@ -537,34 +524,7 @@ where
     Connector: HttpRuntimeConnector + 'static,
 {
     async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
-        let RequestEnvelope::Write(write) = request.into_inner() else {
-            return Err(AtmError::validation(
-                "direct peer HTTP transport accepts canonical write requests only",
-            ));
-        };
-        let write = *write;
-        let has_id = write.origin_message_id.is_some();
-        let has_timestamp = write.origin_timestamp.is_some();
-        if has_id != has_timestamp {
-            return Err(AtmError::validation(
-                "direct peer write origin metadata must contain both message ID and timestamp",
-            ));
-        }
-        let write = if has_id {
-            write
-        } else {
-            write.with_origin_metadata(AtmMessageId::new(), IsoTimestamp::now())
-        };
-        let mut peer_response_shape = write.clone();
-        peer_response_shape.acknowledges_message_id = None;
-        self.client
-            .execute_envelope_with_deadline(
-                RequestEnvelope::Write(Box::new(write)),
-                RequestEnvelope::Write(Box::new(peer_response_shape)),
-                RequestDeadline::after(self.client.request_timeout),
-                None,
-            )
-            .await
+        execute_peer_write(&self.client, request, None).await
     }
 }
 
@@ -583,39 +543,47 @@ impl DirectPeerWriteClient {
         request: ApiRequest,
         request_id: Option<RequestId>,
     ) -> Result<ApiResponse, AtmError> {
-        let RequestEnvelope::Write(write) = request.into_inner() else {
-            return Err(AtmError::validation(
-                "direct peer HTTP transport accepts canonical write requests only",
-            ));
-        };
-        let write = *write;
-        let has_id = write.origin_message_id.is_some();
-        let has_timestamp = write.origin_timestamp.is_some();
-        if has_id != has_timestamp {
-            return Err(AtmError::validation(
-                "direct peer write origin metadata must contain both message ID and timestamp",
-            ));
-        }
-        let write = if has_id {
-            write
-        } else {
-            write.with_origin_metadata(AtmMessageId::new(), IsoTimestamp::now())
-        };
-        // A direct peer accepts this as an ordinary inbound write even when it
-        // carries an ACK's causal link. Decode the remote response as `Sent`;
-        // only a local daemon may return `Acknowledged` for its own source
-        // transition.
-        let mut peer_response_shape = write.clone();
-        peer_response_shape.acknowledges_message_id = None;
-        self.client
-            .execute_envelope_with_deadline(
-                RequestEnvelope::Write(Box::new(write)),
-                RequestEnvelope::Write(Box::new(peer_response_shape)),
-                RequestDeadline::after(self.client.request_timeout),
-                request_id,
-            )
-            .await
+        execute_peer_write(&self.client, request, request_id).await
     }
+}
+
+async fn execute_peer_write<Connector: HttpRuntimeConnector>(
+    client: &HttpRuntimeClient<Connector>,
+    request: ApiRequest,
+    request_id: Option<RequestId>,
+) -> Result<ApiResponse, AtmError> {
+    let RequestEnvelope::Write(write) = request.into_inner() else {
+        return Err(AtmError::validation(
+            "direct peer HTTP transport accepts canonical write requests only",
+        ));
+    };
+    let write = *write;
+    let has_id = write.origin_message_id.is_some();
+    let has_timestamp = write.origin_timestamp.is_some();
+    if has_id != has_timestamp {
+        return Err(AtmError::validation(
+            "direct peer write origin metadata must contain both message ID and timestamp",
+        ));
+    }
+    let write = if has_id {
+        write
+    } else {
+        write.with_origin_metadata(AtmMessageId::new(), IsoTimestamp::now())
+    };
+    // A direct peer accepts this as an ordinary inbound write even when it
+    // carries an ACK's causal link. Decode the remote response as `Sent`;
+    // only a local daemon may return `Acknowledged` for its own source
+    // transition.
+    let mut peer_response_shape = write.clone();
+    peer_response_shape.acknowledges_message_id = None;
+    client
+        .execute_envelope_with_deadline(
+            RequestEnvelope::Write(Box::new(write)),
+            RequestEnvelope::Write(Box::new(peer_response_shape)),
+            RequestDeadline::after(client.request_timeout),
+            request_id,
+        )
+        .await
 }
 
 impl DirectPeerTcpConnector {

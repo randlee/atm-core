@@ -31,7 +31,7 @@ use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
-    prepare_write_with_preflight_async_runtime, prepare_write_with_tool_capability_async_runtime,
+    prepare_write_with_preflight_async_runtime,
 };
 use atm_runtime::{
     AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext, PeerPortResolver,
@@ -44,8 +44,8 @@ use crate::bare_cli_fifo::{BareCliFifo, BareCliQueueFullDrops, drain_bare_cli_me
 use crate::doctor_observability::{append_counter_finding, project_counter_health};
 use crate::router_support::{
     ControlPathSyncBridge, DetachedReceivedHooks, WriteSourcePreflightBridge, append_warnings,
-    hook_warning, receiver_hook_deadline, retry_deferred_marker, validate_graft_receiver_member,
-    write_response,
+    hook_warning, receiver_hook_deadline, require_local_ingress, retry_deferred_marker,
+    validate_roster_member, write_response,
 };
 
 pub(crate) mod hook_wiring;
@@ -54,7 +54,6 @@ mod peer_port;
 mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
-mod tool_sender_routes;
 
 /// The replacement implementation of the canonical write operation.
 ///
@@ -135,7 +134,6 @@ impl StorageAndNudgeRouter {
         &self,
         request: atm_core::send::WriteRequest,
         deadline: RequestDeadline,
-        tool_capability: Option<atm_core::boundary::ToolSenderCapability>,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
@@ -145,11 +143,6 @@ impl StorageAndNudgeRouter {
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
         let execution = if let Some(permit) = cron_permit {
-            if tool_capability.is_some() {
-                return Err(AtmError::validation(
-                    "cron action cannot combine a cron permit with tool sender admission",
-                ));
-            }
             match stable_message_id {
                 Some(message_id) => {
                     prepare_cron_module_mail_async_runtime(
@@ -174,15 +167,6 @@ impl StorageAndNudgeRouter {
                     .await?
                 }
             }
-        } else if let Some(capability) = tool_capability {
-            prepare_write_with_tool_capability_async_runtime(
-                request,
-                capability,
-                self.observability.as_ref(),
-                &self.service_runtime,
-                source_preflight,
-            )
-            .await?
         } else {
             prepare_write_with_preflight_async_runtime(
                 request,
@@ -446,11 +430,10 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "task move is available only through authenticated local HTTP adapters",
-            ));
-        }
+        require_local_ingress(
+            ingress,
+            "task move is available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let task_id = request.task_id.clone();
         let origin = cron_permit
@@ -579,11 +562,10 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "heartbeats are available only through authenticated local HTTP adapters",
-            ));
-        }
+        require_local_ingress(
+            ingress,
+            "heartbeats are available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let sink = self.member_state_transition_sink.clone();
         self.control_path_sync_bridge
@@ -649,16 +631,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "bare-CLI queue pulls are available only through authenticated local HTTP adapters",
-            ));
-        }
+        require_local_ingress(
+            ingress,
+            "bare-CLI queue pulls are available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let fifo = self.bare_cli_fifo.clone();
         self.control_path_sync_bridge
             .run(deadline, move || {
-                validate_heartbeat_member(&runtime, &request.team, &request.member)?;
+                validate_roster_member(&runtime, &request.team, &request.member)?;
                 let member = atm_core::boundary::MemberKey::new(request.team, request.member);
                 drain_bare_cli_messages(&fifo, &member).map(|messages| {
                     ApiResponse::new(ResponseEnvelope::QueueGetNext(
@@ -675,12 +656,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
+        require_local_ingress(
+            ingress,
+            "graft receiver registration is available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
         self.control_path_sync_bridge
             .run(deadline, move || {
-                validate_graft_receiver_member(&runtime, &request.team, &request.agent)?;
+                validate_roster_member(&runtime, &request.team, &request.agent)?;
                 let local_endpoint = match request.endpoint.ip() {
                     IpAddr::V4(address) => address == Ipv4Addr::LOCALHOST,
                     IpAddr::V6(address) => address == Ipv6Addr::LOCALHOST,
@@ -710,12 +694,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
+        require_local_ingress(
+            ingress,
+            "graft receiver registration is available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
         self.control_path_sync_bridge
             .run(deadline, move || {
-                validate_graft_receiver_member(&runtime, &request.team, &request.agent)?;
+                validate_roster_member(&runtime, &request.team, &request.agent)?;
                 store
                     .refresh(
                         &request.team,
@@ -736,12 +723,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
+        require_local_ingress(
+            ingress,
+            "graft receiver registration is available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
         self.control_path_sync_bridge
             .run(deadline, move || {
-                validate_graft_receiver_member(&runtime, &request.team, &request.agent)?;
+                validate_roster_member(&runtime, &request.team, &request.agent)?;
                 store
                     .unregister(&request.team, &request.agent, &request.owner_generation)
                     .map_err(graft_store_error)?;
@@ -758,8 +748,11 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
-        validate_graft_receiver_member(&self.service_runtime, &team, &agent)?;
+        require_local_ingress(
+            ingress,
+            "graft receiver registration is available only through authenticated local HTTP adapters",
+        )?;
+        validate_roster_member(&self.service_runtime, &team, &agent)?;
         let remaining = deadline.remaining().ok_or_else(|| {
             AtmError::daemon_unavailable(
                 "request deadline expired before graft receiver lease lookup",
@@ -809,21 +802,30 @@ struct CommittedWrite {
 impl atm_core::boundary::sealed::Sealed for StorageAndNudgeRouter {}
 
 impl CanonicalWriteHandler for StorageAndNudgeRouter {
-    fn write(
+    fn dispatch_with_request_id(
         &self,
-        request: atm_core::send::WriteRequest,
+        request: ApiRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
+        request_id: RequestId,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        self.write_with_request_id(
-            request,
-            ingress,
-            deadline,
-            atm_core::protocol::next_request_id(),
-        )
+        Box::pin(async move {
+            match request {
+                ApiRequest::Write(request) => {
+                    self.write_with_request_id(*request, ingress, deadline, request_id)
+                        .await
+                }
+                request => {
+                    self.dispatch_non_write(request, ingress, deadline, request_id)
+                        .await
+                }
+            }
+        })
     }
+}
 
-    fn write_with_request_id(
+impl StorageAndNudgeRouter {
+    pub(crate) fn write_with_request_id(
         &self,
         request: atm_core::send::WriteRequest,
         ingress: AuthenticatedIngress,
@@ -850,43 +852,6 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
         })
     }
 
-    fn dispatch(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        self.dispatch_with_request_id(
-            request,
-            ingress,
-            deadline,
-            atm_core::protocol::next_request_id(),
-        )
-    }
-
-    fn dispatch_with_request_id(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        Box::pin(async move {
-            match request {
-                ApiRequest::Write(request) => {
-                    self.write_with_request_id(*request, ingress, deadline, request_id)
-                        .await
-                }
-                request => {
-                    self.dispatch_non_write(request, ingress, deadline, request_id)
-                        .await
-                }
-            }
-        })
-    }
-}
-
-impl StorageAndNudgeRouter {
     /// The un-hooked write body: the single owner of the write path that
     /// `NormalTaskCommands` and an un-hooked router both call.
     pub(crate) fn write_unhooked(
@@ -928,21 +893,8 @@ impl StorageAndNudgeRouter {
             {
                 return Ok(ApiResponse::new(write_response(outcome)));
             }
-            let tool_capability = if cron_permit.is_some() {
-                None
-            } else {
-                self.admit_tool_write(&request, ingress.clone(), deadline)
-                    .await?
-            };
             let committed = self
-                .prepare_and_commit_write(
-                    request,
-                    deadline,
-                    tool_capability,
-                    cron_permit,
-                    None,
-                    cron_sender,
-                )
+                .prepare_and_commit_write(request, deadline, cron_permit, None, cron_sender)
                 .await?;
             let (outcome, task_rejection) = self
                 .finish_write_delivery(committed, ingress, deadline, request_id)
@@ -1042,26 +994,6 @@ pub(crate) fn compatibility_verdict(
     }
 }
 
-pub(crate) fn validate_heartbeat_member(
-    runtime: &LocalServiceRuntime,
-    team: &atm_core::types::TeamName,
-    member: &atm_core::types::AgentName,
-) -> Result<(), AtmError> {
-    if runtime.load_roster_member(team, member).is_none() {
-        return Err(AtmError::agent_not_found(member.as_str(), team.as_str()));
-    }
-    Ok(())
-}
-
-pub(crate) fn require_local_graft_ingress(ingress: AuthenticatedIngress) -> Result<(), AtmError> {
-    if ingress != AuthenticatedIngress::Local {
-        return Err(AtmError::validation(
-            "graft receiver registration is available only through authenticated local HTTP adapters",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     mod bd3_task_telemetry;
@@ -1128,9 +1060,8 @@ pub(crate) mod tests {
         direct_peer_tcp_client, shared_direct_peer_client,
     };
     use crate::{
-        AuthenticatedConnector, BareCliFifo, BareCliQueueFullDrops, CanonicalWriteHandler,
-        NonZeroDuration, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, append_bare_cli_message,
-        canonical_api_router, canonical_message_router,
+        AuthenticatedConnector, BareCliFifo, BareCliQueueFullDrops, NonZeroDuration, RuntimeHealth,
+        RuntimeLimits, RuntimeTimeouts, append_bare_cli_message, canonical_api_router,
     };
     #[cfg(unix)]
     use crate::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
@@ -1939,11 +1870,20 @@ pub(crate) mod tests {
         roster_store: &Arc<dyn StorageRosterStore + Send + Sync>,
         team: &TeamName,
     ) {
+        seed_fixture_roster_with_members(roster_store, team, &["recipient", "sender", "third"]);
+    }
+
+    fn seed_fixture_roster_with_members(
+        roster_store: &Arc<dyn StorageRosterStore + Send + Sync>,
+        team: &TeamName,
+        members: &[&str],
+    ) {
         roster_store
             .save_roster(&RosterSnapshot {
                 team_name: team.clone(),
-                members: ["recipient", "sender", "third"]
-                    .into_iter()
+                members: members
+                    .iter()
+                    .copied()
                     .map(|agent_name| RosterEntry {
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
@@ -2000,6 +1940,59 @@ pub(crate) mod tests {
             false,
         )
         .expect("write request")
+    }
+
+    #[tokio::test]
+    async fn roster_tool_sender_delivers_and_cron_identity_remains_reserved() {
+        let fixture = fixture(true, None, None);
+        let assembly = open_sqlite_boundary(&fixture.database_path).expect("open roster store");
+        seed_fixture_roster_with_members(
+            &assembly.shared_roster_store_arc(),
+            &"tool".parse().expect("tool team"),
+            &["tool-sender", "cron"],
+        );
+        let mut request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
+        request.caller_team = "tool".parse().expect("tool team");
+        request.caller_identity = "tool-sender".parse().expect("tool sender");
+        let response = fixture
+            .router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Write(Box::new(request.clone()))),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect("roster tool sender delivers")
+            .into_inner();
+        let ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) = response else {
+            panic!("expected sent outcome");
+        };
+        assert_eq!(outcome.sender.as_str(), "tool-sender");
+        let stored = fixture
+            .message_store
+            .load_message(&MessageKey::from(outcome.message_id))
+            .expect("read delivered message")
+            .expect("message persisted");
+        assert_eq!(stored.envelope.from.as_str(), "tool-sender");
+        assert_eq!(
+            stored
+                .envelope
+                .source_team
+                .as_ref()
+                .map(|team| team.as_str()),
+            Some("tool")
+        );
+        request.caller_identity = "cron".parse().expect("cron identity");
+        let error = fixture
+            .router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .expect_err("cron sender is reserved");
+        assert!(error.message().contains("cron@tool"));
     }
 
     pub(crate) fn task_write_request(fixture: &Fixture, task_id: &str) -> WriteRequest {
@@ -2076,7 +2069,7 @@ pub(crate) mod tests {
         connector: AuthenticatedConnector,
         request_timeout: Duration,
     ) -> axum::Router {
-        canonical_message_router(
+        canonical_api_router(
             Arc::new(fixture.router.clone()),
             connector,
             RuntimeLimits::new(
@@ -5634,8 +5627,11 @@ pub(crate) mod tests {
         let fixture = fixture(true, None, None);
         fixture
             .router
-            .write(
-                write_request(fixture.home_dir.clone(), fixture.current_dir.clone()),
+            .dispatch(
+                ApiRequest::Write(Box::new(write_request(
+                    fixture.home_dir.clone(),
+                    fixture.current_dir.clone(),
+                ))),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )

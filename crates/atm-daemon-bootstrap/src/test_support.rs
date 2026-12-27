@@ -162,11 +162,12 @@ impl ControlledCronComposition {
 
     /// Executes one decoded CLI request through the production router.
     pub async fn execute(&self, request: RequestEnvelope) -> Result<ResponseEnvelope, AtmError> {
-        CanonicalWriteHandler::dispatch(
+        CanonicalWriteHandler::dispatch_with_request_id(
             self.handler.as_ref(),
             ApiRequest::new(request),
             AuthenticatedIngress::Local,
             RequestDeadline::after(Duration::from_secs(60)),
+            atm_core::protocol::next_request_id(),
         )
         .await
         .map(atm_core::api::ApiResponse::into_inner)

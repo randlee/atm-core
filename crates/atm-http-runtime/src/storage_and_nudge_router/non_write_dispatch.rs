@@ -119,13 +119,6 @@ impl StorageAndNudgeRouter {
             ApiRequest::CronTrigger(request) => self.cron_trigger(request, ingress, deadline).await,
             ApiRequest::CronEnd(request) => self.cron_end(request, ingress, deadline).await,
             ApiRequest::CronList(request) => self.cron_list(request, ingress, deadline).await,
-            ApiRequest::ToolSenderApply(request) => {
-                self.tool_sender_apply(request, ingress, deadline).await
-            }
-            ApiRequest::ToolSenderUnregister(request) => {
-                self.tool_sender_unregister(request, ingress, deadline)
-                    .await
-            }
         }
     }
 
@@ -133,11 +126,10 @@ impl StorageAndNudgeRouter {
         &self,
         ingress: AuthenticatedIngress,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "runtime reload is available only through authenticated local HTTP adapters",
-            ));
-        }
+        crate::router_support::require_local_ingress(
+            ingress,
+            "runtime reload is available only through authenticated local HTTP adapters",
+        )?;
         // Write-through already keeps the RAM roster mirror synchronized
         // with every durable mutation; this re-hydration is not the
         // synchronization mechanism, it only re-derives RAM from durable

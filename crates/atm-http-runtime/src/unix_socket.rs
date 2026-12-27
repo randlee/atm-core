@@ -151,7 +151,7 @@ impl Drop for UnixSocketStartupLock {
 pub(super) fn bind_unix_listener(
     socket: &UnixSocketConfig,
 ) -> Result<(UnixListener, UnixSocketPathGuard), AtmError> {
-    let parent = validate_unix_socket_parent(socket)?;
+    let parent = socket_parent(socket)?;
     let (listener, staging) = bind_prepared_unix_socket(socket, parent)?;
     publish_prepared_unix_socket(socket, staging)?;
     let cleanup = UnixSocketPathGuard::capture(&socket.path).inspect_err(|_| {
@@ -161,11 +161,7 @@ pub(super) fn bind_unix_listener(
 }
 
 #[cfg(unix)]
-fn validate_unix_socket_parent(socket: &UnixSocketConfig) -> Result<&Path, AtmError> {
-    use std::fs;
-    use std::os::unix::fs::MetadataExt;
-
-    validate_unix_socket_path_length(&socket.path)?;
+fn socket_parent(socket: &UnixSocketConfig) -> Result<&Path, AtmError> {
     let parent = socket
         .path
         .parent()
@@ -173,6 +169,16 @@ fn validate_unix_socket_parent(socket: &UnixSocketConfig) -> Result<&Path, AtmEr
         .ok_or_else(|| {
             AtmError::config("Unix HTTP socket path must have an owner-controlled parent")
         })?;
+    Ok(parent)
+}
+
+#[cfg(unix)]
+fn validate_unix_socket_parent(socket: &UnixSocketConfig) -> Result<&Path, AtmError> {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+
+    validate_unix_socket_path_length(&socket.path)?;
+    let parent = socket_parent(socket)?;
     let metadata = fs::metadata(parent).map_err(|source| {
         AtmError::config("cannot inspect Unix HTTP socket parent directory").with_cause(source)
     })?;
@@ -564,7 +570,9 @@ impl PrivateStagingDirectory {
         use std::fs;
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-        reclaim_orphaned_staging_directories(parent, owner_uid)?;
+        if let Err(error) = reclaim_orphaned_staging_directories(parent, owner_uid) {
+            tracing::warn!(%error, "could not reclaim orphaned Unix socket staging directories");
+        }
         let (path, ()) = super::private_staging::allocate(parent, "uds", |path| {
             fs::DirBuilder::new().mode(0o700).create(path)
         })
