@@ -53,6 +53,9 @@ mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
 
+const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
+    "request deadline expired before graft receiver lease lookup";
+
 /// The replacement implementation of the canonical write operation.
 ///
 /// Storage stays behind `LocalServiceRuntime`'s core interfaces and
@@ -744,11 +747,10 @@ impl StorageAndNudgeRouter {
             "graft receiver registration is available only through authenticated local HTTP adapters",
         )?;
         validate_roster_member(&self.service_runtime, &team, &agent)?;
-        let remaining = deadline.remaining().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "request deadline expired before graft receiver lease lookup",
-            )
-        })?;
+        let remaining = self
+            .control_path_sync_bridge
+            .remaining(deadline)
+            .ok_or_else(|| AtmError::daemon_unavailable(GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED))?;
         let store = self.service_runtime.graft_receiver_endpoint_store()?;
         let lease = store
             .lookup_with_deadline_async(&team, &agent, remaining)
@@ -4760,7 +4762,20 @@ pub(crate) mod tests {
     // error), and non-local ingress rejected.
     #[tokio::test]
     async fn graft_receiver_lookup_round_trips_hit_miss_and_rejects_non_local_ingress() {
-        let fixture = fixture(true, None, None);
+        let mut fixture = fixture(true, None, None);
+        let request_origin = std::time::Instant::now() - Duration::from_secs(2);
+        fixture.router.service_runtime = fixture
+            .router
+            .service_runtime
+            .clone()
+            .with_graft_receiver_endpoint_store(Arc::new(
+                atm_storage::testing::InMemoryGraftReceiverEndpointStore::default(),
+            ));
+        fixture
+            .router
+            .control_path_sync_bridge
+            .set_test_clock(Arc::new(move || request_origin));
+        let deadline = RequestDeadline::after_at(request_origin, Duration::from_secs(1));
         let team: TeamName = "test-team".parse().expect("team");
         let registered_agent: AgentName = "recipient".parse().expect("agent");
         let unleased_agent: AgentName = "sender".parse().expect("agent");
@@ -4774,26 +4789,18 @@ pub(crate) mod tests {
         };
         fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverRegister(registration.clone())),
-                AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
-            )
+            .graft_receiver_register(registration.clone(), AuthenticatedIngress::Local, deadline)
             .await
             .expect("register response");
 
         // Hit: a registered member returns its lease.
         let hit = fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team: team.clone(),
-                    agent: registered_agent,
-                }),
+            .graft_receiver_lookup(
+                team.clone(),
+                registered_agent,
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await
             .expect("lookup response")
@@ -4808,14 +4815,11 @@ pub(crate) mod tests {
         // not an error.
         let miss = fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team: team.clone(),
-                    agent: unleased_agent,
-                }),
+            .graft_receiver_lookup(
+                team.clone(),
+                unleased_agent,
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await
             .expect("lookup response for a member with no lease")
@@ -4829,13 +4833,11 @@ pub(crate) mod tests {
         // register/unregister.
         let non_local = fixture
             .router
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team,
-                    agent: "recipient".parse().expect("agent"),
-                }),
+            .graft_receiver_lookup(
+                team,
+                "recipient".parse().expect("agent"),
                 AuthenticatedIngress::Peer,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await;
         assert!(non_local.is_err(), "peer ingress must not look up leases");

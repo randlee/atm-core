@@ -273,6 +273,8 @@ struct PoolInner {
     worker_exit_count: Arc<AtomicUsize>,
     #[cfg(test)]
     shutdown_count: AtomicUsize,
+    #[cfg(test)]
+    complete_requests_without_wall_clock_deadline: Arc<AtomicBool>,
 }
 
 struct PoolShutdownGuard {
@@ -394,6 +396,8 @@ impl ReaderPool {
             worker_exit_count: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             shutdown_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            complete_requests_without_wall_clock_deadline: Arc::new(AtomicBool::new(false)),
         });
         let pool = Self {
             _ownership: Arc::new(PoolShutdownGuard {
@@ -472,6 +476,15 @@ impl ReaderPool {
         T: Send + 'static,
         F: FnOnce(&Connection, &SharedDbTarget) -> Result<T, ReadLaneError> + Send + 'static,
     {
+        #[cfg(test)]
+        if self
+            .inner
+            .complete_requests_without_wall_clock_deadline
+            .load(Ordering::Acquire)
+            && deadline.is_zero()
+        {
+            return Err(deadline_expired("waiting in queue", deadline));
+        }
         let reservation = self.reserve_worker()?;
         let request_id = RequestId::next(&self.inner.next_request);
         let (reply, response) = tokio::sync::oneshot::channel();
@@ -490,12 +503,20 @@ impl ReaderPool {
             .queue_depth
             .fetch_add(1, Ordering::Relaxed);
         let remaining = expires_at.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(
+        #[cfg(test)]
+        let sent = self
+            .timeout_for_test(
+                remaining,
+                reservation.sender.send(WorkerMessage::Request(request)),
+            )
+            .await;
+        #[cfg(not(test))]
+        let sent = tokio::time::timeout(
             remaining,
             reservation.sender.send(WorkerMessage::Request(request)),
         )
-        .await
-        {
+        .await;
+        match sent {
             Err(_) => {
                 self.inner
                     .metrics
@@ -534,6 +555,9 @@ impl ReaderPool {
     where
         T: Send + 'static,
     {
+        #[cfg(test)]
+        let response = self.timeout_for_test(remaining, response).await.ok();
+        #[cfg(not(test))]
         let response = tokio::time::timeout(remaining, response).await.ok();
         match response {
             None => Err(self.expire_waiting_request(reservation, request_id, deadline)),
@@ -592,6 +616,29 @@ impl ReaderPool {
 
     pub(crate) fn request_deadline(&self) -> Duration {
         self.inner.config.request_deadline
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_requests_without_wall_clock_deadline_for_test(&self) {
+        self.inner
+            .complete_requests_without_wall_clock_deadline
+            .store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    async fn timeout_for_test<T>(
+        &self,
+        duration: Duration,
+        future: impl std::future::Future<Output = T>,
+    ) -> Result<T, tokio::time::error::Elapsed> {
+        if self
+            .inner
+            .complete_requests_without_wall_clock_deadline
+            .load(Ordering::Acquire)
+        {
+            return Ok(future.await);
+        }
+        tokio::time::timeout(duration, future).await
     }
 
     fn submit_blocking_with_class_at<T, F>(
@@ -769,6 +816,9 @@ impl PoolInner {
         let lane = self.lane;
         #[cfg(test)]
         let worker_exit_count = Arc::clone(&self.worker_exit_count);
+        #[cfg(test)]
+        let complete_requests_without_wall_clock_deadline =
+            Arc::clone(&self.complete_requests_without_wall_clock_deadline);
         let handle = thread::Builder::new()
             .name(format!("atm-sqlite-{lane}-reader-{id}"))
             .spawn(move || {
@@ -778,6 +828,8 @@ impl PoolInner {
                     receiver,
                     worker_state,
                     worker_metrics,
+                    #[cfg(test)]
+                    complete_requests_without_wall_clock_deadline,
                 );
                 // The SQLite connection has to be dropped before a replacement
                 // exists; this is the quarantine lifecycle's hard resource cap.
@@ -1046,6 +1098,7 @@ fn run_worker(
     mut receiver: tokio::sync::mpsc::Receiver<WorkerMessage>,
     state: Arc<WorkerState>,
     metrics: Arc<ReaderLaneMetrics>,
+    #[cfg(test)] complete_requests_without_wall_clock_deadline: Arc<AtomicBool>,
 ) -> bool {
     while let Some(message) = receiver.blocking_recv() {
         let WorkerMessage::Request(request) = message else {
@@ -1073,6 +1126,19 @@ fn run_worker(
             );
             continue;
         }
+        #[cfg(test)]
+        if !complete_requests_without_wall_clock_deadline.load(Ordering::Acquire)
+            && now >= request.deadline
+        {
+            metrics.expired_in_queue.fetch_add(1, Ordering::Relaxed);
+            (request.run)(
+                &connection,
+                target.as_ref(),
+                RequestDisposition::ExpiredInQueue,
+            );
+            continue;
+        }
+        #[cfg(not(test))]
         if now >= request.deadline {
             metrics.expired_in_queue.fetch_add(1, Ordering::Relaxed);
             (request.run)(
