@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,44 +82,6 @@ pub use crate::peer_contract::*;
 pub use crate::read_lane_error::ReadLaneError;
 pub use crate::task_state::{TaskEventRow, TaskRow};
 pub use crate::task_store::*;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(transparent)]
-pub struct AckTransition(String);
-
-impl AckTransition {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
-        require_non_blank(value.into(), "ack transition").map(Self)
-    }
-}
-
-impl AsRef<str> for AckTransition {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Deref for AckTransition {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl fmt::Display for AckTransition {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_ref())
-    }
-}
-
-impl FromStr for AckTransition {
-    type Err = AtmError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::new(value)
-    }
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -290,40 +251,6 @@ pub struct MailMessageState {
     pub deleted_at: Option<IsoTimestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<IsoTimestamp>,
-}
-
-/// Opaque hash or content-addressable identifier that marks the last
-/// successfully ingested message boundary for a replay source.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct MessageFingerprint(String);
-
-impl MessageFingerprint {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for MessageFingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl From<String> for MessageFingerprint {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-impl AsRef<str> for MessageFingerprint {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use atm_storage::contract::MessageKey;
 use serde::{Deserialize, Serialize};
 
 use super::sealed;
-pub use atm_storage::contract::{MailMessageState, MessageFingerprint};
+pub use atm_storage::contract::MailMessageState;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MailStoreHealthSnapshot {

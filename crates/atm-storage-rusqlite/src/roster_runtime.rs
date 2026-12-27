@@ -81,19 +81,6 @@ impl TeamRosterRecord {
     }
 }
 
-/// Recovers from a poisoned lock by taking the guarded value as-is.
-///
-/// A panic while a roster lock is held can only happen from a bug in this
-/// module's own (infallible, non-panicking-by-design) critical sections; the
-/// data behind the lock is never left semantically inconsistent by a
-/// panic mid-mutation here, because every mutation builds its replacement
-/// value before installing it. Treating poison as recoverable keeps one
-/// caller's panic from wedging every other roster reader/writer for the rest
-/// of the process lifetime.
-fn recover_poison<T>(poisoned: std::sync::PoisonError<T>) -> T {
-    poisoned.into_inner()
-}
-
 /// Runtime-owned, write-through in-memory roster mirror: one record per
 /// team, holding durable roster columns plus the ephemeral state columns
 /// that never appear in the database.
@@ -110,7 +97,10 @@ struct RosterRuntimeState {
 
 impl RosterRuntimeState {
     fn team_lock(&self, team: &TeamName) -> Option<Arc<RwLock<TeamRosterRecord>>> {
-        let teams = self.teams.read().unwrap_or_else(recover_poison);
+        let teams = self
+            .teams
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         teams.get(team).cloned()
     }
 
@@ -118,7 +108,10 @@ impl RosterRuntimeState {
         if let Some(existing) = self.team_lock(team) {
             return existing;
         }
-        let mut teams = self.teams.write().unwrap_or_else(recover_poison);
+        let mut teams = self
+            .teams
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(
             teams
                 .entry(team.clone())
@@ -131,7 +124,9 @@ impl RosterRuntimeState {
     /// per-request or per-tick path.
     fn hydrate(&self, team: &TeamName, entries: Vec<RosterMember>) {
         let lock = self.team_lock_or_insert(team);
-        let mut record = lock.write().unwrap_or_else(recover_poison);
+        let mut record = lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *record = TeamRosterRecord::from_durable(entries);
     }
 
@@ -139,7 +134,10 @@ impl RosterRuntimeState {
     /// reload re-hydration so a team removed durably out-of-band cannot
     /// survive in RAM past the reload.
     fn clear(&self) {
-        let mut teams = self.teams.write().unwrap_or_else(recover_poison);
+        let mut teams = self
+            .teams
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         teams.clear();
     }
 
@@ -150,145 +148,18 @@ impl RosterRuntimeState {
     /// enumerable).
     fn replace_roster(&self, team: &TeamName, members: &[RosterMember]) {
         if members.is_empty() {
-            let mut teams = self.teams.write().unwrap_or_else(recover_poison);
+            let mut teams = self
+                .teams
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             teams.remove(team);
             return;
         }
         let lock = self.team_lock_or_insert(team);
-        let mut record = lock.write().unwrap_or_else(recover_poison);
+        let mut record = lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *record = record.replaced_with(members);
-    }
-
-    fn load_team_roster(&self, team: &TeamName) -> Vec<RosterMember> {
-        self.team_lock(team)
-            .map(|lock| lock.read().unwrap_or_else(recover_poison).entries.to_vec())
-            .unwrap_or_default()
-    }
-
-    fn load_roster_member(&self, team: &TeamName, agent: &AgentName) -> Option<RosterMember> {
-        let lock = self.team_lock(team)?;
-        let record = lock.read().unwrap_or_else(recover_poison);
-        record
-            .entries
-            .iter()
-            .find(|member| &member.agent_name == agent)
-            .cloned()
-    }
-
-    fn list_teams(&self) -> Vec<TeamName> {
-        let teams = self.teams.read().unwrap_or_else(recover_poison);
-        teams.keys().cloned().collect()
-    }
-
-    fn ephemeral_state(
-        &self,
-        team: &TeamName,
-        agent: &AgentName,
-    ) -> Option<RosterMemberEphemeralState> {
-        let lock = self.team_lock(team)?;
-        let record = lock.read().unwrap_or_else(recover_poison);
-        record.ephemeral.get(agent).cloned()
-    }
-
-    /// Mutates one member's ephemeral state in RAM only. Returns `false`
-    /// without effect when the team or member is not present in the current
-    /// snapshot; there is nothing durable to attach ephemeral state to.
-    fn set_ephemeral_state(
-        &self,
-        team: &TeamName,
-        agent: &AgentName,
-        mutate: impl FnOnce(&mut RosterMemberEphemeralState),
-    ) -> bool {
-        let Some(lock) = self.team_lock(team) else {
-            return false;
-        };
-        let mut record = lock.write().unwrap_or_else(recover_poison);
-        if !record
-            .entries
-            .iter()
-            .any(|member| &member.agent_name == agent)
-        {
-            return false;
-        }
-        let mut ephemeral = (*record.ephemeral).clone();
-        let state = ephemeral.entry(agent.clone()).or_default();
-        mutate(state);
-        record.ephemeral = Arc::new(ephemeral);
-        true
-    }
-
-    fn with_member_runtime_admission(
-        &self,
-        team: &TeamName,
-        agent: &AgentName,
-        operation: &mut dyn FnMut(Option<RosterMemberEphemeralState>) -> Result<(), AtmError>,
-    ) -> Result<(), AtmError> {
-        let Some(team_lock) = self.team_lock(team) else {
-            return operation(None);
-        };
-        let record = team_lock.read().unwrap_or_else(recover_poison);
-        operation(record.ephemeral.get(agent).cloned())
-    }
-
-    fn apply_runtime_observations(
-        &self,
-        team: &TeamName,
-        updates: &[RosterRuntimeObservationUpdate],
-    ) -> Vec<RosterRuntimeMutationOutcome> {
-        if updates.is_empty() {
-            return Vec::new();
-        }
-
-        // Retain the outer read guard through the per-team mutation. A
-        // concurrent roster removal must wait, so every returned outcome is
-        // attached to a member that was still in the master roster when the
-        // mutation was accepted.
-        let teams = self.teams.read().unwrap_or_else(recover_poison);
-        let Some(lock) = teams.get(team) else {
-            return Vec::new();
-        };
-        let mut record = lock.write().unwrap_or_else(recover_poison);
-        let members = record
-            .entries
-            .iter()
-            .map(|member| member.agent_name.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut ephemeral = (*record.ephemeral).clone();
-        let mut outcomes = Vec::with_capacity(updates.len());
-
-        for update in updates {
-            if !members.contains(update.agent()) {
-                continue;
-            }
-            let runtime = &mut ephemeral.entry(update.agent().clone()).or_default().runtime;
-            outcomes.push(apply_runtime_observation(team, update, runtime));
-        }
-
-        record.ephemeral = Arc::new(ephemeral);
-        outcomes
-    }
-
-    fn load_runtime_observations(
-        &self,
-        team: &TeamName,
-    ) -> Vec<(AgentName, RosterRuntimeObservation)> {
-        let teams = self.teams.read().unwrap_or_else(recover_poison);
-        let Some(lock) = teams.get(team) else {
-            return Vec::new();
-        };
-        let record = lock.read().unwrap_or_else(recover_poison);
-        record
-            .entries
-            .iter()
-            .map(|member| {
-                let observation = record
-                    .ephemeral
-                    .get(&member.agent_name)
-                    .map(|state| state.runtime.clone())
-                    .unwrap_or_default();
-                (member.agent_name.clone(), observation)
-            })
-            .collect()
     }
 }
 
@@ -392,7 +263,7 @@ impl RosterStore for WriteThroughRosterView {
     fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError> {
         Ok(RosterSnapshot {
             team_name: team.clone(),
-            members: self.state.load_team_roster(team),
+            members: RosterRuntimeMirror::load_team_roster(self, team),
             refreshed_at: None,
         })
     }
@@ -405,21 +276,42 @@ impl RosterStore for WriteThroughRosterView {
     }
 
     fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
-        Ok(self.state.list_teams())
+        Ok(RosterRuntimeMirror::list_teams(self))
     }
 }
 
 impl RosterRuntimeMirror for WriteThroughRosterView {
     fn load_team_roster(&self, team: &TeamName) -> Vec<RosterMember> {
-        self.state.load_team_roster(team)
+        self.state
+            .team_lock(team)
+            .map(|lock| {
+                lock.read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entries
+                    .to_vec()
+            })
+            .unwrap_or_default()
     }
 
     fn load_roster_member(&self, team: &TeamName, agent: &AgentName) -> Option<RosterMember> {
-        self.state.load_roster_member(team, agent)
+        let lock = self.state.team_lock(team)?;
+        let record = lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        record
+            .entries
+            .iter()
+            .find(|member| &member.agent_name == agent)
+            .cloned()
     }
 
     fn list_teams(&self) -> Vec<TeamName> {
-        self.state.list_teams()
+        let teams = self
+            .state
+            .teams
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        teams.keys().cloned().collect()
     }
 
     fn ephemeral_state(
@@ -427,7 +319,11 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         team: &TeamName,
         agent: &AgentName,
     ) -> Option<RosterMemberEphemeralState> {
-        self.state.ephemeral_state(team, agent)
+        let lock = self.state.team_lock(team)?;
+        let record = lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        record.ephemeral.get(agent).cloned()
     }
 
     fn with_member_runtime_admission(
@@ -436,8 +332,13 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         agent: &AgentName,
         operation: &mut dyn FnMut(Option<RosterMemberEphemeralState>) -> Result<(), AtmError>,
     ) -> Result<(), AtmError> {
-        self.state
-            .with_member_runtime_admission(team, agent, operation)
+        let Some(team_lock) = self.state.team_lock(team) else {
+            return operation(None);
+        };
+        let record = team_lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        operation(record.ephemeral.get(agent).cloned())
     }
 
     fn apply_runtime_observations(
@@ -445,20 +346,93 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         team: &TeamName,
         updates: &[RosterRuntimeObservationUpdate],
     ) -> Vec<RosterRuntimeMutationOutcome> {
-        self.state.apply_runtime_observations(team, updates)
+        if updates.is_empty() {
+            return Vec::new();
+        }
+
+        // Retain the outer read guard through the per-team mutation. A
+        // concurrent roster removal must wait, so every returned outcome is
+        // attached to a member that was still in the master roster when the
+        // mutation was accepted.
+        let teams = self
+            .state
+            .teams
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(lock) = teams.get(team) else {
+            return Vec::new();
+        };
+        let mut record = lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let members = record
+            .entries
+            .iter()
+            .map(|member| member.agent_name.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut ephemeral = (*record.ephemeral).clone();
+        let mut outcomes = Vec::with_capacity(updates.len());
+
+        for update in updates {
+            if !members.contains(update.agent()) {
+                continue;
+            }
+            let runtime = &mut ephemeral.entry(update.agent().clone()).or_default().runtime;
+            outcomes.push(apply_runtime_observation(team, update, runtime));
+        }
+
+        record.ephemeral = Arc::new(ephemeral);
+        outcomes
     }
 
     fn load_runtime_observations(
         &self,
         team: &TeamName,
     ) -> Vec<(AgentName, RosterRuntimeObservation)> {
-        self.state.load_runtime_observations(team)
+        let teams = self
+            .state
+            .teams
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(lock) = teams.get(team) else {
+            return Vec::new();
+        };
+        let record = lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        record
+            .entries
+            .iter()
+            .map(|member| {
+                let observation = record
+                    .ephemeral
+                    .get(&member.agent_name)
+                    .map(|state| state.runtime.clone())
+                    .unwrap_or_default();
+                (member.agent_name.clone(), observation)
+            })
+            .collect()
     }
 
     fn set_herdr_wake_pending(&self, team: &TeamName, agent: &AgentName, pending: bool) -> bool {
-        self.state.set_ephemeral_state(team, agent, |ephemeral| {
-            ephemeral.herdr_wake_pending = pending
-        })
+        let Some(lock) = self.state.team_lock(team) else {
+            return false;
+        };
+        let mut record = lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !record
+            .entries
+            .iter()
+            .any(|member| &member.agent_name == agent)
+        {
+            return false;
+        }
+        let mut ephemeral = (*record.ephemeral).clone();
+        let state = ephemeral.entry(agent.clone()).or_default();
+        state.herdr_wake_pending = pending;
+        record.ephemeral = Arc::new(ephemeral);
+        true
     }
 
     fn reload_from_durable(&self) -> Result<(), AtmError> {
@@ -730,12 +704,16 @@ mod tests {
 
     #[test]
     fn runtime_admission_holds_the_epoch_until_the_operation_finishes() {
-        let state = RosterRuntimeState::default();
+        let state = Arc::new(RosterRuntimeState::default());
+        let view = WriteThroughRosterView {
+            durable: Arc::new(FakeDurableRoster::default()),
+            state: Arc::clone(&state),
+        };
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_AGENT);
         state.replace_roster(&team, &[member(TEST_TEAM, TEST_AGENT)]);
         let blocked_at: IsoTimestamp = "2030-01-01T00:00:00Z".parse().expect("blocked epoch");
-        state.apply_runtime_observations(
+        view.apply_runtime_observations(
             &team,
             &[RosterRuntimeObservationUpdate::observed(
                 agent.clone(),
@@ -746,19 +724,18 @@ mod tests {
             )],
         );
 
-        state
-            .with_member_runtime_admission(&team, &agent, &mut |runtime| {
-                let runtime = runtime.expect("member remains present");
-                assert_eq!(runtime.runtime.state, RuntimeMemberState::Blocked);
-                assert_eq!(runtime.runtime.state_changed_at, Some(blocked_at));
-                let team_lock = state.team_lock(&team).expect("team lock");
-                assert!(
-                    team_lock.try_write().is_err(),
-                    "a recovery mutation cannot interleave with terminal admission"
-                );
-                Ok(())
-            })
-            .expect("admission");
+        view.with_member_runtime_admission(&team, &agent, &mut |runtime| {
+            let runtime = runtime.expect("member remains present");
+            assert_eq!(runtime.runtime.state, RuntimeMemberState::Blocked);
+            assert_eq!(runtime.runtime.state_changed_at, Some(blocked_at));
+            let team_lock = state.team_lock(&team).expect("team lock");
+            assert!(
+                team_lock.try_write().is_err(),
+                "a recovery mutation cannot interleave with terminal admission"
+            );
+            Ok(())
+        })
+        .expect("admission");
 
         let team_lock = state.team_lock(&team).expect("team lock");
         assert!(

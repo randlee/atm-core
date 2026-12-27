@@ -44,15 +44,15 @@ pub mod roles {
 pub use address::AgentAddress;
 pub use analyst_query::{AnalystQueryRow, AnalystQueryStore, AnalystQueryValue};
 pub use contract::{
-    AckRequirementState, AckTransition, AcknowledgementCommit, AcknowledgementReplyBuilder,
-    AcknowledgementSource, AgentType, AsyncGraftReceiverEndpointStore, AsyncMailboxReader,
-    AsyncMessageStore, AsyncTaskLedgerReader, BuiltInNudgeTemplateKind, CertificateFingerprint,
+    AckRequirementState, AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource,
+    AgentType, AsyncGraftReceiverEndpointStore, AsyncMailboxReader, AsyncMessageStore,
+    AsyncTaskLedgerReader, BuiltInNudgeTemplateKind, CertificateFingerprint,
     GraftEndpointStoreError, GraftReceiverEndpointStore, GraftReceiverLease,
     GraftReceiverRegistration, HttpsInterface, LocalCertificate, MAX_NUDGE_ATTEMPTS,
     MailMessageState, MailboxBucketCounts, MailboxListQuery, MailboxScope, Message,
-    MessageAdmissionOutcome, MessageFingerprint, MessageKey, MessageQuery, MessageStore,
-    NudgeClaim, NudgeTemplateOverrideStore, PeerConfigStore, PendingNudgeStore, PrivateKeyRef,
-    ReadDeadline, RosterHarness, RosterMember, RosterMemberEphemeralState, RosterMemberKind,
+    MessageAdmissionOutcome, MessageKey, MessageQuery, MessageStore, NudgeClaim,
+    NudgeTemplateOverrideStore, PeerConfigStore, PendingNudgeStore, PrivateKeyRef, ReadDeadline,
+    RosterHarness, RosterMember, RosterMemberEphemeralState, RosterMemberKind,
     RosterRuntimeIdentity, RosterRuntimeMirror, RosterRuntimeMutationOutcome,
     RosterRuntimeObservation, RosterRuntimeObservationUpdate, RosterSnapshot, RosterStateRevision,
     RosterStore, RosterUniqueName, RuntimeMemberState, RuntimeObservationAvailability,

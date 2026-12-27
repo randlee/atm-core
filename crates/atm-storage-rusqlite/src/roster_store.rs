@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 const MAX_CANONICAL_ROSTER_MEMBERS: usize = 4096;
 struct StoredRosterMemberRow {
+    agent_name: String,
     member_kind: String,
     harness: String,
     agent_type: String,
@@ -51,42 +52,22 @@ impl RosterStore for SqliteRosterStore {
                 .query_map(
                     params![team.as_str(), (MAX_CANONICAL_ROSTER_MEMBERS as i64) + 1],
                     |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, Option<String>>(5)?,
-                            row.get::<_, String>(6)?,
-                        ))
+                        Ok(StoredRosterMemberRow {
+                            agent_name: row.get(0)?,
+                            member_kind: row.get(1)?,
+                            harness: row.get(2)?,
+                            agent_type: row.get(3)?,
+                            model: row.get(4)?,
+                            recipient_pane_id: row.get(5)?,
+                            metadata_json: row.get(6)?,
+                        })
                     },
                 )
                 .map_err(|error| self.db.error("failed to load canonical team-roster rows", error))?;
             let mut members = Vec::new();
             for row in rows {
-                let (
-                    agent_name,
-                    member_kind,
-                    harness,
-                    agent_type,
-                    model,
-                    recipient_pane_id,
-                    metadata_json,
-                ) = row
-                    .map_err(|error| self.db.error("failed to decode canonical team-roster row", error))?;
-                members.push(build_roster_member(
-                    team,
-                    agent_name,
-                    StoredRosterMemberRow {
-                        member_kind,
-                        harness,
-                        agent_type,
-                        model,
-                        recipient_pane_id,
-                        metadata_json,
-                    },
-                )?);
+                let row = row.map_err(|error| self.db.error("failed to decode canonical team-roster row", error))?;
+                members.push(build_roster_member(team, row)?);
             }
             if members.len() > MAX_CANONICAL_ROSTER_MEMBERS {
                 return Err(AtmError::validation(format!(
@@ -151,8 +132,8 @@ impl RosterStore for SqliteRosterStore {
                         params![
                             team.as_str(),
                             member.agent_name.as_str(),
-                            roster_member_kind_value(member.member_kind),
-                            roster_harness_value(member.harness),
+                            member.member_kind.as_str(),
+                            member.harness.as_str(),
                             member.agent_type.to_string(),
                             member.model.to_string(),
                             metadata_json,
@@ -316,12 +297,12 @@ fn enforce_roster_unique_names(
 
 fn build_roster_member(
     team: &TeamName,
-    agent_name: String,
     row: StoredRosterMemberRow,
 ) -> Result<RosterMember, AtmError> {
-    let agent_name = agent_name.parse::<AgentName>().map_err(|error| {
+    let agent_name = row.agent_name.parse::<AgentName>().map_err(|error| {
         AtmError::validation(format!(
-            "failed to parse canonical team-roster agent_name `{agent_name}`: {error}"
+            "failed to parse canonical team-roster agent_name `{}`: {error}",
+            row.agent_name
         ))
     })?;
     let metadata_json =
@@ -349,55 +330,23 @@ fn build_roster_member(
     Ok(RosterMember {
         team_name: team.clone(),
         agent_name,
-        member_kind: parse_member_kind(&row.member_kind)?,
-        harness: parse_harness(&row.harness)?,
+        member_kind: RosterMemberKind::parse(&row.member_kind).ok_or_else(|| {
+            AtmError::validation(format!(
+                "failed to parse canonical team-roster member_kind `{}`",
+                row.member_kind
+            ))
+        })?,
+        harness: RosterHarness::parse(&row.harness).ok_or_else(|| {
+            AtmError::validation(format!(
+                "failed to parse canonical team-roster harness `{}`",
+                row.harness
+            ))
+        })?,
         agent_type: AgentType::from(row.agent_type),
         model,
         recipient_pane_id,
         metadata_json,
     })
-}
-
-fn parse_member_kind(raw: &str) -> Result<RosterMemberKind, AtmError> {
-    match raw {
-        "permanent" => Ok(RosterMemberKind::Permanent),
-        "ephemeral" => Ok(RosterMemberKind::Ephemeral),
-        other => Err(AtmError::validation(format!(
-            "failed to parse canonical team-roster member_kind `{other}`"
-        ))),
-    }
-}
-
-fn parse_harness(raw: &str) -> Result<RosterHarness, AtmError> {
-    match raw {
-        "claude-code" => Ok(RosterHarness::ClaudeCode),
-        "codex-cli" => Ok(RosterHarness::CodexCli),
-        "gemini-cli" => Ok(RosterHarness::GeminiCli),
-        "opencode" => Ok(RosterHarness::Opencode),
-        "hermes" => Ok(RosterHarness::Hermes),
-        "python-graft" => Ok(RosterHarness::PythonGraft),
-        other => Err(AtmError::validation(format!(
-            "failed to parse canonical team-roster harness `{other}`"
-        ))),
-    }
-}
-
-fn roster_member_kind_value(kind: RosterMemberKind) -> &'static str {
-    match kind {
-        RosterMemberKind::Permanent => "permanent",
-        RosterMemberKind::Ephemeral => "ephemeral",
-    }
-}
-
-fn roster_harness_value(harness: RosterHarness) -> &'static str {
-    match harness {
-        RosterHarness::ClaudeCode => "claude-code",
-        RosterHarness::CodexCli => "codex-cli",
-        RosterHarness::GeminiCli => "gemini-cli",
-        RosterHarness::Opencode => "opencode",
-        RosterHarness::Hermes => "hermes",
-        RosterHarness::PythonGraft => "python-graft",
-    }
 }
 
 #[cfg(test)]
