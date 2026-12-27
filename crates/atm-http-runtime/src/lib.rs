@@ -373,7 +373,7 @@ pub struct RuntimeTimeouts {
 
 impl RuntimeTimeouts {
     #[must_use]
-    pub const fn new(request: NonZeroDuration, _shutdown: NonZeroDuration) -> Self {
+    pub const fn new(request: NonZeroDuration) -> Self {
         Self {
             request: request.get(),
         }
@@ -1220,7 +1220,7 @@ mod tests {
                 UnixSocketMode::new(NonZeroU32::new(0o600).expect("owner-only socket mode")),
             )),
             limits(1024, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
     }
 
@@ -1236,7 +1236,7 @@ mod tests {
             #[cfg(unix)]
             None,
             limits(1024, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
     }
 
@@ -1276,7 +1276,7 @@ mod tests {
             #[cfg(unix)]
             unix_socket,
             limits(max_body_bytes, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
     }
 
@@ -1287,11 +1287,8 @@ mod tests {
         )
     }
 
-    fn timeouts(request: Duration, shutdown: Duration) -> RuntimeTimeouts {
-        RuntimeTimeouts::new(
-            NonZeroDuration::new(request).expect("test timeout is non-zero"),
-            NonZeroDuration::new(shutdown).expect("test timeout is non-zero"),
-        )
+    fn timeouts(request: Duration) -> RuntimeTimeouts {
+        RuntimeTimeouts::new(NonZeroDuration::new(request).expect("test timeout is non-zero"))
     }
 
     fn bounded_test_http_client() -> reqwest::Client {
@@ -1515,7 +1512,7 @@ mod tests {
                 #[cfg(unix)]
                 None,
                 limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(TestRouter),
         )
@@ -1602,7 +1599,7 @@ mod tests {
                 UnixSocketMode::new(NonZeroU32::new(0o1000).expect("test mode is non-zero")),
             )),
             limits(1, 1),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         );
         let error = match HttpRuntimeBuilder::new(invalid_uds, Arc::new(TestRouter)).build() {
             Ok(_) => panic!("invalid UDS configuration must be rejected"),
@@ -1623,7 +1620,7 @@ mod tests {
                 UnixSocketMode::new(NonZeroU32::new(0o660).expect("test mode is non-zero")),
             )),
             limits(1, 1),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         );
         let error = match HttpRuntimeBuilder::new(group_access, Arc::new(TestRouter)).build() {
             Ok(_) => panic!("group-accessible UDS mode must be rejected"),
@@ -1661,7 +1658,7 @@ mod tests {
                 #[cfg(unix)]
                 Some(unix_socket.clone()),
                 limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(TestRouter),
         )
@@ -1677,7 +1674,7 @@ mod tests {
                 #[cfg(unix)]
                 Some(unix_socket),
                 limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(TestRouter),
         )
@@ -1750,7 +1747,7 @@ mod tests {
             handler.clone(),
             super::AuthenticatedConnector::local(),
             limits(1024, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
         .oneshot(
             Request::builder()
@@ -2195,7 +2192,7 @@ mod tests {
                 #[cfg(unix)]
                 None,
                 limits(1024, 8),
-                timeouts(Duration::from_millis(25), Duration::from_secs(1)),
+                timeouts(Duration::from_millis(25)),
             ),
             Arc::new(TestRouter),
         )
@@ -2241,7 +2238,7 @@ mod tests {
                 #[cfg(unix)]
                 None,
                 limits(1024, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             handler.clone(),
         )
@@ -2840,7 +2837,7 @@ mod tests {
                 #[cfg(unix)]
                 None,
                 limits(1024, 8),
-                timeouts(Duration::from_secs(1), Duration::from_millis(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             handler.clone(),
         )
@@ -3131,7 +3128,7 @@ mod tests {
                 #[cfg(unix)]
                 None,
                 limits(1024, 8),
-                timeouts(Duration::from_secs(5), PROBE_SHUTDOWN),
+                timeouts(Duration::from_secs(5)),
             ),
             handler,
         )

@@ -802,3 +802,25 @@ impl atm_core::boundary::CronModuleMailDelivery for RecordingCronModuleMailDeliv
             })
     }
 }
+
+/// Builds a retained logger for isolated test fixtures with their chosen policy.
+pub fn retained_logger(
+    name: &str,
+    directory: &std::path::Path,
+    policy: atm_observability::RetainedLogPolicy,
+) -> atm_observability::RetainedLogger {
+    atm_observability::build_retained_logger(name, directory, policy, None)
+        .expect("test retained logger")
+}
+
+/// Common retained-log policy for test fixtures.
+pub fn retained_log_policy() -> atm_observability::RetainedLogPolicy {
+    atm_observability::RetainedLogPolicy {
+        rotation_max_bytes: 1024 * 1024,
+        rotation_max_files: 2,
+        retention_max_age: std::time::Duration::from_secs(60),
+        maintenance_cadence: std::time::Duration::from_secs(60),
+        writer_shutdown_timeout: std::time::Duration::from_secs(1),
+        maintenance_max_work_per_pass: Some(2),
+    }
+}

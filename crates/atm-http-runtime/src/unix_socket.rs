@@ -1000,27 +1000,16 @@ mod tests {
 
     #[test]
     fn top_level_orphan_scan_failure_is_retained_and_creation_continues() {
-        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
-        use std::{sync::Arc, time::Duration};
+        use atm_observability::TracingBridgeLayer;
+        use std::sync::Arc;
         use tracing_subscriber::prelude::*;
         let directory = tempfile::tempdir().unwrap();
         let owner_uid = std::fs::metadata(directory.path()).unwrap().uid();
-        let logger = Arc::new(
-            build_retained_logger(
-                "atm",
-                &directory.path().join("logs"),
-                RetainedLogPolicy {
-                    rotation_max_bytes: 1024 * 1024,
-                    rotation_max_files: 2,
-                    retention_max_age: Duration::from_secs(60),
-                    maintenance_cadence: Duration::from_secs(60),
-                    writer_shutdown_timeout: Duration::from_secs(1),
-                    maintenance_max_work_per_pass: Some(2),
-                },
-                None,
-            )
-            .unwrap(),
-        );
+        let logger = Arc::new(atm_runtime_test_support::retained_logger(
+            "atm",
+            &directory.path().join("logs"),
+            atm_runtime_test_support::retained_log_policy(),
+        ));
         let bridge = TracingBridgeLayer::new(logger.clone());
         let subscriber = tracing_subscriber::Registry::default().with(bridge);
         let staging = tracing::subscriber::with_default(subscriber, || {
@@ -1049,7 +1038,7 @@ mod tests {
         use std::sync::Arc;
         use std::time::Duration;
 
-        use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+        use atm_observability::TracingBridgeLayer;
         use serde_json::Value;
         use tracing_subscriber::prelude::*;
 
@@ -1072,22 +1061,11 @@ mod tests {
                 .expect("age orphan staging directory");
         }
 
-        let logger = Arc::new(
-            build_retained_logger(
-                "atm",
-                &directory.path().join("logs"),
-                RetainedLogPolicy {
-                    rotation_max_bytes: 1024 * 1024,
-                    rotation_max_files: 2,
-                    retention_max_age: Duration::from_secs(60),
-                    maintenance_cadence: Duration::from_secs(60),
-                    writer_shutdown_timeout: Duration::from_secs(1),
-                    maintenance_max_work_per_pass: Some(2),
-                },
-                None,
-            )
-            .expect("retained logger"),
-        );
+        let logger = Arc::new(atm_runtime_test_support::retained_logger(
+            "atm",
+            &directory.path().join("logs"),
+            atm_runtime_test_support::retained_log_policy(),
+        ));
         let bridge = TracingBridgeLayer::new(logger.clone());
         let subscriber = tracing_subscriber::Registry::default().with(bridge);
         tracing::subscriber::with_default(subscriber, || {

@@ -1,0 +1,2812 @@
+{
+  "name": "mail",
+  "tables": [
+    {
+      "name": "atm_storage_schema_version",
+      "type": "table",
+      "comment": "Single-row table holding the SQLite storage schema version that the storage crate installed (STORAGE_SCHEMA_VERSION). It is written on every open and only moves forward.",
+      "columns": [
+        {
+          "name": "major",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Major part of the storage schema version."
+        },
+        {
+          "name": "minor",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Minor part of the storage schema version."
+        },
+        {
+          "name": "patch",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Patch part of the storage schema version."
+        },
+        {
+          "name": "singleton",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Fixed key. Must be 1 (primary key with CHECK singleton = 1)."
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(singleton = 1)",
+          "table": "atm_storage_schema_version",
+          "columns": [
+            "singleton"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(major \u003e= 0)",
+          "table": "atm_storage_schema_version",
+          "columns": [
+            "major"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(minor \u003e= 0)",
+          "table": "atm_storage_schema_version",
+          "columns": [
+            "minor"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(patch \u003e= 0)",
+          "table": "atm_storage_schema_version",
+          "columns": [
+            "patch"
+          ]
+        },
+        {
+          "name": "singleton",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (singleton)",
+          "table": "atm_storage_schema_version",
+          "columns": [
+            "singleton"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE atm_storage_schema_version (\n    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),\n    major INTEGER NOT NULL CHECK(major \u003e= 0),\n    minor INTEGER NOT NULL CHECK(minor \u003e= 0),\n    patch INTEGER NOT NULL CHECK(patch \u003e= 0)\n)"
+    },
+    {
+      "name": "cron_delivery_intent",
+      "type": "table",
+      "comment": "One row per outbound delivery owed for a cron transition: a lifecycle notice or a module mail output. It is keyed by schedule, generation, transition and output index, is written when a transition commits, has its state updated after each delivery attempt, and pending rows are read as delivery work.",
+      "columns": [
+        {
+          "name": "generation",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Schedule generation of the transition that produced the delivery."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Delivery kind: lifecycle or module_mail."
+        },
+        {
+          "name": "output_index",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Index of the module mail output within the transition, starting at 0. NULL for lifecycle notices."
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "JSON text of the delivery. Lifecycle payloads carry team, recipient, name and event. Module mail payloads carry message id, team, recipient, name and output."
+        },
+        {
+          "name": "receipt",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Receipt id for a delivered row. NULL otherwise."
+        },
+        {
+          "name": "retry_cause",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Reason a delivery is unknown and needs reconciliation. Set only when state is unknown. Rows written before this column existed carry a fixed text."
+        },
+        {
+          "name": "schedule_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Id of the cron schedule whose transition produced the delivery."
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'pending'",
+          "comment": "Delivery state: pending, delivered, suppressed, recipient_unavailable or unknown. Pending and unknown rows are returned as pending work."
+        },
+        {
+          "name": "transition_seq",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Transition number (cron_transition_event.transition_seq) that produced the delivery."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "cron_delivery_intent_delivery_key",
+          "def": "CREATE UNIQUE INDEX cron_delivery_intent_delivery_key\n    ON cron_delivery_intent(\n        schedule_id,\n        generation,\n        transition_seq,\n        kind,\n        COALESCE(output_index, -1)\n    )",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_seq",
+            "kind"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_delivery_intent_1",
+          "def": "PRIMARY KEY (schedule_id, generation, transition_seq, output_index)",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_seq",
+            "output_index"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(transition_seq \u003e= 1)",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "transition_seq"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(kind IN ('lifecycle', 'module_mail'))",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "kind"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(state IN ('pending', 'delivered', 'suppressed', 'recipient_unavailable', 'unknown'))",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "state"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((state = 'unknown') = (retry_cause IS NOT NULL))",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "state",
+            "retry_cause"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_delivery_intent_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (schedule_id, generation, transition_seq, output_index)",
+          "table": "cron_delivery_intent",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_seq",
+            "output_index"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE cron_delivery_intent (\n    schedule_id INTEGER NOT NULL,\n    generation INTEGER NOT NULL,\n    transition_seq INTEGER NOT NULL CHECK(transition_seq \u003e= 1),\n    output_index INTEGER NULL,\n    kind TEXT NOT NULL CHECK(kind IN ('lifecycle', 'module_mail')),\n    payload TEXT NOT NULL,\n    state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending', 'delivered', 'suppressed', 'recipient_unavailable', 'unknown')),\n    receipt TEXT NULL,\n    retry_cause TEXT NULL,\n    CHECK ((state = 'unknown') = (retry_cause IS NOT NULL)),\n    PRIMARY KEY(schedule_id, generation, transition_seq, output_index)\n)"
+    },
+    {
+      "name": "cron_schedule",
+      "type": "table",
+      "comment": "One row per named cron schedule, unique by team, phase and name. It holds the schedule definition and its run state, is written by the cron start, end and transition-commit paths, and is read by the cron scheduler (active rows) and cron list.",
+      "columns": [
+        {
+          "name": "active",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "comment": "1 while the schedule is running, 0 after it has ended."
+        },
+        {
+          "name": "args",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "JSON array of string arguments passed to the hook."
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time the schedule was created, or restarted (a restart overwrites it), as timestamp text."
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent that created the schedule. Lifecycle notices for the schedule go to this agent."
+        },
+        {
+          "name": "cron_expr",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Cron expression that sets when the schedule runs."
+        },
+        {
+          "name": "custom",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'{}'",
+          "comment": "JSON object of caller-supplied extra fields, stored as text."
+        },
+        {
+          "name": "cwd",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Working directory sent with each hook request."
+        },
+        {
+          "name": "ended_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Time the schedule ended by end or stop. NULL while active."
+        },
+        {
+          "name": "generation",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "comment": "Run generation, starting at 1 and incremented on each restart. Transition commits for a different generation are refused as stale."
+        },
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Integer row id, assigned on insert. Kept when an ended schedule is restarted."
+        },
+        {
+          "name": "jitter_s",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "Jitter window in seconds, applied before and after each scheduled run. Must be 0 or more."
+        },
+        {
+          "name": "last_outcome",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Text summary of the most recent run: ok, actions:N, failure:detail, or stopped: reason."
+        },
+        {
+          "name": "last_run_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Time of the most recent run outcome. NULL after a restart."
+        },
+        {
+          "name": "module_path",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Path of the hook module the scheduler runs on each tick."
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Schedule name, unique within team and phase."
+        },
+        {
+          "name": "phase",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Phase id the schedule belongs to."
+        },
+        {
+          "name": "stop_hook",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "1 when the schedule stops once the stop hook reports done, 0 for an until-stop schedule. Exactly one of until_at and stop_hook is set."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team the schedule belongs to."
+        },
+        {
+          "name": "timeout_ms",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Hook run timeout in milliseconds. Must be greater than 0."
+        },
+        {
+          "name": "until_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "End time for an until-stop schedule. NULL for a hook-stop schedule."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_cron_schedule_1",
+          "def": "UNIQUE (team, phase, name)",
+          "table": "cron_schedule",
+          "columns": [
+            "team",
+            "phase",
+            "name"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(generation \u003e= 1)",
+          "table": "cron_schedule",
+          "columns": [
+            "generation"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(timeout_ms \u003e 0)",
+          "table": "cron_schedule",
+          "columns": [
+            "timeout_ms"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(jitter_s \u003e= 0)",
+          "table": "cron_schedule",
+          "columns": [
+            "jitter_s"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(active IN (0, 1))",
+          "table": "cron_schedule",
+          "columns": [
+            "active"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(stop_hook IN (0, 1))",
+          "table": "cron_schedule",
+          "columns": [
+            "stop_hook"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((until_at IS NOT NULL) + (stop_hook = 1) = 1)",
+          "table": "cron_schedule",
+          "columns": [
+            "until_at",
+            "stop_hook"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((active = 1) = (ended_at IS NULL))",
+          "table": "cron_schedule",
+          "columns": [
+            "active",
+            "ended_at"
+          ]
+        },
+        {
+          "name": "id",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (id)",
+          "table": "cron_schedule",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_schedule_1",
+          "type": "UNIQUE",
+          "def": "UNIQUE (team, phase, name)",
+          "table": "cron_schedule",
+          "columns": [
+            "team",
+            "phase",
+            "name"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE cron_schedule (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    generation INTEGER NOT NULL DEFAULT 1 CHECK(generation \u003e= 1),\n    team TEXT NOT NULL,\n    phase TEXT NOT NULL,\n    name TEXT NOT NULL,\n    cron_expr TEXT NOT NULL,\n    module_path TEXT NOT NULL,\n    cwd TEXT NOT NULL,\n    args TEXT NOT NULL,\n    timeout_ms INTEGER NOT NULL CHECK(timeout_ms \u003e 0),\n    jitter_s INTEGER NOT NULL DEFAULT 0 CHECK(jitter_s \u003e= 0),\n    custom TEXT NOT NULL DEFAULT '{}',\n    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),\n    until_at TEXT NULL,\n    stop_hook INTEGER NOT NULL DEFAULT 0 CHECK(stop_hook IN (0, 1)),\n    created_by TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    last_run_at TEXT NULL,\n    last_outcome TEXT NULL,\n    ended_at TEXT NULL,\n    CHECK ((until_at IS NOT NULL) + (stop_hook = 1) = 1),\n    CHECK ((active = 1) = (ended_at IS NULL)),\n    UNIQUE (team, phase, name)\n)"
+    },
+    {
+      "name": "cron_transition_event",
+      "type": "table",
+      "comment": "One row per run transition of a cron schedule generation (success, continue, failure or stopped), numbered by transition_seq. It is the durable record used to suppress repeated failure notices and to build delivery keys, and it is written by the cron transition commit.",
+      "columns": [
+        {
+          "name": "failure_code",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Error code of the failure, when one is set. NULL otherwise."
+        },
+        {
+          "name": "failure_detail",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Single-line diagnostic text for a failure. NULL otherwise. Required when failure_kind is set."
+        },
+        {
+          "name": "failure_kind",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Failure class name for a failure transition: Timeout, MalformedReply, RunnerExit, Refused, ActionFailed, StopCheckFailed or TransitionCommitFailed. NULL otherwise."
+        },
+        {
+          "name": "generation",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Schedule generation the transition belongs to."
+        },
+        {
+          "name": "schedule_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Id of the cron schedule (cron_schedule.id) the transition belongs to."
+        },
+        {
+          "name": "transition_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time of the transition, as timestamp text. Unique per schedule generation. Moved 1 ns later when it would not be after the previous transition."
+        },
+        {
+          "name": "transition_kind",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Transition type: success, continue, failure or stopped."
+        },
+        {
+          "name": "transition_seq",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Transition number within one schedule generation, starting at 1."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "cron_transition_event_schedule_generation",
+          "def": "CREATE INDEX cron_transition_event_schedule_generation\n    ON cron_transition_event(schedule_id, generation, transition_seq)",
+          "table": "cron_transition_event",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_seq"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_transition_event_1",
+          "def": "PRIMARY KEY (schedule_id, generation, transition_seq)",
+          "table": "cron_transition_event",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_seq"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_transition_event_2",
+          "def": "UNIQUE (schedule_id, generation, transition_at)",
+          "table": "cron_transition_event",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_at"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(generation \u003e= 1)",
+          "table": "cron_transition_event",
+          "columns": [
+            "generation"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(transition_seq \u003e= 1)",
+          "table": "cron_transition_event",
+          "columns": [
+            "transition_seq"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(transition_kind IN ('success', 'continue', 'failure', 'stopped'))",
+          "table": "cron_transition_event",
+          "columns": [
+            "transition_kind"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((transition_kind = 'failure') = (failure_kind IS NOT NULL))",
+          "table": "cron_transition_event",
+          "columns": [
+            "transition_kind",
+            "failure_kind"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK (failure_kind IS NOT NULL OR (failure_code IS NULL AND failure_detail IS NULL))",
+          "table": "cron_transition_event",
+          "columns": [
+            "failure_kind",
+            "failure_code",
+            "failure_detail"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK (failure_kind IS NULL OR failure_detail IS NOT NULL)",
+          "table": "cron_transition_event",
+          "columns": [
+            "failure_kind",
+            "failure_detail"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_transition_event_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (schedule_id, generation, transition_seq)",
+          "table": "cron_transition_event",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_seq"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_cron_transition_event_2",
+          "type": "UNIQUE",
+          "def": "UNIQUE (schedule_id, generation, transition_at)",
+          "table": "cron_transition_event",
+          "columns": [
+            "schedule_id",
+            "generation",
+            "transition_at"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE cron_transition_event (\n    schedule_id INTEGER NOT NULL,\n    generation INTEGER NOT NULL CHECK(generation \u003e= 1),\n    transition_seq INTEGER NOT NULL CHECK(transition_seq \u003e= 1),\n    transition_at TEXT NOT NULL,\n    transition_kind TEXT NOT NULL CHECK(transition_kind IN ('success', 'continue', 'failure', 'stopped')),\n    failure_kind TEXT NULL,\n    failure_code TEXT NULL,\n    failure_detail TEXT NULL,\n    PRIMARY KEY (schedule_id, generation, transition_seq),\n    UNIQUE (schedule_id, generation, transition_at),\n    CHECK ((transition_kind = 'failure') = (failure_kind IS NOT NULL)),\n    CHECK (failure_kind IS NOT NULL OR (failure_code IS NULL AND failure_detail IS NULL)),\n    CHECK (failure_kind IS NULL OR failure_detail IS NOT NULL)\n)"
+    },
+    {
+      "name": "decomposed_messages",
+      "type": "view",
+      "comment": "View with one row per template-backed message (template_sha not NULL), joining mail_messages to its message_templates row and its mail_message_states row. The Rust code only creates it; it is queried with SQL directly.",
+      "columns": [
+        {
+          "name": "acknowledged_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Acknowledgement time from mail_message_states, NULL until acknowledged."
+        },
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Recipient agent name, from mail_messages."
+        },
+        {
+          "name": "applied_template_tags_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON array of tags applied by the template workflow, from mail_messages."
+        },
+        {
+          "name": "category",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Message category, from mail_messages."
+        },
+        {
+          "name": "derived_tags_json",
+          "type": "",
+          "nullable": true,
+          "comment": "JSON array of effective tags that are in neither tags_json nor applied_template_tags_json; NULL when there is no workflow scope, '[]' when none remain."
+        },
+        {
+          "name": "effective_tags_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON array of effective workflow tags, from mail_messages."
+        },
+        {
+          "name": "from_agent",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Sender agent name, from mail_messages."
+        },
+        {
+          "name": "instance_tags_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Same value as tags_json; the view exposes it under this name."
+        },
+        {
+          "name": "message_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 envelope timestamp, from mail_messages."
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "ULID message identifier, from mail_messages; NULL when absent."
+        },
+        {
+          "name": "pending_ack_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Time an acknowledgement was requested, from mail_message_states."
+        },
+        {
+          "name": "read",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Read flag from mail_message_states, 1 or 0; NULL when no state row exists."
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Summary, from mail_messages."
+        },
+        {
+          "name": "tags_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON array of the message's own tags, from mail_messages."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Team name, from mail_messages."
+        },
+        {
+          "name": "template_sha",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "SHA identity of the template used, from mail_messages."
+        },
+        {
+          "name": "template_type",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Template type from the template's metadata.type, from message_templates; NULL when the template has none."
+        },
+        {
+          "name": "vars_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON object of template variable values, from mail_messages."
+        },
+        {
+          "name": "workflow_iteration",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow iteration, from mail_messages; NULL when no iteration."
+        },
+        {
+          "name": "workflow_scope_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow scope identifier, from mail_messages; NULL when no workflow."
+        },
+        {
+          "name": "workflow_scope_kind",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow scope kind, from mail_messages; NULL when no workflow."
+        },
+        {
+          "name": "workflow_stage",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow stage, from mail_messages; NULL when no workflow."
+        },
+        {
+          "name": "workflow_state",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow state, from mail_messages; NULL when no workflow."
+        },
+        {
+          "name": "workflow_transition",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow transition, from mail_messages; NULL when no workflow."
+        }
+      ],
+      "def": "CREATE VIEW decomposed_messages AS\nSELECT m.team, m.agent, m.from_agent, m.message_at, m.message_id,\n       m.template_sha, t.template_type, m.vars_json,\n       m.category, m.tags_json, m.tags_json AS instance_tags_json, m.summary,\n       m.workflow_scope_kind, m.workflow_scope_id, m.workflow_state,\n       m.workflow_stage, m.workflow_transition, m.workflow_iteration,\n       m.applied_template_tags_json,\n       CASE WHEN m.workflow_scope_kind IS NULL THEN NULL ELSE COALESCE((\n           SELECT json_group_array(effective.value)\n           FROM json_each(COALESCE(m.effective_tags_json, '[]')) AS effective\n           WHERE NOT EXISTS (\n               SELECT 1 FROM json_each(COALESCE(m.tags_json, '[]')) AS instance\n               WHERE instance.value = effective.value\n           )\n           AND NOT EXISTS (\n               SELECT 1 FROM json_each(COALESCE(m.applied_template_tags_json, '[]')) AS applied\n               WHERE applied.value = effective.value\n           )\n       ), '[]') END AS derived_tags_json,\n       m.effective_tags_json,\n       s.read, s.acknowledged_at, s.pending_ack_at\nFROM mail_messages m\nJOIN message_templates t ON t.template_sha = m.template_sha\nLEFT JOIN mail_message_states s\n  ON (s.team, s.agent, s.message_key) = (m.team, m.agent, m.message_key)\nWHERE m.template_sha IS NOT NULL",
+      "referenced_tables": [
+        "json_each",
+        "mail_messages",
+        "message_templates",
+        "mail_message_states"
+      ]
+    },
+    {
+      "name": "diagnostic_events",
+      "type": "table",
+      "comment": "One row per already-redacted diagnostic event recorded to the optional SQLite timeline. Written in batches by the diagnostic writer, queried by diagnostic_timeline.rs and the /v1/diagnostics route, and pruned by age and row count.",
+      "columns": [
+        {
+          "name": "code",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Optional diagnostic code string, such as 'ATM_TEST'. NULL when the event has none."
+        },
+        {
+          "name": "component",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Name of the component that emitted the event. Required; queries filter by prefix."
+        },
+        {
+          "name": "correlation_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Optional correlation identifier that groups related events. NULL when none is set."
+        },
+        {
+          "name": "detail",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Optional compact JSON object holding only the allowlisted fields from the tracing bridge. Truncated to a fixed maximum byte size before storage."
+        },
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "SQLite rowid assigned on insert. Used with ts_unix_ms as the pagination cursor."
+        },
+        {
+          "name": "level",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Event level as given by the caller. Query filtering treats it case-insensitively as trace, debug, info, warn or error."
+        },
+        {
+          "name": "message",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Human-readable event text. Required."
+        },
+        {
+          "name": "origin",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Where the event came from. The tracing bridge sets it to 'tracing'. Required."
+        },
+        {
+          "name": "ts_unix_ms",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Event time as milliseconds since the Unix epoch. Rows older than 7 days are pruned, and the table is capped at 20,000 rows."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_diagnostic_events_component_ts_unix_ms",
+          "def": "CREATE INDEX idx_diagnostic_events_component_ts_unix_ms\n    ON diagnostic_events(component, ts_unix_ms)",
+          "table": "diagnostic_events",
+          "columns": [
+            "component",
+            "ts_unix_ms"
+          ]
+        },
+        {
+          "name": "idx_diagnostic_events_ts_unix_ms",
+          "def": "CREATE INDEX idx_diagnostic_events_ts_unix_ms\n    ON diagnostic_events(ts_unix_ms)",
+          "table": "diagnostic_events",
+          "columns": [
+            "ts_unix_ms"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "id",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (id)",
+          "table": "diagnostic_events",
+          "columns": [
+            "id"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE diagnostic_events (\n    id INTEGER PRIMARY KEY,\n    ts_unix_ms INTEGER NOT NULL,\n    level TEXT NOT NULL,\n    component TEXT NOT NULL,\n    code TEXT NULL,\n    correlation_id TEXT NULL,\n    origin TEXT NOT NULL,\n    message TEXT NOT NULL,\n    detail TEXT NULL\n)"
+    },
+    {
+      "name": "escalation_recipients",
+      "type": "table",
+      "comment": "One row per address that receives escalations for a scope, either the daemon-wide scope or one team. Read by task_store.rs and the effective-recipient lookup, which falls back to the daemon scope when a team has no rows.",
+      "columns": [
+        {
+          "name": "added_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of when the recipient was added."
+        },
+        {
+          "name": "address",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Recipient address in the AgentAddress text form (agent, optional chat id, then @team and optional .host). Part of the primary key; duplicates for the same scope are ignored on insert."
+        },
+        {
+          "name": "scope_key",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Scope the recipient belongs to: 'daemon' for the daemon-wide list or 'team:\u003cteam name\u003e' for a team list. Part of the primary key."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_escalation_recipients_1",
+          "def": "PRIMARY KEY (scope_key, address)",
+          "table": "escalation_recipients",
+          "columns": [
+            "scope_key",
+            "address"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sqlite_autoindex_escalation_recipients_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (scope_key, address)",
+          "table": "escalation_recipients",
+          "columns": [
+            "scope_key",
+            "address"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE escalation_recipients (\n    scope_key TEXT NOT NULL,\n    address TEXT NOT NULL,\n    added_at TEXT NOT NULL,\n    PRIMARY KEY (scope_key, address)\n)"
+    },
+    {
+      "name": "graft_receiver_endpoints",
+      "type": "table",
+      "comment": "One row per team and agent holding the current durable receiver lease for a graft endpoint. Written and read by graft_receiver_endpoint_store.rs; a lease is taken with register, checked by owner generation on refresh and unregister, and marked unreachable on failure.",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent name of the receiver. Part of the primary key."
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Local capability token stored as base64url text, decoded to LocalCapability on read."
+        },
+        {
+          "name": "endpoint",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Socket address (host:port) where the receiver listens, stored as text and parsed as a socket address on read."
+        },
+        {
+          "name": "last_seen_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of the last register or refresh of the lease."
+        },
+        {
+          "name": "owner_generation",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Identifier of the process generation that owns the lease. Refresh, mark_unreachable and unregister act only when it matches the stored value."
+        },
+        {
+          "name": "registered_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of when the lease was last registered."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team name of the receiver. Part of the primary key."
+        },
+        {
+          "name": "unreachable_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 UTC timestamp of the first mark_unreachable since the last register or refresh. NULL when the endpoint is not marked unreachable."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_graft_receiver_endpoints_1",
+          "def": "PRIMARY KEY (team, agent)",
+          "table": "graft_receiver_endpoints",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sqlite_autoindex_graft_receiver_endpoints_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent)",
+          "table": "graft_receiver_endpoints",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE graft_receiver_endpoints (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    endpoint TEXT NOT NULL,\n    capability TEXT NOT NULL,\n    owner_generation TEXT NOT NULL,\n    registered_at TEXT NOT NULL,\n    last_seen_at TEXT NOT NULL,\n    unreachable_at TEXT NULL,\n    PRIMARY KEY (team, agent)\n)"
+    },
+    {
+      "name": "hook_registration",
+      "type": "table",
+      "comment": "One row per hook registered for a team and phase, keyed by team, phase and hook name. A disabled registration keeps its row with disabled_at set. Written by the hook register and disable paths and read by the hook dispatch and hook registry routes.",
+      "columns": [
+        {
+          "name": "active",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "1",
+          "comment": "1 while the registration is active, 0 after it is disabled."
+        },
+        {
+          "name": "custom",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'{}'",
+          "comment": "JSON object of extra fields supplied at registration, stored as text."
+        },
+        {
+          "name": "cwd",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Working directory sent with each hook request."
+        },
+        {
+          "name": "disabled_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Time the hook was disabled. NULL while active."
+        },
+        {
+          "name": "hook",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Hook name: task.assign, task.start, task.close, task.move, task.list, task.events, cron.tick or cron.stop."
+        },
+        {
+          "name": "module_path",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Path of the hook module to run."
+        },
+        {
+          "name": "phase",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Phase id the registration applies to."
+        },
+        {
+          "name": "registered_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time the hook was registered, as timestamp text. Kept while the registration stays active. Replaced when a disabled hook is registered again."
+        },
+        {
+          "name": "registered_by",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent that registered the hook."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team that owns the registration (primary key with phase and hook)."
+        },
+        {
+          "name": "timeout_ms",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Hook run timeout in milliseconds. Must be greater than 0."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_hook_registration_1",
+          "def": "PRIMARY KEY (team, phase, hook)",
+          "table": "hook_registration",
+          "columns": [
+            "team",
+            "phase",
+            "hook"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(timeout_ms \u003e 0)",
+          "table": "hook_registration",
+          "columns": [
+            "timeout_ms"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(active IN (0, 1))",
+          "table": "hook_registration",
+          "columns": [
+            "active"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((active = 1) = (disabled_at IS NULL))",
+          "table": "hook_registration",
+          "columns": [
+            "active",
+            "disabled_at"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_hook_registration_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, phase, hook)",
+          "table": "hook_registration",
+          "columns": [
+            "team",
+            "phase",
+            "hook"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE hook_registration (\n    team TEXT NOT NULL,\n    phase TEXT NOT NULL,\n    hook TEXT NOT NULL,\n    module_path TEXT NOT NULL,\n    cwd TEXT NOT NULL,\n    timeout_ms INTEGER NOT NULL CHECK(timeout_ms \u003e 0),\n    custom TEXT NOT NULL DEFAULT '{}',\n    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),\n    registered_by TEXT NOT NULL,\n    registered_at TEXT NOT NULL,\n    disabled_at TEXT NULL,\n    CHECK ((active = 1) = (disabled_at IS NULL)),\n    PRIMARY KEY (team, phase, hook)\n)"
+    },
+    {
+      "name": "mail_message_search_documents",
+      "type": "table",
+      "comment": "One row per searchable mailbox message copy, holding the text and flattened tag and variable values that mail_messages_fts indexes. Written in the same transaction as the mail_messages row, and kept in step with mail_messages_fts by triggers.",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent name of the mailbox that holds this copy; part of the unique key."
+        },
+        {
+          "name": "body_text",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Indexed message text; empty for template-backed messages, whose text is indexed through message_templates_fts."
+        },
+        {
+          "name": "from_agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Sender agent name indexed for search; empty string when absent."
+        },
+        {
+          "name": "message_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 envelope timestamp copied from mail_messages; empty string when no value was available."
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "ULID message identifier copied from mail_messages, NULL when the message has none."
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Message key of the mail_messages row this document mirrors; part of the unique key."
+        },
+        {
+          "name": "search_rowid",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Integer primary key; the rowid used to link this row to mail_messages_fts."
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''",
+          "comment": "Indexed summary text; empty string when the message has none."
+        },
+        {
+          "name": "tags",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''",
+          "comment": "Space-separated values flattened from tags_json, with keys sorted; empty string when there are no tags."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team name of the mailbox that holds this copy; part of the unique key."
+        },
+        {
+          "name": "var_values",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''",
+          "comment": "Space-separated values flattened from vars_json; empty for ordinary messages, which store no variables."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_mail_message_search_documents_1",
+          "def": "UNIQUE (team, agent, message_key)",
+          "table": "mail_message_search_documents",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "search_rowid",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (search_rowid)",
+          "table": "mail_message_search_documents",
+          "columns": [
+            "search_rowid"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_message_search_documents_1",
+          "type": "UNIQUE",
+          "def": "UNIQUE (team, agent, message_key)",
+          "table": "mail_message_search_documents",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "triggers": [
+        {
+          "name": "mail_message_search_documents_ad",
+          "def": "CREATE TRIGGER mail_message_search_documents_ad\nAFTER DELETE ON mail_message_search_documents BEGIN\n    INSERT INTO mail_messages_fts(mail_messages_fts, rowid, body_text, summary, tags, var_values, from_agent)\n    VALUES ('delete', old.search_rowid, old.body_text, old.summary, old.tags, old.var_values, old.from_agent);\nEND"
+        },
+        {
+          "name": "mail_message_search_documents_ai",
+          "def": "CREATE TRIGGER mail_message_search_documents_ai\nAFTER INSERT ON mail_message_search_documents BEGIN\n    INSERT INTO mail_messages_fts(rowid, body_text, summary, tags, var_values, from_agent)\n    VALUES (new.search_rowid, new.body_text, new.summary, new.tags, new.var_values, new.from_agent);\nEND"
+        },
+        {
+          "name": "mail_message_search_documents_au",
+          "def": "CREATE TRIGGER mail_message_search_documents_au\nAFTER UPDATE ON mail_message_search_documents BEGIN\n    INSERT INTO mail_messages_fts(mail_messages_fts, rowid, body_text, summary, tags, var_values, from_agent)\n    VALUES ('delete', old.search_rowid, old.body_text, old.summary, old.tags, old.var_values, old.from_agent);\n    INSERT INTO mail_messages_fts(rowid, body_text, summary, tags, var_values, from_agent)\n    VALUES (new.search_rowid, new.body_text, new.summary, new.tags, new.var_values, new.from_agent);\nEND"
+        }
+      ],
+      "def": "CREATE TABLE mail_message_search_documents (\n    search_rowid INTEGER PRIMARY KEY,\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    message_id TEXT NULL,\n    message_at TEXT NOT NULL,\n    body_text TEXT NOT NULL,\n    summary TEXT NOT NULL DEFAULT '',\n    tags TEXT NOT NULL DEFAULT '',\n    var_values TEXT NOT NULL DEFAULT '',\n    from_agent TEXT NOT NULL,\n    UNIQUE(team, agent, message_key)\n)"
+    },
+    {
+      "name": "mail_message_states",
+      "type": "table",
+      "comment": "One row per mailbox message copy holding its mutable state (read flag, acknowledgement, expiry, soft delete and nudge schedule), keyed like mail_messages. Written by the writer on insert, read, acknowledge, clear and nudge updates; read by mailbox filters, the nudge store and the decomposed_messages view.",
+      "columns": [
+        {
+          "name": "acknowledged_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 time the message was acknowledged, NULL until then."
+        },
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent name of the mailbox; part of the primary key and the foreign key to mail_messages."
+        },
+        {
+          "name": "deleted_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 time the message was soft-deleted by a clear operation; read filters hide rows where this is set."
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 expiry time; read filters hide the message once this time has passed."
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Message key of the mail_messages row this state belongs to; part of the primary key."
+        },
+        {
+          "name": "nudge_attempts",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "Count of failed automatic nudge deliveries for the current nudge, 0 to 5; reset to 0 when it reaches the limit of 5 and the nudge is rescheduled."
+        },
+        {
+          "name": "nudge_pending_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 time the pending nudge for this message is next due; NULL when no nudge is pending."
+        },
+        {
+          "name": "pending_ack_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 time the message was flagged as needing acknowledgement, NULL when it does not."
+        },
+        {
+          "name": "read",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "Read flag, 1 when read and 0 when unread; CHECK allows only 0 or 1."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team name; part of the primary key and the foreign key to mail_messages."
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 time of the last write to this state row, NULL when never set."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_mail_message_states_mailbox",
+          "def": "CREATE INDEX idx_mail_message_states_mailbox\n    ON mail_message_states(team, agent)",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        },
+        {
+          "name": "idx_mail_message_states_pending",
+          "def": "CREATE INDEX idx_mail_message_states_pending\n                ON mail_message_states(team, agent, message_key)\n                WHERE nudge_pending_at IS NOT NULL",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_message_states_1",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(read IN (0, 1))",
+          "table": "mail_message_states",
+          "columns": [
+            "read"
+          ]
+        },
+        {
+          "name": "- (Foreign key ID: 0)",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (team, agent, message_key) REFERENCES mail_messages (team, agent, message_key) ON UPDATE NO ACTION ON DELETE CASCADE MATCH NONE",
+          "table": "mail_message_states",
+          "referenced_table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ],
+          "referenced_columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_message_states_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE mail_message_states (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    read INTEGER NOT NULL DEFAULT 0 CHECK(read IN (0, 1)),\n    pending_ack_at TEXT NULL,\n    acknowledged_at TEXT NULL,\n    expires_at TEXT NULL,\n    deleted_at TEXT NULL,\n    updated_at TEXT NULL,\n    nudge_pending_at TEXT NULL,\n    nudge_attempts INTEGER NOT NULL DEFAULT 0,\n    PRIMARY KEY (team, agent, message_key),\n    FOREIGN KEY (team, agent, message_key)\n        REFERENCES mail_messages(team, agent, message_key)\n        ON DELETE CASCADE\n)"
+    },
+    {
+      "name": "mail_messages",
+      "type": "table",
+      "comment": "One row per message copy in one agent's mailbox, keyed by team, agent and message_key. Written by the SQLite writer when a message is admitted and when a template-backed message is decomposed; read by mailbox listing, read, search and the decomposed_messages view.",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Recipient agent name whose mailbox holds this copy."
+        },
+        {
+          "name": "applied_template_tags_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON array of tags applied by the template's workflow; NULL when no workflow."
+        },
+        {
+          "name": "category",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Message category from the message's 'category' metadata, or from the template admission; NULL when unset."
+        },
+        {
+          "name": "content_format",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Content format from the message's 'content_format' metadata, or from the template admission; NULL when unset."
+        },
+        {
+          "name": "destination_chat_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Destination chat identifier from the envelope, NULL when absent."
+        },
+        {
+          "name": "effective_tags_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON array of effective workflow tags; NULL when no workflow."
+        },
+        {
+          "name": "envelope_json",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Serialized message envelope as JSON (sender, text, timestamps, read flag, thread and task fields, and extra metadata); not NULL."
+        },
+        {
+          "name": "from_agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Sender agent name from the envelope."
+        },
+        {
+          "name": "message_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Envelope timestamp in RFC 3339 format, UTC."
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "ULID message identifier from the envelope, NULL when absent; unique per mailbox when present."
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Immutable message key, 'atm:\u003cmessage id\u003e' or 'ext:\u003cvalue\u003e'; the table CHECK requires one of those prefixes."
+        },
+        {
+          "name": "message_text",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Message body text; NULL for template-backed messages, whose body is rendered from template_sha and vars_json."
+        },
+        {
+          "name": "parent_message_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "message_id of the message this one follows, NULL when not threaded; at most one row per mailbox may name a given parent."
+        },
+        {
+          "name": "recorded_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "RFC 3339 UTC time the store recorded this row, set by the writer at insert."
+        },
+        {
+          "name": "source_chat_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Source chat identifier from the envelope, NULL when absent."
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Summary from the envelope; NULL when absent."
+        },
+        {
+          "name": "tags_json",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'[]'",
+          "comment": "JSON array of string tags on this message; '[]' when there are none."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team name of the mailbox that holds this copy."
+        },
+        {
+          "name": "template_sha",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "SHA identity of the template used to decompose this message (joins message_templates.template_sha); NULL for ordinary messages."
+        },
+        {
+          "name": "thread_mode",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Thread behaviour, 'add-details' or 'supersede', NULL when not set."
+        },
+        {
+          "name": "vars_json",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "JSON object of template variable values for a template-backed message; NULL for ordinary messages."
+        },
+        {
+          "name": "workflow_iteration",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow iteration value from the template workflow declaration; NULL when there is no iteration or no workflow."
+        },
+        {
+          "name": "workflow_scope_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow scope identifier from the template workflow declaration; NULL when no workflow."
+        },
+        {
+          "name": "workflow_scope_kind",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow scope kind from the template workflow declaration; NULL when the message has no workflow."
+        },
+        {
+          "name": "workflow_stage",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow stage from the template workflow declaration; NULL when no workflow."
+        },
+        {
+          "name": "workflow_state",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow state from the template workflow declaration; NULL when no workflow."
+        },
+        {
+          "name": "workflow_transition",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Workflow transition from the template workflow declaration; NULL when no workflow."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_mail_messages_mailbox",
+          "def": "CREATE INDEX idx_mail_messages_mailbox\n    ON mail_messages(team, agent)",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        },
+        {
+          "name": "idx_mail_messages_message_key",
+          "def": "CREATE INDEX idx_mail_messages_message_key\n    ON mail_messages(message_key)",
+          "table": "mail_messages",
+          "columns": [
+            "message_key"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_messages_1",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        },
+        {
+          "name": "uq_mail_messages_message_id",
+          "def": "CREATE UNIQUE INDEX uq_mail_messages_message_id\n    ON mail_messages(team, agent, message_id)\n    WHERE message_id IS NOT NULL",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_id"
+          ]
+        },
+        {
+          "name": "uq_mail_messages_single_successor",
+          "def": "CREATE UNIQUE INDEX uq_mail_messages_single_successor\n    ON mail_messages(team, agent, parent_message_id)\n    WHERE parent_message_id IS NOT NULL",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "parent_message_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(thread_mode IS NULL OR thread_mode IN ('add-details', 'supersede'))",
+          "table": "mail_messages",
+          "columns": [
+            "thread_mode"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(message_key GLOB 'atm:*' OR message_key GLOB 'ext:*')",
+          "table": "mail_messages",
+          "columns": [
+            "message_key"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_messages_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE mail_messages (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    envelope_json TEXT NOT NULL,\n    from_agent TEXT NOT NULL,\n    source_chat_id TEXT NULL,\n    destination_chat_id TEXT NULL,\n    message_text TEXT NULL,\n    template_sha TEXT NULL,\n    vars_json TEXT NULL,\n    category TEXT NULL,\n    content_format TEXT NULL,\n    tags_json TEXT NOT NULL DEFAULT '[]',\n    summary TEXT NULL,\n    message_at TEXT NOT NULL,\n    message_id TEXT NULL,\n    parent_message_id TEXT NULL,\n    thread_mode TEXT NULL CHECK(thread_mode IS NULL OR thread_mode IN ('add-details', 'supersede')),\n    recorded_at TEXT,\n    workflow_scope_kind TEXT NULL,\n    workflow_scope_id TEXT NULL,\n    workflow_state TEXT NULL,\n    workflow_stage TEXT NULL,\n    workflow_transition TEXT NULL,\n    workflow_iteration TEXT NULL,\n    applied_template_tags_json TEXT NULL,\n    effective_tags_json TEXT NULL,\n    CHECK(message_key GLOB 'atm:*' OR message_key GLOB 'ext:*'),\n    PRIMARY KEY (team, agent, message_key)\n)"
+    },
+    {
+      "name": "mail_messages_fts",
+      "type": "virtual table",
+      "comment": "External-content FTS5 full-text index over mail_message_search_documents, used by message search with MATCH and snippet. It has no rows of its own; its columns read the content table, and triggers on that table keep the index in step.",
+      "columns": [
+        {
+          "name": "body_text",
+          "type": "",
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.body_text."
+        },
+        {
+          "name": "from_agent",
+          "type": "",
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.from_agent."
+        },
+        {
+          "name": "summary",
+          "type": "",
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.summary."
+        },
+        {
+          "name": "tags",
+          "type": "",
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.tags."
+        },
+        {
+          "name": "var_values",
+          "type": "",
+          "nullable": true,
+          "comment": "Full-text index of mail_message_search_documents.var_values."
+        }
+      ],
+      "def": "CREATE VIRTUAL TABLE mail_messages_fts USING fts5(\n    body_text, summary, tags, var_values, from_agent,\n    content='mail_message_search_documents',\n    content_rowid='search_rowid',\n    tokenize='unicode61 remove_diacritics 2',\n    columnsize=0\n)"
+    },
+    {
+      "name": "mail_seen_watermarks",
+      "type": "table",
+      "comment": "One row per agent mailbox holding the last-seen timestamp recorded for it. Written by the writer when read display state is applied and read by the mailbox reader for seen-state selection.",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent name of the mailbox; part of the primary key."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team name; part of the primary key."
+        },
+        {
+          "name": "watermark",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 timestamp of the last-seen point; an upsert keeps the later of the stored and new values."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_mail_seen_watermarks_1",
+          "def": "PRIMARY KEY (team, agent)",
+          "table": "mail_seen_watermarks",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sqlite_autoindex_mail_seen_watermarks_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent)",
+          "table": "mail_seen_watermarks",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE mail_seen_watermarks (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    watermark TEXT NOT NULL,\n    PRIMARY KEY (team, agent)\n)"
+    },
+    {
+      "name": "message_template_search_documents",
+      "type": "table",
+      "comment": "One row per registered template, holding the text that message_templates_fts indexes. Written with each template registration and rebuilt from message_templates during schema migration.",
+      "columns": [
+        {
+          "name": "content_text",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Template text copied from message_templates.content_text, as indexed."
+        },
+        {
+          "name": "search_rowid",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Integer primary key; the rowid used to link this row to message_templates_fts."
+        },
+        {
+          "name": "template_sha",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Template SHA copied from message_templates; unique."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_message_template_search_documents_1",
+          "def": "UNIQUE (template_sha)",
+          "table": "message_template_search_documents",
+          "columns": [
+            "template_sha"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "search_rowid",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (search_rowid)",
+          "table": "message_template_search_documents",
+          "columns": [
+            "search_rowid"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_message_template_search_documents_1",
+          "type": "UNIQUE",
+          "def": "UNIQUE (template_sha)",
+          "table": "message_template_search_documents",
+          "columns": [
+            "template_sha"
+          ]
+        }
+      ],
+      "triggers": [
+        {
+          "name": "message_template_search_documents_ad",
+          "def": "CREATE TRIGGER message_template_search_documents_ad\nAFTER DELETE ON message_template_search_documents BEGIN\n    INSERT INTO message_templates_fts(message_templates_fts, rowid, content_text)\n    VALUES ('delete', old.search_rowid, old.content_text);\nEND"
+        },
+        {
+          "name": "message_template_search_documents_ai",
+          "def": "CREATE TRIGGER message_template_search_documents_ai\nAFTER INSERT ON message_template_search_documents BEGIN\n    INSERT INTO message_templates_fts(rowid, content_text)\n    VALUES (new.search_rowid, new.content_text);\nEND"
+        },
+        {
+          "name": "message_template_search_documents_au",
+          "def": "CREATE TRIGGER message_template_search_documents_au\nAFTER UPDATE ON message_template_search_documents BEGIN\n    INSERT INTO message_templates_fts(message_templates_fts, rowid, content_text)\n    VALUES ('delete', old.search_rowid, old.content_text);\n    INSERT INTO message_templates_fts(rowid, content_text)\n    VALUES (new.search_rowid, new.content_text);\nEND"
+        }
+      ],
+      "def": "CREATE TABLE message_template_search_documents (\n    search_rowid INTEGER PRIMARY KEY,\n    template_sha TEXT UNIQUE NOT NULL,\n    content_text TEXT NOT NULL\n)"
+    },
+    {
+      "name": "message_templates",
+      "type": "table",
+      "comment": "One row per immutable message template, keyed by its content SHA. Written once when a template is first admitted, with the raw bytes, the decoded text and the frontmatter; read when a template is loaded for send, render and search.",
+      "columns": [
+        {
+          "name": "content_bytes",
+          "type": "BLOB",
+          "nullable": false,
+          "comment": "Raw bytes of the template file as admitted."
+        },
+        {
+          "name": "content_text",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "UTF-8 text decoded from content_bytes; must equal the decoded bytes at admission."
+        },
+        {
+          "name": "first_seen_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 time the template was first registered."
+        },
+        {
+          "name": "first_seen_by",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent name of the sender that first registered the template."
+        },
+        {
+          "name": "output_format",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Output contract, 'text' or 'json'; NULL for rows admitted before this column existed."
+        },
+        {
+          "name": "schema_json",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'{}'",
+          "comment": "JSON of the template frontmatter (required variables, defaults, metadata, tags and workflow declaration); '{}' when not set."
+        },
+        {
+          "name": "template_name",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Value of the template's metadata.name key, NULL when the template declares none."
+        },
+        {
+          "name": "template_sha",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Content identity of the template, a 64-character lowercase SHA-256 hex value computed by the sc-sha crate; primary key."
+        },
+        {
+          "name": "template_type",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Value of the template's metadata.type key, NULL when the template declares none."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_message_templates_type",
+          "def": "CREATE INDEX idx_message_templates_type\n    ON message_templates(template_type) WHERE template_type IS NOT NULL",
+          "table": "message_templates",
+          "columns": [
+            "template_type"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_message_templates_1",
+          "def": "PRIMARY KEY (template_sha)",
+          "table": "message_templates",
+          "columns": [
+            "template_sha"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sqlite_autoindex_message_templates_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (template_sha)",
+          "table": "message_templates",
+          "columns": [
+            "template_sha"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE message_templates (\n    template_sha TEXT NOT NULL PRIMARY KEY,\n    template_type TEXT NULL,\n    template_name TEXT NULL,\n    content_bytes BLOB NOT NULL,\n    content_text TEXT NOT NULL,\n    output_format TEXT NULL,\n    schema_json TEXT NOT NULL DEFAULT '{}',\n    first_seen_at TEXT NOT NULL,\n    first_seen_by TEXT NOT NULL\n)"
+    },
+    {
+      "name": "message_templates_fts",
+      "type": "virtual table",
+      "comment": "External-content FTS5 full-text index over message_template_search_documents.content_text, used for template search. It has no rows of its own; triggers on the content table keep it in step.",
+      "columns": [
+        {
+          "name": "content_text",
+          "type": "",
+          "nullable": true,
+          "comment": "Full-text index of message_template_search_documents.content_text."
+        }
+      ],
+      "def": "CREATE VIRTUAL TABLE message_templates_fts USING fts5(\n    content_text,\n    content='message_template_search_documents',\n    content_rowid='search_rowid',\n    tokenize='unicode61 remove_diacritics 2'\n)"
+    },
+    {
+      "name": "peer_https_interfaces",
+      "type": "table",
+      "comment": "One row per HTTPS listener configuration for cross-host peer traffic. Written by save_interface and removed by remove_interface in peer_config_store.rs; read to list configured listeners.",
+      "columns": [
+        {
+          "name": "advertise_host",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Host name advertised to peers for reaching this listener. Parsed as a host name on read."
+        },
+        {
+          "name": "bind_addr",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Local socket address the listener binds to, such as 127.0.0.1:43101. Primary key."
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Whether the listener is enabled: 1 for enabled, 0 for disabled. Constrained by CHECK to 0 or 1."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_peer_https_interfaces_enabled",
+          "def": "CREATE INDEX idx_peer_https_interfaces_enabled\n    ON peer_https_interfaces(enabled)",
+          "table": "peer_https_interfaces",
+          "columns": [
+            "enabled"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_peer_https_interfaces_1",
+          "def": "PRIMARY KEY (bind_addr)",
+          "table": "peer_https_interfaces",
+          "columns": [
+            "bind_addr"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(enabled IN (0, 1))",
+          "table": "peer_https_interfaces",
+          "columns": [
+            "enabled"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_peer_https_interfaces_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (bind_addr)",
+          "table": "peer_https_interfaces",
+          "columns": [
+            "bind_addr"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE peer_https_interfaces (\n    bind_addr TEXT NOT NULL PRIMARY KEY,\n    advertise_host TEXT NOT NULL,\n    enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))\n)"
+    },
+    {
+      "name": "peer_local_certificate",
+      "type": "table",
+      "comment": "Single row holding the identity of this host's TLS certificate for the HTTPS peer listener. Written by save_local_certificate and read by local_certificate in peer_config_store.rs; the TLS loader in atm-storage tls.rs uses the reference to load the certificate.",
+      "columns": [
+        {
+          "name": "fingerprint",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Public fingerprint of the local certificate as a non-blank string. Stored and returned without parsing beyond the non-blank check."
+        },
+        {
+          "name": "private_key_ref",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Reference to the private key material as a non-blank string. TlsIdentity::load in atm-storage tls.rs opens this value as a file path to a PEM bundle, so it is a file path in practice."
+        },
+        {
+          "name": "singleton",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Fixed key that must be 1; the CHECK and primary key allow at most one row."
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(singleton = 1)",
+          "table": "peer_local_certificate",
+          "columns": [
+            "singleton"
+          ]
+        },
+        {
+          "name": "singleton",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (singleton)",
+          "table": "peer_local_certificate",
+          "columns": [
+            "singleton"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE peer_local_certificate (\n    singleton INTEGER NOT NULL PRIMARY KEY CHECK(singleton = 1),\n    fingerprint TEXT NOT NULL,\n    private_key_ref TEXT NOT NULL\n)"
+    },
+    {
+      "name": "peer_trusted_peers",
+      "type": "table",
+      "comment": "One row per remote peer host pinned as trusted for the cross-host HTTPS listener. Written by save_trusted_peer and removed by remove_trusted_peer in peer_config_store.rs; read to list peers or look one up by host.",
+      "columns": [
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Whether the peer is enabled: 1 for enabled, 0 for disabled. Constrained by CHECK to 0 or 1."
+        },
+        {
+          "name": "fingerprint",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Pinned certificate fingerprint expected from this peer as a non-blank string."
+        },
+        {
+          "name": "host",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Host name of the trusted peer, parsed as a host name on read. Primary key."
+        },
+        {
+          "name": "https_port",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "43101",
+          "comment": "TCP port of the peer's HTTPS listener, from 1 to 65535. Defaults to 43101. Read as a non-zero port; a stored zero is reported as a validation error."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_peer_trusted_peers_enabled",
+          "def": "CREATE INDEX idx_peer_trusted_peers_enabled\n    ON peer_trusted_peers(enabled)",
+          "table": "peer_trusted_peers",
+          "columns": [
+            "enabled"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_peer_trusted_peers_1",
+          "def": "PRIMARY KEY (host)",
+          "table": "peer_trusted_peers",
+          "columns": [
+            "host"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(enabled IN (0, 1))",
+          "table": "peer_trusted_peers",
+          "columns": [
+            "enabled"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(https_port BETWEEN 1 AND 65535)",
+          "table": "peer_trusted_peers",
+          "columns": [
+            "https_port"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_peer_trusted_peers_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (host)",
+          "table": "peer_trusted_peers",
+          "columns": [
+            "host"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE peer_trusted_peers (\n    host TEXT NOT NULL PRIMARY KEY,\n    fingerprint TEXT NOT NULL,\n    enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),\n    https_port INTEGER NOT NULL DEFAULT 43101 CHECK(https_port BETWEEN 1 AND 65535)\n)"
+    },
+    {
+      "name": "prompt_handoffs",
+      "type": "table",
+      "comment": "One row per prompt or nudge handed to an agent for a task, deduplicated by team, agent, message, kind and attempt. Written when a handoff is recorded; a repeated insert returns the existing row. Read by list_prompt_handoffs.",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent that received the prompt."
+        },
+        {
+          "name": "at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time the handoff was recorded, as timestamp text. For steer, this is the triggering message's timestamp."
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "Reminder attempt number. 0 for prompts that are not reminders."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Built-in nudge template kind, stored as its snake_case name: delivery, delivery_ack, queue, queue_ack, acknowledge, task_queued, task_ready, task_reminder, task_started, task_complete, task_closed or cron."
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Message id of the message that triggered the prompt."
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Task the prompt concerns."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team of the receiving agent."
+        },
+        {
+          "name": "trigger",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "What caused the handoff: steer (received-message hook) or task_pass."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "prompt_handoffs_task",
+          "def": "CREATE INDEX prompt_handoffs_task ON prompt_handoffs(team, task_id, at)",
+          "table": "prompt_handoffs",
+          "columns": [
+            "team",
+            "task_id",
+            "at"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_prompt_handoffs_1",
+          "def": "UNIQUE (team, agent, message_key, kind, attempt)",
+          "table": "prompt_handoffs",
+          "columns": [
+            "team",
+            "agent",
+            "message_key",
+            "kind",
+            "attempt"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(attempt \u003e= 0)",
+          "table": "prompt_handoffs",
+          "columns": [
+            "attempt",
+            "at"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(trigger IN ('steer', 'task_pass'))",
+          "table": "prompt_handoffs",
+          "columns": [
+            "trigger"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_prompt_handoffs_1",
+          "type": "UNIQUE",
+          "def": "UNIQUE (team, agent, message_key, kind, attempt)",
+          "table": "prompt_handoffs",
+          "columns": [
+            "team",
+            "agent",
+            "message_key",
+            "kind",
+            "attempt"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE prompt_handoffs (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    kind TEXT NOT NULL,\n    task_id TEXT NOT NULL,\n    attempt INTEGER NOT NULL DEFAULT 0 CHECK(attempt \u003e= 0),\n    trigger TEXT NOT NULL CHECK(trigger IN ('steer', 'task_pass')),\n    at TEXT NOT NULL,\n    UNIQUE (team, agent, message_key, kind, attempt)\n)"
+    },
+    {
+      "name": "search_projection_schema",
+      "type": "table",
+      "comment": "Single-row table recording the schema version of the search projection tables. Read at startup to decide whether the search tables need migration or a rebuild.",
+      "columns": [
+        {
+          "name": "singleton",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "Always 1; primary key with a CHECK that allows only 1."
+        },
+        {
+          "name": "version",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Search projection schema version; the code currently writes 2."
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(singleton = 1)",
+          "table": "search_projection_schema",
+          "columns": [
+            "singleton"
+          ]
+        },
+        {
+          "name": "singleton",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (singleton)",
+          "table": "search_projection_schema",
+          "columns": [
+            "singleton"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE search_projection_schema (\n    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),\n    version INTEGER NOT NULL\n)"
+    },
+    {
+      "name": "task_events",
+      "type": "table",
+      "comment": "One row per event in a task's history, numbered by seq within each task, so it is an append-only audit trail. Written by the task writers and the reminder and lead-notification paths; read by atm task events and task history.",
+      "columns": [
+        {
+          "name": "actor",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Who caused the event: an agent name, or atm-daemon for daemon-written events."
+        },
+        {
+          "name": "assignee",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Assignee of the task at the time of the event."
+        },
+        {
+          "name": "at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time the event was recorded, as timestamp text."
+        },
+        {
+          "name": "close_outcome",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Close result for a close event: completed, refused or cancelled. NULL otherwise."
+        },
+        {
+          "name": "detail",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Free text: a close reason, a from-to queue position for a move, or an error code and message for a failed write."
+        },
+        {
+          "name": "event",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Event kind: assigned, acked, started, completed, refused, cancelled, reassigned, reopened, rejected, reminded, lead_notified, moved, migrated or reminders_reset."
+        },
+        {
+          "name": "from_state",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Task state before the event (assigned, active or complete). NULL when the event does not record one."
+        },
+        {
+          "name": "marker",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Optional reminder marker: resend or assignment_missing. The production writers currently leave it NULL."
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Message id linked to the event, when there is one."
+        },
+        {
+          "name": "outcome",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Result of a reminder event: emitted, unrenderable or blocked."
+        },
+        {
+          "name": "seq",
+          "type": "INTEGER",
+          "nullable": false,
+          "comment": "Event number within one task, starting at 1 and incremented for each event."
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Task the event belongs to."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team that owns the task (primary key with task_id and seq)."
+        },
+        {
+          "name": "to_state",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Task state after the event, with the same allowed values as from_state."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_task_events_1",
+          "def": "PRIMARY KEY (team, task_id, seq)",
+          "table": "task_events",
+          "columns": [
+            "team",
+            "task_id",
+            "seq"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(close_outcome IN ('completed', 'refused', 'cancelled'))",
+          "table": "task_events",
+          "columns": [
+            "close_outcome",
+            "outcome"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(outcome IN ('emitted', 'unrenderable', 'blocked'))",
+          "table": "task_events",
+          "columns": [
+            "outcome"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(marker IN ('resend', 'assignment_missing'))",
+          "table": "task_events",
+          "columns": [
+            "marker"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_task_events_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, task_id, seq)",
+          "table": "task_events",
+          "columns": [
+            "team",
+            "task_id",
+            "seq"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE task_events (\n    team TEXT NOT NULL,\n    task_id TEXT NOT NULL,\n    assignee TEXT NOT NULL,\n    seq INTEGER NOT NULL,\n    at TEXT NOT NULL,\n    event TEXT NOT NULL,\n    from_state TEXT NULL,\n    to_state TEXT NULL,\n    close_outcome TEXT NULL CHECK(close_outcome IN ('completed', 'refused', 'cancelled')),\n    actor TEXT NOT NULL,\n    message_id TEXT NULL,\n    outcome TEXT NULL CHECK(outcome IN ('emitted', 'unrenderable', 'blocked')),\n    marker TEXT NULL CHECK(marker IN ('resend', 'assignment_missing')),\n    detail TEXT NULL,\n    PRIMARY KEY (team, task_id, seq)\n)"
+    },
+    {
+      "name": "tasks",
+      "type": "table",
+      "comment": "One row per task assigned to a team member, keyed by team and task_id, holding the task's current state. Written by the task assign, start, move, close and reminder writers and read by the task list, history and open-task queries.",
+      "columns": [
+        {
+          "name": "assigned_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time of the current assignment or reassignment, as timestamp text. Orders the open-task and history queries."
+        },
+        {
+          "name": "assignee",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent the task is currently assigned to. Changes on reassignment."
+        },
+        {
+          "name": "assigner",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Sender of the assignment message that created or last reassigned the task."
+        },
+        {
+          "name": "assignment_message_id",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Message id of the assignment message the current assignment came from."
+        },
+        {
+          "name": "close_outcome",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Close result, set only when state is complete: completed, refused or cancelled. NULL otherwise."
+        },
+        {
+          "name": "description",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Text of the assignment message."
+        },
+        {
+          "name": "last_reminded_at",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Time of the most recent reminder for the current assignment. NULL when none has been sent or after a reminder reset."
+        },
+        {
+          "name": "lead_notified_count",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "Number of times the lead was notified about this task. Set to 0 on assignment and on start."
+        },
+        {
+          "name": "position",
+          "type": "INTEGER",
+          "nullable": true,
+          "comment": "1-based queue position among the assignee's open tasks, where 1 is the head. NULL once the task is complete. Unique per assignee among open tasks."
+        },
+        {
+          "name": "reminder_count",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0",
+          "comment": "Number of reminders sent for the current assignment. Set to 0 on assignment and by a reminder reset."
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Task state: assigned, active or complete."
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Task identifier, unique within the team (primary key with team)."
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Team that owns the task."
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Time of the last change to the row, as timestamp text."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_tasks_1",
+          "def": "PRIMARY KEY (team, task_id)",
+          "table": "tasks",
+          "columns": [
+            "team",
+            "task_id"
+          ]
+        },
+        {
+          "name": "tasks_open_by_member",
+          "def": "CREATE INDEX tasks_open_by_member\n    ON tasks(team, assignee, assigned_at) WHERE state \u003c\u003e 'complete'",
+          "table": "tasks",
+          "columns": [
+            "team",
+            "assignee",
+            "assigned_at"
+          ]
+        },
+        {
+          "name": "tasks_position_per_member",
+          "def": "CREATE UNIQUE INDEX tasks_position_per_member\n    ON tasks(team, assignee, position) WHERE state \u003c\u003e 'complete'",
+          "table": "tasks",
+          "columns": [
+            "team",
+            "assignee",
+            "position"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(state IN ('assigned', 'active', 'complete'))",
+          "table": "tasks",
+          "columns": [
+            "state"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(close_outcome IN ('completed', 'refused', 'cancelled'))",
+          "table": "tasks",
+          "columns": [
+            "close_outcome"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(position IS NULL OR position \u003e= 1)",
+          "table": "tasks",
+          "columns": [
+            "position"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((state = 'complete') = (close_outcome IS NOT NULL))",
+          "table": "tasks",
+          "columns": [
+            "state",
+            "close_outcome"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK ((state = 'complete') = (position IS NULL))",
+          "table": "tasks",
+          "columns": [
+            "state",
+            "position"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_tasks_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, task_id)",
+          "table": "tasks",
+          "columns": [
+            "team",
+            "task_id"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE tasks (\n    team TEXT NOT NULL,\n    task_id TEXT NOT NULL,\n    assignee TEXT NOT NULL,\n    assigner TEXT NOT NULL,\n    state TEXT NOT NULL CHECK(state IN ('assigned', 'active', 'complete')),\n    close_outcome TEXT NULL CHECK(close_outcome IN ('completed', 'refused', 'cancelled')),\n    position INTEGER NULL CHECK(position IS NULL OR position \u003e= 1),\n    assignment_message_id TEXT NOT NULL,\n    description TEXT NOT NULL,\n    assigned_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    last_reminded_at TEXT NULL,\n    reminder_count INTEGER NOT NULL DEFAULT 0,\n    lead_notified_count INTEGER NOT NULL DEFAULT 0,\n    PRIMARY KEY (team, task_id),\n    CHECK ((state = 'complete') = (close_outcome IS NOT NULL)),\n    CHECK ((state = 'complete') = (position IS NULL))\n)"
+    },
+    {
+      "name": "team_nudge_template_overrides",
+      "type": "table",
+      "comment": "One row per team and built-in nudge template kind that overrides or disables the default nudge text. Written and read by nudge_template_override_store.rs and used when the daemon builds nudges for a team.",
+      "columns": [
+        {
+          "name": "mode",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'override'",
+          "comment": "Either 'override' (use template_body in place of the default) or 'disabled' (do not send this nudge). Constrained by CHECK. Defaults to 'override'."
+        },
+        {
+          "name": "team_name",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Name of the team the override applies to. Part of the primary key."
+        },
+        {
+          "name": "template_body",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Replacement nudge template text. Must be non-blank for mode 'override'; written as empty string for mode 'disabled'."
+        },
+        {
+          "name": "template_kind",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Built-in nudge template kind in snake_case, such as 'delivery', 'queue_ack', 'task_ready' or 'cron'. Part of the primary key."
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of when the override was last set or disabled."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_team_nudge_template_overrides_team_name",
+          "def": "CREATE INDEX idx_team_nudge_template_overrides_team_name\n    ON team_nudge_template_overrides(team_name)",
+          "table": "team_nudge_template_overrides",
+          "columns": [
+            "team_name"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_team_nudge_template_overrides_1",
+          "def": "PRIMARY KEY (team_name, template_kind)",
+          "table": "team_nudge_template_overrides",
+          "columns": [
+            "team_name",
+            "template_kind"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(mode IN ('override', 'disabled'))",
+          "table": "team_nudge_template_overrides",
+          "columns": [
+            "mode"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_team_nudge_template_overrides_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team_name, template_kind)",
+          "table": "team_nudge_template_overrides",
+          "columns": [
+            "team_name",
+            "template_kind"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE team_nudge_template_overrides (\n    team_name TEXT NOT NULL,\n    template_kind TEXT NOT NULL,\n    mode TEXT NOT NULL DEFAULT 'override'\n        CHECK(mode IN ('override', 'disabled')),\n    template_body TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    PRIMARY KEY (team_name, template_kind)\n)"
+    },
+    {
+      "name": "team_roster",
+      "type": "table",
+      "comment": "One row per agent member of a team, as the roster snapshot the daemon keeps. Read and replaced by the roster store in atm-storage-rusqlite (roster_store.rs, roster_runtime.rs) and used by atm-core team admin, doctor and send/read paths.",
+      "columns": [
+        {
+          "name": "agent_name",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Name of the agent within the team. Part of the primary key."
+        },
+        {
+          "name": "agent_type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''",
+          "comment": "Agent type label as a string. Defaults to empty string; the code writes the AgentType value."
+        },
+        {
+          "name": "harness",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Agent runtime that hosts the member. Constrained by CHECK to 'claude-code', 'codex-cli', 'gemini-cli', 'opencode', 'hermes' or 'python-graft'."
+        },
+        {
+          "name": "member_kind",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Whether the member is permanent or ephemeral. Constrained by CHECK to 'permanent' or 'ephemeral'."
+        },
+        {
+          "name": "metadata_json",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'{}'",
+          "comment": "JSON object of extra member fields, stored as text. Defaults to '{}'. The code reads an 'alias' key from it for display."
+        },
+        {
+          "name": "model",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''",
+          "comment": "Model name as a string. Defaults to empty string."
+        },
+        {
+          "name": "recipient_pane_id",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Terminal pane identifier used to deliver to the member. NULL when none is set."
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "nullable": true,
+          "comment": "Source label for the member. The canonical replace path writes NULL and no reader in roster_store.rs uses it."
+        },
+        {
+          "name": "team_name",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "Name of the team the member belongs to. Part of the primary key."
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false,
+          "comment": "RFC 3339 UTC timestamp of the last write to the row."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_team_roster_team_name",
+          "def": "CREATE INDEX idx_team_roster_team_name\n    ON team_roster(team_name)",
+          "table": "team_roster",
+          "columns": [
+            "team_name"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_team_roster_1",
+          "def": "PRIMARY KEY (team_name, agent_name)",
+          "table": "team_roster",
+          "columns": [
+            "team_name",
+            "agent_name"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(member_kind IN ('permanent', 'ephemeral'))",
+          "table": "team_roster",
+          "columns": [
+            "member_kind"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(harness IN ('claude-code', 'codex-cli', 'gemini-cli', 'opencode', 'hermes', 'python-graft'))",
+          "table": "team_roster",
+          "columns": [
+            "harness"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_team_roster_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team_name, agent_name)",
+          "table": "team_roster",
+          "columns": [
+            "team_name",
+            "agent_name"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE team_roster (\n    team_name TEXT NOT NULL,\n    agent_name TEXT NOT NULL,\n    member_kind TEXT NOT NULL CHECK(member_kind IN ('permanent', 'ephemeral')),\n    harness TEXT NOT NULL CHECK(harness IN ('claude-code', 'codex-cli', 'gemini-cli', 'opencode', 'hermes', 'python-graft')),\n    agent_type TEXT NOT NULL DEFAULT '',\n    model TEXT NOT NULL DEFAULT '',\n    metadata_json TEXT NOT NULL DEFAULT '{}',\n    source TEXT,\n    recipient_pane_id TEXT NULL,\n    updated_at TEXT NOT NULL,\n    PRIMARY KEY (team_name, agent_name)\n)"
+    }
+  ],
+  "relations": [
+    {
+      "table": "mail_message_states",
+      "columns": [
+        "team",
+        "agent",
+        "message_key"
+      ],
+      "cardinality": "zero_or_one",
+      "parent_table": "mail_messages",
+      "parent_columns": [
+        "team",
+        "agent",
+        "message_key"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (team, agent, message_key) REFERENCES mail_messages (team, agent, message_key) ON UPDATE NO ACTION ON DELETE CASCADE MATCH NONE"
+    }
+  ],
+  "driver": {
+    "name": "sqlite",
+    "database_version": "3.54.1"
+  }
+}

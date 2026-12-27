@@ -1,5 +1,5 @@
 {
-  "review": "Reviewed OpenAPI removals and changed values for the BB.7 message-body documentation correction, BK.7 HTTP API 1.13.0 minor bump (additive six hook/cron routes, schemas, X-ATM-Hook-Actions header, DoctorReport.hooks), and BK.8 HTTP API 1.14.0 minor bump (ATM_TASK_MAX_ACTIVE_REACHED; ADR-061 D5). BW.1: Rand approved deleting the unused tool sender code in issue #2644; team-lead confirmed routes were never wired and no coexistence window is required (ATM 01M92P145HPV6PCQBYRGNJ6FRM).",
+  "review": "Reviewed OpenAPI removals and changed values for the BB.7 message-body documentation correction, BK.7 HTTP API 1.13.0 minor bump (additive six hook/cron routes, schemas, X-ATM-Hook-Actions header, DoctorReport.hooks), and BK.8 HTTP API 1.14.0 minor bump (ATM_TASK_MAX_ACTIVE_REACHED; ADR-061 D5). BW.1: Rand approved deleting the unused tool sender code in issue #2644; team-lead confirmed approval and no coexistence window is required (ATM 01M92P145HPV6PCQBYRGNJ6FRM). The optional routes were enabled only by a trust-root file and unused on the live host; the schema 3.0.0 DROP is destructive on hosts that used the tables and covered by the BW.1 approval.",
   "changes": [
     "openapi/version",
     "openapi/paths//messages/get/responses/200/schema",

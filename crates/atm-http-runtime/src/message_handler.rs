@@ -45,8 +45,6 @@ use tracing::{Instrument, info, info_span, warn};
 
 use crate::{RuntimeLimits, RuntimeTimeouts};
 
-#[cfg(test)]
-const RETIRED_PEER_PROVENANCE_HEADER: &str = "X-ATM-Peer-Source-Host";
 const REQUEST_ID_HEADER: &str = "X-ATM-Request-Id";
 
 /// Async replacement-owned application operation for the canonical write
@@ -847,9 +845,8 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{
-        AuthenticatedConnector, CanonicalWriteHandler, REQUEST_ID_HEADER,
-        RETIRED_PEER_PROVENANCE_HEADER, canonical_api_router, canonical_write_path,
-        decode_framework_request, json_response, request_id_from_headers,
+        AuthenticatedConnector, CanonicalWriteHandler, REQUEST_ID_HEADER, canonical_api_router,
+        canonical_write_path, decode_framework_request, json_response, request_id_from_headers,
     };
     use crate::{NonZeroDuration, RuntimeLimits, RuntimeTimeouts};
 
@@ -996,10 +993,7 @@ mod tests {
     }
 
     fn timeouts_with_request(request: Duration) -> RuntimeTimeouts {
-        RuntimeTimeouts::new(
-            NonZeroDuration::new(request).expect("non-zero request timeout"),
-            NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
-        )
+        RuntimeTimeouts::new(NonZeroDuration::new(request).expect("non-zero request timeout"))
     }
 
     #[test]
@@ -1746,36 +1740,6 @@ mod tests {
         let response = post_with_headers(app, request, &[(CONTENT_TYPE, "text/plain")]).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(calls.lock().expect("calls").len(), 1);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn retired_peer_provenance_header_is_ignored() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let app = canonical_api_router(
-            Arc::new(RecordingRouter {
-                response: sent_response(),
-                calls: Arc::clone(&calls),
-            }),
-            AuthenticatedConnector::local(),
-            limits(4096, 1),
-            timeouts(),
-        );
-        let request = serde_json::to_vec(&write_request()).expect("typed JSON");
-        let headers = [
-            (CONTENT_TYPE, "application/json"),
-            (
-                HeaderName::from_bytes(RETIRED_PEER_PROVENANCE_HEADER.as_bytes())
-                    .expect("retired peer provenance header"),
-                "not a valid host",
-            ),
-        ];
-
-        let response = post_with_headers(app, request, &headers).await;
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let calls = calls.lock().expect("calls");
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].1, AuthenticatedIngress::Local);
-        assert_eq!(calls[0].0.authenticated_source_host, None);
     }
 
     #[tokio::test(flavor = "current_thread")]

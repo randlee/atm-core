@@ -18,7 +18,7 @@ Expected reviewer launch input shape:
 
 ```json
 {
-  "source_of_truth": "docs/plans/phase-bc.jsonl",
+  "source_of_truth": "phase root bead for phase bc",
   "references": [
     "docs/project-plan.md"
   ],
@@ -99,7 +99,7 @@ PY
 A background reviewer generates no ATM traffic, so the round is invisible to
 `atm search` until it is recorded. After the reviewer returns, send one
 `plan-review-notice` (template
-`.claude/skills/plan-hardening/plan-review-notice.xml.j2`, installed under
+`.atm-bd/plan-hardening/templates/plan-review-notice.xml.j2`, installed under
 `~/.atm/templates/plan-hardening/`) with `reviewer: plan-scope-reviewer`,
 `round_index`, `verdict`, and a one-paragraph `summary`. Send it to
 the lead; when the lead runs the round itself, send it to the plan
@@ -109,8 +109,8 @@ discoverable (`atm search --team <team> --workflow-stage plan`).
 
 Record the round in beads after every Step 2 response (SKILL.md "Beads"):
 file one finding bead per finding (`reviewer` `plan-scope-reviewer`), then close the Step 2
-step bead with the status, counts, `reviewed_commit` and `findings_hash`. Add the plan's `critical_path` and `width` for the round (from the
-`plan-scope-reviewer` `parallelism` block) to the close reason. A round that lengthens the
+step bead with the status, counts, `reviewed_commit` and `findings_hash`. Add the plan's `critical_path`, `width` and `must_follow` count for the round (from the
+`plan-scope-reviewer` `parallelism` block), and each edge with the artifact it consumes, to the close reason. A round that lengthens the
 critical path or narrows the width is a regression: name the finding that
 caused it, and prefer a boundary re-cut over accepting it.
 

@@ -114,6 +114,7 @@ pub struct BackupOutcome {
     pub action: &'static str,
     pub team: TeamName,
     pub backup_path: PathBuf,
+    pub skipped_entries: usize,
 }
 
 /// Parameters for restoring one team from backup.

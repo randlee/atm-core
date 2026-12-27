@@ -53,6 +53,9 @@ mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
 
+const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
+    "request deadline expired before graft receiver lease lookup";
+
 /// The replacement implementation of the canonical write operation.
 ///
 /// Storage stays behind `LocalServiceRuntime`'s core interfaces and
@@ -744,11 +747,8 @@ impl StorageAndNudgeRouter {
             "graft receiver registration is available only through authenticated local HTTP adapters",
         )?;
         validate_roster_member(&self.service_runtime, &team, &agent)?;
-        let remaining = deadline.remaining().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "request deadline expired before graft receiver lease lookup",
-            )
-        })?;
+        let remaining = crate::peer_dial::remaining(deadline)
+            .ok_or_else(|| AtmError::daemon_unavailable(GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED))?;
         let store = self.service_runtime.graft_receiver_endpoint_store()?;
         let lease = store
             .lookup_with_deadline_async(&team, &agent, remaining)
@@ -1023,6 +1023,7 @@ pub(crate) mod tests {
         StorageDoctorProjection,
     };
     use atm_runtime_test_support::{RecordedWriterOutcome, mailbox_runtime_with_recording_ingress};
+
     use atm_runtime_test_support::{
         inspect_template_admission_for_test, install_sqlite_message_write_failure,
         open_graft_receiver_endpoint_store, open_sqlite_boundary,
@@ -1051,6 +1052,21 @@ pub(crate) mod tests {
     };
     #[cfg(unix)]
     use crate::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
+
+    struct TestPeerClock;
+
+    impl TestPeerClock {
+        fn new() -> Self {
+            crate::peer_dial::set_test_virtual_time(true);
+            Self
+        }
+    }
+
+    impl Drop for TestPeerClock {
+        fn drop(&mut self) {
+            crate::peer_dial::set_test_virtual_time(false);
+        }
+    }
 
     struct RecordingReceivedHook {
         message_store: Arc<dyn MessageStore + Send + Sync>,
@@ -2006,7 +2022,7 @@ pub(crate) mod tests {
                 fixture
                     .router
                     .control_path_sync_bridge
-                    .set_test_clock(Arc::new(move || origin));
+                    .set_test_clock(Arc::new(move || origin), origin + Duration::from_secs(1));
                 let deadline = RequestDeadline::after_at(origin, Duration::from_secs(1));
                 let assembly =
                     open_sqlite_boundary(&fixture.database_path).expect("open roster store");
@@ -2137,7 +2153,7 @@ pub(crate) mod tests {
         fixture
             .router
             .control_path_sync_bridge
-            .set_test_clock(Arc::new(move || origin));
+            .set_test_clock(Arc::new(move || origin), origin);
         let request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
         let error = fixture
             .router
@@ -2224,6 +2240,10 @@ pub(crate) mod tests {
         router_with_timeout(fixture, connector, Duration::from_secs(10))
     }
 
+    fn timeouts(request: Duration) -> RuntimeTimeouts {
+        RuntimeTimeouts::new(NonZeroDuration::new(request).expect("non-zero request timeout"))
+    }
+
     fn router_with_timeout(
         fixture: &Fixture,
         connector: AuthenticatedConnector,
@@ -2236,10 +2256,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(request_timeout).expect("non-zero request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
-            ),
+            timeouts(request_timeout),
         )
     }
 
@@ -2290,10 +2307,7 @@ pub(crate) mod tests {
                 NonZeroUsize::new(4096).expect("body limit"),
                 NonZeroUsize::new(4).expect("connection limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(Duration::from_secs(5)).expect("request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-            ),
+            timeouts(Duration::from_secs(5)),
         );
         let running = HttpRuntimeBuilder::new(config, Arc::new(handler))
             .build()
@@ -2514,11 +2528,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT)
-                    .expect("request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-            ),
+            timeouts(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT),
         )
         .with_direct_peer_tcp(direct_peer)
     }
@@ -2608,14 +2618,17 @@ pub(crate) mod tests {
         let advanced = Arc::new(AtomicBool::new(false));
         let clock_state = Arc::clone(&advanced);
         let origin = std::time::Instant::now();
-        admission.set_test_clock(Arc::new(move || {
-            origin
-                + if clock_state.load(Ordering::SeqCst) {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::ZERO
-                }
-        }));
+        admission.set_test_clock(
+            Arc::new(move || {
+                origin
+                    + if clock_state.load(Ordering::SeqCst) {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::ZERO
+                    }
+            }),
+            origin + Duration::from_secs(30),
+        );
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let release_tx = Arc::new(TestSignal::default());
         let release_rx = Arc::clone(&release_tx);
@@ -4505,10 +4518,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(4).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(Duration::from_secs(10)).expect("non-zero request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
-            ),
+            timeouts(Duration::from_secs(10)),
         );
         let lookup_path = atm_core::api::http_route_surface()
             .find(|route| {
@@ -4764,9 +4774,25 @@ pub(crate) mod tests {
 
     // AC 6: `GraftReceiverLookup` round-trips: hit, miss (`Ok(None)`, not an
     // error), and non-local ingress rejected.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn graft_receiver_lookup_round_trips_hit_miss_and_rejects_non_local_ingress() {
-        let fixture = fixture(true, None, None);
+        let _clock = TestPeerClock::new();
+        let mut fixture = fixture(true, None, None);
+        fixture.router.service_runtime = fixture
+            .router
+            .service_runtime
+            .clone()
+            .with_graft_receiver_endpoint_store(Arc::new(
+                atm_storage::testing::InMemoryGraftReceiverEndpointStore::default(),
+            ));
+        let request_origin = tokio::time::Instant::now().into_std();
+        let deadline_budget = Duration::from_secs(1);
+        let deadline_at = request_origin + deadline_budget;
+        let deadline = crate::peer_dial::test_after_at(request_origin, deadline_budget);
+        fixture
+            .router
+            .control_path_sync_bridge
+            .set_test_clock(Arc::new(move || request_origin), deadline_at);
         let team: TeamName = "test-team".parse().expect("team");
         let registered_agent: AgentName = "recipient".parse().expect("agent");
         let unleased_agent: AgentName = "sender".parse().expect("agent");
@@ -4780,26 +4806,18 @@ pub(crate) mod tests {
         };
         fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverRegister(registration.clone())),
-                AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
-            )
+            .graft_receiver_register(registration.clone(), AuthenticatedIngress::Local, deadline)
             .await
             .expect("register response");
 
         // Hit: a registered member returns its lease.
         let hit = fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team: team.clone(),
-                    agent: registered_agent,
-                }),
+            .graft_receiver_lookup(
+                team.clone(),
+                registered_agent,
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await
             .expect("lookup response")
@@ -4814,14 +4832,11 @@ pub(crate) mod tests {
         // not an error.
         let miss = fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team: team.clone(),
-                    agent: unleased_agent,
-                }),
+            .graft_receiver_lookup(
+                team.clone(),
+                unleased_agent,
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await
             .expect("lookup response for a member with no lease")
@@ -4835,13 +4850,11 @@ pub(crate) mod tests {
         // register/unregister.
         let non_local = fixture
             .router
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team,
-                    agent: "recipient".parse().expect("agent"),
-                }),
+            .graft_receiver_lookup(
+                team,
+                "recipient".parse().expect("agent"),
                 AuthenticatedIngress::Peer,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await;
         assert!(non_local.is_err(), "peer ingress must not look up leases");
@@ -5683,10 +5696,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )
@@ -5795,10 +5805,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )
@@ -5889,10 +5896,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )

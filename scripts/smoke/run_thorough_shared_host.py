@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import signal
 import shutil
 import subprocess
 import sys
@@ -20,6 +19,7 @@ from daemon_lifecycle import (
     count_atm_daemon_processes,
     process_is_alive,
     require_clean_host_daemon_state,
+    stop_owned_daemon,
 )
 from fixtures import SmokeFixture, create_shared_host_fixture_pair, repo_root, smoke_env
 
@@ -320,34 +320,6 @@ def seed_shared_host_rosters(root: Path, fixture_env_pairs: tuple[tuple[SmokeFix
                 continue
             raise RuntimeError(json.dumps(completed, indent=2))
 
-
-def stop_owned_daemon(process: DaemonProcess | None) -> None:
-    """Terminate and reap the child we started, including an already-exited child."""
-    if process is None:
-        return
-    running = process.poll() is None
-    if running:
-        try:
-            process.terminate()
-        except ProcessLookupError:
-            running = False
-    try:
-        status = process.wait(timeout=10.0)
-    except subprocess.TimeoutExpired as error:
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=5.0)
-        except subprocess.TimeoutExpired as reap_error:
-            raise RuntimeError(f"shared-host smoke daemon pid {process.pid} could not be reaped after kill") from reap_error
-        raise RuntimeError(f"shared-host smoke daemon pid {process.pid} did not exit within 10.0s") from error
-    allowed = {0}
-    if running:
-        allowed.add(1 if os.name == "nt" else -signal.SIGTERM)
-    if status not in allowed:
-        raise RuntimeError(f"shared-host smoke daemon pid {process.pid} exited with status {status}")
 
 
 def main() -> int:

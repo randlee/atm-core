@@ -1,0 +1,92 @@
+agents:
+  hexide-bd-reviewer:
+    version: 0.5.0
+    path: agents/hexide-bd-reviewer.md
+  hexide-bd-reviewer-aggressive:
+    version: 0.2.0
+    path: agents/hexide-bd-reviewer-aggressive.md
+  hexide-bd-records-reader:
+    version: 0.1.0
+    path: agents/hexide-bd-records-reader.md
+  hexide-bd-planner:
+    version: 0.1.0
+    path: agents/hexide-bd-planner.md
+  hexide-bd-simplify:
+    version: 0.1.0
+    path: agents/hexide-bd-simplify.md
+  anchor-cleanup-proposer:
+    path: agents/anchor-cleanup-proposer.md
+    generated_by: atm-bd
+    version: 0.16.1
+  anchor-plan-review:
+    path: agents/anchor-plan-review.md
+    generated_by: atm-bd
+    version: 0.16.1
+  anchor-sprint-review:
+    path: agents/anchor-sprint-review.md
+    generated_by: atm-bd
+    version: 0.16.1
+  anchor-tuning:
+    path: agents/anchor-tuning.md
+    generated_by: atm-bd
+    version: 0.16.1
+  jev-fix-proposer:
+    path: agents/jev-fix-proposer.md
+    generated_by: atm-bd
+    version: 0.12.12
+  publisher:
+    path: agents/publisher.md
+    generated_by: atm-bd
+  req-author:
+    path: agents/req-author.md
+    generated_by: atm-bd
+    version: 0.12.12
+  rust-architect:
+    path: agents/rust-architect.md
+    generated_by: atm-bd
+    version: 0.16.1
+  rust-best-practices-agent:
+    path: agents/rust-best-practices-agent.md
+    generated_by: atm-bd
+    version: 0.16.1
+  rust-code-explorer:
+    path: agents/rust-code-explorer.md
+    generated_by: atm-bd
+    version: 0.16.1
+  rust-code-reviewer:
+    path: agents/rust-code-reviewer.md
+    generated_by: atm-bd
+    version: 0.16.1
+  rust-developer:
+    path: agents/rust-developer.md
+    generated_by: atm-bd
+    version: 0.16.1
+  rust-qa-agent:
+    path: agents/rust-qa-agent.md
+    generated_by: atm-bd
+    version: 0.16.1
+  rust-service-hardening-agent:
+    path: agents/rust-service-hardening-agent.md
+    generated_by: atm-bd
+    version: 0.16.1
+  ceremony-qa:
+    path: agents/ceremony-qa.md
+    generated_by: atm-bd
+    version: 0.2.0
+  critical-plan-reviewer:
+    path: agents/critical-plan-reviewer.md
+    generated_by: atm-bd
+    version: 0.2.1
+  plan-scope-reviewer:
+    path: agents/plan-scope-reviewer.md
+    generated_by: atm-bd
+    version: 0.4.3
+skills:
+  hexide-bd:
+    depends_on:
+      hexide-bd-reviewer: 0.x
+      hexide-bd-simplify: 0.x
+  hexide-bd-planning:
+    depends_on:
+      hexide-bd-planner: 0.x
+      hexide-bd-reviewer: 0.x

@@ -1,0 +1,51 @@
+---
+name: hexide-hotfix-finalize
+version: 0.1.0
+description: Hot-fix architect plan finalize assignment
+format: xml
+required_variables:
+- templates
+- task_id
+- worktree_path
+- branch
+- phase_lead
+- report_bead
+- phase
+defaults:
+  assigned_by: ''
+metadata:
+  examples:
+    default:
+      templates: /wheel/references
+      task_id: hxd-123
+      worktree_path: /repo-worktrees/phase-a
+      branch: phase-a
+      phase_lead: hex-lead
+      report_bead: hxd-100
+      phase: d
+  type: hotfix-finalize-assignment
+---
+<atm-task id="{{ task_id }}" mode="hexide-hotfix-finalize">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (branch {{ branch | string | cdata_escape }})]]></worktree>
+  <done><![CDATA[Done when every plan-review finding has a disposition, the plan is final, every hard issue and every difference from the plan has a poured dev or fix bead, and the task is closed with report-close.]]></done>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`.]]></step>
+    <step id="b"><![CDATA[Triage every plan-review finding and revise the plan:
+```
+bd list -l phase-<x> -l stage:finding --json
+```
+Close each finding with its disposition (`fixed in plan`, `declined: <reason>`).]]></step>
+    <!-- The framework requires a profile-local pour guide until https://github.com/randlee/atm-bd/issues/491 is released; migrate to the base and remove this comment then. -->
+    <step id="c"><![CDATA[Pour the plan's dev work: a dev bead for each hard issue, and a fix bead (`"stage": "fix"`) wherever a clear issue's dev work differs from the plan. Pour nothing for clear work that already matches. Request: `.atm-bd/hexide-bd-lite/resources/pour.md`.
+```
+sc-compose bead attach --request <hexide-wave.request.json> --json
+```
+]]></step>
+    <step id="d"><![CDATA[Read and acknowledge all inbox messages; close with the final plan:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<final plan summary>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

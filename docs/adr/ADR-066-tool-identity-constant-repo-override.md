@@ -133,6 +133,8 @@ adapter.
 
 ### D7. BK-10 local verifier completion (2026-10-23)
 
+Superseded by BW.1.
+
 The signed installer and runtime operations use Ed25519 over the canonical
 bytes above. Signatures and public keys use strict padded standard base64.
 The SQLite adapter receives an explicit local `ToolSenderRegistryConfig`

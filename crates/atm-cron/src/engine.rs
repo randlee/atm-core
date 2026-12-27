@@ -673,7 +673,7 @@ mod tests {
         InMemoryCronScheduleStore, RecordingCronLifecycleNudger, RecordingCronModuleMailDelivery,
         RecordingHookActionDispatcher, ScriptedCronHookRunner,
     };
-    use atm_storage::{CronModuleOutput, CronOutputBody, CronRunTransition};
+    use atm_storage::{CronDiagnosticDetail, CronModuleOutput, CronOutputBody, CronRunTransition};
 
     fn output(body: &str) -> CronModuleOutput {
         CronModuleOutput::Message {
@@ -1485,5 +1485,165 @@ mod tests {
             CronRunTransition::Success { .. }
         ));
         assert_eq!(writes[1].outputs, vec![output("retain output")]);
+    }
+
+    #[tokio::test]
+    async fn stop_hook_true_ends_the_schedule_with_its_reason() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .expect("stop queue")
+            .push_back(Ok(CronStopReply::new(
+                true,
+                Some(CronDiagnosticDetail::parse("phase bead closed".into()).expect("reason")),
+                vec![],
+            )
+            .expect("stop reply")));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, _, _, _) = typed_cron(runner.clone(), transitions.clone()).await;
+
+        assert_eq!(
+            cron.typed_engine.run_one(&cron, &schedule).await,
+            CronRunTransition::Stopped {
+                reason: CronDiagnosticDetail::parse("phase bead closed".into()).expect("reason"),
+            }
+        );
+        assert_eq!(runner.calls.lock().expect("runner calls").len(), 1);
+        let writes = transitions.writes.lock().expect("writes");
+        assert!(matches!(
+            &writes[0].transition,
+            CronRunTransition::Stopped { reason } if reason.as_str() == "phase bead closed"
+        ));
+    }
+
+    #[tokio::test]
+    async fn stop_hook_failure_skips_the_tick_and_keeps_the_row_active() {
+        for error in [
+            AtmError::hook_exit(atm_core::boundary::HookExitCause::Missing("test".into())),
+            AtmError::hook_timeout(&PhaseId::parse("bk").expect("phase"), "test"),
+            AtmError::hook_malformed("test"),
+        ] {
+            let code = error.code();
+            let runner = Arc::new(ScriptedCronHookRunner::default());
+            runner
+                .stop_replies
+                .lock()
+                .expect("stop queue")
+                .push_back(Err(error));
+            let transitions =
+                Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+            let (cron, schedule, _, _, _) = typed_cron(runner.clone(), transitions.clone()).await;
+
+            assert!(matches!(
+                cron.typed_engine.run_one(&cron, &schedule).await,
+                CronRunTransition::Failure(CronFailure {
+                    kind: CronFailureKind::StopCheckFailed,
+                    code: Some(actual),
+                    ..
+                }) if actual == code
+            ));
+            assert_eq!(runner.calls.lock().expect("runner calls").len(), 1);
+            assert!(matches!(
+                transitions.writes.lock().expect("writes")[0].transition,
+                CronRunTransition::Failure(CronFailure {
+                    kind: CronFailureKind::StopCheckFailed,
+                    code: Some(actual),
+                    ..
+                }) if actual == code
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_records_and_dispatches_nothing() {
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .expect("stop queue")
+            .push_back(Ok(
+                CronStopReply::new(false, None, vec![]).expect("stop reply")
+            ));
+        runner
+            .tick_replies
+            .lock()
+            .expect("tick queue")
+            .push_back(Ok(CronHookOutcome {
+                reply: CronTickReply::Refused {
+                    message: CronDiagnosticDetail::parse("quota".into()).expect("message"),
+                },
+                elapsed_ms: 0,
+                stderr_tail: String::new(),
+            }));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, dispatcher, _, _) = typed_cron(runner, transitions.clone()).await;
+
+        let outcome = cron.typed_engine.run_one(&cron, &schedule).await;
+        assert!(matches!(
+            outcome,
+            CronRunTransition::Failure(CronFailure {
+                kind: CronFailureKind::Refused,
+                code: Some(AtmErrorCode::HookRefused),
+                ref detail,
+            }) if detail.as_str() == "quota"
+        ));
+        assert!(dispatcher.calls.lock().expect("dispatch calls").is_empty());
+        assert!(matches!(
+            transitions.writes.lock().expect("writes")[1].transition,
+            CronRunTransition::Failure(CronFailure {
+                kind: CronFailureKind::Refused,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn three_actions_dispatch_once_in_order_as_created_by() {
+        let actions: Vec<atm_core::hook::HookAction> = serde_json::from_value(serde_json::json!([
+            {"command":"task.move","request":{"caller_identity":"other","caller_team":"test-team","task_id":"first","target":{"to":"end"}}},
+            {"command":"task.move","request":{"caller_identity":"other","caller_team":"test-team","task_id":"second","target":{"to":"end"}}},
+            {"command":"task.move","request":{"caller_identity":"other","caller_team":"test-team","task_id":"third","target":{"to":"end"}}}
+        ]))
+        .expect("ordered actions");
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        runner
+            .stop_replies
+            .lock()
+            .expect("stop queue")
+            .push_back(Ok(
+                CronStopReply::new(false, None, vec![]).expect("stop reply")
+            ));
+        runner
+            .tick_replies
+            .lock()
+            .expect("tick queue")
+            .push_back(Ok(CronHookOutcome {
+                reply: CronTickReply::Handled {
+                    actions: actions.clone(),
+                    output: vec![],
+                },
+                elapsed_ms: 0,
+                stderr_tail: String::new(),
+            }));
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
+        let (cron, schedule, dispatcher, _, _) = typed_cron(runner, transitions).await;
+
+        assert_eq!(
+            cron.typed_engine.run_one(&cron, &schedule).await,
+            CronRunTransition::Success {
+                outcome: CronSuccess::Actions { count: 3 },
+            }
+        );
+        let calls = dispatcher.calls.lock().expect("dispatch calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].actions, actions);
+        assert_eq!(calls[0].spec.default_as.as_str(), TEST_SENDER);
+        assert_eq!(
+            calls[0].cron_permit,
+            Some((schedule.id, schedule.generation))
+        );
+        assert_eq!(calls[0].spec.deadline, None);
+        assert!(!calls[0].spec.dry_run);
     }
 }

@@ -39,6 +39,7 @@ notes = ["register unconditionally displaces a different owner generation becaus
 # into this single shared implementation.
 allowed_test_double_paths = [
   "crate::testing::NoopGraftReceiverEndpointStore",
+  "crate::testing::graft::InMemoryGraftReceiverEndpointStore",
 ]
 forbidden_test_bypasses = ["rusqlite::Connection"]
 

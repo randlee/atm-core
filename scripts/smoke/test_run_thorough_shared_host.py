@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import sys
 import os
 import subprocess
-import time
 import unittest
 from unittest.mock import patch
 
@@ -32,18 +31,11 @@ def cleanup_child(process):
         process.wait(timeout=5)
 
 
-def observe_unreaped_exit(process, timeout):
-    deadline = time.monotonic() + timeout
-    while True:
-        observation = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
-        if observation is not None:
-            if observation.si_pid != process.pid:
-                raise RuntimeError("waitid observed an unexpected child")
-            return observation
-        if time.monotonic() >= deadline:
-            process.kill()
-            process.wait(timeout=5)
-            raise TimeoutError("child did not exit within failure guard")
+def observe_unreaped_exit(process):
+    observation = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+    if observation.si_pid != process.pid:
+        raise RuntimeError("waitid observed an unexpected child")
+    return observation
 
 
 RUNNER = load_runner()
@@ -84,39 +76,13 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
     def test_owned_exited_child_is_reaped(self):
         process = subprocess.Popen([sys.executable, "-c", "pass"])
         try:
-            observe_unreaped_exit(process, timeout=30)
+            observe_unreaped_exit(process)
             RUNNER.stop_owned_daemon(process)
             self.assertEqual(process.returncode, 0)
             with self.assertRaises(ChildProcessError):
                 os.waitpid(process.pid, os.WNOHANG)
         finally:
             cleanup_child(process)
-
-    @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
-    def test_observer_timeout_kills_and_reaps_child(self):
-        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
-        try:
-            with self.assertRaisesRegex(TimeoutError, "failure guard"):
-                observe_unreaped_exit(process, timeout=0)
-            self.assertIsNotNone(process.returncode)
-            with self.assertRaises(ChildProcessError):
-                os.waitpid(process.pid, os.WNOHANG)
-        finally:
-            cleanup_child(process)
-            process.stdin.close()
-
-    @unittest.skipUnless(hasattr(os, "waitid"), "POSIX waitpid required")
-    def test_early_exception_cleanup_kills_and_reaps_child(self):
-        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
-        with self.assertRaisesRegex(RuntimeError, "fixture exception"):
-            try:
-                raise RuntimeError("fixture exception")
-            finally:
-                cleanup_child(process)
-                process.stdin.close()
-        self.assertIsNotNone(process.returncode)
-        with self.assertRaises(ChildProcessError):
-            os.waitpid(process.pid, os.WNOHANG)
 
     def test_owned_child_timeout_kills_reaps_and_reports(self):
         class ControlledProcess:

@@ -12,12 +12,12 @@ result; save it to `/tmp/step-<n>.json`.
 ## Reviewer steps (2, 4, 6)
 
 Assign the review to a teammate with
-`.claude/skills/plan-hardening/plan-critical-review.xml.j2`, so the review is
+`.atm-bd/plan-hardening/templates/plan-critical-review.xml.j2`, so the review is
 queued, nudged and tracked:
 
 ```bash
 atm task assign <reviewer teammate> --task-id <step bead id> \
-  --template .claude/skills/plan-hardening/plan-critical-review.xml.j2 \
+  --template .atm-bd/plan-hardening/templates/plan-critical-review.xml.j2 \
   --vars <vars>
 ```
 

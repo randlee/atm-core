@@ -1,0 +1,132 @@
+{
+ "schema": "judge-jev/quality-tree/1",
+ "id": "quality-nfr",
+ "kind": "nfr",
+ "version": 1,
+ "approved": true,
+ "note": "gate questions obligations and checkable, then joined_by as a second step: wording set by Rand Lee in issue #137, 2026-11-25; term removed from the gate by Rand Lee in issue #170, 2026-12-02 (REQ-JEV-0226); obligation counting clarified by Rand Lee via arch-ai, 2026-12-09 (agt-yvfja)",
+ "start": "wave-1",
+ "nodes": {
+  "wave-1": {
+   "per": "statement",
+   "statements": "requirement_statement.statements",
+   "modals": [
+    "Must",
+    "MustNot"
+   ],
+   "routing": [
+    "obligations"
+   ],
+   "questions": {
+    "obligations": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. How many independent obligations does this statement impose? Count distinct duties, not the parts specifying one duty. A duty to emit an output containing several named values is ONE obligation, whether or not a literal output format is given. Its content fields, their source clauses, and conditions specify that duty rather than add duties. For example, printing a name read from stdin, a timestamp and a status is one output duty; printing a value from a named file is one duty. Printing a line and deleting a file are TWO duties, even under one MUST or one concern. Count each separately required action or outcome; a shared source or purpose does not merge separate duties.",
+     "criteria": {
+      "1": "One duty, including the required parts, content, sources and conditions of a single output or action.",
+      "2": "Two distinct duties, rather than two parts or properties of one output or action.",
+      "3": "Three distinct duties, rather than three parts or properties of one output or action.",
+      "4+": "Four or more distinct duties, rather than parts or properties of one output or action."
+     }
+    },
+    "checkable": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. Can a tester decide whether this statement holds?",
+     "criteria": {
+      "yes": "Yes, by a test, a command run, or reading files.",
+      "needs a measure": "A check exists only once a measure is stated.",
+      "no": "Nothing could check it."
+     }
+    },
+    "d_term_kind": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. What kind of term in this statement is unclear?",
+     "criteria": {
+      "none": "Every term is common usage or defined in the record.",
+      "project term defined in a linked record": "A project term defined in a record this one links. Acceptable.",
+      "project term defined nowhere": "A project term defined neither here nor in a linked record. Fix: define it or link the record.",
+      "vague qualifier": "A qualifier such as fast, clear or robust with no measure. Fix: replace it with a measure.",
+      "undefined acronym": "An acronym that is never expanded or defined. Fix: define the acronym."
+     }
+    },
+    "d_check_method": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. What would check this statement?",
+     "criteria": {
+      "unit test": "A unit or integration test.",
+      "CLI run": "Running a command and reading its output or exit code.",
+      "inspection or grep": "Reading or searching files or output.",
+      "needs a measure": "A check exists only once a number is given. Fix: add a threshold.",
+      "none": "Nothing could check it. Fix: rewrite as an outcome."
+     }
+    }
+   },
+   "next": [
+    {
+     "when": {
+      "checkable": [
+       "needs a measure",
+       "no"
+      ]
+     },
+     "goto": "no"
+    },
+    {
+     "when": {
+      "obligations": [
+       "2",
+       "3",
+       "4+"
+      ]
+     },
+     "goto": "wave-2"
+    },
+    {
+     "goto": "yes"
+    }
+   ]
+  },
+  "wave-2": {
+   "per": "statement",
+   "statements": "requirement_statement.statements",
+   "modals": [
+    "Must",
+    "MustNot"
+   ],
+   "only_matched": true,
+   "questions": {
+    "joined_by": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. What joins its obligations?",
+     "criteria": {
+      "none": "One obligation; nothing is joined.",
+      "and-list": "A list of items joined by and or commas. Fix: split into one statement per item.",
+      "condition+obligation": "A condition (when, if, unless) plus one obligation. Acceptable: a condition is not a second obligation.",
+      "alternatives": "Alternatives joined by or. Fix: split, or state the choice.",
+      "obligation+rationale": "An obligation plus its reason or purpose. Fix: move the rationale to Rationale."
+     }
+    }
+   },
+   "verdict_rules": [
+    {
+     "any": {
+      "joined_by": [
+       "and-list",
+       "alternatives",
+       "obligation+rationale"
+      ]
+     },
+     "verdict": "no"
+    },
+    {
+     "verdict": "yes"
+    }
+   ]
+  },
+  "yes": {
+   "verdict": "yes"
+  },
+  "no": {
+   "verdict": "no"
+  }
+ }
+}

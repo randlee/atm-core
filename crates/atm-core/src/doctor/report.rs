@@ -419,10 +419,6 @@ pub struct ReaderPoolMetricsDoctorReport {
     pub retired_replaced_workers: u64,
     pub quarantine_exhausted_rejections: u64,
     pub pool_size: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_checkpoint_succeeded: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_wal_frames: Option<u64>,
 }
 
 /// Effective capacity and live metrics selected by the running daemon for

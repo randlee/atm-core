@@ -1123,7 +1123,7 @@ impl RequestDeadline {
         self.remaining_at(Instant::now())
     }
 
-    pub fn remaining_at(self, now: Instant) -> Option<Duration> {
+    pub(crate) fn remaining_at(self, now: Instant) -> Option<Duration> {
         self.0
             .checked_duration_since(now)
             .filter(|remaining| !remaining.is_zero())

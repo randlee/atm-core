@@ -112,8 +112,7 @@ fn build_restore_execution_plan(
         .collect::<Vec<_>>();
     let inboxes_to_restore =
         filter_restore_inboxes(&backup_dir, &members_to_restore, &mut skipped_entries)?;
-    let tasks_to_restore =
-        count_numeric_task_files(&backup_dir.join("tasks"), &mut skipped_entries)?;
+    let tasks_to_restore = numeric_task_ids(&backup_dir.join("tasks"), &mut skipped_entries)?.len();
 
     Ok(RestoreExecutionPlan {
         team_dir,
@@ -288,10 +287,6 @@ fn numeric_task_ids(tasks_dir: &Path, skipped: &mut usize) -> Result<Vec<u64>, A
         .filter_map(|path| numeric_task_id(&path))
         .collect(),
     )
-}
-
-fn count_numeric_task_files(tasks_dir: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
-    Ok(numeric_task_ids(tasks_dir, skipped)?.len())
 }
 
 fn restore_task_bucket(src: &Path, dst: &Path, skipped: &mut usize) -> Result<usize, AtmError> {
@@ -673,6 +668,35 @@ mod tests {
     fn with_env_var_serial<T>(key: &'static str, value: &str, body: impl FnOnce() -> T) -> T {
         let _env_guard = crate::test_support::EnvGuard::set_raw(key, value);
         body()
+    }
+
+    #[test]
+    fn backup_reports_an_unreadable_entry() {
+        let home = tempdir().expect("temporary home");
+        let store = RecordingRosterStore::default();
+        store.seed_team(TEST_TEAM, vec![roster_member(TEST_TEAM, ROLE_TEAM_LEAD)]);
+        let inboxes = home
+            .path()
+            .join(".claude")
+            .join("teams")
+            .join(TEST_TEAM)
+            .join("inboxes");
+        write_text(&inboxes.join("good.json"), "good");
+        write_text(&inboxes.join("bad.json"), "bad");
+        super::super::filesystem::fail_entry_after_scans(inboxes, "bad.json".into(), 0);
+        let outcome = super::super::backup_team_with_roster_store(
+            &store,
+            super::super::BackupRequest::new(home.path().to_path_buf(), TEST_TEAM)
+                .expect("request"),
+        )
+        .expect("backup succeeds");
+        assert!(outcome.backup_path.join("inboxes/good.json").is_file());
+        assert!(!outcome.backup_path.join("inboxes/bad.json").exists());
+        assert_eq!(outcome.skipped_entries, 1);
+        assert_eq!(
+            serde_json::to_value(outcome).expect("serialize")["skipped_entries"],
+            1
+        );
     }
 
     #[test]

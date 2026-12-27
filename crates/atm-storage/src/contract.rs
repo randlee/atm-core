@@ -1058,7 +1058,7 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
         msg: &AtmMessageId,
         next_due: IsoTimestamp,
     ) -> Result<(), AtmError> {
-        if let Some(failure) = self.rearm_failure() {
+        if let Some(failure) = self.rearm_failure(member, msg, next_due) {
             return Err(failure);
         }
         self.inner().map_or(Ok(()), |inner| {

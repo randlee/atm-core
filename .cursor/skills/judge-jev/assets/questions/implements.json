@@ -1,0 +1,22 @@
+{
+  "schema": "judge-jev/implements-questions/1",
+  "version": 1,
+  "questions": {
+    "meets": {
+      "type": "choice",
+      "instructions": "`statement` is one statement of the record in `record`. `code` is the selected code: each entry is one capture with its `path`, lines and `text`. Judge only `statement` against `code`; use `record` as context. Does this code meet this record statement?",
+      "criteria": {
+        "yes": "Yes.",
+        "no": "No."
+      }
+    },
+    "implements": {
+      "type": "choice",
+      "instructions": "`edge` is one edge of the Mermaid flowchart in `flowchart`, from the record in `record`: `source` and `target` carry each node's id and display text, and `label` the edge label or null. `code` is the selected code: each entry is one capture with its `path`, lines and `text`. Judge only `edge` against `code`; use `record` and `flowchart` as context. Does this code implement this diagram edge?",
+      "criteria": {
+        "yes": "Yes.",
+        "no": "No."
+      }
+    }
+  }
+}

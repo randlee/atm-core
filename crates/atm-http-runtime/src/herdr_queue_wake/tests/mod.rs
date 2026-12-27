@@ -34,10 +34,7 @@ use atm_core::types::{IsoTimestamp, ModelName, TaskId, TeamName};
 use atm_herdr::{
     AgentSnapshot, HerdrAgentStatus, HerdrListOutcome, HerdrProcessAdapter, HerdrPromptOutcome,
 };
-use atm_observability::{
-    DiagnosticSink, RetainedEvent, RetainedLogPolicy, SinkOffer, TracingBridgeLayer,
-    build_retained_logger,
-};
+use atm_observability::{DiagnosticSink, RetainedEvent, SinkOffer, TracingBridgeLayer};
 use atm_runtime_test_support::open_isolated_sqlite_boundary;
 use atm_storage::{RosterSnapshot, TaskRow, TaskState};
 use serde_json::json;
@@ -148,7 +145,10 @@ async fn blocking_work_is_bounded_by_the_existing_request_deadline() {
         std::num::NonZeroUsize::new(1).expect("non-zero test bridge capacity"),
         RuntimeHealth::default(),
     );
-    bridge.set_test_clock(test_clock.callback());
+    bridge.set_test_clock(
+        test_clock.callback(),
+        test_clock.now() + HERDR_REQUEST_BUDGET,
+    );
     let operation = tokio::spawn(async move {
         let outcome = bridge
             .run(deadline, move || {
@@ -184,22 +184,11 @@ async fn blocking_work_is_bounded_by_the_existing_request_deadline() {
 #[test]
 fn herdr_list_failure_reaches_the_tracing_bridge_with_its_error_code() {
     let root = tempfile::tempdir().expect("tempdir");
-    let logger = Arc::new(
-        build_retained_logger(
-            "atm",
-            &root.path().join("logs"),
-            RetainedLogPolicy {
-                rotation_max_bytes: 1_024 * 1_024,
-                rotation_max_files: 2,
-                retention_max_age: Duration::from_secs(60),
-                maintenance_cadence: Duration::from_secs(60),
-                writer_shutdown_timeout: Duration::from_secs(1),
-                maintenance_max_work_per_pass: Some(2),
-            },
-            None,
-        )
-        .expect("logger"),
-    );
+    let logger = Arc::new(atm_runtime_test_support::retained_logger(
+        "atm",
+        &root.path().join("logs"),
+        atm_runtime_test_support::retained_log_policy(),
+    ));
     let bridge = TracingBridgeLayer::new(logger);
     let sink = Arc::new(RecordingDiagnosticSink::default());
     bridge.set_diagnostic_sink(sink.clone());
@@ -2636,7 +2625,10 @@ async fn stalled_drop_release_does_not_outlive_the_shutdown_deadline() {
     let release_deadline =
         atm_core::api::RequestDeadline::after_at(test_clock.now(), HERDR_REQUEST_BUDGET);
     let mut release_bridge = pump.blocking_bridge.clone();
-    release_bridge.set_test_clock(test_clock.callback());
+    release_bridge.set_test_clock(
+        test_clock.callback(),
+        test_clock.now() + HERDR_REQUEST_BUDGET,
+    );
     let release_gate = Arc::new(BlockingGate::default());
     let release_guard = BlockingGateReleaseGuard(Arc::clone(&release_gate));
     let store = runtime.pending_nudge_store().expect("pending store");

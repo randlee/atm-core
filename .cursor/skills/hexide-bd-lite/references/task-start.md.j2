@@ -1,0 +1,14 @@
+---
+name: hexide-bd-task-start
+version: 0.1.0
+description: Typed start for a phase task; the router reads phase and type from it.
+format: markdown
+required_variables: [phase, task_id]
+metadata:
+  type: task-start
+  examples:
+    default:
+      phase: d
+      task_id: hxd-phase-d.wave2-templates_phase
+---
+Started {{ task_id }} in phase {{ phase }}.

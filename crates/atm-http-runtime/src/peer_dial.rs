@@ -24,17 +24,30 @@ use tokio::time::Instant;
 tokio::task_local! { pub(crate) static SCRIPTED_PEER_DIAL: (); }
 
 #[cfg(test)]
-thread_local! { static TEST_PEER_VIRTUAL_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static TEST_PEER_VIRTUAL_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_PEER_DEADLINES: std::cell::RefCell<Vec<(RequestDeadline, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 #[cfg(test)]
 pub(crate) fn set_test_virtual_time(enabled: bool) {
     TEST_PEER_VIRTUAL_TIME.with(|flag| flag.set(enabled));
+    if !enabled {
+        TEST_PEER_DEADLINES.with(|deadlines| deadlines.borrow_mut().clear());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_after_at(now: std::time::Instant, duration: Duration) -> RequestDeadline {
+    let deadline = RequestDeadline::after_at(now, duration);
+    TEST_PEER_DEADLINES.with(|deadlines| deadlines.borrow_mut().push((deadline, now + duration)));
+    deadline
 }
 
 pub(crate) fn after(duration: Duration) -> RequestDeadline {
     #[cfg(test)]
     if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        return RequestDeadline::after_at(Instant::now().into_std(), duration);
+        return test_after_at(Instant::now().into_std(), duration);
     }
     RequestDeadline::after(duration)
 }
@@ -42,7 +55,16 @@ pub(crate) fn after(duration: Duration) -> RequestDeadline {
 pub(crate) fn remaining(deadline: RequestDeadline) -> Option<Duration> {
     #[cfg(test)]
     if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        return deadline.remaining_at(Instant::now().into_std());
+        return TEST_PEER_DEADLINES.with(|deadlines| {
+            let deadlines = deadlines.borrow();
+            let (_, at) = deadlines
+                .iter()
+                .rev()
+                .find(|(known, _)| *known == deadline)
+                .expect("virtual peer deadline must be registered");
+            at.checked_duration_since(Instant::now().into_std())
+                .filter(|duration| !duration.is_zero())
+        });
     }
     deadline.remaining()
 }
@@ -386,7 +408,7 @@ mod tests {
 
     fn deadline(duration: Duration) -> RequestDeadline {
         super::set_test_virtual_time(true);
-        RequestDeadline::after_at(tokio::time::Instant::now().into_std(), duration)
+        super::test_after_at(tokio::time::Instant::now().into_std(), duration)
     }
 
     fn v6(address: &str, port: u16, scope_id: u32) -> SocketAddr {

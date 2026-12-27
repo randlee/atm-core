@@ -1,0 +1,45 @@
+---
+name: hexide-hotfix-plan
+version: 0.1.0
+description: Hot-fix architect plan assignment
+format: xml
+required_variables:
+- templates
+- task_id
+- worktree_path
+- branch
+- phase_lead
+- phase
+defaults:
+  assigned_by: ''
+metadata:
+  examples:
+    default:
+      templates: /wheel/references
+      task_id: hxd-123
+      worktree_path: /repo-worktrees/phase-a
+      branch: phase-a
+      phase_lead: hex-lead
+      phase: d
+  type: hotfix-plan-assignment
+---
+<atm-task id="{{ task_id }}" mode="hexide-hotfix-plan">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (branch {{ branch | string | cdata_escape }})]]></worktree>
+  <done><![CDATA[Done when the overlap report is read, every issue is accepted, reshaped or rejected with a reason, the plan is in this bead's notes, and the task is closed with report-close.]]></done>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. The issues are in this bead's description (`bd show {{ task_id | string | cdata_escape }} --json`).]]></step>
+    <step id="overlap"><![CDATA[Before planning, deploy a `hexide-bd-reviewer` sub-agent (`run_in_background: true`) to look for overlap in design with current or past work: work in flight in this phase, and work recently eliminated as not required (removal findings and their dispositions, and `git log --diff-filter=D`). It reports every requested change that resurrects eliminated work or duplicates existing design.]]></step>
+    <!-- Profile-local role path awaits https://github.com/randlee/atm-bd/issues/490; migrate to the base and remove this comment when the fixing release lands. -->
+    <step id="b"><![CDATA[Follow `.atm-bd/hexide-bd-lite/roles/hexide-bd-architect.md`. Analyze the proposed solution against the current architecture and repo goals, using the overlap report and the dev work already in progress on clear issues:
+```
+bd list -l phase-<x> -l stage:dev --json
+```
+For each issue decide: accept as requested, reshape, or reject with reason. A clear issue may become hard when it needs an architectural change; tell the phase lead {{ phase_lead | string | cdata_escape }} to stop its dev. Write the plan into this bead with `bd update {{ task_id | string | cdata_escape }} --notes "<plan>"`.]]></step>
+    <step id="c"><![CDATA[Read and acknowledge all inbox messages; close with the plan summary:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<plan summary>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

@@ -1,0 +1,28 @@
+---
+name: plan-records
+version: 0.1.0
+description: "Planning: new REQ, ADR and NFR records"
+format: xml
+required_variables: [templates, task_id, worktree_path, branch, phase_lead, phase]
+metadata:
+  examples:
+    default: {templates: /wheel/references, task_id: hxd-123, worktree_path: /repo-worktrees/plan/phase-e, branch: plan/phase-e, phase_lead: hex-lead, phase: e}
+  type: plan-assignment
+---
+<atm-task id="{{ task_id | string | cdata_escape }}" mode="plan-records">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (branch {{ branch | string | cdata_escape }})]]></worktree>
+  <done><![CDATA[Done when every new record passes judge-jev and is pushed.]]></done>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. Read the phase intent, anchors and plan in `docs/plans/phase-{{ phase | string | cdata_escape }}/` and every closed plan bead before this one.]]></step>
+    <step id="b"><![CDATA[Read docs/plans/phase-{{ phase | string | cdata_escape }}/plan.toml and anchors.json.]]></step>
+    <step id="c"><![CDATA[Read the record template and the record folder of each module in plan.toml.]]></step>
+    <step id="d"><![CDATA[Write each requirement (REQ), decision (ADR) and non-functional requirement (NFR) the tracks need, in its module's folder. Copy the owner's words verbatim.]]></step>
+    <step id="e"><![CDATA[Run `req-author` on each new record; edit only what judge-jev names.]]></step>
+    <step id="close"><![CDATA[Commit and push the plan branch. Read and acknowledge all inbox messages; close with the deliverable summary and commit:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<deliverables, commit>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

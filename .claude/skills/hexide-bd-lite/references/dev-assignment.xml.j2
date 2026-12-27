@@ -1,0 +1,74 @@
+---
+name: hexide-bd-dev
+version: 0.1.1
+description: hexide-bd dev assignment. One bead per assignment in the wave; a module
+  may have several beads, with parallel work coordinated into the wave's main worktree;
+  the dev commits only its module and closes the bead, then the task; the dev closes
+  the task with the dev-fixed or dev-not-reproducible template.
+format: xml
+required_variables:
+- templates
+- task_id
+- worktree_path
+- base_commit
+- module
+- paths
+- commands
+- phase_lead
+- retry_limit
+- phase
+defaults:
+  assigned_by: ''
+  coordinator: false
+metadata:
+  examples:
+    default:
+      templates: .claude/skills/hexide-bd-lite/references
+      task_id: hxd-phase-d.wave1-doc_fixes
+      worktree_path: /Users/randlee/github/hexide-bd-worktrees/fix/dev-fix-close
+      base_commit: 95bca8eff33f8894e745d49c2cb9feba227703d3
+      module: plugins/hexide-bd
+      paths: plugins/hexide-bd/references
+      commands: uv run --python 3.12 --no-project --with-requirements plugins/hexide-bd/tests/requirements.txt
+        --with atm-bd pytest plugins/hexide-bd/tests -q
+      phase_lead: hex-lead
+      retry_limit: 10 tries, 1 minute apart
+      phase: d
+  type: dev-assignment
+---
+<atm-task id="{{ task_id }}" mode="hexide-bd-dev" module="{{ module }}">
+  <description><![CDATA[Do bead `{{ task_id | string | cdata_escape }}` in module `{{ module | string | cdata_escape }}`. Brief: `bd show {{ task_id | string | cdata_escape }}` supplies instruction, records, numbered tasks, signatures and copy sources. Other agents concurrently edit other modules in this worktree.]]></description>
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (wave from {{ base_commit | string | cdata_escape }})]]></worktree>
+  <paths><![CDATA[{{ paths | string | cdata_escape }}. All else is read-only: workspace root files, Cargo.lock, other modules, records and plans.]]></paths>
+  <commands><![CDATA[{{ commands | string | cdata_escape }}]]></commands>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. Read bead; if module paths, tasks or commands are missing, close task refused with VALIDATION.INPUT.]]></step>
+    <step id="b"><![CDATA[Read named records and module code. Copy existing working task code, changing only what the bead requires. Start READ tasks with a reproducing test; if nonreproducing, stop and close per step i with the typed not_reproducible block and test evidence.]]></step>
+    <step id="c"><![CDATA[Do tasks in order within assigned paths. Add no public item, option or behaviour unstated by bead and records. Never weaken assertions, skip tests, add lint suppressions or widen tolerances.]]></step>
+    <step id="d"><![CDATA[Missing lower-module item: neither edit nor work around it. Send {{ phase_lead | string | cdata_escape }} its signature, why needed and blocked task and file a request bead for that module in the wave with those fields. Finish independent work; report partial, leaving bead and task open.]]></step>
+    <step id="e"><![CDATA[Build fails solely from another module's ongoing edits: wait/retry at most {{ retry_limit | string | cdata_escape }}. Never fix another module.]]></step>
+{% if coordinator | default(false) %}
+    <step id="parallel"><![CDATA[Coordinating parent: follow plugin `.atm-bd/hexide-bd-base/resources/parallel-work.md` rule 9. Prompt each subagent with its child bead JSON from `bd show <child> --json`; subagents never touch bd or ATM. Apply results; close work children; merge locally, validate and push wave branch; close blocked merge-and-validate child before parent bead.]]></step>
+{% endif %}
+    <step id="f"><![CDATA[Run every supplied command; all must pass. Report only commands run in this task.]]></step>
+    <step id="budget"><![CDATA[If measured growth exceeds the bead's line_budget, stop and escalate to hexide-bd-architect using `{{ templates | string | cdata_escape }}/budget-escalation.md.j2`; never self-raise or escalate to the owner.]]></step>
+    <step id="g"><![CDATA[Commit only assigned paths: `git commit --only -- <your paths>`, first line `{{ task_id | string | cdata_escape }}: <bead title>`, trailer `Bead: {{ task_id | string | cdata_escape }}`. Index lock: wait/retry. Push. Shared wave branch push rejected: someone pushed elsewhere; stop and tell {{ phase_lead | string | cdata_escape }}. Never pull, rebase, stash or force-push shared worktree.]]></step>
+    <step id="h"><![CDATA[Read and acknowledge every inbox message.]]></step>
+    <step id="i"><![CDATA[Close bead, then task. Fixed: `bd close {{ task_id | string | cdata_escape }} --reason "fixed at <full sha>"`. Not reproducible: `bd close {{ task_id | string | cdata_escape }} --reason "not_reproducible: <test or file:line>"`. Partial: leave bead and task open. Completed: then
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"fixed":"<full sha>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template "{{ templates | string | cdata_escape }}/dev-fixed.md.j2" --vars -
+```
+Not reproducible:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"not_reproducible":"<test or file:line>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template "{{ templates | string | cdata_escape }}/dev-not-reproducible.md.j2" --vars -
+```
+ atm rejects vars that do not match the template. Fix refusals; retry.]]></step>
+    <step id="timeout"><![CDATA[If `atm task close` fails with ATM_HOOK_TIMEOUT and one plain retry also fails, close again with certify set to exactly: I certify bead {{ task_id | string | cdata_escape }} is closed.]]></step>
+    <step id="refused"><![CDATA[For a refused or cancelled close, use the matching outcome and supply its reason:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"reason":"<refusal or cancellation reason>"}' | atm task close {{ task_id | string | cdata_escape }} refused --template "{{ templates | string | cdata_escape }}/task-refused.md.j2" --vars -
+```
+For cancellation, replace `refused` with `cancelled`.]]></step>
+  </steps>
+</atm-task>

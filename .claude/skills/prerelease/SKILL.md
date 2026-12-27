@@ -1,18 +1,19 @@
 ---
 name: prerelease
-description: List, install, or publish manifest-declared GitHub prerelease archives. Use for /prerelease --list, --install, or --publish operations.
+description: List, install, or publish manifest-declared GitHub prerelease assets (binary archives and Python wheels). Use for /prerelease --list, --install, or --publish operations.
 ---
 
 # Prerelease
 
-Operate only on GitHub prerelease binary assets declared by
+Operate only on GitHub prerelease assets declared by
 `release/publish-artifacts.toml`. Never publish Homebrew, crates.io, PyPI,
 Winget, Scoop, or another package channel from this skill.
 
-`--publish` creates one GitHub prerelease containing every manifest-declared
-binary: the CLI/daemon archives and all declared Python wheels for every
-platform. Colima and the m5-atmbench benchmark/smoke account consume those
-GitHub assets; no consumer-facing registry is part of this path.
+`--publish` creates one GitHub prerelease carrying the same manifest-declared
+assets a real release builds: one binary archive per release target when the
+manifest declares release binaries, every declared Python wheel for every
+platform, each declared sdist, and `checksums.txt`. A consumer with no release
+binaries (`release_binaries = []`) gets a prerelease of its wheels and sdists.
 
 ## Step 1 — Verify dependencies
 
@@ -24,10 +25,18 @@ which gh && gh --version
 gh auth status
 ```
 
+`--install X.Y.Z` (or `--install` for the latest) also works on a headless
+host where `gh` is absent or unauthenticated, provided the repository is public
+and `[project].homepage` is its `https://github.com/OWNER/REPO` URL: the helper
+then reads the release through the public GitHub API and downloads assets
+from public Release URLs, with the same asset and checksum checks. `--list`
+and `--publish` always require an authenticated `gh`.
+
 If a dependency is absent from `PATH`, check common installation locations as
 described in
 [references/installation-and-troubleshooting.md](references/installation-and-troubleshooting.md).
-Stop if the required command or GitHub authentication is unavailable.
+Stop if a required command or GitHub authentication is unavailable, except
+that headless `--install` needs only Python 3.11+ as described above.
 
 ## Route the requested mode
 

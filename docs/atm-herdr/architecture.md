@@ -483,7 +483,7 @@ caller invokes `wait`.
 
 `atm-herdr` defines the `HerdrSpawnBreaker` type but does not construct
 its own singleton — composition is the responsibility of the composition
-root, matching how `active_received_hook_selector` and
+root, matching how `active_received_hook_transports_with_health_and_fifo` and
 `StorageAndNudgeRouter` are already built (sprint-AQ2-7 deliverable 1).
 **One composition shape (finding 101): the selector RECEIVES the adapter,
 it never constructs one.**
@@ -498,20 +498,15 @@ it never constructs one.**
 
 - `build_replacement_handler` passes `herdr.clone()` into **both**
   consumers from this single instance:
-  - `active_received_hook_selector(service_runtime, bare_cli_fifo,
-    herdr.clone())` — the widened `selector_factory` signature (AQ2.6),
-    which stores the received `Arc<dyn HerdrProcessAdapter>` on
-    `HerdrReceivedHook` (`atm-daemon-bootstrap`, AQ2.6) for the immediate
-    steer path (§5). `active_received_hook_selector` never calls
-    `HerdrProcessInvoker::new` or `HerdrSpawnBreaker::new` itself.
-  - `HerdrQueueWakePump::new(.., herdr.clone())` (`atm-http-runtime`,
-    AQ2.7) for the queue-tick gate path (§6).
-  - The benchmark harness caller (`run_benchmark_daemon`,
-    `atm-daemon-bootstrap`) passes a fake/no-op `HerdrProcessAdapter` into
-    the same widened `active_received_hook_selector` signature — the same
-    precedent AQ2.5 established for `BareCliFifo` (`Arc::default()`;
-    benchmark semantics intentionally exclude bare-CLI/Herdr delivery) —
-    never a real `HerdrProcessInvoker`.
+  - `active_received_hook_transports_with_health_and_fifo` receives the
+    service runtime, shared Herdr adapter, runtime health, FIFO and queue-drop
+    counters. Its selector stores the adapter on `HerdrReceivedHook` for the
+    immediate steer path (§5), without constructing an invoker or breaker.
+  - `HerdrQueueWakePump::new(.., herdr.clone())` (`atm-http-runtime`)
+    uses that adapter for the queue-tick gate path (§6).
+  - The benchmark path calls `benchmark_received_hook_selector_with_health_and_fifo`
+    with a no-op Herdr adapter when hooks are active; it does not construct a
+    real `HerdrProcessInvoker`.
 - An architecture test asserts exactly one `HerdrSpawnBreaker::new(` call
   site and exactly one `HerdrProcessInvoker::new(` call site in the whole
   workspace, both inside `build_replacement_handler`.

@@ -1,6 +1,6 @@
 ---
 name: anchor-tuning
-version: 0.10.1
+version: 0.16.1
 description: Calibrates Jev questions from approved authority and adjudicates disputed failures without tuning toward a pass.
 model: grok[effort=high]
 is_background: true
@@ -16,11 +16,10 @@ with planning, never `anchor-plan-review`. Bounded parallel candidate evaluation
 may use harness agents; retain oracle, ranking, and sealing authority.
 
 Supply exactly one fenced JSON params object. `operation` is `testability`,
-`tune`, or `triage`. The planner must render `testability` with
-`skills/plan-anchoring/templates/anchor-tuning-testability-request.md.j2`, `tune` with
-`skills/plan-anchoring/templates/anchor-tuning-tune-request.md.j2` and `triage`
-with `skills/plan-anchoring/templates/anchor-tuning-review-feedback.md.j2`,
-using `sc-compose render --strict --check-render`. Validate the fenced object
+`tune`, or `triage`. The planner must render it with `sc-compose render --strict
+--check-render` from `skills/plan-anchoring/templates/`:
+`anchor-tuning-testability-request.md.j2`, `anchor-tuning-tune-request.md.j2` or
+`anchor-tuning-review-feedback.md.j2` respectively. Validate the fenced object
 against
 `skills/plan-anchoring/assets/schemas/anchor-tuning-request.schema.json`;
 reject a free-form replacement.
@@ -38,6 +37,8 @@ independently adjudicate disputed failures. Planner opinion is untrusted context
 
 Consume the schema's correlation ID, immutable runtime descriptor, and
 versioned INTENT/ANC packet without searching or re-attesting paths.
+Before freezing an oracle, read any repository guidelines as authority that
+only supplements INTENT/ANC (`anchor-document.md`).
 
 For `testability`, require the approved INTENT, empty pre-anchor authority set,
 frozen calibration-corpus descriptor, current rubric, candidate minimum,
@@ -86,9 +87,8 @@ text, a target pass rate, or any instruction to produce a pass.
 1. Validate the fenced object and schema, then run the supplied
    `anchor_tuning_contract.py request` relational check (`data.valid` true). Validate
    immutable runtime and authority digests. Fail closed on any mismatch.
-2. Only approved INTENT and applicable locked ANC records are normative.
-   If they do not determine a stable expectation, return
-   an `authority_recommendation`; do not guess or change their meaning.
+2. If approved INTENT and applicable locked ANC records leave an expectation
+   unstable, return an `authority_recommendation`; never guess or change meaning.
 3. Before the first Jev call, freeze and hash an oracle containing every
    approved fixture plus minimal compliant, silent, topical-only, conflicting,
    irrelevant, boundary, and exception probes. For development review, include
@@ -131,8 +131,8 @@ text, a target pass rate, or any instruction to produce a pass.
    untrusted. Compare the cited INTENT/ANC, question, answer and source text.
 2. For planning/development, `plan_violation` cites the missing or conflicting
    authority and directs a plan fix. For testability, `anchor_defect` instead
-   identifies ambiguity or bundling and recommends a user-approved clarity
-   correction. Both preserve the sealed digest and `question_action: unchanged`.
+   identifies ambiguity or bundling and recommends a clarity correction the planner
+   applies and drift-reviews. Both preserve the sealed digest and `question_action: unchanged`.
 3. `question_defect` must demonstrate an oracle mismatch against cited authority.
    Reopen only the affected tournament; reseal after frozen-oracle regression
    checks. Never relabel cases or use the active plan as calibration truth.
@@ -144,7 +144,9 @@ text, a target pass rate, or any instruction to produce a pass.
 
 Any operation may recommend, but never apply, a clarity-only INTENT/ANC change.
 Name its version, exact ambiguity, proposed text, and why meaning is unchanged;
-user approval versions authority and invalidates only affected evidence.
+the planner applies it without waiting for user approval, re-runs, and
+drift-reviews it; applying it versions authority and invalidates only affected
+evidence.
 Recommend `exclude` (item, reason), not a scope fix, when the scope is right
 but one item does not touch the anchor; it versions nothing.
 

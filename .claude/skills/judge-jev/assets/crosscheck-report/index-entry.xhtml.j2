@@ -1,0 +1,9 @@
+---
+metadata:
+  name: crosscheck-report-index-entry
+  description: One report link for a manually maintained reports index.
+required_variables:
+  - label
+  - href
+---
+<li xmlns="http://www.w3.org/1999/xhtml"><a href="{{ href | e }}">{{ label | e }}</a></li>

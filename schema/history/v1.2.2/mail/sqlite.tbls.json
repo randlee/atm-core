@@ -1,0 +1,511 @@
+{
+  "name": "mail",
+  "tables": [
+    {
+      "name": "daemon_remote_replay_states",
+      "type": "table",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "state_json",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_daemon_remote_replay_mailbox",
+          "def": "CREATE INDEX idx_daemon_remote_replay_mailbox\n    ON daemon_remote_replay_states(team, agent)",
+          "table": "daemon_remote_replay_states",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_daemon_remote_replay_states_1",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "daemon_remote_replay_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sqlite_autoindex_daemon_remote_replay_states_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "daemon_remote_replay_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE daemon_remote_replay_states (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    state_json TEXT NOT NULL,\n    PRIMARY KEY (team, agent, message_key)\n)"
+    },
+    {
+      "name": "mail_ingest_replay_states",
+      "type": "table",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "state_json",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_mail_ingest_mailbox",
+          "def": "CREATE INDEX idx_mail_ingest_mailbox\n    ON mail_ingest_replay_states(team, agent)",
+          "table": "mail_ingest_replay_states",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_ingest_replay_states_1",
+          "def": "PRIMARY KEY (team, agent, source)",
+          "table": "mail_ingest_replay_states",
+          "columns": [
+            "team",
+            "agent",
+            "source"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sqlite_autoindex_mail_ingest_replay_states_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent, source)",
+          "table": "mail_ingest_replay_states",
+          "columns": [
+            "team",
+            "agent",
+            "source"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE mail_ingest_replay_states (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    source TEXT NOT NULL,\n    state_json TEXT NOT NULL,\n    PRIMARY KEY (team, agent, source)\n)"
+    },
+    {
+      "name": "mail_message_states",
+      "type": "table",
+      "columns": [
+        {
+          "name": "acknowledged_at",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "deleted_at",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "pending_ack_at",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "read",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": true
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_mail_message_states_mailbox",
+          "def": "CREATE INDEX idx_mail_message_states_mailbox\n    ON mail_message_states(team, agent)",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_message_states_1",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(read IN (0, 1))",
+          "table": "mail_message_states",
+          "columns": [
+            "read"
+          ]
+        },
+        {
+          "name": "- (Foreign key ID: 0)",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (team, agent, message_key) REFERENCES mail_messages (team, agent, message_key) ON UPDATE NO ACTION ON DELETE CASCADE MATCH NONE",
+          "table": "mail_message_states",
+          "referenced_table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ],
+          "referenced_columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_message_states_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_message_states",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE mail_message_states (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    read INTEGER NOT NULL DEFAULT 0 CHECK(read IN (0, 1)),\n    pending_ack_at TEXT NULL,\n    acknowledged_at TEXT NULL,\n    expires_at TEXT NULL,\n    deleted_at TEXT NULL,\n    updated_at TEXT NULL,\n    PRIMARY KEY (team, agent, message_key),\n    FOREIGN KEY (team, agent, message_key)\n        REFERENCES mail_messages(team, agent, message_key)\n        ON DELETE CASCADE\n)"
+    },
+    {
+      "name": "mail_messages",
+      "type": "table",
+      "columns": [
+        {
+          "name": "agent",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "envelope_json",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "from_agent",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "message_at",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "message_key",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "message_text",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "parent_message_id",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "recorded_at",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "team",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "thread_mode",
+          "type": "TEXT",
+          "nullable": true
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_mail_messages_mailbox",
+          "def": "CREATE INDEX idx_mail_messages_mailbox\n    ON mail_messages(team, agent)",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_messages_1",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        },
+        {
+          "name": "uq_mail_messages_message_id",
+          "def": "CREATE UNIQUE INDEX uq_mail_messages_message_id\n    ON mail_messages(team, agent, message_id)\n    WHERE message_id IS NOT NULL",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_id"
+          ]
+        },
+        {
+          "name": "uq_mail_messages_single_successor",
+          "def": "CREATE UNIQUE INDEX uq_mail_messages_single_successor\n    ON mail_messages(team, agent, parent_message_id)\n    WHERE parent_message_id IS NOT NULL",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "parent_message_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(thread_mode IS NULL OR thread_mode IN ('add-details', 'supersede'))",
+          "table": "mail_messages",
+          "columns": [
+            "thread_mode"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(message_key GLOB 'atm:*' OR message_key GLOB 'ext:*')",
+          "table": "mail_messages",
+          "columns": [
+            "message_key"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mail_messages_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team, agent, message_key)",
+          "table": "mail_messages",
+          "columns": [
+            "team",
+            "agent",
+            "message_key"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE mail_messages (\n    team TEXT NOT NULL,\n    agent TEXT NOT NULL,\n    message_key TEXT NOT NULL,\n    envelope_json TEXT NOT NULL,\n    from_agent TEXT NOT NULL,\n    message_text TEXT NOT NULL,\n    summary TEXT NULL,\n    message_at TEXT NOT NULL,\n    message_id TEXT NULL,\n    parent_message_id TEXT NULL,\n    thread_mode TEXT NULL CHECK(thread_mode IS NULL OR thread_mode IN ('add-details', 'supersede')),\n    recorded_at TEXT,\n    CHECK(message_key GLOB 'atm:*' OR message_key GLOB 'ext:*'),\n    PRIMARY KEY (team, agent, message_key)\n)"
+    },
+    {
+      "name": "team_roster",
+      "type": "table",
+      "columns": [
+        {
+          "name": "agent_name",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "agent_type",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''"
+        },
+        {
+          "name": "harness",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "member_kind",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "metadata_json",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "'{}'"
+        },
+        {
+          "name": "model",
+          "type": "TEXT",
+          "nullable": false,
+          "default": "''"
+        },
+        {
+          "name": "recipient_pane_id",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "nullable": true
+        },
+        {
+          "name": "team_name",
+          "type": "TEXT",
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_team_roster_team_name",
+          "def": "CREATE INDEX idx_team_roster_team_name\n    ON team_roster(team_name)",
+          "table": "team_roster",
+          "columns": [
+            "team_name"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_team_roster_1",
+          "def": "PRIMARY KEY (team_name, agent_name)",
+          "table": "team_roster",
+          "columns": [
+            "team_name",
+            "agent_name"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(member_kind IN ('permanent', 'ephemeral'))",
+          "table": "team_roster",
+          "columns": [
+            "member_kind"
+          ]
+        },
+        {
+          "name": "-",
+          "type": "CHECK",
+          "def": "CHECK(harness IN ('claude-code', 'codex-cli', 'gemini-cli', 'opencode'))",
+          "table": "team_roster",
+          "columns": [
+            "harness"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_team_roster_1",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (team_name, agent_name)",
+          "table": "team_roster",
+          "columns": [
+            "team_name",
+            "agent_name"
+          ]
+        }
+      ],
+      "def": "CREATE TABLE team_roster (\n    team_name TEXT NOT NULL,\n    agent_name TEXT NOT NULL,\n    member_kind TEXT NOT NULL CHECK(member_kind IN ('permanent', 'ephemeral')),\n    harness TEXT NOT NULL CHECK(harness IN ('claude-code', 'codex-cli', 'gemini-cli', 'opencode')),\n    agent_type TEXT NOT NULL DEFAULT '',\n    model TEXT NOT NULL DEFAULT '',\n    metadata_json TEXT NOT NULL DEFAULT '{}',\n    source TEXT,\n    recipient_pane_id TEXT NULL,\n    updated_at TEXT NOT NULL,\n    PRIMARY KEY (team_name, agent_name)\n)"
+    }
+  ],
+  "relations": [
+    {
+      "table": "mail_message_states",
+      "columns": [
+        "team",
+        "agent",
+        "message_key"
+      ],
+      "cardinality": "zero_or_one",
+      "parent_table": "mail_messages",
+      "parent_columns": [
+        "team",
+        "agent",
+        "message_key"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (team, agent, message_key) REFERENCES mail_messages (team, agent, message_key) ON UPDATE NO ACTION ON DELETE CASCADE MATCH NONE"
+    }
+  ],
+  "driver": {
+    "name": "sqlite",
+    "database_version": "3.54.1"
+  }
+}

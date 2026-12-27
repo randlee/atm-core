@@ -140,8 +140,6 @@ fn reader_pool_doctor_report(storage: &StorageHandles) -> Option<ReaderPoolDocto
                 retired_replaced_workers: m.retired_replaced_workers,
                 quarantine_exhausted_rejections: m.quarantine_exhausted_rejections,
                 pool_size: m.pool_size,
-                last_checkpoint_succeeded: m.last_checkpoint_succeeded,
-                current_wal_frames: m.current_wal_frames,
             });
         ReaderPoolDoctorReport {
             pool_size: pool.pool_size,

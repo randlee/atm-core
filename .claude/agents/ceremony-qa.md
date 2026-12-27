@@ -51,8 +51,8 @@ Fenced or raw JSON:
    - **plan_rule_as_gate**: a plan-writing rule (single ownership, no
      restatement) turned into a product CI gate.
    - **unjustified_serialization**: a `must_follow` edge without concrete
-     coupling (same files/crates/public types, or consuming the parent's
-     code); a shared release baseline alone is not coupling.
+     coupling (a named artifact the child consumes from the parent); shared
+     files, crates or a release baseline are not coupling.
    - **unrequested_ceremony_adr**: the plan adds or changes an ADR that
      institutes a rule, constraint, gate, check, artifact or review step the
      user did not explicitly request (e.g. a crate count, an API shape fixed

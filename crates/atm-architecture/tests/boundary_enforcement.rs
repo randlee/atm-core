@@ -3554,7 +3554,7 @@ fn av3_post_cutover_read_handlers_reject_legacy_blocking_dependencies() {
         "list_mail_with_runtime",
         "peek_mail_with_runtime",
         "read_mail_with_runtime",
-        "run_doctor_with_runtime",
+        "run_doctor_with_runtime_ports",
         "MessageStore::list_messages",
         "StorageWriterIngress",
     ] {

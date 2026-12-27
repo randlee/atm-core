@@ -1,10 +1,10 @@
 ---
 name: plan-hardening
-version: 0.20.2
+version: 0.20.3
 description: >
   Harden a phase plan in beads before implementation: scope review, critical
   review and ceremony review, each followed by a planner fix pass, then the
-  plan gate. Use when a phase plan file exists and needs hardening, or when
+  plan gate. Use when a phase plan exists in beads and needs hardening, or when
   the user asks for /plan-hardening. Runs as a planner with subagents, a
   planner with teammates, or the phase lead adversarially to the planner.
 ---
@@ -20,7 +20,7 @@ for c in bd atm sc-compose jq; do command -v "$c" >/dev/null && echo "ok $c" || 
 ```
 
 If anything is missing, **read
-`.claude/skills/atm-beads/references/installation-and-troubleshooting.md`
+[installation and troubleshooting](../atm-beads/references/installation-and-troubleshooting.md)
 before proceeding.**
 
 ## Modes
@@ -29,16 +29,15 @@ Pick one and read only its reference:
 
 | Mode | Runs steps | Reference |
 |------|------------|-----------|
-| planner with subagents (team-mates busy) | the planner | `references/mode-planner-subagents.md` |
-| planner with teammates | the planner | `references/mode-planner-teammates.md` |
-| lead adversarial to the planner | the phase lead | `references/mode-adversarial-lead.md` |
+| planner with subagents (team-mates busy) | the planner | [mode-planner-subagents.md](references/mode-planner-subagents.md) |
+| planner with teammates | the planner | [mode-planner-teammates.md](references/mode-planner-teammates.md) |
+| lead adversarial to the planner | the phase lead | [mode-adversarial-lead.md](references/mode-adversarial-lead.md) |
 
 "The runner" below is whoever runs the steps; "the lead" is the phase lead.
 
 ## Assumptions
 
-- the plan is in beads: the plan file `docs/plans/phase-<phase>.jsonl` is
-  committed, though sprint beads may still be partial or missing
+- the plan is in beads; sprint beads may still be partial or missing
 - do not ask the user to explain detailed plan content; read the planning docs
   and references directly after they are created
 - the runner routes the process; only the planner rewrites the plan
@@ -57,36 +56,38 @@ Sprint plan approved by:
 - `ceremony-qa`
 - `quality-mgr` (the plan gate)
 
-The approved plan is a set of parallel tracks with non-intersecting
-`owned_paths`, aiming at the shortest critical path with the fewest sprints.
+The approved plan is a set of parallel tracks, aiming at the shortest critical
+path, the most width and the fewest `must_follow` edges. Sprints are ordered
+only by a consumed named artifact; one owner per file is preferred, not
+required.
 A cross-boundary feature is cut into a contract sprint, parallel layer
 sprints that each close one boundary against contract tests, and its own
 integration sprint that owns its end-to-end criteria. Independent changes
 and single-boundary features stay as their own sprints or stacked tracks;
 thin layer sprints are as much a defect as full-stack feature sprints. The
-phase plan carries a wave table with critical path, width and sprint count,
+phase plan carries a wave table with critical path, width, sprint count and `must_follow` count,
 and every name follows "Naming" in the guidelines. Hardening exists to make that shape safe to run in
-parallel; it must never make a plan more serial. Record `critical_path` and
-`width` from the `plan-scope-reviewer` output in the Step 2 bead's close reason,
-and treat a round that lengthens the critical path as a regression to
-be explained.
+parallel; it must never make a plan more serial. Every round records the
+critical path, width and `must_follow` count in its step bead's close reason;
+a longer critical path, a narrower width or a new edge that names no
+artifact is a regression to be explained.
 
 ## Required Reference
 
 Always use:
-- `.claude/skills/atm-beads/resources/atm-beads-plan-guidelines.md`
+- `.atm-bd/atm-beads/resources/atm-beads-plan-guidelines.md`
 
 ## Execution Table
 
 | # | Route to | Input required | Output expected | Read before executing |
 |---|----------|----------------|-----------------|-----------------------|
-| 1 | planner | vars file | `step-1` fenced JSON | `steps/step-1.md` |
-| 2 | `plan-scope-reviewer` | context + `step-1` JSON | `step-2` fenced JSON | `steps/step-2.md` |
-| 3 | planner | `step-2` JSON | `step-3` fenced JSON | `steps/step-3.md` |
-| 4 | `critical-plan-reviewer` | context + `step-3` JSON | `step-4` fenced JSON | `steps/step-4.md` |
-| 5 | planner | `step-4` JSON | `step-5` fenced JSON | `steps/step-5.md` |
-| 6 | `ceremony-qa` | `step-5` JSON | `step-6` fenced JSON | `steps/step-6.md` |
-| 7 | `quality-mgr` | `step-6` JSON | the plan gate | `steps/step-7.md` |
+| 1 | planner | vars file | `step-1` fenced JSON | [step-1.md](steps/step-1.md) |
+| 2 | `plan-scope-reviewer` | context + `step-1` JSON | `step-2` fenced JSON | [step-2.md](steps/step-2.md) |
+| 3 | planner | `step-2` JSON | `step-3` fenced JSON | [step-3.md](steps/step-3.md) |
+| 4 | `critical-plan-reviewer` | context + `step-3` JSON | `step-4` fenced JSON | [step-4.md](steps/step-4.md) |
+| 5 | planner | `step-4` JSON | `step-5` fenced JSON | [step-5.md](steps/step-5.md) |
+| 6 | `ceremony-qa` | `step-5` JSON | `step-6` fenced JSON | [step-6.md](steps/step-6.md) |
+| 7 | `quality-mgr` | `step-6` JSON | the plan gate | [step-7.md](steps/step-7.md) |
 
 ## Beads
 
@@ -162,7 +163,7 @@ Cycle-cap behavior:
 
 Every template in this skill declares ATM template metadata
 (`metadata.type`, `metadata.tags`, `metadata.workflow`; see
-`docs/template-workflow-metadata.md`). The declared stage is `plan`, so any
+the template workflow metadata). The declared stage is `plan`, so any
 message rendered from one of them is discoverable without reading its body:
 
 ```sh
@@ -178,27 +179,27 @@ the numbered assignment templates) and are recorded by that dispatch.
 Install the templates before the first send:
 
 ```sh
-mkdir -p ~/.atm/templates/plan-hardening && cp .claude/skills/plan-hardening/*.j2 ~/.atm/templates/plan-hardening/
+mkdir -p ~/.atm/templates/plan-hardening && cp .atm-bd/plan-hardening/templates/*.j2 ~/.atm/templates/plan-hardening/
 ```
 
 ## Render
 
-- `.claude/skills/plan-hardening/01-plan-scope-review.xml.j2`
-- `.claude/skills/plan-hardening/02-sprint-scope-hardening.xml.j2`
-- `.claude/skills/plan-hardening/03-consistency-hardening.xml.j2`
-- `.claude/skills/plan-hardening/plan-critical-review.xml.j2`
-- `.claude/skills/plan-hardening/plan-review-notice.xml.j2`
+- `.atm-bd/plan-hardening/templates/01-plan-scope-review.xml.j2`
+- `.atm-bd/plan-hardening/templates/02-sprint-scope-hardening.xml.j2`
+- `.atm-bd/plan-hardening/templates/03-consistency-hardening.xml.j2`
+- `.atm-bd/plan-hardening/templates/plan-critical-review.xml.j2`
+- `.atm-bd/plan-hardening/templates/plan-review-notice.xml.j2`
 
 Each step's task closes with its complete template
 (`atm task close <task-id> completed --template <file> --vars <file>`):
-- `.claude/skills/plan-hardening/plan-scope-review-complete.md.j2`
-- `.claude/skills/plan-hardening/plan-sprint-hardening-complete.md.j2`
-- `.claude/skills/plan-hardening/plan-consistency-hardening-complete.md.j2`
-- `.claude/skills/plan-hardening/plan-critical-review-complete.md.j2`
+- `.atm-bd/plan-hardening/templates/plan-scope-review-complete.md.j2`
+- `.atm-bd/plan-hardening/templates/plan-sprint-hardening-complete.md.j2`
+- `.atm-bd/plan-hardening/templates/plan-consistency-hardening-complete.md.j2`
+- `.atm-bd/plan-hardening/templates/plan-critical-review-complete.md.j2`
 
 Beads are rendered from
-`.claude/skills/plan-hardening/plan-hardening-step-bead.json.j2` and
-`.claude/skills/plan-hardening/plan-hardening-finding-bead.json.j2`.
+`.atm-bd/plan-hardening/templates/plan-hardening-step-bead.json.j2` and
+`.atm-bd/plan-hardening/templates/plan-hardening-finding-bead.json.j2`.
 
 Start the vars file from
-`.claude/skills/plan-hardening/examples/plan-hardening-vars.example.json`.
+[plan-hardening-vars.example.json](examples/plan-hardening-vars.example.json).

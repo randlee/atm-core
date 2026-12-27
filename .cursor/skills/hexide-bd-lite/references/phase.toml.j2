@@ -1,0 +1,37 @@
+---
+name: hexide-bd-phase
+version: 0.2.0
+description: Hexide phase configuration
+format: toml
+required_variables:
+  - phase
+  - team
+  - root
+  - phase_lead
+defaults:
+  profile: "hexide-bd-lite"
+  integration_branch: ""
+  external_repo: ""
+metadata:
+  examples:
+    default:
+      phase: "a"
+      team: "hexide-bd"
+      root: "hxd-phase-a"
+      phase_lead: "hex-lead"
+---
+# Copied from atm-bd docs/atm-bd/phase-template.toml at da9ee97.
+phase = {{ phase | tojson }}
+team = {{ team | tojson }}
+phase-lead = {{ phase_lead | tojson }}
+root = {{ root | tojson }}
+plan = {{ ("plans/phase-" ~ phase ~ "/phase-" ~ phase ~ ".jsonl") | tojson }}
+{% if integration_branch %}
+integration_branch = {{ integration_branch | tojson }}
+{% endif %}
+{% if external_repo %}
+external_repo = {{ external_repo | tojson }}
+{% endif %}
+
+[plugin]
+profile = {{ profile | tojson }}

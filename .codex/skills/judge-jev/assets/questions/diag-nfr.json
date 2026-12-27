@@ -1,0 +1,215 @@
+{
+ "schema": "judge-jev/quality-tree/1",
+ "id": "diag-nfr",
+ "kind": "nfr",
+ "version": 1,
+ "approved": false,
+ "note": "diagnostic copy: gate questions unchanged, extra d_* questions appended; verdict rules unchanged",
+ "start": "wave-1",
+ "nodes": {
+  "wave-1": {
+   "per": "statement",
+   "statements": "requirement_statement.statements",
+   "modals": [
+    "Must",
+    "MustNot"
+   ],
+   "routing": [
+    "obligations"
+   ],
+   "questions": {
+    "obligations": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. How many independent obligations does this statement impose? Count distinct duties, not the parts specifying one duty. A duty to emit an output containing several named values is ONE obligation, whether or not a literal output format is given. Its content fields, their source clauses, and conditions specify that duty rather than add duties. For example, printing a name read from stdin, a timestamp and a status is one output duty; printing a value from a named file is one duty. Printing a line and deleting a file are TWO duties, even under one MUST or one concern. Count each separately required action or outcome; a shared source or purpose does not merge separate duties.",
+     "criteria": {
+      "1": "One duty, including the required parts, content, sources and conditions of a single output or action.",
+      "2": "Two distinct duties, rather than two parts or properties of one output or action.",
+      "3": "Three distinct duties, rather than three parts or properties of one output or action.",
+      "4+": "Four or more distinct duties, rather than parts or properties of one output or action."
+     }
+    },
+    "checkable": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. Can a tester decide whether this statement holds?",
+     "criteria": {
+      "yes": "Yes, by a test, a command run, or reading files.",
+      "needs a measure": "A check exists only once a measure is stated.",
+      "no": "Nothing could check it."
+     }
+    },
+    "d_term_kind": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. What kind of term in this statement is unclear?",
+     "criteria": {
+      "none": "Every term is common usage or defined in the record.",
+      "project term defined in a linked record": "A project term defined in a record this one links. Acceptable.",
+      "project term defined nowhere": "A project term defined neither here nor in a linked record. Fix: define it or link the record.",
+      "vague qualifier": "A qualifier such as fast, clear or robust with no measure. Fix: replace it with a measure.",
+      "undefined acronym": "An acronym that is never expanded or defined. Fix: define the acronym."
+     }
+    },
+    "d_check_method": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. What would check this statement?",
+     "criteria": {
+      "unit test": "A unit or integration test.",
+      "CLI run": "Running a command and reading its output or exit code.",
+      "inspection or grep": "Reading or searching files or output.",
+      "needs a measure": "A check exists only once a number is given. Fix: add a threshold.",
+      "none": "Nothing could check it. Fix: rewrite as an outcome."
+     }
+    },
+    "d_term_where": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. If a word or phrase in `statement` is neither common usage nor defined in `record`, which kind is it?",
+     "criteria": {
+      "none": "Every word is common usage or defined in `record`.",
+      "actor": "The subject that must act (a component, writer, crate or role).",
+      "artifact": "A named type, crate, file, function, field, table or command.",
+      "reference": "A back-reference such as that, it, this, the above, or the same.",
+      "condition": "A word in the condition or trigger (when, if, before, after).",
+      "qualifier": "An adjective or adverb (default, immediately, unrelated, canonical, exact).",
+      "acronym": "An acronym or abbreviation."
+     }
+    },
+    "d_term_fix": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. What one change would most raise confidence that every term in `statement` is understood?",
+     "criteria": {
+      "nothing": "No change is needed.",
+      "define in record": "Add a one-sentence definition of the term to the record's definitions.",
+      "replace reference": "Replace a back-reference (that, it, the same) with the full noun phrase.",
+      "plain words": "Replace jargon with plain words that say the same thing.",
+      "name the owner": "Say which component or crate the named thing belongs to."
+     }
+    },
+    "d_term_why": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. `definitions`, when present, holds the definitions this record carries. Is every term in this statement common usage, defined in this record, or defined in a linked record? Choose the reason that fits best.",
+     "criteria": {
+      "sure yes": "Every term is clearly common usage or defined.",
+      "definition missing": "A term has no definition in `record` or `definitions`. Fix: add a definition attached to this record, its term spelled exactly as the statement uses it.",
+      "definition elsewhere": "A term may be defined in a linked record that is not shown. Fix: attach that definition to this record.",
+      "definition unclear": "A definition exists but its own words are undefined or vague. Fix: rewrite the definition text in common words or defined terms.",
+      "term differs": "The statement uses a form of a term that differs from the defined form. Fix: use the defined form in the statement.",
+      "acronym": "An acronym or product name is not expanded. Fix: define it.",
+      "sure no": "A term is clearly undefined. Fix: define it or say it in plain words."
+     }
+    },
+    "d_check_why": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. What would a tester most need, to know how to check `statement`?",
+     "criteria": {
+      "nothing": "How to check it is already clear.",
+      "observable": "The observable outcome (an error, a returned value, a file or row content).",
+      "location": "Where to look (the file, crate, command or table).",
+      "trigger": "The input or event that triggers the obligation.",
+      "number": "A number or threshold.",
+      "test kind": "Whether it is checked by a test, a command, or reading the code."
+     }
+    },
+    "d_obligations_why": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. If `statement` could be read as more than one obligation, what causes that?",
+     "criteria": {
+      "single": "It reads as exactly one obligation.",
+      "ordering": "An ordering word (before, after, immediately) adds a second duty.",
+      "condition": "A condition hides a second duty.",
+      "list": "A list or the word and joins several things.",
+      "default": "A default plus an exception or override.",
+      "purpose": "A purpose or rationale clause."
+     }
+    },
+    "d_ambiguous": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. Is any phrase in `statement` open to two readings?",
+     "criteria": {
+      "no": "No phrase has two readings.",
+      "quantifier": "The scope of every, any, each or all.",
+      "reference": "What that, it, this or the same refers to.",
+      "time": "A time or ordering word.",
+      "negation": "What the MUST NOT covers.",
+      "noun": "A noun that could mean two different things."
+     }
+    },
+    "d_check_kind": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the requirement record in `record`. Judge only `statement`; use `record` as context. Is the obligation about what the software does when run, or about what files contain?",
+     "criteria": {
+      "runtime": "Behaviour when run: a returned value, an error, an exit code, a written row or output.",
+      "static": "Content of files: a manifest key, a dependency edge, a file existing or its text.",
+      "both": "It mixes runtime behaviour and file content.",
+      "unclear": "It does not say what observable decides it."
+     }
+    }
+   },
+   "next": [
+    {
+     "when": {
+      "checkable": [
+       "needs a measure",
+       "no"
+      ]
+     },
+     "goto": "no"
+    },
+    {
+     "when": {
+      "obligations": [
+       "2",
+       "3",
+       "4+"
+      ]
+     },
+     "goto": "wave-2"
+    },
+    {
+     "goto": "yes"
+    }
+   ]
+  },
+  "wave-2": {
+   "per": "statement",
+   "statements": "requirement_statement.statements",
+   "modals": [
+    "Must",
+    "MustNot"
+   ],
+   "only_matched": true,
+   "questions": {
+    "joined_by": {
+     "type": "choice",
+     "instructions": "`item.text` is JSON: `statement` is one MUST or MUST NOT statement of the non-functional requirement record in `record`. Judge only `statement`; use `record` as context. What joins its obligations?",
+     "criteria": {
+      "none": "One obligation; nothing is joined.",
+      "and-list": "A list of items joined by and or commas. Fix: split into one statement per item.",
+      "condition+obligation": "A condition (when, if, unless) plus one obligation. Acceptable: a condition is not a second obligation.",
+      "alternatives": "Alternatives joined by or. Fix: split, or state the choice.",
+      "obligation+rationale": "An obligation plus its reason or purpose. Fix: move the rationale to Rationale."
+     }
+    }
+   },
+   "verdict_rules": [
+    {
+     "any": {
+      "joined_by": [
+       "and-list",
+       "alternatives",
+       "obligation+rationale"
+      ]
+     },
+     "verdict": "no"
+    },
+    {
+     "verdict": "yes"
+    }
+   ]
+  },
+  "yes": {
+   "verdict": "yes"
+  },
+  "no": {
+   "verdict": "no"
+  }
+ }
+}

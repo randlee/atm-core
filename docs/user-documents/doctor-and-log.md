@@ -35,7 +35,8 @@ High-signal doctor output usually tells you one of three things:
 addition to caller and daemon context, current releases can include:
 
 - `reader_lanes` for the shared read pool's effective capacity and live queue,
-  saturation, and in-flight metrics
+  saturation, and in-flight metrics. The pool does not report WAL checkpoint
+  status or WAL frame counts.
 - `graft_receivers.receivers` for registered graft receiver leases
 - `herdr` for whether a Herdr backend is configured, its breaker, and one
   endpoint record per default or named Herdr session

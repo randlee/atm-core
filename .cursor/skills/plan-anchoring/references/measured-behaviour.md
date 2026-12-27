@@ -1,6 +1,6 @@
 ---
 name: measured-behaviour
-version: 0.10.1
+version: 0.16.1
 description: What Jev actually did on a real plan - request sizes it accepts, where in a long bead it stops reading reliably, how the default questions perform on real anchors, run-to-run noise, and the threshold - with the skill rules each number justifies.
 ---
 
@@ -12,13 +12,12 @@ Every numbered rule in this skill rests on a measurement recorded here: 245 live
 
 | Measurement | Value | Rule it justifies |
 | --- | --- | --- |
-| Largest request accepted, one attempt, no 422 | 107,582 bytes, 31,500 input tokens (the largest bead, full text) | The caps are the skill's choice, not Jev's limit |
-| Tokens per character of plan text | about 0.31 | A 24,000-byte request is about 7,500 tokens |
-| Halve-and-retry fired | 0 of 245 requests | The development gate cap can be 64,000 bytes |
+| Largest request accepted, one attempt, no 422 | 107,582 bytes, 31,500 input tokens (the largest bead, full text) | |
+| Tokens per character of plan text | about 0.31 | |
 | Verdict changes between full text, description + acceptance, description only, and code reduced to signatures | 0 of 6 pairs; p(addressed) moved at most 0.20, inside noise | The planning gate judges description + acceptance criteria; design text adds tokens, not verdicts |
-| Planted contradiction, p(contradicted) by position in one long bead | start of description 0.68 (full) / 0.79 (description + acceptance); 28k deep in design 0.46; end of acceptance 0.40; the sentence alone 0.96; unplanted baseline 0.29 | Jev reads the start reliably, the middle of a long bead poorly. What a bead says about an anchor goes first. The planning-gate cap of 24,000 bytes is "what Jev reads reliably" |
-| Code reduced to signatures (`--max-code-lines`), six full-text pairs | changed no verdict | A size tool, not an accuracy lever |
-| Always reducing code longer than 8 lines versus sending it whole where the bead fit (13 plan beads by 6 anchors; 11 of 13 fit whole) | underspecified cells 15 → 8; beads passing 1 → 6; a "code for each deliverable" anchor cleared on 5 beads where its `addressed` confidence had been 0.28 to 0.59 when reduced | Code is reduced only when a bead would not otherwise fit, and then as little as possible (`plan-size-and-shape.md`, Long code) |
+| Planted contradiction, p(contradicted) by position in one long bead | start of description 0.68 (full) / 0.79 (description + acceptance); 28k deep in design 0.46; end of acceptance 0.40; the sentence alone 0.96; unplanted baseline 0.29 | Jev reads the start reliably, the middle of a long bead poorly. What a bead says about an anchor goes first. |
+| Code reduced to signatures, six full-text pairs | changed no verdict | A size tool, not an accuracy lever |
+| Always reducing code longer than 8 lines versus sending it whole where the bead fit (13 plan beads by 6 anchors; 11 of 13 fit whole) | underspecified cells 15 → 8; beads passing 1 → 6; a "code for each deliverable" anchor cleared on 5 beads where its `addressed` confidence had been 0.28 to 0.59 when reduced | |
 
 ## Default questions on real anchors
 

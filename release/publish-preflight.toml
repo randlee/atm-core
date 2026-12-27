@@ -1,0 +1,10 @@
+# Consumer publish preflight checks. Executed from release-preflight.yml via
+# .github/scripts/run-consumer-preflight.sh (fail-closed before release dispatch).
+
+schema_version = 1
+
+
+[[checks]]
+id = "schema-docs"
+description = "Schema snapshots and published schema documentation are current"
+run = "bash scripts/check-schema-docs.sh"
