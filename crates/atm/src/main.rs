@@ -23,8 +23,7 @@ use atm_core::observability::{
     AtmLogQuery, AtmLogRecord, AtmLogSnapshot, AtmMaintenanceHealthReport,
     AtmMaintenanceWorkerState, AtmObservabilityDiagnostic, AtmObservabilityHealth,
     AtmObservabilityHealthState, CommandEvent, LogFieldMap, LogFieldMatch, LogLevelFilter,
-    LogOrder, LogTailSession, ObservabilityPort, diagnostic_code, service_name,
-    standard_level_for_outcome,
+    LogOrder, LogTailSession, ObservabilityPort, service_name, standard_level_for_outcome,
 };
 #[cfg(any(test, feature = "fault-injection"))]
 use atm_observability::retained_sink_fault_mode as shared_retained_sink_fault_mode;
@@ -32,7 +31,8 @@ use atm_observability::retained_sink_fault_mode as shared_retained_sink_fault_mo
 use atm_observability::{ATM_LOG_LEVEL_ENV, ATM_RETAINED_SINK_FAULT_ENV};
 use atm_observability::{
     LogExport, RetainedLogLevel, logger_level_override as shared_logger_level_override,
-    logger_root_for_log_dir as shared_logger_root_for_log_dir, prepare_retained_log,
+    logger_root_for_log_dir as shared_logger_root_for_log_dir, map_diagnostic_summary,
+    map_logging_state, prepare_retained_log,
 };
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "cli-surface-dump"))]
@@ -934,20 +934,6 @@ fn map_order(order: LogOrder) -> sc_observability_types::LogOrder {
     }
 }
 
-fn map_logging_state(
-    state: sc_observability_types::LoggingHealthState,
-) -> AtmObservabilityHealthState {
-    match state {
-        sc_observability_types::LoggingHealthState::Healthy => AtmObservabilityHealthState::Healthy,
-        sc_observability_types::LoggingHealthState::DegradedDropping => {
-            AtmObservabilityHealthState::Degraded
-        }
-        sc_observability_types::LoggingHealthState::Unavailable => {
-            AtmObservabilityHealthState::Unavailable
-        }
-    }
-}
-
 fn map_query_state(state: sc_observability_types::QueryHealthState) -> AtmObservabilityHealthState {
     match state {
         sc_observability_types::QueryHealthState::Healthy => AtmObservabilityHealthState::Healthy,
@@ -995,18 +981,6 @@ fn map_follow_error(phase: &str, source: QueryError) -> AtmError {
 
 fn retain_shared_diagnostic_code(code: &str) {
     tracing::debug!(target: "atm.observability", diagnostic_code = code, "shared observability failure");
-}
-
-fn map_diagnostic_summary(
-    summary: sc_observability_types::DiagnosticSummary,
-) -> AtmObservabilityDiagnostic {
-    AtmObservabilityDiagnostic {
-        code: summary.code.map(|code| {
-            diagnostic_code(code.as_str().to_string())
-                .expect("shared diagnostic codes must be non-empty")
-        }),
-        message: summary.message,
-    }
 }
 
 #[cfg(test)]

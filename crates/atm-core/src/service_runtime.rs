@@ -21,9 +21,12 @@ use crate::delivery_policy::DeliveryRecipientSnapshot;
 use crate::error::AtmError;
 #[cfg(test)]
 use crate::protocol::NotificationEvent;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::read::seen_state;
 use crate::schema::InboxMessage;
-use crate::types::{AgentName, IsoTimestamp, TeamName};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::types::IsoTimestamp;
+use crate::types::{AgentName, TeamName};
 
 mod roster_resolution;
 mod runtime_helpers;
@@ -254,12 +257,14 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
         team: &TeamName,
         agent: &AgentName,
     ) -> Result<PathBuf, AtmError>;
+    #[cfg(any(test, feature = "test-utils"))]
     fn load_seen_watermark(
         &self,
         home_dir: &Path,
         team: &TeamName,
         agent: &AgentName,
     ) -> Result<Option<IsoTimestamp>, AtmError>;
+    #[cfg(any(test, feature = "test-utils"))]
     fn save_seen_watermark(
         &self,
         home_dir: &Path,
@@ -657,16 +662,6 @@ impl LocalServiceRuntime {
         template_composer: std::sync::Arc<dyn TemplateComposer>,
     ) -> Self {
         self.template_composer = Some(template_composer);
-        self
-    }
-
-    /// Attaches the matching durable immutable-template capability.
-    #[must_use]
-    pub fn with_template_catalog_store(
-        mut self,
-        template_catalog_store: std::sync::Arc<dyn TemplateCatalogStore + Send + Sync>,
-    ) -> Self {
-        self.template_catalog_store = Some(template_catalog_store);
         self
     }
 
@@ -1069,6 +1064,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         crate::home::inbox_path_from_home(home_dir, team, agent)
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     fn load_seen_watermark(
         &self,
         home_dir: &Path,
@@ -1078,6 +1074,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         seen_state::load_seen_watermark(home_dir, team, agent)
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     fn save_seen_watermark(
         &self,
         home_dir: &Path,

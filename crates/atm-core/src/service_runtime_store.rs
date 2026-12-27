@@ -9,23 +9,21 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use atm_storage::{
-    AckRequirementState, MailboxBucketCounts, Message as SharedMessage, MessageQuery,
-    derive_ack_requirement,
+    AckRequirementState, Message as SharedMessage, MessageQuery, derive_ack_requirement,
 };
 
 use crate::boundary;
 use crate::error::AtmError;
 use crate::service_runtime::LocalServiceRuntime;
 use crate::types::{AgentName, TeamName};
+#[cfg(any(test, feature = "test-utils"))]
+use atm_storage::MailboxBucketCounts;
 
 type DefaultRuntimeFactory = fn() -> Result<LocalServiceRuntime, AtmError>;
 
 #[derive(Clone)]
 enum DefaultRuntimeProvider {
     Factory(DefaultRuntimeFactory),
-    // Boxed so an installed instance (which grew with AX.3's optional
-    // task-store capability) does not bloat every `Factory` match arm.
-    Instance(Box<LocalServiceRuntime>),
 }
 
 static DEFAULT_RUNTIME_PROVIDER: OnceLock<DefaultRuntimeProvider> = OnceLock::new();
@@ -49,10 +47,6 @@ pub(crate) fn install_default_runtime_factory(factory: DefaultRuntimeFactory) {
     let _ = DEFAULT_RUNTIME_PROVIDER.set(DefaultRuntimeProvider::Factory(factory));
 }
 
-pub(crate) fn install_default_runtime_instance(runtime: LocalServiceRuntime) {
-    let _ = DEFAULT_RUNTIME_PROVIDER.set(DefaultRuntimeProvider::Instance(Box::new(runtime)));
-}
-
 pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, AtmError> {
     #[cfg(any(test, feature = "test-utils"))]
     if let Some(provider) = test_default_runtime_provider()
@@ -62,7 +56,6 @@ pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, AtmError> {
     {
         return match provider {
             DefaultRuntimeProvider::Factory(factory) => factory(),
-            DefaultRuntimeProvider::Instance(runtime) => Ok(*runtime),
         };
     }
 
@@ -77,7 +70,6 @@ pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, AtmError> {
         })
         .and_then(|provider| match provider {
             DefaultRuntimeProvider::Factory(factory) => factory(),
-            DefaultRuntimeProvider::Instance(runtime) => Ok(*runtime),
         })
 }
 
@@ -98,6 +90,7 @@ pub(crate) trait RetainedMailboxRuntime {
         agent: &AgentName,
         limit: Option<usize>,
     ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError>;
+    #[cfg(any(test, feature = "test-utils"))]
     fn query_mailbox_bucket_counts(
         &self,
         _team: &TeamName,
@@ -191,6 +184,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
             })
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     fn query_mailbox_bucket_counts(
         &self,
         team: &TeamName,

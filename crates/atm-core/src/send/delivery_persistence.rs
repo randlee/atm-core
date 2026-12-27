@@ -20,6 +20,7 @@ pub(crate) enum DuplicateWriteDisposition {
 #[derive(Debug, Clone)]
 pub(crate) struct DeliveryPersistenceResult {
     pub(crate) disposition: DeliveryPersistenceDisposition,
+    #[cfg(test)]
     pub(crate) duplicate_disposition: DuplicateWriteDisposition,
     /// True only when this write inserted the immutable message record.
     /// Replays of the same ULID are durable no-ops and must not re-run the
@@ -53,6 +54,7 @@ impl DeliveryPersistenceResult {
     pub(crate) fn persisted(original_message: InboxMessage) -> Self {
         Self {
             disposition: DeliveryPersistenceDisposition::Persisted,
+            #[cfg(test)]
             duplicate_disposition: DuplicateWriteDisposition::NotDuplicate,
             newly_persisted: true,
             original_message,
@@ -70,6 +72,7 @@ impl DeliveryPersistenceResult {
     pub(crate) fn already_persisted(original_message: InboxMessage) -> Self {
         Self {
             disposition: DeliveryPersistenceDisposition::Persisted,
+            #[cfg(test)]
             duplicate_disposition: DuplicateWriteDisposition::AlreadyDeliveredRemote,
             newly_persisted: false,
             original_message,
@@ -87,6 +90,7 @@ impl DeliveryPersistenceResult {
     pub(crate) fn same_store_peer_receipt(original_message: InboxMessage) -> Self {
         Self {
             disposition: DeliveryPersistenceDisposition::Persisted,
+            #[cfg(test)]
             duplicate_disposition: DuplicateWriteDisposition::SameStorePeerReceipt,
             newly_persisted: false,
             original_message,

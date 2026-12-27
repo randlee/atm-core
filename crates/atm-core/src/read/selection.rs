@@ -185,6 +185,7 @@ pub(crate) fn select_classified_mailbox_candidates(
     (bucket_counts, selected)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub(crate) fn classify_mailbox_candidates(
     candidates: Vec<MailboxSelectionCandidate>,
 ) -> Vec<ClassifiedMessage> {
@@ -304,6 +305,7 @@ pub(crate) fn hidden_for_selection(envelope: &InboxMessage, selection_mode: Read
     selection_mode != ReadSelection::All && is_ephemeral(envelope) && envelope.read
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub(crate) fn select_classified_messages(
     messages: &[ClassifiedMessage],
     selection_mode: ReadSelection,

@@ -3,22 +3,36 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::address::AgentAddress;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::boundary;
 use crate::error::AtmError;
-use crate::mailbox::source::{ResolvedTarget, resolve_target};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::mailbox::source::ResolvedTarget;
+use crate::mailbox::source::resolve_target;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::mailbox::source::validate_target_member_in_roster;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::observability::ObservabilityPort;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::read::ClassifiedMessage;
+use crate::read::{BucketCounts, normalize_contains_filter};
+#[cfg(any(test, feature = "test-utils"))]
 use crate::read::{
-    BucketCounts, ClassifiedMessage, filters,
+    filters,
     metadata_selection::{
         classify_mailbox_metadata_rows, filter_metadata_backed_contains_candidates,
         sort_and_limit_selected,
     },
-    normalize_contains_filter,
     selection::{bucket_counts_for, logical_current_messages, select_classified_messages},
 };
 use crate::schema::AtmMessageId;
-use crate::service_runtime::{LocalServiceRuntime, RetainedServiceRuntime};
-use crate::service_runtime_store::{RetainedMailboxRuntime, default_runtime};
+use crate::service_runtime::LocalServiceRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime::RetainedServiceRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime_store::RetainedMailboxRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime_store::default_runtime;
 use crate::types::{AgentName, CommandAction, IsoTimestamp, ReadSelection, TaskId, TeamName};
 use atm_storage::PromptHandoff;
 use atm_storage::contract::{TaskEventRow, TaskRow};
@@ -436,6 +450,7 @@ fn build_task_ledger_outcome(
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn list_mail(
     query: ListQuery,
     observability: &dyn ObservabilityPort,
@@ -444,6 +459,7 @@ pub fn list_mail(
     list_mail_with_runtime_impl(query, observability, &runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn list_mail_with_runtime(
     query: ListQuery,
     observability: &dyn ObservabilityPort,
@@ -452,6 +468,7 @@ pub fn list_mail_with_runtime(
     list_mail_with_runtime_impl(query, observability, runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn list_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntime>(
     mut query: ListQuery,
     _observability: &dyn ObservabilityPort,
@@ -527,6 +544,7 @@ fn list_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
     })
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn resolve_list_target<R: RetainedServiceRuntime>(
     query: &ListQuery,
     runtime: &R,
@@ -542,6 +560,7 @@ fn resolve_list_target<R: RetainedServiceRuntime>(
     Ok(target)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn render_selected_messages<R: RetainedMailboxRuntime>(
     runtime: &R,
     selected: &mut [ClassifiedMessage],
@@ -554,6 +573,7 @@ fn render_selected_messages<R: RetainedMailboxRuntime>(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn metadata_limit_for_list(query: &ListQuery, storage_counts_available: bool) -> Option<usize> {
     // The normal list view has no metadata predicates. Its bounded display
     // window requires a backend aggregate; otherwise fallback counting needs
@@ -570,24 +590,7 @@ fn metadata_limit_for_list(query: &ListQuery, storage_counts_available: bool) ->
         .flatten()
 }
 
-fn validate_target_member_in_roster<R: RetainedServiceRuntime>(
-    runtime: &R,
-    target: &crate::mailbox::source::ResolvedTarget,
-) -> Result<(), AtmError> {
-    if !target.explicit {
-        return Ok(());
-    }
-
-    if runtime
-        .load_roster_member(&target.team, &target.agent)
-        .is_none()
-    {
-        return Err(AtmError::agent_not_found(&target.agent, &target.team));
-    }
-
-    Ok(())
-}
-
+#[cfg(any(test, feature = "test-utils"))]
 fn apply_list_filters(
     messages: Vec<ClassifiedMessage>,
     sender_filter: Option<&AgentName>,
@@ -603,6 +606,7 @@ fn apply_list_filters(
     )
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn list_row_from_message(message: &ClassifiedMessage) -> ListRow {
     ListRow {
         message_id: message.envelope.message_id,
@@ -644,6 +648,7 @@ mod tests {
     use crate::read::filters;
     use crate::schema::{AtmMessageId, InboxMessage, ThreadMode};
     use crate::service_runtime::RetainedServiceRuntime;
+    #[cfg(any(test, feature = "test-utils"))]
     use crate::service_runtime_store::RetainedMailboxRuntime;
     use crate::test_support::{ROLE_TEAM_LEAD, TEST_SENDER, TEST_TEAM};
     use crate::types::{

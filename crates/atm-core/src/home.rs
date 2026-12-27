@@ -118,18 +118,6 @@ pub fn host_runtime_dir_from_home(home_dir: &Path) -> PathBuf {
     home_dir.join(".atm").join("daemon")
 }
 
-/// Resolve the host-scoped ATM runtime lock-file path from the accepted ATM home.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] when the accepted ATM home directory cannot be resolved.
-pub fn host_runtime_lock_path(file_name: &str) -> Result<PathBuf, AtmError> {
-    Ok(current_host_runtime_scope()?
-        .runtime_root
-        .as_ref()
-        .join(file_name))
-}
-
 /// Resolve the host-scoped ATM runtime lock-file path from an explicit ATM home root.
 pub fn host_runtime_lock_path_from_home(home_dir: &Path, file_name: &str) -> PathBuf {
     host_runtime_dir_from_home(home_dir).join(file_name)
