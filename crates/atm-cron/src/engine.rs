@@ -607,7 +607,7 @@ fn error_failure(kind: CronFailureKind, error: &AtmError) -> CronFailure {
     }
 }
 
-fn diagnostic_bounded(value: &str) -> CronDiagnosticDetail {
+pub(crate) fn diagnostic_bounded(value: &str) -> CronDiagnosticDetail {
     let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.len() <= 4_096 {
         return CronDiagnosticDetail::parse(normalized)
@@ -666,7 +666,7 @@ fn elapsed(cron: &AtmCron, started: chrono::DateTime<chrono::Utc>) -> i64 {
     (cron.deps.clock.now() - started).num_milliseconds()
 }
 
-fn outcome_for(transition: &CronRunTransition) -> tick::CronRunOutcome {
+pub(crate) fn outcome_for(transition: &CronRunTransition) -> tick::CronRunOutcome {
     match transition {
         CronRunTransition::Success {
             outcome: CronSuccess::Ok,
@@ -745,7 +745,6 @@ mod tests {
             }));
         let cron = AtmCron::new(crate::AtmCronDeps {
             store: Arc::new(InMemoryCronScheduleStore::new()),
-            runner: Arc::new(atm_runtime_test_support::DummyHookRunner::default()),
             dispatcher: dispatcher.clone(),
             clock: Arc::new(crate::ManualClock::new(
                 "2026-10-19T00:00:00Z".parse().expect("timestamp"),

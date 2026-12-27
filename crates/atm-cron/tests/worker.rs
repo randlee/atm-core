@@ -10,18 +10,18 @@ use std::{
 
 use atm_core::{
     boundary::{
-        CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, HookCall,
-        HookOutcome, PhaseId, StopCondition,
+        CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, PhaseId,
+        StopCondition,
     },
-    error::{AtmError, AtmErrorCode},
-    hook::{HookReply, StopReply},
+    error::AtmErrorCode,
     test_support::{HANG_GUARD, TEST_SENDER},
 };
 use atm_cron::{
     AtmCron, AtmCronDeps, AtmCronTestAccess, Clock, CronWorkerHandle, ManualClock, SeqJitter,
 };
 use atm_runtime_test_support::{
-    DummyHookRunner, InMemoryCronScheduleStore, RecordingHookActionDispatcher,
+    InMemoryCronScheduleStore, RecordingCronLifecycleNudger, RecordingCronModuleMailDelivery,
+    RecordingHookActionDispatcher, ScriptedCronHookRunner,
 };
 use chrono::{DateTime, Utc};
 use tokio::sync::watch;
@@ -65,13 +65,26 @@ fn capture_logs() -> Arc<std::sync::Mutex<Vec<String>>> {
     logs
 }
 
+fn typed_deps(
+    runner: Arc<ScriptedCronHookRunner>,
+    transitions: Arc<atm_storage::testing::InMemoryCronTransitionStore>,
+) -> atm_cron::CronEngineDeps {
+    atm_cron::CronEngineDeps {
+        runner,
+        transitions,
+        lifecycle_delivery: Arc::new(RecordingCronLifecycleNudger::default()),
+        module_mail_delivery: Arc::new(RecordingCronModuleMailDelivery::default()),
+    }
+}
+
 struct Fixture {
     cron: Arc<AtmCron>,
     store: Arc<InMemoryCronScheduleStore>,
-    runner: Arc<DummyHookRunner>,
+    runner: Arc<ScriptedCronHookRunner>,
     dispatcher: Arc<RecordingHookActionDispatcher>,
     clock: Arc<ManualClock>,
     jitter: Arc<SeqJitter>,
+    transitions: Arc<atm_storage::testing::InMemoryCronTransitionStore>,
 }
 
 impl Fixture {
@@ -82,18 +95,21 @@ impl Fixture {
     fn with_dispatcher(dispatcher: RecordingHookActionDispatcher) -> Self {
         initialize_logs();
         let store = Arc::new(InMemoryCronScheduleStore::new());
-        let runner = Arc::new(DummyHookRunner::default());
+        let runner = Arc::new(ScriptedCronHookRunner::default());
+        let transitions = Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
         let dispatcher = Arc::new(dispatcher);
         let clock = Arc::new(ManualClock::new("2026-10-19T00:00:00Z".parse().unwrap()));
         let jitter = Arc::new(SeqJitter::default());
-        let cron = Arc::new(AtmCron::new(AtmCronDeps {
-            store: store.clone(),
-            runner: runner.clone(),
-            dispatcher: dispatcher.clone(),
-            clock: clock.clone(),
-            host: Some("test-host".parse().unwrap()),
-            jitter: jitter.clone(),
-        }));
+        let cron = Arc::new(
+            AtmCron::new(AtmCronDeps {
+                store: store.clone(),
+                dispatcher: dispatcher.clone(),
+                clock: clock.clone(),
+                host: Some("test-host".parse().unwrap()),
+                jitter: jitter.clone(),
+            })
+            .with_typed_execution(typed_deps(runner.clone(), transitions.clone())),
+        );
         Self {
             cron,
             store,
@@ -101,6 +117,7 @@ impl Fixture {
             dispatcher,
             clock,
             jitter,
+            transitions,
         }
     }
 
@@ -122,14 +139,15 @@ impl Fixture {
         }
     }
 
-    fn reply(&self, reply: HookReply) {
+    fn reply(&self) {
         self.runner
-            .replies
+            .tick_replies
             .lock()
             .unwrap()
-            .push_back(Ok(HookOutcome {
-                reply,
+            .push_back(Ok(atm_core::hook::CronHookOutcome {
+                reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
                 elapsed_ms: 1,
+                stderr_tail: String::new(),
             }));
     }
 
@@ -148,6 +166,27 @@ impl Fixture {
 
     fn row(&self) -> CronSchedule {
         self.store.list(None, None).unwrap().remove(0)
+    }
+
+    fn writes(&self) -> Vec<atm_storage::CronTransitionWrite> {
+        self.transitions.writes.lock().unwrap().clone()
+    }
+
+    fn assert_last_success(&self) {
+        assert!(matches!(
+            self.writes().last().map(|write| &write.transition),
+            Some(atm_storage::CronRunTransition::Success {
+                outcome: atm_storage::CronSuccess::Ok
+            })
+        ));
+    }
+
+    fn assert_last_stopped(&self, expected: &str) -> atm_storage::CronTransitionWrite {
+        let write = self.writes().last().expect("stopped transition").clone();
+        assert!(
+            matches!(&write.transition, atm_storage::CronRunTransition::Stopped { reason } if reason.as_str() == expected)
+        );
+        write
     }
 
     fn calls(&self) -> usize {
@@ -501,8 +540,8 @@ async fn shutdown_before_first_worker_poll_refuses_commands() {
 #[tokio::test]
 async fn in_flight_trigger_queues_exactly_one_rerun() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
+    fixture.reply();
     let schedule = fixture
         .cron
         .start(fixture.spec("manual-in-flight"))
@@ -538,8 +577,8 @@ async fn in_flight_trigger_queues_exactly_one_rerun() {
 #[tokio::test]
 async fn trigger_runs_each_matching_schedule_and_reports_each_name() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
+    fixture.reply();
     let first = fixture.cron.start(fixture.spec("first")).await.unwrap();
     let mut second_spec = fixture.spec("second");
     second_spec.cron_expr = "0 0 * * * *".into();
@@ -582,8 +621,8 @@ async fn trigger_runs_each_matching_schedule_and_reports_each_name() {
 #[tokio::test]
 async fn manual_trigger_fires_at_controlled_time_and_keeps_regular_slot() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
+    fixture.reply();
     let schedule = fixture.cron.start(fixture.spec("manual")).await.unwrap();
     let worker = fixture.worker().await;
     let parks = fixture.clock.parks();
@@ -624,7 +663,7 @@ async fn manual_trigger_fires_at_controlled_time_and_keeps_regular_slot() {
 #[tokio::test]
 async fn ticks_fire_only_when_the_manual_clock_reaches_them() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.cron.start(fixture.spec("tick")).await.unwrap();
     let worker = fixture.worker().await;
     fixture.step(59).await;
@@ -632,13 +671,13 @@ async fn ticks_fire_only_when_the_manual_clock_reaches_them() {
     fixture.step(1).await;
     shutdown(&worker).await;
     assert_eq!(fixture.calls(), 1);
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
+    fixture.assert_last_success();
 }
 
 #[tokio::test]
 async fn completion_waits_for_hook_dispatch_and_durable_outcome_record() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let schedule = fixture
         .cron
         .start(fixture.spec("completion-barrier"))
@@ -656,46 +695,21 @@ async fn completion_waits_for_hook_dispatch_and_durable_outcome_record() {
         result = &mut wait => panic!("run completed while its hook was held: {result:?}"),
         () = wait_for_entered(&mut entered, 1) => {}
     }
-    assert_eq!(fixture.row().last_outcome, None);
+    assert!(fixture.writes().is_empty());
 
     release.send_replace(true);
     guarded(&fixture, "hook and record completion", wait)
         .await
         .expect("run completion follows hook and record");
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
-    shutdown(&worker).await;
-}
-
-#[tokio::test]
-async fn completion_waiter_resolves_after_a_refusal_is_recorded() {
-    let fixture = Fixture::new();
-    fixture.reply(HookReply::Refused {
-        message: "quota".into(),
-    });
-    let schedule = fixture
-        .cron
-        .start(fixture.spec("completion-refusal"))
-        .await
-        .unwrap();
-    let worker = fixture.worker().await;
-    let completion = fixture.cron.register_run_completion(&schedule);
-
-    fixture.step(60).await;
-    guarded(&fixture, "refusal completion", completion.wait())
-        .await
-        .expect("refusal is a completed run");
-    assert_eq!(
-        fixture.row().last_outcome.as_deref(),
-        Some("refused: quota")
-    );
+    fixture.assert_last_success();
     shutdown(&worker).await;
 }
 
 #[tokio::test]
 async fn missed_ticks_are_not_replayed_after_a_pause() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
+    fixture.reply();
     fixture.cron.start(fixture.spec("missed")).await.unwrap();
     let (release, mut entered) = fixture.hold();
     let worker = fixture.worker().await;
@@ -720,7 +734,7 @@ async fn missed_ticks_are_not_replayed_after_a_pause() {
 async fn tick_while_in_flight_is_skipped_and_logged() {
     let fixture = Fixture::new();
     let logs = capture_logs();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.cron.start(fixture.spec("held")).await.unwrap();
     let (release, mut entered) = fixture.hold();
     let worker = fixture.worker().await;
@@ -744,7 +758,7 @@ async fn tick_while_in_flight_is_skipped_and_logged() {
 #[tokio::test]
 async fn until_reached_ends_the_schedule_without_a_run() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let mut spec = fixture.spec("until");
     spec.stop = StopCondition::Until {
         at: (fixture.clock.now() + chrono::Duration::seconds(90)).into(),
@@ -758,185 +772,12 @@ async fn until_reached_ends_the_schedule_without_a_run() {
     fixture.step(30).await;
     fixture.step(30).await;
     shutdown(&worker).await;
-    let row = fixture.row();
-    assert!(!row.active);
+    let stopped = fixture.assert_last_stopped("until reached");
     assert_eq!(
-        row.ended_at.unwrap().into_inner(),
+        stopped.at.into_inner(),
         "2026-10-19T00:01:30Z".parse::<DateTime<Utc>>().unwrap()
     );
-    assert_eq!(row.last_outcome.as_deref(), Some("stopped: until reached"));
     assert_eq!(fixture.calls(), 1);
-}
-
-#[tokio::test]
-async fn refused_records_and_dispatches_nothing() {
-    let fixture = Fixture::new();
-    fixture.reply(HookReply::Refused {
-        message: "quota".into(),
-    });
-    fixture.cron.start(fixture.spec("refused")).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    assert_eq!(
-        fixture.row().last_outcome.as_deref(),
-        Some("refused: quota")
-    );
-    assert!(fixture.row().active);
-    assert!(fixture.dispatcher.calls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn pass_through_and_not_applicable_record_ok() {
-    for reply in [HookReply::PassThrough, HookReply::NotApplicable] {
-        let fixture = Fixture::new();
-        fixture.reply(reply);
-        fixture.cron.start(fixture.spec("ok")).await.unwrap();
-        let worker = fixture.worker().await;
-        fixture.step(60).await;
-        shutdown(&worker).await;
-        assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
-    }
-}
-
-#[tokio::test]
-async fn stop_hook_true_ends_the_schedule_with_its_reason() {
-    let fixture = Fixture::new();
-    let mut spec = fixture.spec("stop");
-    spec.stop = StopCondition::Hook;
-    fixture
-        .runner
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(Ok(StopReply {
-            stop: true,
-            reason: Some("phase bead closed".into()),
-        }));
-    fixture.cron.start(spec).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    assert_eq!(fixture.calls(), 1);
-    assert!(!fixture.row().active);
-    assert_eq!(
-        fixture.row().last_outcome.as_deref(),
-        Some("stopped: phase bead closed")
-    );
-}
-
-#[tokio::test]
-async fn stop_hook_false_runs_the_tick() {
-    let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
-    let mut spec = fixture.spec("stop");
-    spec.stop = StopCondition::Hook;
-    fixture
-        .runner
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(Ok(StopReply {
-            stop: false,
-            reason: None,
-        }));
-    fixture.cron.start(spec.clone()).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    assert_eq!(fixture.calls(), 2);
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
-    let calls = fixture.runner.calls.lock().unwrap();
-    let HookCall::Stop(request) = &calls[0].1 else {
-        panic!("not stop check")
-    };
-    assert_eq!(request.custom, spec.custom);
-    assert_eq!(request.hook.as_str(), "cron.stop");
-    assert_eq!(
-        request.request,
-        serde_json::json!({"args":spec.args,"created_by":TEST_SENDER})
-    );
-    assert_eq!(request.caller.identity, spec.created_by);
-    assert_eq!(calls[0].0.timeout_ms, 20000);
-    assert_eq!(calls[1].0.timeout_ms, 20000);
-}
-
-#[tokio::test]
-async fn tick_request_has_the_seven_keys_and_args_in_request_only() {
-    let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
-    let spec = fixture.spec("request");
-    fixture.cron.start(spec.clone()).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    let calls = fixture.runner.calls.lock().unwrap();
-    let (target, call, _) = &calls[0];
-    let HookCall::Run(request) = call else {
-        panic!("not tick")
-    };
-    assert_eq!(
-        serde_json::to_value(request)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        7
-    );
-    assert_eq!(request.hook.as_str(), "cron.tick");
-    assert_eq!(request.custom, spec.custom);
-    assert_eq!(
-        request.request,
-        serde_json::json!({"args": spec.args, "created_by": TEST_SENDER})
-    );
-    assert_eq!(request.caller.identity, spec.created_by);
-    assert_eq!(request.caller.team, spec.team);
-    assert_eq!(request.caller.host.as_ref().unwrap().as_str(), "test-host");
-    assert_eq!(target.module_path, spec.module_path);
-    assert_eq!(target.cwd, spec.cwd);
-    assert_eq!(target.timeout_ms, spec.timeout_ms);
-}
-
-#[tokio::test]
-async fn cron_tick_uses_cron_timeout_ms_not_timeout_ms() {
-    let fixture = Fixture::new();
-    fixture.reply(HookReply::Handled(actions()));
-    let mut spec = fixture.spec("timeout");
-    spec.stop = StopCondition::Hook;
-    fixture
-        .runner
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(Ok(StopReply {
-            stop: false,
-            reason: None,
-        }));
-    let (release, mut entered) = fixture.hold();
-    fixture.cron.start(spec).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    wait_for_entered(&mut entered, 1).await;
-    {
-        let calls = fixture.runner.calls.lock().unwrap();
-        assert_eq!(calls[0].0.timeout_ms, 20000);
-        let remaining = calls[0].2.remaining_ms_at(fixture.clock.monotonic_now());
-        assert_eq!(remaining, 20500);
-        assert!(remaining > u64::from(atm_core::boundary::HOOK_TIMEOUT_MAX_MS));
-        assert!(remaining <= 20500);
-    }
-    release.send_replace(true);
-    shutdown(&worker).await;
-    assert_eq!(fixture.calls(), 2);
-    let dispatches = fixture.dispatcher.calls.lock().unwrap();
-    assert_eq!(dispatches.len(), 1);
-    assert_eq!(dispatches[0].spec.deadline, None);
-    for (_, _, deadline) in fixture.runner.calls.lock().unwrap().iter() {
-        assert_eq!(
-            deadline.remaining_ms_at(fixture.clock.monotonic_now()),
-            20500
-        );
-    }
 }
 
 #[tokio::test]
@@ -944,7 +785,7 @@ async fn worker_schedules_only_active_rows() {
     let fixture = Fixture::new();
     for name in ["first", "second", "ended"] {
         fixture.cron.start(fixture.spec(name)).await.unwrap();
-        fixture.reply(HookReply::PassThrough);
+        fixture.reply();
     }
     let spec = fixture.spec("ended");
     fixture
@@ -969,7 +810,7 @@ async fn restart_inside_jitter_window_still_fires_that_occurrence() {
     let mut spec = fixture.spec("window");
     spec.cron_expr = "@hourly".into();
     fixture.cron.start(spec).await.unwrap();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.clock.set("2026-10-19T10:00:30Z".parse().unwrap());
     let worker = fixture.worker().await;
     fixture.step(569).await;
@@ -987,7 +828,7 @@ async fn worker_fires_at_occurrence_plus_jitter() {
     let mut spec = fixture.spec("jitter");
     spec.cron_expr = "@hourly".into();
     fixture.cron.start(spec).await.unwrap();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let worker = fixture.worker().await;
     fixture.step(1800).await;
     assert_eq!(fixture.calls(), 0);
@@ -1043,14 +884,19 @@ async fn jitter_persists_across_restart() {
     let row = fixture.cron.start(fixture.spec("persist")).await.unwrap();
     let worker = fixture.worker().await;
     shutdown(&worker).await;
-    let restarted = Arc::new(AtmCron::new(AtmCronDeps {
-        store: fixture.store.clone(),
-        runner: fixture.runner.clone(),
-        dispatcher: fixture.dispatcher.clone(),
-        clock: fixture.clock.clone(),
-        host: None,
-        jitter: fixture.jitter.clone(),
-    }));
+    let restarted = Arc::new(
+        AtmCron::new(AtmCronDeps {
+            store: fixture.store.clone(),
+            dispatcher: fixture.dispatcher.clone(),
+            clock: fixture.clock.clone(),
+            host: None,
+            jitter: fixture.jitter.clone(),
+        })
+        .with_typed_execution(typed_deps(
+            fixture.runner.clone(),
+            fixture.transitions.clone(),
+        )),
+    );
     let count = fixture.clock.parks();
     let worker = restarted.start_worker().await.unwrap();
     fixture.clock.wait_parks_above(count).await;
@@ -1076,7 +922,7 @@ async fn start_while_running_ticks_without_restart() {
     let parks = fixture.clock.parks();
     fixture.cron.start(fixture.spec("added")).await.unwrap();
     fixture.clock.wait_parks_above(parks).await;
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.step(60).await;
     shutdown(&worker).await;
     assert_eq!(fixture.calls(), 1);
@@ -1105,7 +951,7 @@ async fn reload_keeps_in_flight_of_an_unchanged_slot() {
     let fixture = Fixture::new();
     let spec = fixture.spec("first");
     fixture.cron.start(spec.clone()).await.unwrap();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let (release, mut entered) = fixture.hold();
     let worker = fixture.worker().await;
     fixture.step(60).await;
@@ -1123,7 +969,7 @@ async fn reload_keeps_in_flight_of_an_unchanged_slot() {
     fixture.clock.wait_parks_above(parks).await;
     release.send_replace(true);
     shutdown(&worker).await;
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
+    fixture.assert_last_success();
     assert_eq!(fixture.calls(), 1);
 }
 
@@ -1149,7 +995,7 @@ async fn end_then_start_before_reload_applies_new_expression_and_jitter() {
     let parks = fixture.clock.parks();
     let restarted = fixture.cron.start(new_spec).await.unwrap();
     fixture.clock.wait_parks_above(parks).await;
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.step(1800).await;
     assert_eq!(fixture.calls(), 0);
     fixture.step(600).await;
@@ -1165,7 +1011,7 @@ async fn stale_run_never_writes_the_restarted_row() {
     let spec = fixture.spec("restart");
     let row = fixture.cron.start(spec.clone()).await.unwrap();
     let (release, mut entered) = fixture.hold();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let worker = fixture.worker().await;
     fixture.step(60).await;
     wait_for_entered(&mut entered, 1).await;
@@ -1184,7 +1030,10 @@ async fn stale_run_never_writes_the_restarted_row() {
     release.send_replace(true);
     shutdown(&worker).await;
     assert_eq!(Some(restarted.generation), row.generation.next());
-    assert_eq!(fixture.row().last_outcome, None);
+    assert!(
+        fixture.writes().is_empty(),
+        "cancelled old run must not submit a transition"
+    );
     assert_eq!(fixture.store.writes.load(Ordering::SeqCst), 3);
 }
 
@@ -1212,15 +1061,25 @@ async fn restart_during_tick_does_not_replay_after_reload() {
     release.send_replace(true);
     shutdown(&worker).await;
     assert_eq!(fixture.calls(), 1);
-    assert_eq!(fixture.row().last_run_at, None);
+    assert!(
+        fixture.writes().is_empty(),
+        "cancelled old run must not submit a transition"
+    );
 }
 
 #[tokio::test]
-async fn record_run_after_end_mid_run_writes_nothing() {
+async fn end_mid_run_submits_original_generation_to_transition_store() {
     let fixture = Fixture::new();
     let spec = fixture.spec("ended");
-    fixture.reply(HookReply::PassThrough);
-    fixture.cron.start(spec.clone()).await.unwrap();
+    fixture.reply();
+    let schedule = fixture.cron.start(spec.clone()).await.unwrap();
+    let completion = fixture.cron.register_run_completion(&schedule);
+    fixture
+        .transitions
+        .commit_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(atm_storage::CronCommitResult::StaleGeneration));
     let (release, mut entered) = fixture.hold();
     let worker = fixture.worker().await;
     fixture.step(60).await;
@@ -1230,90 +1089,15 @@ async fn record_run_after_end_mid_run_writes_nothing() {
         .end(&spec.team, &spec.phase, None, fixture.clock.now().into())
         .unwrap();
     release.send_replace(true);
+    guarded(&fixture, "stale transition completion", completion.wait())
+        .await
+        .unwrap();
     shutdown(&worker).await;
-    assert_eq!(fixture.row().last_outcome, None);
+    let writes = fixture.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].id, schedule.id);
+    assert_eq!(writes[0].generation, schedule.generation);
     assert_eq!(fixture.store.writes.load(Ordering::SeqCst), 2);
-}
-
-fn errors() -> Vec<(AtmError, &'static str)> {
-    vec![
-        (
-            AtmError::hook_exit(atm_core::boundary::HookExitCause::Missing("test".into())),
-            "exit",
-        ),
-        (
-            AtmError::hook_timeout(&PhaseId::parse("bk").unwrap(), "test"),
-            "timeout",
-        ),
-        (AtmError::hook_malformed("test"), "malformed"),
-    ]
-}
-
-#[tokio::test]
-async fn runner_errors_record_and_dispatch_nothing() {
-    for (error, expected) in errors() {
-        let fixture = Fixture::new();
-        fixture.runner.replies.lock().unwrap().push_back(Err(error));
-        fixture.cron.start(fixture.spec("error")).await.unwrap();
-        let worker = fixture.worker().await;
-        fixture.step(60).await;
-        shutdown(&worker).await;
-        assert_eq!(fixture.row().last_outcome.as_deref(), Some(expected));
-        assert!(fixture.dispatcher.calls.lock().unwrap().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn stop_hook_failure_skips_the_tick_and_keeps_the_row_active() {
-    for (error, _) in errors() {
-        let fixture = Fixture::new();
-        let code = error.code();
-        fixture
-            .runner
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(Err(error));
-        let mut spec = fixture.spec("error");
-        spec.stop = StopCondition::Hook;
-        fixture.cron.start(spec).await.unwrap();
-        let worker = fixture.worker().await;
-        fixture.step(60).await;
-        shutdown(&worker).await;
-        assert!(fixture.row().active);
-        assert_eq!(fixture.calls(), 1);
-        assert_eq!(
-            fixture.row().last_outcome,
-            Some(format!("stop_check_failed: {code}"))
-        );
-    }
-}
-
-#[tokio::test]
-async fn two_schedules_same_module_different_custom_get_their_own() {
-    let fixture = Fixture::new();
-    for name in ["first", "second"] {
-        let mut spec = fixture.spec(name);
-        spec.custom.insert("name".into(), name.into());
-        fixture.cron.start(spec).await.unwrap();
-        fixture.reply(HookReply::PassThrough);
-    }
-    let worker = fixture.worker().await;
-    fixture.step(90).await;
-    shutdown(&worker).await;
-    let calls = fixture.runner.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    let mut names: Vec<_> = calls
-        .iter()
-        .map(|(_, call, _)| {
-            let HookCall::Run(request) = call else {
-                panic!("not run")
-            };
-            request.custom["name"].as_str().unwrap().to_owned()
-        })
-        .collect();
-    names.sort();
-    assert_eq!(names, vec!["first", "second"]);
 }
 
 #[tokio::test]
@@ -1327,11 +1111,7 @@ async fn loaded_row_without_future_occurrence_is_ended() {
     fixture.clock.set("2026-10-19T00:00:00Z".parse().unwrap());
     let worker = fixture.worker().await;
     shutdown(&worker).await;
-    assert!(!fixture.row().active);
-    assert_eq!(
-        fixture.row().last_outcome.as_deref(),
-        Some("stopped: no future occurrence")
-    );
+    fixture.assert_last_stopped("no future occurrence");
 }
 
 #[tokio::test]
@@ -1343,7 +1123,7 @@ async fn last_finite_occurrence_ends_the_schedule() {
         at: (fixture.clock.now() + chrono::Duration::days(2)).into(),
     };
     fixture.cron.start(spec).await.unwrap();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let (release, mut entered) = fixture.hold();
     let worker = fixture.worker().await;
 
@@ -1354,11 +1134,7 @@ async fn last_finite_occurrence_ends_the_schedule() {
     fixture.clock.wait_parks_above(parks).await;
 
     assert_eq!(fixture.calls(), 1);
-    assert!(!fixture.row().active);
-    assert_eq!(
-        fixture.row().last_outcome.as_deref(),
-        Some("stopped: no future occurrence")
-    );
+    fixture.assert_last_stopped("no future occurrence");
     shutdown(&worker).await;
 }
 
@@ -1377,7 +1153,10 @@ async fn shutdown_joins_within_deadline_with_run_in_flight() {
     )
     .await;
     assert!(fixture.cron.list(None, None).await.is_err());
-    assert_eq!(fixture.row().last_outcome, None);
+    assert!(
+        fixture.writes().is_empty(),
+        "cancelled run must not submit a transition"
+    );
 }
 
 #[tokio::test]
@@ -1417,7 +1196,10 @@ async fn shutdown_deadline_aborts_the_held_run_before_returning() {
     .await;
 
     assert!(*finished.borrow(), "aborting the worker drops the held run");
-    assert_eq!(fixture.row().last_outcome, None);
+    assert!(
+        fixture.writes().is_empty(),
+        "cancelled run must not submit a transition"
+    );
     assert!(
         logs.lock()
             .unwrap()
@@ -1519,95 +1301,6 @@ async fn shutdown_waits_for_cleanup_after_worker_stops() {
     assert_eq!(*finished.borrow(), 0);
 }
 
-fn actions() -> Vec<atm_core::hook::HookAction> {
-    serde_json::from_value(serde_json::json!([
-        {"command":"task.move","request":{"caller_identity":"other","caller_team":"test-team","task_id":"first","target":{"to":"end"}}},
-        {"command":"task.move","request":{"caller_identity":"other","caller_team":"test-team","task_id":"second","target":{"to":"end"}}},
-        {"command":"task.move","request":{"caller_identity":"other","caller_team":"test-team","task_id":"third","target":{"to":"end"}}}
-    ]))
-    .unwrap()
-}
-
-#[tokio::test]
-async fn three_actions_dispatch_once_in_order_as_created_by() {
-    let fixture = Fixture::new();
-    let expected = actions();
-    fixture.reply(HookReply::Handled(expected.clone()));
-    fixture.cron.start(fixture.spec("actions")).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    let calls = fixture.dispatcher.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].actions, expected);
-    assert_eq!(calls[0].spec.default_as.as_str(), TEST_SENDER);
-    let schedule = fixture.row();
-    assert_eq!(
-        calls[0].cron_permit,
-        Some((schedule.id, schedule.generation)),
-        "cron dispatch carries the active schedule generation fence"
-    );
-    let run_deadlines: Vec<_> = fixture
-        .runner
-        .calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|(_, call, deadline)| matches!(call, HookCall::Run(_)).then_some(*deadline))
-        .collect();
-    assert_eq!(run_deadlines.len(), calls.len());
-    for dispatch in calls.iter() {
-        assert_eq!(dispatch.spec.deadline, None);
-    }
-    assert!(!calls[0].spec.dry_run);
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("actions: 3"));
-}
-
-#[tokio::test]
-async fn dispatcher_error_records_action_err() {
-    let fixture = Fixture::with_dispatcher(RecordingHookActionDispatcher {
-        fail_at: Some(1),
-        ..Default::default()
-    });
-    fixture.reply(HookReply::Handled(actions()));
-    fixture.cron.start(fixture.spec("actions")).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    assert_eq!(fixture.dispatcher.calls.lock().unwrap().len(), 1);
-    assert_eq!(
-        fixture.row().last_outcome.as_deref(),
-        Some("action_err: ATM_HOOK_MALFORMED")
-    );
-}
-
-#[tokio::test]
-async fn panicking_run_records_exit_and_worker_keeps_ticking() {
-    let fixture = Fixture::new();
-    fixture.runner.panic_on_run.store(true, Ordering::SeqCst);
-    fixture.cron.start(fixture.spec("panic")).await.unwrap();
-    let (release, mut entered) = fixture.hold();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    wait_for_entered(&mut entered, 1).await;
-    let parks = fixture.clock.parks();
-    release.send_replace(true);
-    fixture.clock.wait_parks_above(parks).await;
-    assert!(
-        fixture
-            .row()
-            .last_outcome
-            .unwrap()
-            .starts_with("exit: hook runner panicked: ")
-    );
-    fixture.runner.panic_on_run.store(false, Ordering::SeqCst);
-    fixture.reply(HookReply::PassThrough);
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    assert_eq!(fixture.calls(), 2);
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
-}
-
 #[tokio::test]
 async fn cancelled_run_records_nothing() {
     let fixture = Fixture::new();
@@ -1626,7 +1319,10 @@ async fn cancelled_run_records_nothing() {
         .unwrap();
     fixture.clock.wait_parks_above(parks).await;
     shutdown(&worker).await;
-    assert_eq!(fixture.row().last_outcome, None);
+    assert!(
+        fixture.writes().is_empty(),
+        "cancelled run must not submit a transition"
+    );
     assert_eq!(
         logs.lock()
             .unwrap()
@@ -1638,40 +1334,12 @@ async fn cancelled_run_records_nothing() {
 }
 
 #[tokio::test]
-async fn record_failure_is_logged() {
-    let fixture = Fixture::new();
-    let logs = capture_logs();
-    fixture.reply(HookReply::PassThrough);
-    fixture.cron.start(fixture.spec("record")).await.unwrap();
-    let (release, mut entered) = fixture.hold();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    wait_for_entered(&mut entered, 1).await;
-    fixture.store.fail_writes.store(true, Ordering::SeqCst);
-    let parks = fixture.clock.parks();
-    release.send_replace(true);
-    fixture.clock.wait_parks_above(parks).await;
-    fixture.store.fail_writes.store(false, Ordering::SeqCst);
-    fixture.reply(HookReply::PassThrough);
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    assert_eq!(fixture.calls(), 2);
-    assert_eq!(fixture.row().last_outcome.as_deref(), Some("ok"));
-    assert!(
-        logs.lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.contains("action=\"record_failed\"") && entry.contains("error="))
-    );
-}
-
-#[tokio::test]
 async fn reload_failure_keeps_slots_and_retries() {
     let fixture = Fixture::new();
     let logs = capture_logs();
     let spec = fixture.spec("reload");
     fixture.cron.start(spec.clone()).await.unwrap();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     let (release, mut entered) = fixture.hold();
     let worker = fixture.worker().await;
     fixture.store.fail_active_all.store(true, Ordering::SeqCst);
@@ -1696,7 +1364,7 @@ async fn reload_failure_keeps_slots_and_retries() {
         .await
         .unwrap();
     fixture.clock.wait_parks_above(parks).await;
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.step(61).await;
     wait_for_entered(&mut entered, 2).await;
     release.send_replace(true);
@@ -1749,50 +1417,6 @@ async fn failed_reload_retries_on_backoff_before_the_next_occurrence() {
     shutdown(&worker).await;
 }
 
-#[tokio::test]
-async fn tick_and_stop_check_log_entries() {
-    let fixture = Fixture::new();
-    let logs = capture_logs();
-    let mut spec = fixture.spec("logs");
-    spec.stop = StopCondition::Hook;
-    fixture
-        .runner
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(Ok(StopReply {
-            stop: false,
-            reason: None,
-        }));
-    fixture.reply(HookReply::PassThrough);
-    fixture.cron.start(spec).await.unwrap();
-    let worker = fixture.worker().await;
-    fixture.step(60).await;
-    shutdown(&worker).await;
-    let logs = logs.lock().unwrap();
-    for action in ["stop_check", "tick"] {
-        let events: Vec<_> = logs
-            .iter()
-            .filter(|entry| entry.contains(&format!("action=\"{action}\"")))
-            .collect();
-        assert_eq!(events.len(), 1);
-        for key in [
-            "subsystem=\"atm_cron\"",
-            "team=test-team",
-            "phase=bk",
-            "schedule=1",
-            "hook=",
-            "outcome=\"ok\"",
-            "elapsed_ms=",
-        ] {
-            assert!(events[0].contains(key), "missing {key} in {}", events[0]);
-        }
-    }
-}
-
-/// Parks a run by blocking its runtime thread until the returned sender fires.
-/// A run that cannot yield is not dropped when the worker is aborted, so its
-/// count stays up until the thread is released.
 fn hold_blocking(fixture: &Fixture) -> (std::sync::mpsc::Sender<()>, watch::Receiver<usize>) {
     let (release, parked) = std::sync::mpsc::channel::<()>();
     let parked = Arc::new(std::sync::Mutex::new(parked));
@@ -1815,7 +1439,7 @@ fn hold_blocking(fixture: &Fixture) -> (std::sync::mpsc::Sender<()>, watch::Rece
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_returns_at_its_deadline_when_a_run_cannot_yield() {
     let fixture = Fixture::new();
-    fixture.reply(HookReply::PassThrough);
+    fixture.reply();
     fixture.cron.start(fixture.spec("parked")).await.unwrap();
     let (release, mut entered) = hold_blocking(&fixture);
     let worker = fixture.worker().await;

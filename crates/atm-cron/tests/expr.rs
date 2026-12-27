@@ -4,15 +4,12 @@ use std::sync::Arc;
 use atm_core::boundary::{CronScheduler, CronStartSpec, PhaseId, StopCondition};
 use atm_core::test_support::TEST_SENDER;
 use atm_cron::{AtmCron, AtmCronDeps, ManualClock, SeqJitter};
-use atm_runtime_test_support::{
-    DummyHookRunner, InMemoryCronScheduleStore, RecordingHookActionDispatcher,
-};
+use atm_runtime_test_support::{InMemoryCronScheduleStore, RecordingHookActionDispatcher};
 
 async fn parse(expression: &str) -> Result<(), atm_core::error::AtmError> {
     let now = "2026-10-19T00:00:00Z".parse().unwrap();
     let cron = AtmCron::new(AtmCronDeps {
         store: Arc::new(InMemoryCronScheduleStore::new()),
-        runner: Arc::new(DummyHookRunner::default()),
         dispatcher: Arc::new(RecordingHookActionDispatcher::default()),
         clock: Arc::new(ManualClock::new(now)),
         host: None,

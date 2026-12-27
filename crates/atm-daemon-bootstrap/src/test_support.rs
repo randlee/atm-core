@@ -62,7 +62,6 @@ impl ControlledCronComposition {
         let crate::replacement_handler::ReplacementHandler {
             handler,
             recovery_sweep,
-            runner,
             cron_runner,
             dispatcher,
             local_host,
@@ -106,7 +105,6 @@ impl ControlledCronComposition {
             RuntimeCronComposition {
                 handler: handler.as_ref(),
                 runtime: &runtime,
-                runner: runner.clone(),
                 dispatcher,
                 host: local_host,
                 cron_runner,

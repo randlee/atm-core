@@ -42,6 +42,7 @@ use crate::received_hook_selector::ReceivedHookTransports;
 
 struct ComposedStorageRouter {
     handler: StorageAndNudgeRouter,
+    #[cfg(test)]
     runner: Arc<dyn HookRunner>,
     cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
     dispatcher: Arc<UnhookedRouter>,
@@ -53,6 +54,7 @@ struct ComposedStorageRouter {
 pub(crate) struct ReplacementHandler {
     pub(crate) handler: Arc<StorageAndNudgeRouter>,
     pub(crate) recovery_sweep: queue_drain::RecoverySweepHandle,
+    #[cfg(test)]
     pub(crate) runner: Arc<dyn HookRunner>,
     pub(crate) cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
     pub(crate) dispatcher: Arc<UnhookedRouter>,
@@ -303,6 +305,7 @@ pub(crate) fn build_replacement_handler(
     Ok(ReplacementHandler {
         handler: Arc::new(composed.handler),
         recovery_sweep,
+        #[cfg(test)]
         runner: composed.runner,
         cron_runner: composed.cron_runner,
         dispatcher: composed.dispatcher,
@@ -381,6 +384,7 @@ fn compose_storage_router(
     let filter = handler.compose_hook_filter(snapshot, runner.clone(), dispatcher.clone());
     Ok(ComposedStorageRouter {
         handler: handler.with_hook_filter(Arc::clone(&filter)),
+        #[cfg(test)]
         runner,
         cron_runner,
         dispatcher,
