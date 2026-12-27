@@ -660,19 +660,29 @@ pub(crate) mod tests {
             > = Arc::new(atm_core::observability::NullObservability);
             let router = self.router(Arc::clone(&transport_observability));
             let handler_observability = Arc::clone(&transport_observability);
+            let doctor_assembly =
+                open_isolated_sqlite_boundary(&self.home_dir).expect("doctor runtime");
             let transport = LoopbackClientTransport::with_async_handler(
                 transport_observability,
                 move |request| {
                     let router = Arc::clone(&router);
                     let observability = Arc::clone(&handler_observability);
+                    let doctor_runtime = doctor_assembly.service_runtime.clone();
+                    let doctor_ports = doctor_assembly.doctor_ports.clone();
                     Box::pin(async move {
                         if let atm_core::api::ApiRequest::Doctor(query) = request {
-                            return atm_core::doctor::run_doctor(query, observability.as_ref())
-                                .map(|report| {
-                                    atm_core::api::ApiResponse::new(ResponseEnvelope::Doctor(
-                                        Box::new(report),
-                                    ))
-                                });
+                            return atm_core::doctor::run_doctor_with_runtime_ports(
+                                query,
+                                observability.as_ref(),
+                                &doctor_runtime,
+                                &doctor_ports,
+                                None,
+                            )
+                            .map(|report| {
+                                atm_core::api::ApiResponse::new(ResponseEnvelope::Doctor(Box::new(
+                                    report,
+                                )))
+                            });
                         }
                         router
                             .dispatch_with_request_id(
@@ -760,7 +770,11 @@ pub(crate) mod tests {
                     agent_name: agent.parse().expect("agent"),
                     member_kind: boundary::RosterMemberKind::Permanent,
                     harness: boundary::RosterHarness::ClaudeCode,
-                    agent_type: atm_core::schema::AgentType::default(),
+                    agent_type: if agent == TEST_LEAD {
+                        atm_core::schema::AgentType::Lead
+                    } else {
+                        atm_core::schema::AgentType::default()
+                    },
                     model: atm_core::types::ModelName::default(),
                     recipient_pane_id: None,
                     metadata_json: Map::new(),

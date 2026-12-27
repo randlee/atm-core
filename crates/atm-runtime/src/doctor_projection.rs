@@ -273,11 +273,10 @@ impl StorageDoctorProjection {
         .await
         {
             Ok(observations) => {
-                let findings = if scope.is_all_teams() {
-                    presence_findings_for_team(&observations, &roster.team)
-                } else {
-                    atm_core::doctor::presence_findings(&observations)
-                };
+                let findings = presence_findings_for_team(
+                    &observations,
+                    scope.is_all_teams().then_some(&roster.team),
+                );
                 report
                     .herdr
                     .endpoints

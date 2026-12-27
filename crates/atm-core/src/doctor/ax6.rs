@@ -3,7 +3,8 @@ use std::sync::Arc;
 use super::team_scope::team_message;
 use super::{
     DoctorFinding, DoctorSeverity, EscalationRecipientAddress, EscalationRecipientSource,
-    EscalationRecipientsDoctorReport, TeamEscalationRecipientsDoctorReport,
+    EscalationRecipientsDoctorReport, TeamEscalationRecipientsDoctorReport, inspect_doctor_section,
+    push_doctor_error,
 };
 use crate::boundary::{DurableRosterStore, TaskState, TaskStore};
 use crate::error_codes::AtmErrorCode;
@@ -18,13 +19,8 @@ pub(super) fn task_and_roster_findings(
 ) -> EscalationRecipientsDoctorReport {
     let roster_store = runtime.shared_roster_store_arc();
     let teams = doctor_teams(roster_store.as_ref(), resolved_team, findings);
-    let task_store = match runtime.task_store() {
-        Ok(store) => Some(store),
-        Err(error) => {
-            push_storage_failure(findings, "task store", error);
-            None
-        }
-    };
+    let task_store =
+        inspect_doctor_section(runtime.task_store().map(Some), findings, Some("task store"));
     let daemon = daemon_recipients(task_store.as_ref(), findings);
     let teams = teams
         .into_iter()
@@ -42,7 +38,13 @@ fn doctor_teams(
         || match roster_store.list_teams() {
             Ok(teams) => teams,
             Err(error) => {
-                push_storage_failure(findings, "team list", error);
+                push_doctor_error(
+                    findings,
+                    DoctorSeverity::Error,
+                    error,
+                    None,
+                    Some("team list"),
+                );
                 Vec::new()
             }
         },
@@ -57,16 +59,13 @@ fn daemon_recipients(
     task_store: Option<&Arc<dyn TaskStore + Send + Sync>>,
     findings: &mut Vec<DoctorFinding>,
 ) -> Vec<EscalationRecipientAddress> {
-    match task_store {
-        Some(store) => match store.list_escalation_recipients(&EscalationScope::Daemon) {
-            Ok(recipients) => validated_recipients(recipients),
-            Err(error) => {
-                push_storage_failure(findings, "daemon escalation recipients", error);
-                Vec::new()
-            }
-        },
-        None => Vec::new(),
-    }
+    task_store.map_or_else(Vec::new, |store| {
+        validated_recipients(inspect_doctor_section(
+            store.list_escalation_recipients(&EscalationScope::Daemon),
+            findings,
+            Some("daemon escalation recipients"),
+        ))
+    })
 }
 
 fn validated_recipients(
@@ -81,23 +80,18 @@ fn team_report(
     team: TeamName,
     findings: &mut Vec<DoctorFinding>,
 ) -> Option<TeamEscalationRecipientsDoctorReport> {
-    let roster = match roster_store.load_roster(&team) {
-        Ok(roster) => roster,
-        Err(error) => {
-            push_storage_failure(findings, "team roster", error);
-            return None;
-        }
-    };
-    let tasks = match task_store {
-        Some(store) => match store.list_tasks(&team, None) {
-            Ok(tasks) => tasks,
-            Err(error) => {
-                push_storage_failure(findings, "team task list", error);
-                Vec::new()
-            }
-        },
-        None => Vec::new(),
-    };
+    let roster = inspect_doctor_section(
+        roster_store.load_roster(&team).map(Some),
+        findings,
+        Some("team roster"),
+    )?;
+    let tasks = task_store.map_or_else(Vec::new, |store| {
+        inspect_doctor_section(
+            store.list_tasks(&team, None),
+            findings,
+            Some("team task list"),
+        )
+    });
     team_findings(&team, &roster, &tasks, findings);
     let (own, effective) = team_recipients(task_store, &team, findings);
     Some(TeamEscalationRecipientsDoctorReport {
@@ -123,34 +117,17 @@ fn team_recipients(
         return (Vec::new(), Vec::new());
     };
     let scope = EscalationScope::Team(team.clone());
-    let own = match store.list_escalation_recipients(&scope) {
-        Ok(recipients) => recipients,
-        Err(error) => {
-            push_storage_failure(findings, "team escalation recipients", error);
-            Vec::new()
-        }
-    };
-    let effective = match store.effective_escalation_recipients(team) {
-        Ok(recipients) => recipients,
-        Err(error) => {
-            push_storage_failure(findings, "effective escalation recipients", error);
-            Vec::new()
-        }
-    };
+    let own = inspect_doctor_section(
+        store.list_escalation_recipients(&scope),
+        findings,
+        Some("team escalation recipients"),
+    );
+    let effective = inspect_doctor_section(
+        store.effective_escalation_recipients(team),
+        findings,
+        Some("effective escalation recipients"),
+    );
     (own, effective)
-}
-
-fn push_storage_failure(
-    findings: &mut Vec<DoctorFinding>,
-    subject: &str,
-    error: crate::error::AtmError,
-) {
-    findings.push(DoctorFinding {
-        severity: DoctorSeverity::Error,
-        code: error.code(),
-        message: format!("{subject} failed: {}", error.detail()),
-        remediation: Some(error.remediation().to_owned()),
-    });
 }
 
 pub(super) fn team_findings(

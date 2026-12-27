@@ -12,7 +12,6 @@ use crate::types::TeamName;
 use super::report::DoctorSeverity;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HookDoctorRequest {
     pub schema_version: String,
     pub hook: String,
@@ -34,7 +33,6 @@ impl HookDoctorRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HookDoctorReply {
     pub success: bool,
     pub message: String,
@@ -50,7 +48,6 @@ impl HookDoctorReply {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HookDoctorFinding {
     pub severity: DoctorSeverity,
     pub code: String,
@@ -111,6 +108,8 @@ mod tests {
                 .unwrap(),
             request
         );
+        let extended = HookDoctorReply::parse(br#"{"success":true,"message":"ok","extra":1,"findings":[{"severity":"info","code":"X","message":"detail","extra":2}]}"#).unwrap();
+        assert_eq!(extended.findings[0].code, "X");
         let reply = HookDoctorReply::parse(br#"{"success":true,"message":"ok"}"#).unwrap();
         assert!(reply.findings.is_empty());
         let example = json!({"success": true, "message": "manifest ok", "findings": [{
@@ -132,11 +131,9 @@ mod tests {
         for malformed in [
             json!({"message": "ok"}),
             json!({"success": true}),
-            json!({"success": true, "message": "ok", "extra": 1}),
             json!({"success": true, "message": "ok", "findings": [{"severity": "fatal", "code": "X", "message": "bad"}]}),
             json!({"success": true, "message": "ok", "findings": [{"severity": "info", "message": "bad"}]}),
             json!({"success": true, "message": "ok", "findings": {}}),
-            json!({"success": true, "message": "ok", "findings": [{"severity": "info", "code": "X", "message": "bad", "extra": 1}]}),
             json!(null),
         ] {
             let error =

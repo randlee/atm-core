@@ -6,11 +6,7 @@ pub mod report;
 mod roster_names;
 mod team_scope;
 
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::future::Future;
-#[cfg(test)]
-use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
 
@@ -21,20 +17,13 @@ use crate::error_codes::AtmErrorCode;
 use crate::observability::ObservabilityPort;
 use crate::peer_wire::PeerWireSecurity;
 use crate::protocol::HttpApiVersion;
-#[cfg(test)]
-use crate::roles::ROLE_TEAM_LEAD;
-#[cfg(test)]
-use crate::schema::AgentMember;
 use crate::service_runtime::{LocalServiceRuntime, RetainedServiceRuntime};
-use crate::service_runtime_store::default_runtime;
 use crate::team_admin::MembersList;
 use crate::types::{AgentName, TeamName};
 use atm_storage::PeerConfigStore;
 use std::sync::Arc;
 
-use team_scope::{
-    graft_receivers_for_teams, load_scoped_rosters, push_doctor_error_for_team, teams_for_scope,
-};
+use team_scope::{graft_receivers_for_teams, load_scoped_rosters, teams_for_scope};
 
 pub use crate::boundary::{HerdrBreakerDoctor, HerdrEndpointDoctor};
 pub use herdr_state::{
@@ -146,26 +135,9 @@ impl std::fmt::Debug for RuntimeDoctorPorts {
     }
 }
 
-/// Flattens endpoint observations into the retained doctor-finding surface.
-/// Member order follows the nonserialized roster ordinal, and infrastructure
-/// trouble remains one global informational finding after member findings.
-#[must_use]
-pub fn presence_findings(observations: &[HerdrEndpointObservation]) -> Vec<DoctorFinding> {
-    presence_findings_with_team(observations, None)
-}
-
-/// Flattens Herdr observations while attributing every finding to its roster
-/// team. This is used by the all-team doctor projection, where otherwise a
-/// presence failure would be ambiguous in the combined report.
+/// Flattens endpoint observations, optionally attributing findings to a roster team.
 #[must_use]
 pub fn presence_findings_for_team(
-    observations: &[HerdrEndpointObservation],
-    team: &TeamName,
-) -> Vec<DoctorFinding> {
-    presence_findings_with_team(observations, Some(team))
-}
-
-fn presence_findings_with_team(
     observations: &[HerdrEndpointObservation],
     team: Option<&TeamName>,
 ) -> Vec<DoctorFinding> {
@@ -212,68 +184,6 @@ fn scope_finding(mut finding: DoctorFinding, team: Option<&TeamName>) -> DoctorF
     finding
 }
 
-/// Run the ATM doctor checks for config, roster, and observability health.
-///
-/// # Errors
-///
-/// Returns [`crate::error::AtmError`] when loading `.atm.toml` fails before the
-/// doctor report can be assembled.
-pub fn run_doctor(
-    query: DoctorQuery,
-    observability: &dyn ObservabilityPort,
-) -> Result<DoctorReport, crate::error::AtmError> {
-    let runtime = default_runtime()?;
-    run_doctor_with_runtime(query, observability, &runtime)
-}
-
-pub fn run_doctor_with_runtime(
-    query: DoctorQuery,
-    observability: &dyn ObservabilityPort,
-    runtime: &LocalServiceRuntime,
-) -> Result<DoctorReport, crate::error::AtmError> {
-    let config = runtime.load_config(&query.current_dir)?;
-    let doctor_context = doctor_run_context(&query, config.as_ref());
-    let (observability_health, finding) = doctor_observability_status(observability);
-    let mut findings = Vec::new();
-    push_obsolete_identity_warning(config.as_ref(), &mut findings);
-    push_retired_hook_warning(config.as_ref(), &mut findings);
-    let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut findings);
-    let (member_roster, team_rosters) = load_scoped_rosters(
-        runtime,
-        &teams,
-        &doctor_context.team_scope,
-        doctor_context.environment.atm_identity.as_ref(),
-        Some(query.current_dir.as_path()),
-        &mut findings,
-    );
-    let graft_receivers = graft_receivers_for_teams(
-        runtime,
-        &teams,
-        doctor_context.team_scope.is_all_teams(),
-        &mut findings,
-    );
-    findings.push(finding);
-    Ok(build_doctor_report(
-        findings,
-        doctor_context.environment,
-        doctor_context.team_scope,
-        member_roster,
-        team_rosters,
-        graft_receivers,
-        PostSendDoctorReport::default(),
-        crate::boundary::ConfigDoctorReport::default(),
-        crate::boundary::MailStoreDoctorReport::default(),
-        crate::boundary::RosterStoreDoctorReport::default(),
-        None,
-        Vec::new(),
-        observability_health,
-        None,
-        None,
-        HerdrBreakerDoctorReport::default(),
-        EscalationRecipientsDoctorReport::default(),
-    ))
-}
-
 pub fn run_doctor_with_runtime_ports(
     query: DoctorQuery,
     observability: &dyn ObservabilityPort,
@@ -305,14 +215,12 @@ pub fn run_doctor_with_runtime_ports(
         &mut general_findings,
     );
     push_template_override_findings(runtime, &teams, &mut general_findings);
-    let escalation_recipients = ax6::task_and_roster_findings(
-        runtime,
-        match &doctor_context.team_scope {
-            DoctorTeamScope::Single(team) => Some(team),
-            DoctorTeamScope::AllTeams { .. } => None,
-        },
-        &mut general_findings,
-    );
+    let scoped_team = match &doctor_context.team_scope {
+        DoctorTeamScope::Single(team) => Some(team),
+        DoctorTeamScope::AllTeams { .. } => None,
+    };
+    let escalation_recipients =
+        ax6::task_and_roster_findings(runtime, scoped_team, &mut general_findings);
     let findings = collect_doctor_findings(
         &reports,
         &drift_findings,
@@ -324,10 +232,7 @@ pub fn run_doctor_with_runtime_ports(
         config.as_ref(),
         member_roster.as_ref(),
         runtime,
-        match &doctor_context.team_scope {
-            DoctorTeamScope::Single(team) => Some(team),
-            DoctorTeamScope::AllTeams { .. } => None,
-        },
+        scoped_team,
     );
 
     Ok(build_doctor_report(
@@ -344,8 +249,6 @@ pub fn run_doctor_with_runtime_ports(
         daemon_runtime,
         drift_findings,
         observability_health,
-        None,
-        None,
         runtime_doctors.herdr_breaker.report(),
         escalation_recipients,
     ))
@@ -359,62 +262,36 @@ fn push_template_override_findings(
     use crate::boundary::{BuiltInNudgeTemplateKind as K, TeamNudgeTemplateOverrideMode};
 
     for team in teams {
-        match runtime
-            .nudge_template_override_store
-            .list_stale_template_override_kinds(team)
-        {
-            Ok(rows) => {
-                for row in rows {
-                    let kind = row.kind;
-                    let updated_at = row.updated_at;
-                    findings.push(DoctorFinding {
-                        severity: DoctorSeverity::Warning,
-                        code: AtmErrorCode::WarningObservabilityHealthDegraded,
-                        message: format!(
-                            "stale_nudge_template_override: team {team} has retired template kind `{kind}` last updated {updated_at}"
-                        ),
-                        remediation: Some(format!(
-                            "atm teams clear-nudge-template --team {team} --kind {kind}"
-                        )),
-                    });
+        let stale = runtime.nudge_template_override_store.list_stale_template_override_kinds(team)
+            .map(|rows| rows.into_iter().map(|row| {
+                let kind = row.kind;
+                let updated_at = row.updated_at;
+                DoctorFinding {
+                    severity: DoctorSeverity::Warning,
+                    code: AtmErrorCode::WarningObservabilityHealthDegraded,
+                    message: format!("stale_nudge_template_override: team {team} has retired template kind `{kind}` last updated {updated_at}"),
+                    remediation: Some(format!("atm teams clear-nudge-template --team {team} --kind {kind}")),
                 }
-            }
-            Err(error) => {
-                push_doctor_error_for_team(findings, DoctorSeverity::Warning, error, Some(team))
-            }
-        }
-
-        match runtime
-            .nudge_template_override_store
-            .list_template_overrides(team)
-        {
-            Ok(rows) => {
-                for row in rows.into_iter().filter(|row| {
-                    matches!(
-                        row.kind,
-                        K::TaskQueued
-                            | K::TaskReady
-                            | K::TaskReminder
-                            | K::TaskStarted
-                            | K::TaskComplete
-                            | K::TaskClosed
-                    ) && matches!(row.mode, TeamNudgeTemplateOverrideMode::Disabled)
-                }) {
-                    let kind = row.kind;
-                    findings.push(DoctorFinding {
-                        severity: DoctorSeverity::Warning,
-                        code: AtmErrorCode::WarningObservabilityHealthDegraded,
-                        message: format!(
-                            "disabled_task_nudge_template_override: team {team} has disabled `{kind}`"
-                        ),
-                        remediation: Some(format!(
-                            "atm teams clear-nudge-template --team {team} --kind {kind}"
-                        )),
-                    });
+            }).collect::<Vec<_>>());
+        let disabled = runtime.nudge_template_override_store.list_template_overrides(team)
+            .map(|rows| rows.into_iter().filter(|row| {
+                matches!(row.kind, K::TaskQueued | K::TaskReady | K::TaskReminder | K::TaskStarted | K::TaskComplete | K::TaskClosed)
+                    && matches!(row.mode, TeamNudgeTemplateOverrideMode::Disabled)
+            }).map(|row| {
+                let kind = row.kind;
+                DoctorFinding {
+                    severity: DoctorSeverity::Warning,
+                    code: AtmErrorCode::WarningObservabilityHealthDegraded,
+                    message: format!("disabled_task_nudge_template_override: team {team} has disabled `{kind}`"),
+                    remediation: Some(format!("atm teams clear-nudge-template --team {team} --kind {kind}")),
                 }
-            }
-            Err(error) => {
-                push_doctor_error_for_team(findings, DoctorSeverity::Warning, error, Some(team))
+            }).collect::<Vec<_>>());
+        for result in [stale, disabled] {
+            match result {
+                Ok(rows) => findings.extend(rows),
+                Err(error) => {
+                    push_doctor_error(findings, DoctorSeverity::Warning, error, Some(team), None)
+                }
             }
         }
     }
@@ -613,8 +490,6 @@ fn build_doctor_report(
     daemon_runtime: Option<report::DaemonRuntimeDoctorReport>,
     drift_findings: Vec<DoctorFinding>,
     observability_health: crate::observability::AtmObservabilityHealth,
-    runtime_status: Option<crate::protocol::RuntimeStatusSnapshot>,
-    bootstrap_trace: Option<BootstrapTraceReport>,
     herdr_breaker: HerdrBreakerDoctorReport,
     escalation_recipients: EscalationRecipientsDoctorReport,
 ) -> DoctorReport {
@@ -651,8 +526,8 @@ fn build_doctor_report(
         roster_store,
         daemon_runtime,
         drift_findings,
-        runtime_status,
-        bootstrap_trace,
+        runtime_status: None,
+        bootstrap_trace: None,
         hooks: Vec::new(),
     }
 }
@@ -695,11 +570,12 @@ fn graft_receivers_doctor_report(
             ) {
                 Ok(lease) => lease?,
                 Err(error) => {
-                    push_doctor_error_for_team(
+                    push_doctor_error(
                         findings,
                         DoctorSeverity::Error,
                         error,
                         team_context.then_some(team),
+                        None,
                     );
                     return None;
                 }
@@ -750,23 +626,6 @@ fn push_retired_hook_warning(
             message,
             remediation: Some(
                 "Remove the ignored retired post-send hook keys from .atm.toml.".to_string(),
-            ),
-        });
-    }
-}
-
-fn push_obsolete_identity_warning(
-    config: Option<&crate::config::AtmConfig>,
-    findings: &mut Vec<DoctorFinding>,
-) {
-    if config.is_some_and(|config| config.obsolete_identity.is_some()) {
-        findings.push(DoctorFinding {
-            severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::WarningIdentityDrift,
-            message: "obsolete config identity is still present in .atm.toml (`[atm].identity` or legacy top-level `identity`); ATM no longer uses config identity as a runtime fallback.".to_string(),
-            remediation: Some(
-                "Remove `[atm].identity` or the legacy top-level `identity` key from `.atm.toml` and set `ATM_IDENTITY` in the active agent environment instead."
-                    .to_string(),
             ),
         });
     }
@@ -829,14 +688,20 @@ fn inspect_runtime_doctor_sections(
     findings: &mut Vec<DoctorFinding>,
 ) -> DoctorSectionReports {
     DoctorSectionReports {
-        config: inspect_doctor_section(runtime_doctors.config_doctor.inspect_config(), findings),
+        config: inspect_doctor_section(
+            runtime_doctors.config_doctor.inspect_config(),
+            findings,
+            None,
+        ),
         mail_store: inspect_doctor_section(
             runtime_doctors.mail_store_doctor.inspect_mail_store(),
             findings,
+            None,
         ),
         roster_store: inspect_doctor_section(
             runtime_doctors.roster_store_doctor.inspect_roster_store(),
             findings,
+            None,
         ),
     }
 }
@@ -938,6 +803,7 @@ fn collect_recommendations(findings: &[DoctorFinding]) -> Vec<String> {
 fn inspect_doctor_section<T>(
     result: Result<T, crate::error::AtmError>,
     findings: &mut Vec<DoctorFinding>,
+    subject: Option<&str>,
 ) -> T
 where
     T: Default,
@@ -945,7 +811,7 @@ where
     match result {
         Ok(report) => report,
         Err(error) => {
-            push_doctor_error(findings, DoctorSeverity::Error, error);
+            push_doctor_error(findings, DoctorSeverity::Error, error, None, subject);
             T::default()
         }
     }
@@ -1006,9 +872,17 @@ fn push_doctor_error(
     findings: &mut Vec<DoctorFinding>,
     severity: DoctorSeverity,
     error: crate::error::AtmError,
+    team: Option<&TeamName>,
+    subject: Option<&str>,
 ) {
     let remediation = Some(error.remediation().to_owned());
-    let message = error.detail().to_owned();
+    let message = match subject {
+        Some(subject) => format!("{subject} failed: {}", error.detail()),
+        None => error.detail().to_owned(),
+    };
+    let message = team.map_or(message.clone(), |team| {
+        team_scope::team_message(team, message)
+    });
     findings.push(DoctorFinding {
         severity,
         code: error.code(),
@@ -1017,74 +891,44 @@ fn push_doctor_error(
     });
 }
 
-#[cfg(test)]
-fn ordered_member_summaries(
-    members: &[AgentMember],
-    baseline: &[TeamName],
-    caller_identity: Option<&AgentName>,
-    live_cwd: Option<&Path>,
-) -> Vec<crate::team_admin::MemberSummary> {
-    let mut ordered = Vec::new();
-    let mut included = BTreeSet::new();
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) mod testing {
+    use super::{ClosedHerdrBreakerDoctor, ClosedHerdrEndpointDoctor, RuntimeDoctorPorts};
+    use crate::error::AtmError;
+    use std::sync::Arc;
 
-    if baseline
-        .iter()
-        .any(|member| member.as_str() == ROLE_TEAM_LEAD)
-        && let Some(team_lead) = members.iter().find(|member| member.name == ROLE_TEAM_LEAD)
-    {
-        ordered.push(member_summary(team_lead, caller_identity, live_cwd));
-        included.insert(team_lead.name.clone());
-    }
+    struct NoopRuntimeDoctor;
 
-    for baseline_member in baseline {
-        if baseline_member.as_str() == ROLE_TEAM_LEAD {
-            continue;
-        }
-        if let Some(member) = members
-            .iter()
-            .find(|member| member.name == baseline_member.as_str())
-        {
-            ordered.push(member_summary(member, caller_identity, live_cwd));
-            included.insert(member.name.clone());
+    impl crate::boundary::sealed::Sealed for NoopRuntimeDoctor {}
+
+    impl crate::boundary::ConfigDoctor for NoopRuntimeDoctor {
+        fn inspect_config(&self) -> Result<crate::boundary::ConfigDoctorReport, AtmError> {
+            Ok(crate::boundary::ConfigDoctorReport::default())
         }
     }
 
-    for member in members {
-        if included.insert(member.name.clone()) {
-            ordered.push(member_summary(member, caller_identity, live_cwd));
+    impl crate::boundary::MailStoreDoctor for NoopRuntimeDoctor {
+        fn inspect_mail_store(&self) -> Result<crate::boundary::MailStoreDoctorReport, AtmError> {
+            Ok(crate::boundary::MailStoreDoctorReport::default())
         }
     }
 
-    ordered
-}
+    impl crate::boundary::RosterStoreDoctor for NoopRuntimeDoctor {
+        fn inspect_roster_store(
+            &self,
+        ) -> Result<crate::boundary::RosterStoreDoctorReport, AtmError> {
+            Ok(crate::boundary::RosterStoreDoctorReport::default())
+        }
+    }
 
-#[cfg(test)]
-fn member_summary(
-    member: &AgentMember,
-    caller_identity: Option<&AgentName>,
-    live_cwd: Option<&Path>,
-) -> crate::team_admin::MemberSummary {
-    crate::team_admin::MemberSummary {
-        name: AgentName::from_validated(member.name.clone()),
-        agent_id: member.agent_id.to_string(),
-        agent_type: member.agent_type.to_string(),
-        harness: crate::boundary::RosterHarness::ClaudeCode,
-        model: member.model.clone(),
-        joined_at: member.joined_at,
-        tmux_pane_id: member.tmux_pane_id.clone(),
-        backend: None,
-        herdr_session: None,
-        alias: None,
-        local_backend: None,
-        home_dir: member.home_dir.clone(),
-        live_cwd: match (caller_identity, live_cwd) {
-            (Some(identity), Some(path)) if member.name == identity.as_str() => {
-                Some(path.display().to_string())
-            }
-            _ => None,
-        },
-        host: None,
-        extra: member.extra.clone(),
+    pub(crate) fn runtime_doctor_ports() -> RuntimeDoctorPorts {
+        RuntimeDoctorPorts {
+            config_doctor: Arc::new(NoopRuntimeDoctor),
+            mail_store_doctor: Arc::new(NoopRuntimeDoctor),
+            roster_store_doctor: Arc::new(NoopRuntimeDoctor),
+            herdr_breaker: Arc::new(ClosedHerdrBreakerDoctor),
+            herdr_endpoint: Arc::new(ClosedHerdrEndpointDoctor),
+        }
     }
 }
 
@@ -1097,17 +941,16 @@ mod tests {
         path::{Path, PathBuf},
     };
 
+    use super::testing::runtime_doctor_ports;
     use super::{
-        legacy_literal_ip_peer_reports, ordered_member_summaries, peer_config_doctor_report,
-        presence_findings, presence_findings_for_team,
+        legacy_literal_ip_peer_reports, peer_config_doctor_report, presence_findings_for_team,
     };
     use crate::config::AtmConfig;
     use crate::doctor::{
-        ClosedHerdrBreakerDoctor, ClosedHerdrEndpointDoctor, DoctorFinding, DoctorQuery,
-        DoctorReport, DoctorSeverity, DoctorStatus, HerdrBreakerDoctorReport,
-        HerdrBreakerDoctorState, HerdrDoctorState, HerdrEndpointObservation,
-        HerdrEndpointProvenance, HerdrMemberPresence, HerdrPresenceOutcome, HerdrTransportKind,
-        RuntimeDoctorPorts, run_doctor_with_runtime, run_doctor_with_runtime_ports,
+        DoctorFinding, DoctorQuery, DoctorReport, DoctorSeverity, DoctorStatus,
+        HerdrBreakerDoctorReport, HerdrBreakerDoctorState, HerdrDoctorState,
+        HerdrEndpointObservation, HerdrEndpointProvenance, HerdrMemberPresence,
+        HerdrPresenceOutcome, HerdrTransportKind, run_doctor_with_runtime_ports,
     };
     use crate::error::AtmError;
     use crate::error_codes::AtmErrorCode;
@@ -1226,7 +1069,7 @@ mod tests {
             ]),
         ];
 
-        let findings = presence_findings(&observations);
+        let findings = presence_findings_for_team(&observations, None);
 
         assert_eq!(
             findings
@@ -1241,7 +1084,8 @@ mod tests {
         );
         assert_eq!(findings[2].severity, DoctorSeverity::Info);
         assert_eq!(findings[2].code, AtmErrorCode::HerdrUnavailable);
-        let scoped = presence_findings_for_team(&observations, &"team-a".parse().expect("team"));
+        let scoped =
+            presence_findings_for_team(&observations, Some(&"team-a".parse().expect("team")));
         assert!(
             scoped
                 .iter()
@@ -1376,40 +1220,6 @@ mod tests {
         stale_list_calls: AtomicUsize,
         typed_list_calls: AtomicUsize,
         load_calls: AtomicUsize,
-    }
-
-    struct NoopRuntimeDoctor;
-
-    impl crate::boundary::sealed::Sealed for NoopRuntimeDoctor {}
-
-    impl crate::boundary::ConfigDoctor for NoopRuntimeDoctor {
-        fn inspect_config(&self) -> Result<crate::boundary::ConfigDoctorReport, AtmError> {
-            Ok(crate::boundary::ConfigDoctorReport::default())
-        }
-    }
-
-    impl crate::boundary::MailStoreDoctor for NoopRuntimeDoctor {
-        fn inspect_mail_store(&self) -> Result<crate::boundary::MailStoreDoctorReport, AtmError> {
-            Ok(crate::boundary::MailStoreDoctorReport::default())
-        }
-    }
-
-    impl crate::boundary::RosterStoreDoctor for NoopRuntimeDoctor {
-        fn inspect_roster_store(
-            &self,
-        ) -> Result<crate::boundary::RosterStoreDoctorReport, AtmError> {
-            Ok(crate::boundary::RosterStoreDoctorReport::default())
-        }
-    }
-
-    fn runtime_doctor_ports() -> RuntimeDoctorPorts {
-        RuntimeDoctorPorts {
-            config_doctor: Arc::new(NoopRuntimeDoctor),
-            mail_store_doctor: Arc::new(NoopRuntimeDoctor),
-            roster_store_doctor: Arc::new(NoopRuntimeDoctor),
-            herdr_breaker: Arc::new(ClosedHerdrBreakerDoctor),
-            herdr_endpoint: Arc::new(ClosedHerdrEndpointDoctor),
-        }
     }
 
     fn template_test_observability() -> StubObservability {
@@ -1854,7 +1664,7 @@ mod tests {
             .expect("register live receiver");
 
         let runtime = test_runtime(&paths).with_graft_receiver_endpoint_store(store);
-        let report = run_doctor_with_runtime(
+        let report = run_doctor_with_runtime_ports(
             query(&paths),
             &StubObservability {
                 health: StubHealth::Ok(AtmObservabilityHealth {
@@ -1871,6 +1681,8 @@ mod tests {
                 }),
             },
             &runtime,
+            &runtime_doctor_ports(),
+            None,
         )
         .expect("doctor report");
 
@@ -1935,7 +1747,25 @@ mod tests {
         test_runtime_from_store(roster_store(members))
     }
 
-    fn test_runtime_from_store(store: TestRosterStore) -> LocalServiceRuntime {
+    fn test_runtime_from_store(mut store: TestRosterStore) -> LocalServiceRuntime {
+        let teams: std::collections::BTreeSet<_> = store
+            .members
+            .iter()
+            .map(|member| member.team_name.clone())
+            .collect();
+        for team in teams {
+            if !store
+                .members
+                .iter()
+                .any(|member| member.team_name == team && member.agent_type == AgentType::Lead)
+                && let Some(member) = store
+                    .members
+                    .iter_mut()
+                    .find(|member| member.team_name == team)
+            {
+                member.agent_type = AgentType::Lead;
+            }
+        }
         let roster = atm_runtime_test_support::build_write_through_roster_for_test(Arc::new(store))
             .expect("write-through roster fixture hydrates from the in-memory fake");
         LocalServiceRuntime::new_with_delivery_boundaries(
@@ -1944,6 +1774,7 @@ mod tests {
             Arc::new(NoopNudgeTemplateOverrideStore),
             Arc::new(crate::LocalFileNonClaudeOutbound::new()),
         )
+        .with_task_store(Arc::new(atm_storage::DummyTaskStore::default()))
     }
 
     fn test_runtime_with_override_store(
@@ -2081,7 +1912,13 @@ mod tests {
         observability: &dyn ObservabilityPort,
     ) -> Result<DoctorReport, AtmError> {
         let runtime = test_runtime(paths);
-        run_doctor_with_runtime(query, observability, &runtime)
+        run_doctor_with_runtime_ports(
+            query,
+            observability,
+            &runtime,
+            &runtime_doctor_ports(),
+            None,
+        )
     }
 
     struct TestPaths {
@@ -2190,8 +2027,14 @@ mod tests {
             ..DoctorQuery::default()
         };
 
-        let report = run_doctor_with_runtime(query, &healthy_observability(&paths), &runtime)
-            .expect("all-team doctor report");
+        let report = run_doctor_with_runtime_ports(
+            query,
+            &healthy_observability(&paths),
+            &runtime,
+            &runtime_doctor_ports(),
+            None,
+        )
+        .expect("all-team doctor report");
 
         assert_eq!(report.team_scope, "all_teams");
         assert!(report.member_roster.is_none());
@@ -2224,9 +2067,14 @@ mod tests {
         }
         let runtime = test_runtime_from_store(store);
 
-        let report =
-            run_doctor_with_runtime(query(&paths), &healthy_observability(&paths), &runtime)
-                .expect("doctor report");
+        let report = run_doctor_with_runtime_ports(
+            query(&paths),
+            &healthy_observability(&paths),
+            &runtime,
+            &runtime_doctor_ports(),
+            None,
+        )
+        .expect("doctor report");
 
         let finding = report
             .findings
@@ -2262,8 +2110,14 @@ mod tests {
             ..DoctorQuery::default()
         };
 
-        let report = run_doctor_with_runtime(query, &healthy_observability(&paths), &runtime)
-            .expect("all-team doctor report");
+        let report = run_doctor_with_runtime_ports(
+            query,
+            &healthy_observability(&paths),
+            &runtime,
+            &runtime_doctor_ports(),
+            None,
+        )
+        .expect("all-team doctor report");
         let warnings = report
             .findings
             .iter()
@@ -2295,8 +2149,14 @@ mod tests {
             ..DoctorQuery::default()
         };
 
-        let report = run_doctor_with_runtime(query, &healthy_observability(&paths), &runtime)
-            .expect("fallback all-team doctor report");
+        let report = run_doctor_with_runtime_ports(
+            query,
+            &healthy_observability(&paths),
+            &runtime,
+            &runtime_doctor_ports(),
+            None,
+        )
+        .expect("fallback all-team doctor report");
 
         assert_eq!(report.team_scope, "all_teams");
         assert_eq!(report.team_rosters.len(), 2);
@@ -2426,11 +2286,12 @@ mod tests {
         .expect("doctor report");
 
         assert_eq!(report.summary.status, DoctorStatus::Warning);
-        assert_eq!(report.findings[0].severity, DoctorSeverity::Warning);
-        assert_eq!(
-            report.findings[0].code,
-            AtmErrorCode::WarningObservabilityHealthDegraded
-        );
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.code == AtmErrorCode::WarningObservabilityHealthDegraded)
+            .expect("observability finding");
+        assert_eq!(finding.severity, DoctorSeverity::Warning);
     }
 
     #[test]
@@ -2458,11 +2319,12 @@ mod tests {
         .expect("doctor report");
 
         assert_eq!(report.summary.status, DoctorStatus::Error);
-        assert_eq!(report.findings[0].severity, DoctorSeverity::Error);
-        assert_eq!(
-            report.findings[0].code,
-            AtmErrorCode::ObservabilityHealthFailed
-        );
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.code == AtmErrorCode::ObservabilityHealthFailed)
+            .expect("observability finding");
+        assert_eq!(finding.severity, DoctorSeverity::Error);
     }
 
     #[test]
@@ -2481,20 +2343,17 @@ mod tests {
         .expect("doctor report");
 
         assert_eq!(report.summary.status, DoctorStatus::Error);
-        assert_eq!(report.findings[0].severity, DoctorSeverity::Error);
-        assert_eq!(
-            report.findings[0].code,
-            AtmErrorCode::ObservabilityHealthFailed
-        );
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.code == AtmErrorCode::ObservabilityHealthFailed)
+            .expect("observability finding");
+        assert_eq!(finding.severity, DoctorSeverity::Error);
         assert_eq!(
             report.observability.logging_state,
             AtmObservabilityHealthState::Unavailable
         );
-        assert!(
-            report.findings[0]
-                .message
-                .contains("health check transport failed")
-        );
+        assert!(finding.message.contains("health check transport failed"));
     }
 
     #[test]
@@ -2603,7 +2462,7 @@ mod tests {
         let paths = TestPaths::new();
         paths.write_team_layout(&[TEST_SENDER]);
         let runtime = test_runtime_with_roster(&[TEST_SENDER, ROLE_TEAM_LEAD]);
-        let report = run_doctor_with_runtime(
+        let report = run_doctor_with_runtime_ports(
             query(&paths),
             &StubObservability {
                 health: StubHealth::Ok(AtmObservabilityHealth {
@@ -2620,6 +2479,8 @@ mod tests {
                 }),
             },
             &runtime,
+            &runtime_doctor_ports(),
+            None,
         )
         .expect("doctor report");
 
@@ -2647,7 +2508,7 @@ mod tests {
             agent_name: AgentName::from_validated(TEST_SENDER),
             member_kind: atm_storage::RosterMemberKind::Permanent,
             harness: atm_storage::RosterHarness::ClaudeCode,
-            agent_type: atm_storage::contract::AgentType::default(),
+            agent_type: AgentType::Lead,
             model: atm_storage::ModelName::default(),
             recipient_pane_id: Some(crate::types::PaneId::from_cli("%9").expect("pane")),
             metadata_json: serde_json::Map::new(),
@@ -2667,9 +2528,10 @@ mod tests {
             roster,
             Arc::new(NoopNudgeTemplateOverrideStore),
             Arc::new(crate::LocalFileNonClaudeOutbound::new()),
-        );
+        )
+        .with_task_store(Arc::new(atm_storage::DummyTaskStore::default()));
 
-        let report = run_doctor_with_runtime(
+        let report = run_doctor_with_runtime_ports(
             query(&paths),
             &StubObservability {
                 health: StubHealth::Ok(AtmObservabilityHealth {
@@ -2686,6 +2548,8 @@ mod tests {
                 }),
             },
             &runtime,
+            &runtime_doctor_ports(),
+            None,
         )
         .expect("doctor report");
 
@@ -2715,14 +2579,13 @@ mod tests {
     #[test]
     fn ordered_member_summaries_overlay_live_cwd_for_calling_member_only() {
         let members = vec![
-            AgentMember::with_name(AgentName::from_validated(ROLE_TEAM_LEAD)),
-            AgentMember::with_name(AgentName::from_validated(TEST_SENDER)),
+            roster_member(TEST_TEAM, ROLE_TEAM_LEAD),
+            roster_member(TEST_TEAM, TEST_SENDER),
         ];
         let caller_identity = AgentName::from_validated(TEST_SENDER);
 
-        let summaries = ordered_member_summaries(
+        let summaries = crate::team_admin::ordered_roster_member_summaries(
             &members,
-            &[],
             Some(&caller_identity),
             Some(Path::new("/repo/live")),
         );
