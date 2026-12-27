@@ -132,7 +132,40 @@ pub(super) fn read_directory(
     on_error: impl FnOnce(std::io::Error) -> AtmError,
 ) -> Result<Vec<fs::DirEntry>, AtmError> {
     let entries = fs::read_dir(path).map_err(on_error)?;
+    #[cfg(test)]
+    let entries = {
+        let inject = ENTRY_ERROR.with(|state| {
+            let mut state = state.borrow_mut();
+            match state.as_mut() {
+                Some((directory, name, scans)) if directory == path && *scans == 0 => {
+                    Some(name.clone())
+                }
+                Some((directory, _, scans)) if directory == path => {
+                    *scans -= 1;
+                    None
+                }
+                _ => None,
+            }
+        });
+        entries.map(move |entry| match (entry, &inject) {
+            (Ok(entry), Some(name)) if entry.file_name() == *name => {
+                ENTRY_ERROR.with(|state| *state.borrow_mut() = None);
+                Err(std::io::Error::other("controlled directory entry failure"))
+            }
+            (entry, _) => entry,
+        })
+    };
     Ok(readable_entries(entries, path, skipped))
+}
+
+#[cfg(test)]
+thread_local! {
+    static ENTRY_ERROR: std::cell::RefCell<Option<(PathBuf, std::ffi::OsString, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn fail_entry_after_scans(directory: PathBuf, name: std::ffi::OsString, scans: usize) {
+    ENTRY_ERROR.with(|state| *state.borrow_mut() = Some((directory, name, scans)));
 }
 
 fn readable_entries<T>(
@@ -158,12 +191,12 @@ pub(super) fn copy_regular_files<F>(
     dst: &Path,
     include: F,
     skipped: &mut usize,
-) -> Result<(), AtmError>
+) -> Result<Vec<PathBuf>, AtmError>
 where
     F: Fn(&str) -> bool,
 {
     if !src.exists() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     fs::create_dir_all(dst).map_err(|error| {
         AtmError::file_policy(format!(
@@ -182,6 +215,7 @@ where
     .collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.file_name());
 
+    let mut copied = Vec::with_capacity(entries.len());
     for entry in entries {
         let from = entry.path();
         let to = dst.join(entry.file_name());
@@ -192,9 +226,10 @@ where
                 to.display()
             ))
         })?;
+        copied.push(to);
     }
 
-    Ok(())
+    Ok(copied)
 }
 
 #[cfg(test)]
