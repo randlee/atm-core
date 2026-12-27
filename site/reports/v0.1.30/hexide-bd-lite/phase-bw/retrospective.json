@@ -1,0 +1,27 @@
+{
+  "reviewer": "hexide-bd-architect fenix (retrospective assembled from transcript and bead evidence)",
+  "mode": "retrospective",
+  "scope": [
+    "phase-bw",
+    "integrate/phase-bw",
+    "develop PR #2736"
+  ],
+  "frozen_head": "e7998037df33346c1dfd2e9a290dfcc4a4c4690f",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Phase bw ran hexide-bd-lite for one wave on top of a 28-layer stack (#2658) that predates hexide adoption. Hexide review caught real defects (a public test alias, a widened timeout, a refusal that broke the smoke skill, an unbounded test hang, a production Mutex for a test seam) and every one was fixed or ruled on. It did not prevent the costliest failures: the architect-approved control-path seam that broke boundary_enforcement, and three further CI-found defects (wave_1.8, 1.9, 1.10) after reviewer PASS, because reviewers were read-only and never built. The architect also edited product code at landing (3e3a8de62). No quality-mgr wave review ran, so there is no quality panel. No phase plan or intent exists at docs/plans/phase-bw/, so phase.json, notes.json and the phase summary could not be produced. Crate line counts and limits were not collected, so crates is empty.",
+  "retrospective": {
+    "went_sideways": "Architect approved graft_receiver_lookup using control_path_sync_bridge (ruling 01MATQF1WY02MBP3HK9KR4PJBJ), breaking the boundary_enforcement aw_pool rule; found by CI at 3e3a8de62, fixed in wave_1.7 (aeb2e04e4). Architect edited product code at landing in 3e3a8de62 (schema_docs.rs, release/tbls-schema.yml). Dev commit 5d88db22a deleted async coverage and had to be undone by 2ca71607e. Three CI rounds (wave_1.8 stale launch-flag tests, wave_1.9 boundary allow-list, wave_1.10 Windows wall-clock flake) followed reviewer PASS. Stack linked via /sc-gh-stack only at the end. Landing took about 34 hours before handoff per the caller; this session's transcript shows 2026-12-26T09:49Z to the 2026-12-27T04:26Z handoff (about 18.6h), so 34h is not independently verified.",
+    "helped": "Narrow conservative re-reviews by the same reviewer agent on exact diffs (b4fc69f21->d78c6974b, 8a364d1aa->9080b56ca) closed findings quickly. Rejecting the coverage-deleting commit and requiring an injected, HANG_GUARD-bounded, zero-production-cost deadline policy produced net -35 lines (9080b56ca -26, c6b837dd0 -9) and one code path. Recording architect decisions and errors candidly in decision bead atm-phase-bw.25.",
+    "real_issues": "Public test-only alias test_remaining_at (fixed d78c6974b); widened 60s supervisor timeout (fixed d78c6974b); smoke skill passing the refused --direct-peer-port (fixed 2dabf7512); reader pool test switch with no hang bound (fixed 9080b56ca); production Mutex for a test seam (fixed c6b837dd0); boundary_enforcement break from the approved seam (fixed aeb2e04e4); stale last-duplicate-wins tests (fixed 33ea74907); missing test-double allow-list entry (fixed c925b0d56); wall-clock register deadline flake (fixed 47c3dfe47). Two bead close reasons cite nonexistent SHAs (wave_1.2, wave_1.6).",
+    "recommendations": "Let at least one reviewer build and run the touched crates' tests plus boundary lint before PASS; the CI-only defects were all cheap to catch locally. Architect rulings that add a cross-lane call should be checked against boundary_enforcement before approval. Keep the architect out of product code; route landing fixes to a dev bead. Dispatch the quality-mgr wave review. Write plan.toml/intent.md for every hexide phase so the phase report can be generated. Close beads with the full SHA from git rev-parse. No process-improvement beads were filed by this report.",
+    "cancelled": [
+      {
+        "id": "atm-phase-bw.waves-wave_1.11",
+        "reason": "cancelled: not needed, 47c3dfe47 deterministic"
+      }
+    ],
+    "beads": []
+  }
+}

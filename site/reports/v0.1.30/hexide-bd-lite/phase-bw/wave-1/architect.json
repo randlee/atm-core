@@ -1,0 +1,203 @@
+{
+  "reviewer": "hexide-bd-architect fenix",
+  "mode": "triage",
+  "scope": [
+    "phase-bw wave 1 (atm-phase-bw.waves-wave_1)",
+    "PR #2733",
+    "PR #2734"
+  ],
+  "frozen_head": "e7998037df33346c1dfd2e9a290dfcc4a4c4690f",
+  "crates": [],
+  "findings": [
+    {
+      "id": "2733-r1-1",
+      "severity": "important",
+      "location": "crates/atm-core/src/api.rs:1132",
+      "summary": "pub fn test_remaining_at behind test-utils re-exposes remaining_at under a new public name; workspace feature unification can compile it into builds. Fix: remove the public alias.",
+      "net_line_delta": 35,
+      "outcome": "fixed d78c6974b69de7d2eb2855a462c6afb31793eab6"
+    },
+    {
+      "id": "2733-r1-2",
+      "severity": "important",
+      "location": "crates/atm-runtime-test-support/tests/mailbox_locking.rs:37",
+      "summary": "TEST_SUPERVISOR_TIMEOUT widened from 30s to 60s and wait-timeout added as an inline dependency. Fix: HANG_GUARD or keep 30s; declare wait-timeout once in the workspace.",
+      "net_line_delta": 0,
+      "outcome": "fixed d78c6974b69de7d2eb2855a462c6afb31793eab6"
+    },
+    {
+      "id": "2733-r1-3",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/peer_dial.rs:28",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Production peer-dial functions carry a cfg(test) thread-local branch (TEST_PEER_VIRTUAL_TIME). Fix: inject a clock at construction.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r1-4",
+      "severity": "minor",
+      "location": "crates/atm-daemon-bootstrap/src/received_hook_selector.rs:608",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Delivery fn-pointer type spelled twice; tests use process-global static GRAFT_CALLS. Fix: type alias GraftDelivery.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r1-5",
+      "severity": "minor",
+      "location": "boundaries/atm-observability/otel-exporter.toml:23",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. allowed_dependents widened to admit atm-runtime-test-support (loosening for tests). Acceptable if the owner agrees.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r1-6",
+      "severity": "minor",
+      "location": "scripts/smoke/test_run_thorough_shared_host.py:34",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. os.waitid wait is unbounded; deterministic for the python -c pass child. Reviewer: no change needed.",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    },
+    {
+      "id": "2733-r1-7",
+      "severity": "minor",
+      "location": "docs/project-plan.md:22",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Phase BW follow-ups paragraph is process prose with no consumer. Fix: delete 3 lines.",
+      "net_line_delta": -3,
+      "outcome": "declined (architect ruling: planning-index gate consumes it; decision atm-phase-bw.25 item 4; reviewer accepted at d78c6974b)"
+    },
+    {
+      "id": "2733-r2-1",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/peer_dial.rs:58",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Under virtual time remaining() panics (expect) on any RequestDeadline not registered via peer_dial::after/test_after_at; a trap for future tests, not a present defect. Optional fix.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r2-2",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/router_support.rs:146",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Test clock now asserts the caller deadline equals deadline_at; not a weakened assertion. Reviewer: none required.",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    },
+    {
+      "id": "atm-phase-bw.waves-wave_1.2",
+      "severity": "important",
+      "location": ".claude/skills/smoke-test/SKILL.md:57",
+      "summary": "Smoke skill still starts the daemon with --direct-peer-port 43201, which the launch_flags refusal (peer_launch_config.rs:179) now rejects; a refusal must not break an existing valid caller.",
+      "net_line_delta": 0,
+      "outcome": "fixed 2dabf75129302e14a110f1dc769e887a377529ac"
+    },
+    {
+      "id": "atm-phase-bw.waves-wave_1.4",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:656",
+      "summary": "cfg(test) switch disables send/response timeouts and worker queue expiry, so a hung reader awaits forever; no HANG_GUARD. Also ~70 duplicated cfg(test)/cfg(not(test)) lines. Fix: injected deadline policy bounded by HANG_GUARD.",
+      "net_line_delta": -26,
+      "outcome": "fixed 9080b56ca0eb0af28fe75e54824f0e27944de038"
+    },
+    {
+      "id": "2734-r4-2",
+      "severity": "minor",
+      "location": "crates/atm-storage/src/testing.rs:1",
+      "summary": "Bead atm-phase-bw.24 claim 'testing.rs under 1000 lines' is false: 1017 lines (1015 at da02b6a9).",
+      "net_line_delta": 0,
+      "outcome": "decision (atm-phase-bw.25 item 5: accepted at 1017; reviewer withdrew at 9080b56ca)"
+    },
+    {
+      "id": "atm-phase-bw.waves-wave_1.5",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:4768",
+      "summary": "Graft lookup test now calls the handler directly, so RequestEnvelope::GraftReceiverLookup dispatch may be uncovered.",
+      "net_line_delta": 0,
+      "outcome": "declined (not_reproducible: covered by storage_and_nudge_router.rs:4425; reviewer confirmed at 9080b56ca)"
+    },
+    {
+      "id": "atm-phase-bw.waves-wave_1.6",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:308",
+      "summary": "deadline_policy: Mutex<DeadlinePolicy> is a production field locked on every submit though only tests set it; seams should cost nothing in production. Non-blocking.",
+      "net_line_delta": -9,
+      "outcome": "fixed c6b837dd076721e362e02cfda8f3bf5465dd13a4"
+    }
+  ],
+  "net_line_delta": -3,
+  "summary": "Architect: fenix. Candid evaluation of wave 1 (the only wave of phase bw). Reviews: five hexide-bd-reviewer rounds over PR #2733 and #2734 (PASS b4fc69f21, PASS d78c6974b, FAIL da02b6a9 smoke skill, FAIL 8a364d1aa hang guard, PASS 9080b56ca with the Mutex note). No quality_wave_review exists for wave 1: no quality-mgr wave review was dispatched in the architect session, so the report has no quality panel. The reviewers did their job; the architect did not. (1) Bad route: the architect approved graft_receiver_lookup taking its remaining time from control_path_sync_bridge (ruling 01MATQF1WY02MBP3HK9KR4PJBJ). That broke the boundary_enforcement aw_pool rule (boundary_enforcement.rs:2071 aw_pool_graft_receiver_lookup_uses_the_deadline_bounded_reader_lane) at stack top 3e3a8de62, found only by CI; corrected in wave_1.7 (aeb2e04e4) via peer_dial::remaining. The architect admits this in atm-phase-bw.25 item 6. (2) Role breach: the architect edited product code at landing in 3e3a8de62 (schema_docs.rs example switched to production SqliteStorageFactory; tool_sender comments removed from release/tbls-schema.yml), against the architect role (atm-phase-bw.25 item 7). (3) CI-found defects after reviewer PASS: wave_1.8 (old launch-flag tests expecting last-duplicate-wins), wave_1.9 (boundary allow-list for the new in-memory test store), wave_1.10 (graft lookup test still wall-clock, Windows flake). None was caught by review because no reviewer was allowed to build; each cost a CI round. wave_1.11 was cancelled as not needed. (4) A rejected dev commit (5d88db22a deleted async hit/miss coverage) had to be reverted in substance by 2ca71607e. (5) Process: the stack was linked via /sc-gh-stack only at the end (stack #2658); .sc/hexide/context.md is absent so no context file applied; two bead close reasons cite SHAs that do not exist (wave_1.2, wave_1.6). (6) Time: the caller reports landing took about 34 hours before handoff. This session's transcript shows wave-1 work from 2026-12-26T09:49Z to the team-lead landing handoff at 2026-12-27T04:26Z (about 18.6 hours); the 34-hour figure is not independently verified here. Budget raises (backup_cli 4->7, timeout_refusal 15->20, launch_flags 12->15, atm-phase-bw.24 0->91, graft-lookup-determinism 0->5) are recorded in atm-phase-bw.25 item 1. Crate line counts and limits were not collected for this report, so crates is empty. Phase stack landed into integrate/phase-bw at e7998037df33346c1dfd2e9a290dfcc4a4c4690f; develop PR #2736 is open.",
+  "triage": [
+    {
+      "finding": "2733-r1-1",
+      "call": "fix",
+      "reason": "Fixed in the same PR fix round; no bead filed."
+    },
+    {
+      "finding": "2733-r1-2",
+      "call": "fix",
+      "reason": "Fixed in the same PR fix round (30s outer, 20s inner, workspace dependency); no bead filed."
+    },
+    {
+      "finding": "2733-r1-3",
+      "call": "declined",
+      "reason": "Not triaged: the architect's fix-round message ruled only on findings 1, 2 and the plan paragraph."
+    },
+    {
+      "finding": "2733-r1-4",
+      "call": "declined",
+      "reason": "Not triaged (see 2733-r1-3)."
+    },
+    {
+      "finding": "2733-r1-5",
+      "call": "declined",
+      "reason": "Not triaged; boundary widening was never put to the owner (see 2733-r1-3)."
+    },
+    {
+      "finding": "2733-r1-6",
+      "call": "declined",
+      "reason": "Reviewer said no change needed."
+    },
+    {
+      "finding": "2733-r1-7",
+      "call": "decision",
+      "reason": "Architect kept the paragraph: the planning-index gate consumes it (atm-phase-bw.25 item 4)."
+    },
+    {
+      "finding": "2733-r2-1",
+      "call": "declined",
+      "reason": "Optional; not triaged."
+    },
+    {
+      "finding": "2733-r2-2",
+      "call": "declined",
+      "reason": "Reviewer: none required."
+    },
+    {
+      "finding": "atm-phase-bw.waves-wave_1.2",
+      "call": "fix",
+      "reason": "Smoke skill must not pass the now-refused flag.",
+      "fix_bead": "atm-phase-bw.waves-wave_1.2"
+    },
+    {
+      "finding": "atm-phase-bw.waves-wave_1.4",
+      "call": "fix",
+      "reason": "Rejected the switch; required injected, hang-guarded policy (atm-phase-bw.25 item 3).",
+      "fix_bead": "atm-phase-bw.waves-wave_1.4"
+    },
+    {
+      "finding": "2734-r4-2",
+      "call": "decision",
+      "reason": "Accepted testing.rs at 1017 lines (atm-phase-bw.25 item 5)."
+    },
+    {
+      "finding": "atm-phase-bw.waves-wave_1.5",
+      "call": "fix",
+      "reason": "Filed as a check; closed not_reproducible with existing coverage.",
+      "fix_bead": "atm-phase-bw.waves-wave_1.5"
+    },
+    {
+      "finding": "atm-phase-bw.waves-wave_1.6",
+      "call": "fix",
+      "reason": "Zero production cost for the seam.",
+      "fix_bead": "atm-phase-bw.waves-wave_1.6"
+    }
+  ]
+}

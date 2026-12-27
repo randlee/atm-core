@@ -1,0 +1,38 @@
+{
+  "reviewer": "hexide-bd-reviewer (agent ac1925dba09e7d6ca, closeout)",
+  "mode": "conservative",
+  "scope": [
+    "fix/bw-review-findings closeout beads",
+    "git diff da02b6a9821438ab979a7c3377b7a5d3bf34ac50 8a364d1aa48dce2c507a4bd3d3ee4f1b305d1327"
+  ],
+  "frozen_head": "8a364d1aa48dce2c507a4bd3d3ee4f1b305d1327",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-bw.waves-wave_1.4",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:656",
+      "summary": "cfg(test) switch disables send/response timeouts and worker queue expiry, so a hung reader awaits forever; no HANG_GUARD. Also ~70 duplicated cfg(test)/cfg(not(test)) lines. Fix: injected deadline policy bounded by HANG_GUARD.",
+      "net_line_delta": -26,
+      "outcome": "fixed 9080b56ca0eb0af28fe75e54824f0e27944de038"
+    },
+    {
+      "id": "2734-r4-2",
+      "severity": "minor",
+      "location": "crates/atm-storage/src/testing.rs:1",
+      "summary": "Bead atm-phase-bw.24 claim 'testing.rs under 1000 lines' is false: 1017 lines (1015 at da02b6a9).",
+      "net_line_delta": 0,
+      "outcome": "decision (atm-phase-bw.25 item 5: accepted at 1017; reviewer withdrew at 9080b56ca)"
+    },
+    {
+      "id": "atm-phase-bw.waves-wave_1.5",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:4768",
+      "summary": "Graft lookup test now calls the handler directly, so RequestEnvelope::GraftReceiverLookup dispatch may be uncovered.",
+      "net_line_delta": 0,
+      "outcome": "declined (not_reproducible: covered by storage_and_nudge_router.rs:4425; reviewer confirmed at 9080b56ca)"
+    }
+  ],
+  "net_line_delta": -26,
+  "summary": "Verdict FAIL: bead 2 (testing.rs line claim) and bead 3 (no hang guard) not done; beads 1 and 4 done. Reviewer also called the reader_pool dual path tolerable but asked for an injected value."
+}

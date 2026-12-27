@@ -1,0 +1,70 @@
+{
+  "reviewer": "hexide-bd-reviewer (agent ac6e9867dad039132)",
+  "mode": "normal",
+  "scope": [
+    "PR #2733 fix/bw-followups",
+    "git diff d72b4f4b01ae1a4b7e802cf9eae2f3a819304bc9 b4fc69f219ac8e5e96f2f9542903dc9b0e8a4e90"
+  ],
+  "frozen_head": "b4fc69f219ac8e5e96f2f9542903dc9b0e8a4e90",
+  "crates": [],
+  "findings": [
+    {
+      "id": "2733-r1-1",
+      "severity": "important",
+      "location": "crates/atm-core/src/api.rs:1132",
+      "summary": "pub fn test_remaining_at behind test-utils re-exposes remaining_at under a new public name; workspace feature unification can compile it into builds. Fix: remove the public alias.",
+      "net_line_delta": 35,
+      "outcome": "fixed d78c6974b69de7d2eb2855a462c6afb31793eab6"
+    },
+    {
+      "id": "2733-r1-2",
+      "severity": "important",
+      "location": "crates/atm-runtime-test-support/tests/mailbox_locking.rs:37",
+      "summary": "TEST_SUPERVISOR_TIMEOUT widened from 30s to 60s and wait-timeout added as an inline dependency. Fix: HANG_GUARD or keep 30s; declare wait-timeout once in the workspace.",
+      "net_line_delta": 0,
+      "outcome": "fixed d78c6974b69de7d2eb2855a462c6afb31793eab6"
+    },
+    {
+      "id": "2733-r1-3",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/peer_dial.rs:28",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Production peer-dial functions carry a cfg(test) thread-local branch (TEST_PEER_VIRTUAL_TIME). Fix: inject a clock at construction.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r1-4",
+      "severity": "minor",
+      "location": "crates/atm-daemon-bootstrap/src/received_hook_selector.rs:608",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Delivery fn-pointer type spelled twice; tests use process-global static GRAFT_CALLS. Fix: type alias GraftDelivery.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r1-5",
+      "severity": "minor",
+      "location": "boundaries/atm-observability/otel-exporter.toml:23",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. allowed_dependents widened to admit atm-runtime-test-support (loosening for tests). Acceptable if the owner agrees.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r1-6",
+      "severity": "minor",
+      "location": "scripts/smoke/test_run_thorough_shared_host.py:34",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. os.waitid wait is unbounded; deterministic for the python -c pass child. Reviewer: no change needed.",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    },
+    {
+      "id": "2733-r1-7",
+      "severity": "minor",
+      "location": "docs/project-plan.md:22",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Phase BW follow-ups paragraph is process prose with no consumer. Fix: delete 3 lines.",
+      "net_line_delta": -3,
+      "outcome": "declined (architect ruling: planning-index gate consumes it; decision atm-phase-bw.25 item 4; reviewer accepted at d78c6974b)"
+    }
+  ],
+  "net_line_delta": 32,
+  "summary": "Verdict PASS (all 7 PR items done) with 2 important findings and 5 nits. net_line_delta for 2733-r1-1/2 is the measured net of fix commit d78c6974b (+110/-75, which also applied the reviewer's timeouts() consolidation estimate), booked on the first finding; open/declined findings carry the reviewer's stated size or 0. Outcomes 'open' mean the nit was never triaged or filed as a bead; there is no bead for any round-1 finding."
+}

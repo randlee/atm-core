@@ -1,0 +1,22 @@
+{
+  "reviewer": "hexide-bd-reviewer (agent ac1925dba09e7d6ca, re-review)",
+  "mode": "conservative",
+  "scope": [
+    "fix round",
+    "git diff 8a364d1aa48dce2c507a4bd3d3ee4f1b305d1327 9080b56ca0eb0af28fe75e54824f0e27944de038"
+  ],
+  "frozen_head": "9080b56ca0eb0af28fe75e54824f0e27944de038",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-bw.waves-wave_1.6",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:308",
+      "summary": "deadline_policy: Mutex<DeadlinePolicy> is a production field locked on every submit though only tests set it; seams should cost nothing in production. Non-blocking.",
+      "net_line_delta": -9,
+      "outcome": "fixed c6b837dd076721e362e02cfda8f3bf5465dd13a4"
+    }
+  ],
+  "net_line_delta": -9,
+  "summary": "Verdict PASS: round-4 findings closed (one code path, HANG_GUARD-bounded test policy; testing.rs finding withdrawn; dispatch coverage confirmed). Note: bead close reason records c6b837dd078b1b102e5d7708a330177b433c7630, which does not exist; the real commit is c6b837dd076721e362e02cfda8f3bf5465dd13a4 (+16/-25)."
+}
