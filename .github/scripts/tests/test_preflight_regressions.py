@@ -1,4 +1,5 @@
 """Nonpublishing regressions for credential probes and unpublished Cargo dependencies."""
+import hashlib
 import io
 import json
 import os
@@ -22,6 +23,57 @@ ROOT = next(p for p in Path(__file__).resolve().parents if (p / "install.py").is
 def step(identifier):
     workflow = yaml.safe_load((ROOT / ".github/workflows/release-preflight.yml").read_text())
     return next(s for s in workflow["jobs"]["preflight"]["steps"] if s.get("id") == identifier)
+
+
+def test_consumer_preflight_uses_read_only_job_token():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-preflight.yml").read_text())
+    assert workflow["permissions"] == "read-all"
+    assert "permissions" not in workflow["jobs"]["preflight"]
+    assert step("consumer_preflight")["env"] == {"GH_TOKEN": "${{ github.token }}"}
+
+
+@pytest.mark.parametrize("token_present", [True, False])
+def test_consumer_preflight_runner_inherits_token_without_logging(tmp_path, token_present):
+    selected = step("consumer_preflight")
+    scripts = tmp_path / ".github/scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(ROOT / ".github/scripts/run-consumer-preflight.sh", scripts)
+    (tmp_path / "release").mkdir()
+    sentinel = "synthetic-consumer-preflight-token"
+    digest = hashlib.sha256(sentinel.encode()).hexdigest()
+    # Compare a digest so even a child failure cannot include the token in a traceback.
+    (tmp_path / "probe.py").write_text(
+        "import hashlib, os, sys\n"
+        "token = os.environ.get('GH_TOKEN', '')\n"
+        f"if hashlib.sha256(token.encode()).hexdigest() != {digest!r}:\n"
+        "    sys.exit('consumer authentication missing or incorrect')\n"
+        "print('consumer authentication received')\n"
+    )
+    (tmp_path / "release/publish-preflight.toml").write_text(
+        'schema_version = 1\n[[checks]]\nid = "auth-probe"\n'
+        'description = "offline authentication probe"\nrun = "python3 -I probe.py"\n'
+    )
+    env = {key: value for key, value in os.environ.items() if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+    # The real runner invokes python3; use the test environment's TOML-capable Python.
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    if token_present:
+        assert selected["env"]["GH_TOKEN"] == "${{ github.token }}"
+        env["GH_TOKEN"] = sentinel
+    result = subprocess.run(
+        ["bash", "-c", selected["run"]], cwd=tmp_path, env=env,
+        text=True, capture_output=True, timeout=30,
+    )
+    output = result.stdout + result.stderr
+    assert sentinel not in output
+    assert "run-consumer-preflight: running auth-probe" in result.stdout
+    if token_present:
+        assert result.returncode == 0, output
+        assert "consumer authentication received" in result.stdout
+        assert "run-consumer-preflight: OK (1 check(s))" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert "consumer authentication missing or incorrect" in result.stderr
+        assert "run-consumer-preflight: FAIL auth-probe: exit 1" in result.stderr
 
 
 @pytest.mark.parametrize("kind,status,body,accepted", [
@@ -97,16 +149,28 @@ def test_liveness_workflow_records_every_channel_outcome(tmp_path, kind, exit_co
     assert json.loads(output.read_text().split("=", 1)[1]) == {"crates_io": "success" if exit_code == 0 else "failure"}
 
 
-def cargo_run(root, env, *args):
-    return subprocess.run(["cargo", *args], cwd=root, env=env, text=True, capture_output=True, timeout=30)
+# Failure-only backstop; the test is driven by child completion.
+HANG_GUARD = 300
+# What a child needs to start: tool lookup, the rustup toolchain and the Windows system directories.
+CHILD_ENVIRONMENT = ("PATH", "HOME", "RUSTUP_HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP")
+
+
+def packaging_run(root, env, *command):
+    return subprocess.run(command, cwd=root, env=env, text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
 
 
 @pytest.mark.parametrize("broken", [None, "compile", "manifest", "plan"])
-def test_package_workflow_checks_unpublished_and_standalone_dependencies(tmp_path, broken):
+def test_package_workflow_checks_unpublished_and_standalone_dependencies(tmp_path, monkeypatch, broken):
     if shutil.which("cargo") is None:
         pytest.skip("Cargo is required for the real offline packaging regression")
+    # The caller's Cargo settings must not reach the children: each of these would change the result.
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "caller-target"))
+    monkeypatch.setenv("RUSTFLAGS", "--not-a-rustc-flag")
+    env = {name: os.environ[name] for name in CHILD_ENVIRONMENT if name in os.environ}
+    # The workflow calls python3; use the test environment's TOML-capable Python.
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     # An isolated Cargo home and offline mode make registry access impossible.
-    env = {**os.environ, "CARGO_HOME": str(tmp_path / "cargo-home"), "CARGO_NET_OFFLINE": "true"}
+    env |= {"CARGO_HOME": str(tmp_path / "cargo-home"), "CARGO_NET_OFFLINE": "true"}
     (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers=["dep","app"]\nresolver="2"\n[workspace.package]\nversion="999.0.0"\n')
     manifest = tmp_path / "publish-artifacts.toml"
     manifest.write_text("")
@@ -124,9 +188,9 @@ def test_package_workflow_checks_unpublished_and_standalone_dependencies(tmp_pat
         with manifest.open("a") as output:
             output.write(f'[[crates]]\nartifact="{name}"\npackage="sc-publish-qa-{name}"\ncargo_toml="{name}/Cargo.toml"\npublish=true\npublish_order={order}\n')
     for target in ["Cargo.toml", "standalone/Cargo.toml"]:
-        result = cargo_run(tmp_path, env, "generate-lockfile", "--manifest-path", target)
+        result = packaging_run(tmp_path, env, "cargo", "generate-lockfile", "--manifest-path", target)
         assert result.returncode == 0, result.stderr
-    old = cargo_run(tmp_path, env, "package", "--manifest-path", "app/Cargo.toml", "--locked", "--allow-dirty", "--no-verify")
+    old = packaging_run(tmp_path, env, "cargo", "package", "--manifest-path", "app/Cargo.toml", "--locked", "--allow-dirty", "--no-verify")
     assert old.returncode != 0
     assert "no matching package" in old.stderr and "sc-publish-qa-dep" in old.stderr
     if broken == "compile":
@@ -141,7 +205,7 @@ def test_package_workflow_checks_unpublished_and_standalone_dependencies(tmp_pat
     for source in (ROOT / ".github/scripts").glob("*.py"):
         shutil.copy2(source, scripts / source.name)
     body = step("package_checks")["run"].replace("${{ steps.build_plan.outputs.workspace_toml }}", "Cargo.toml")
-    result = subprocess.run(["bash", "-c", body], cwd=tmp_path, env={**env, "RELEASE_ARTIFACT_MANIFEST": str(manifest)}, text=True, capture_output=True, timeout=30)
+    result = packaging_run(tmp_path, {**env, "RELEASE_ARTIFACT_MANIFEST": str(manifest)}, "bash", "-c", body)
     if broken:
         assert result.returncode != 0, result.stdout
         return

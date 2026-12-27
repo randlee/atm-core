@@ -15,6 +15,11 @@ on:
         options:
           - testpypi
           - production
+      rehearsal_dispatch_ref:
+        description: "For TestPyPI, rehearse the dispatched ref before merging to main"
+        required: false
+        type: boolean
+        default: false
       replace_release_assets:
         description: "Legacy compatibility input; true is rejected by the immutable-release prerequisite"
         required: false
@@ -40,6 +45,7 @@ jobs:
       release_version: ${{ steps.meta.outputs.release_version }}
       release_target: ${{ steps.meta.outputs.release_target }}
       build_ref: ${{ steps.release-ref.outputs.build_ref }}
+      crates_already_published: ${{ steps.retry_channels.outputs.crates_already_published }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,6 +76,20 @@ jobs:
           echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
           echo "release_version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "release_target=$target" >> "$GITHUB_OUTPUT"
+
+      - name: Read channel retry selection
+        id: retry_channels
+        shell: bash
+        env:
+          ALREADY_PUBLISHED_CHANNELS: ${{ inputs.already_published_channels }}
+        run: |
+          set -euo pipefail
+          channels=",${ALREADY_PUBLISHED_CHANNELS//[[:space:]]/},"
+          if [[ "$channels" == *,crates_io,* ]]; then
+            echo "crates_already_published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "crates_already_published=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify immutable release prerequisite before publication
         shell: bash
@@ -111,7 +131,21 @@ jobs:
         id: release_gate
         env:
           ALREADY_PUBLISHED_CHANNELS: ${{ inputs.already_published_channels }}
-        run: .github/scripts/release_gate.sh final origin/main "release-candidate-${{ steps.meta.outputs.release_tag }}" '${{ steps.meta.outputs.release_version }}' "${RELEASE_ARTIFACT_MANIFEST}" '${{ steps.build_plan.outputs.workspace_toml }}' "${ALREADY_PUBLISHED_CHANNELS}"
+          REHEARSAL_DISPATCH_REF: ${{ inputs.rehearsal_dispatch_ref }}
+          RELEASE_TARGET: ${{ steps.meta.outputs.release_target }}
+        run: |
+          set -euo pipefail
+          mode=final
+          ref=origin/main
+          if [[ "$REHEARSAL_DISPATCH_REF" == true ]]; then
+            if [[ "$RELEASE_TARGET" != testpypi ]]; then
+              echo "rehearsal_dispatch_ref requires target=testpypi" >&2
+              exit 1
+            fi
+            mode=readiness
+            ref=HEAD
+          fi
+          .github/scripts/release_gate.sh "$mode" "$ref" "release-candidate-${{ steps.meta.outputs.release_tag }}" '${{ steps.meta.outputs.release_version }}' "${RELEASE_ARTIFACT_MANIFEST}" '${{ steps.build_plan.outputs.workspace_toml }}' "${ALREADY_PUBLISHED_CHANNELS}"
 
       - name: Verify npm source at resolved release commit
         env:
@@ -119,7 +153,14 @@ jobs:
           RELEASE_SHA: ${{ steps.release_gate.outputs.release_sha }}
         run: python3 .github/scripts/npm_release.py check-source --manifest "$RELEASE_ARTIFACT_MANIFEST" --tag "$RELEASE_TAG" --source-ref "$RELEASE_SHA"
 
-      - name: Ensure tag is correct or create it
+      - name: Verify declared publication continuity before any publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
+          RELEASE_SHA: ${{ steps.release_gate.outputs.release_sha }}
+        run: python3 .github/scripts/publication_continuity.py --manifest "$RELEASE_ARTIFACT_MANIFEST" --version "$RELEASE_VERSION" --source-ref "$RELEASE_SHA"
+
+      - name: Refuse an existing release tag at another commit
         id: release-ref
         shell: bash
         run: |
@@ -129,28 +170,92 @@ jobs:
           target='${{ steps.meta.outputs.release_target }}'
           main_sha='${{ steps.release_gate.outputs.release_sha }}'
           git rev-parse --verify "${main_sha}^{commit}" >/dev/null
-          candidate_tag="release-candidate-${tag}"
+          # Nothing is tagged here: tag-release pushes the tag after the builds.
           if [[ "$target" == "production" ]]; then
             if git ls-remote --exit-code --refs origin "refs/tags/${tag}" >/dev/null; then
-              remote_tag_sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
-              if ! git merge-base --is-ancestor "$remote_tag_sha" origin/main; then
-                echo "Tag ${tag} exists at ${remote_tag_sha} but is not an ancestor of origin/main (${main_sha})" >&2
+              tag_sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
+              if [[ "$tag_sha" != "$main_sha" ]]; then
+                echo "Tag ${tag} exists at ${tag_sha}, not at the commit being built (${main_sha})" >&2
                 exit 1
               fi
-              if ! git merge-base --is-ancestor "$candidate_tag" "$remote_tag_sha"; then
-                echo "Tag ${tag} exists at ${remote_tag_sha} but does not descend from ${candidate_tag}" >&2
-                exit 1
-              fi
-              echo "Tag ${tag} already exists at verified ancestor ${remote_tag_sha}; reusing immutable tag while building from origin/main (${main_sha})"
-            else
-              git tag "$tag" "$main_sha"
-              git push origin "$tag"
             fi
-          else
-            echo "Rehearsal mode: validating release tag ${tag} locally only; not pushing any tag to origin"
           fi
           echo "build_ref=$main_sha" >> "$GITHUB_OUTPUT"
 
+  go-plan:
+    needs: gate-and-tag
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.plan.outputs.enabled }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.gate-and-tag.outputs.build_ref }}
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan="$(python3 .github/scripts/go_release.py plan)"
+          echo "enabled=$(jq -r '.enabled' <<<"$plan")" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -c '.matrix' <<<"$plan")" >> "$GITHUB_OUTPUT"
+
+  build-go-modules:
+    needs: [gate-and-tag, go-plan]
+    if: ${{ needs.go-plan.outputs.enabled == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.go-plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.gate-and-tag.outputs.build_ref }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ matrix.source }}/go.mod
+          cache: false
+      - uses: dtolnay/rust-toolchain@master
+        if: ${{ matrix.rust_toolchain != '' }}
+        with:
+          toolchain: ${{ matrix.rust_toolchain }}
+          targets: ${{ matrix.target }}
+      - name: Prepare declared native Go toolchain
+        shell: bash
+        env:
+          GO_ARTIFACT: ${{ matrix.artifact }}
+          GO_VERSION: ${{ needs.gate-and-tag.outputs.release_version }}
+        run: python3 .github/scripts/go_release.py prepare --artifact "$GO_ARTIFACT" --version "$GO_VERSION"
+      - name: Build and qualify staged and unpacked Go modules
+        shell: bash
+        env:
+          GO_ARTIFACT: ${{ matrix.artifact }}
+          GO_VERSION: ${{ needs.gate-and-tag.outputs.release_version }}
+          CGO_ENABLED: '1'
+        run: python3 .github/scripts/go_release.py build --artifact "$GO_ARTIFACT" --version "$GO_VERSION"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: go-bundle-${{ matrix.artifact }}
+          path: go-bundles/${{ matrix.artifact }}.zip
+          if-no-files-found: error
+
+  go-verified:
+    needs: [gate-and-tag, go-plan, build-go-modules]
+    if: ${{ !failure() && !cancelled() && needs.go-plan.result == 'success' && (needs.go-plan.outputs.enabled != 'true' || needs.build-go-modules.result == 'success') }}
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ needs.go-plan.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.gate-and-tag.outputs.build_ref }}
+      - uses: actions/download-artifact@v7
+        if: ${{ needs.go-plan.outputs.enabled == 'true' }}
+        with:
+          pattern: go-bundle-*
+          path: go-bundles
+      - name: Verify exact declared native Go bundle set
+        run: python3 .github/scripts/go_release.py verify
   build:
     if: ${{ needs.release-plan.outputs.has_release_binaries == 'true' }}
     needs: [gate-and-tag, release-plan]
@@ -256,8 +361,8 @@ jobs:
           path: ${{ env.ARCHIVE }}
 
   publish:
-    if: ${{ needs.gate-and-tag.outputs.release_target == 'production' && needs.release-plan.outputs.has_crates == 'true' }}
-    needs: [gate-and-tag, release-plan]
+    if: ${{ !failure() && !cancelled() && needs.tag-release.result == 'success' && needs.gate-and-tag.outputs.release_target == 'production' && needs.release-plan.outputs.has_crates == 'true' && needs.gate-and-tag.outputs.crates_already_published != 'true' }}
+    needs: [gate-and-tag, release-plan, go-verified, tag-release]
     runs-on: ubuntu-latest
     environment: crates-io
     steps:
@@ -311,32 +416,28 @@ jobs:
             local crate="$1"
             local wait_seconds="${2:-0}"
             local cargo_manifest="$3"
+            local verify_visibility="${4:-false}"
+            local version="${5:-$version}"
             if crate_exists "$crate" "$version"; then
               echo "${crate} ${version} already published; skipping"
               return 0
             fi
-            # Stopgap until #2626: these crates' dev-dependency on
-            # atm-runtime-test-support is a cycle crates.io cannot publish,
-            # so the packaged manifest omits it. Removing it changes the
-            # lockfile, so --locked is dropped for these crates only.
-            case "$crate" in
-              agent-team-mail-core|atm-runtime)
-                sed -i '/^atm-runtime-test-support[ .=]/d' "$cargo_manifest"
-                cargo publish --manifest-path "$cargo_manifest" --allow-dirty
-                git checkout -- "$cargo_manifest" Cargo.lock
-                ;;
-              *)
-                cargo publish --manifest-path "$cargo_manifest" --locked
-                ;;
-            esac
+            # Cargo reads .cargo/config.toml from the working directory. Run outside
+            # the checkout so a repository [patch] cannot replace registry crates.
+            local manifest_path="$PWD/$cargo_manifest"
+            (cd "$RUNNER_TEMP" && cargo publish --manifest-path "$manifest_path" --locked)
             if [[ "$wait_seconds" != "0" ]]; then
               sleep "$wait_seconds"
             fi
+            if [[ "$verify_visibility" == "true" ]] && ! crate_exists "$crate" "$version"; then
+              echo "${crate}@${version} is not visible after upload; stopping before dependent crates" >&2
+              exit 1
+            fi
           }
 
-          while IFS='|' read -r package wait_secs cargo_manifest; do
-            publish_if_missing "$package" "${wait_secs:-0}" "$cargo_manifest"
-          done < <(python3 .github/scripts/release_artifacts.py list-publish-plan --include-manifest --manifest "${RELEASE_ARTIFACT_MANIFEST}")
+          while IFS='|' read -r package wait_secs cargo_manifest verify_visibility crate_version; do
+            publish_if_missing "$package" "${wait_secs:-0}" "$cargo_manifest" "${verify_visibility:-false}" "${crate_version:-$version}"
+          done < <(python3 .github/scripts/release_artifacts.py list-publish-plan --include-manifest --include-visibility --include-version --manifest "${RELEASE_ARTIFACT_MANIFEST}")
 
   release-plan:
     needs: gate-and-tag
@@ -429,7 +530,7 @@ jobs:
         if: ${{ matrix.platform != '' }}
         env:
           WHEEL_PLATFORM: ${{ matrix.platform }}
-        run: python3 .github/scripts/release_python.py --asset-dir dist --platform "$WHEEL_PLATFORM"
+        run: python3 .github/scripts/release_python.py --asset-dir dist --platform "$WHEEL_PLATFORM" --manifest "$RELEASE_ARTIFACT_MANIFEST"
       - uses: actions/upload-artifact@v6
         with:
           name: python-wheel-${{ matrix.artifact }}-${{ matrix.id || matrix.os }}
@@ -496,9 +597,10 @@ jobs:
     # the manifest declares no matching Python distributions.
     if: >-
       ${{ !failure() && !cancelled() &&
+          needs.go-verified.result == 'success' &&
           needs.gate-and-tag.outputs.release_target == 'testpypi' &&
           (needs.build-python-wheels.result == 'success' || needs.build-python-sdists.result == 'success') }}
-    needs: [gate-and-tag, release-plan, build-python-wheels, build-python-sdists]
+    needs: [gate-and-tag, release-plan, build-python-wheels, build-python-sdists, go-verified]
     runs-on: ubuntu-latest
     environment: testpypi
     steps:
@@ -520,7 +622,7 @@ jobs:
           python-version: "3.11"
       - name: Install maturin
         if: ${{ needs.release-plan.outputs.python_upload_tool == 'maturin' }}
-        run: python -m pip install maturin==1.9.4
+        run: python -m pip install maturin==1.16.0
       - name: Install twine
         if: ${{ needs.release-plan.outputs.python_upload_tool == 'twine' }}
         run: python -m pip install twine==6.1.0
@@ -545,6 +647,42 @@ jobs:
           TWINE_PASSWORD: ${{ secrets.TEST_PYPI_API_TOKEN }}
         run: python -m twine upload --repository testpypi --skip-existing dist/*.whl dist/*.tar.gz
 
+  tag-release:
+    # The production release tag is created only after every build succeeds.
+    # Go module source tags are created separately by go_release.py publish.
+    if: >-
+      ${{ !failure() && !cancelled() &&
+          needs.release-plan.result == 'success' &&
+          needs.go-verified.result == 'success' &&
+          needs.gate-and-tag.outputs.release_target == 'production' }}
+    needs: [gate-and-tag, release-plan, build, build-python-wheels, build-python-sdists, build-npm, go-verified]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.gate-and-tag.outputs.build_ref }}
+          fetch-depth: 0
+
+      - name: Create the release tag at the built commit
+        id: release-tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.gate-and-tag.outputs.release_tag }}
+          BUILD_REF: ${{ needs.gate-and-tag.outputs.build_ref }}
+        run: |
+          set -euo pipefail
+          git fetch origin --prune --tags
+          if git ls-remote --exit-code --refs origin "refs/tags/${RELEASE_TAG}" >/dev/null; then
+            tag_sha="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+            if [[ "$tag_sha" != "$BUILD_REF" ]]; then
+              echo "Tag ${RELEASE_TAG} exists at ${tag_sha}, not at the built commit (${BUILD_REF})" >&2
+              exit 1
+            fi
+          else
+            git tag "$RELEASE_TAG" "$BUILD_REF"
+            git push origin "$RELEASE_TAG"
+          fi
+
   release:
     # Runs whenever every needed job succeeded or was legitimately skipped
     # (crates or Python legs may be absent for this consumer). The GitHub
@@ -553,9 +691,11 @@ jobs:
     # the release and its dependent post-release channels proceed.
     if: >-
       ${{ !failure() && !cancelled() &&
+          needs.go-verified.result == 'success' &&
+          needs.tag-release.result == 'success' &&
           needs.gate-and-tag.outputs.release_target == 'production' &&
           (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    needs: [gate-and-tag, build, build-python-wheels, build-python-sdists, build-npm]
+    needs: [gate-and-tag, build, build-python-wheels, build-python-sdists, build-npm, go-verified, tag-release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -613,36 +753,65 @@ jobs:
         if: ${{ steps.published_release_probe.outputs.release_state == 'complete' && inputs.replace_release_assets == true }}
         run: echo "replace_release_assets=true; deliberately replacing assets on published release ${{ needs.gate-and-tag.outputs.release_tag }} (their SHA256s will change)."
 
+      - name: Initialize release staging paths
+        if: ${{ steps.published_release_probe.outputs.release_state != 'complete' || inputs.replace_release_assets == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "RELEASE_DOWNLOAD_DIR=$RUNNER_TEMP/release-artifacts" >> "$GITHUB_ENV"
+          echo "RELEASE_ASSET_DIR=$RUNNER_TEMP/release-assets" >> "$GITHUB_ENV"
+
       - name: Download all artifacts
         if: ${{ steps.published_release_probe.outputs.release_state != 'complete' || inputs.replace_release_assets == true }}
         uses: actions/download-artifact@v7
         with:
-          path: artifacts
+          path: ${{ env.RELEASE_DOWNLOAD_DIR }}
 
       - name: Collect archives
         if: ${{ steps.published_release_probe.outputs.release_state != 'complete' || inputs.replace_release_assets == true }}
+        shell: bash
         run: |
-          mkdir -p release
-          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.tgz' \) -exec mv {} release/ \;
-          find artifacts -type f -name '*.whl' -exec mv {} release/ \;
-          ls -la release/
+          set -euo pipefail
+          # The preceding setup step supplies runner-temp staging paths in
+          # Actions.  Keep the historical relative paths as deterministic
+          # fallbacks so this step is also independently runnable.
+          RELEASE_DOWNLOAD_DIR="${RELEASE_DOWNLOAD_DIR:-artifacts}"
+          RELEASE_ASSET_DIR="${RELEASE_ASSET_DIR:-release}"
+          # SDK-only builds may have no uploaded artifacts (and no download directory).
+          mkdir -p "$RELEASE_DOWNLOAD_DIR" "$RELEASE_ASSET_DIR"
+          find "$RELEASE_DOWNLOAD_DIR" -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.tgz' -o -name '*.whl' \) -exec mv -f {} "$RELEASE_ASSET_DIR/" \;
+          ls -la "$RELEASE_ASSET_DIR/"
 
       - name: Verify collected Python distributions
         if: ${{ steps.published_release_probe.outputs.release_state != 'complete' || inputs.replace_release_assets == true }}
-        run: python3 .github/scripts/release_artifacts.py verify-python-release-assets --manifest "$RELEASE_ARTIFACT_MANIFEST" --asset-dir release
+        run: python3 .github/scripts/release_artifacts.py verify-python-release-assets --manifest "$RELEASE_ARTIFACT_MANIFEST" --asset-dir "$RELEASE_ASSET_DIR"
+
+      - uses: actions/setup-go@v6
+        if: ${{ needs.go-verified.outputs.enabled == 'true' && steps.published_release_probe.outputs.release_state != 'complete' }}
+        with:
+          go-version: stable
+          cache: false
+      - name: Verify Go bundles, publish immutable module tags and check proxy
+        if: ${{ steps.published_release_probe.outputs.release_state != 'complete' }}
+        env:
+          RELEASE_VERSION: ${{ needs.gate-and-tag.outputs.release_version }}
+          RELEASE_COMMIT: ${{ needs.gate-and-tag.outputs.build_ref }}
+        run: python3 .github/scripts/go_release.py publish --directory "$RELEASE_ASSET_DIR" --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT"
 
       - name: Generate checksums
         if: ${{ steps.published_release_probe.outputs.release_state != 'complete' || inputs.replace_release_assets == true }}
-        working-directory: release
+        working-directory: ${{ env.RELEASE_ASSET_DIR }}
+        shell: bash
         run: |
-          files=()
-          for pattern in *.tar.gz *.zip *.whl *.tgz; do
-            for file in $pattern; do
-              [[ -e "$file" ]] || continue
-              files+=("$file")
-            done
-          done
-          sha256sum "${files[@]}" > checksums.txt
+          set -euo pipefail
+          shopt -s nullglob
+          files=(*.tar.gz *.zip *.whl *.tgz)
+          # GitHub release assets must contain at least one byte; no files means no hashes.
+          if (( ${#files[@]} )); then
+            sha256sum "${files[@]}" > checksums.txt
+          else
+            printf '# No packaged release assets.\n' > checksums.txt
+          fi
 
       - name: Create GitHub Release
         if: ${{ steps.published_release_probe.outputs.release_state != 'complete' || inputs.replace_release_assets == true }}
@@ -651,7 +820,7 @@ jobs:
           tag_name: ${{ needs.gate-and-tag.outputs.release_tag }}
           generate_release_notes: true
           files: |
-            release/*
+            ${{ env.RELEASE_ASSET_DIR }}/*
 
       - name: Verify finalized release immutability before downstream publication
         shell: bash

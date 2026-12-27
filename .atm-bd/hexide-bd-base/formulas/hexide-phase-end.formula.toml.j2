@@ -1,0 +1,148 @@
+---
+name: hexide-phase-end
+version: 1.0.0
+description: hexide-phase-end pour
+format: toml
+required_variables: [phase, waves, phase_lead, qa, architect, final_wave_beads, integration_branch]
+defaults:
+  base: "develop"
+  base_commit: ""
+  hexide_bd_repo: ""
+  report_bead: ""
+metadata:
+  examples:
+    default:
+      phase: "bo"
+      phase_lead: "lead"
+      qa: "qa"
+      architect: "arch"
+      final_wave_beads: ["dev_1"]
+      waves: ["1", "2"]
+      integration_branch: "integrate/phase-bo"
+---
+{% if not waves %}{{ "waves must list at least one wave" | int }}{% endif %}
+{# until https://github.com/randlee/sc-compose/issues/1164 ships #}
+{% if not final_wave_beads %}{% set edge_error = "final_wave_beads must be non-empty" %}{% include edge_error %}{% endif %}
+formula = "hexide-phase-end"
+description = "Phase landing, reviews and stop for {{ phase }}."
+version = 2
+type = "workflow"
+
+[[steps]]
+id = "land_stack"
+title = "Land stack"
+assignee = "{{ phase_lead }}"
+labels = ["stage:land", "phase-{{ phase }}"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/land-assignment.xml.j2"
+branch = "{{ integration_branch }}"
+final_wave_beads = [{% for bead in final_wave_beads %}"{{ bead }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+
+[[steps]]
+id = "create_pr"
+title = "Open phase PR"
+assignee = "{{ phase_lead }}"
+labels = ["stage:land", "phase-{{ phase }}"]
+needs = ["land_stack"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/land-assignment.xml.j2"
+branch = "{{ integration_branch }}"
+base = "{{ base }}"
+
+[[steps]]
+id = "phase_review"
+title = "Phase-end review"
+assignee = "{{ qa }}"
+labels = ["stage:qa", "phase-{{ phase }}"]
+needs = ["create_pr"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/quality-wave-review-assignment.xml.j2"
+base_commit = "{{ base_commit }}"
+branch = "{{ integration_branch }}"
+report_bead = "{{ report_bead }}"
+reviewers = []
+phase_lead = "{{ phase_lead }}"
+
+[[steps]]
+id = "findings_audit"
+title = "Findings audit"
+assignee = "{{ qa }}"
+labels = ["stage:findings-audit", "phase-{{ phase }}"]
+needs = ["create_pr"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/findings-audit-assignment.xml.j2"
+phase_lead = "{{ phase_lead }}"
+integration_branch = "{{ integration_branch }}"
+
+[[steps]]
+id = "architect_final_review"
+title = "Architect final review"
+assignee = "{{ architect }}"
+labels = ["stage:triage", "phase-{{ phase }}"]
+needs = ["create_pr"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/architect-final-review-assignment.xml.j2"
+base_commit = "{{ base_commit }}"
+branch = "{{ integration_branch }}"
+report_bead = "{{ report_bead }}"
+phase_lead = "{{ phase_lead }}"
+
+[[steps]]
+id = "fixes_re_review"
+title = "Re-review integration fixes"
+assignee = "{{ qa }}"
+labels = ["stage:qa", "phase-{{ phase }}"]
+needs = ["phase_review", "findings_audit", "architect_final_review"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/quality-wave-review-assignment.xml.j2"
+base_commit = "{{ base_commit }}"
+branch = "{{ integration_branch }}"
+report_bead = "{{ report_bead }}"
+reviewers = []
+phase_lead = "{{ phase_lead }}"
+
+[[steps]]
+id = "hexide_retrospective"
+title = "Hexide retrospective"
+assignee = "{{ architect }}"
+labels = ["stage:review", "phase-{{ phase }}"]
+needs = ["phase_review", "findings_audit", "architect_final_review"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/hexide-retrospective-assignment.xml.j2"
+action = "phase_report"
+phase_lead = "{{ phase_lead }}"
+hexide_bd_repo = "{{ hexide_bd_repo }}"
+report = "retrospective.json"
+report_requires = ["retrospective", "summary"]
+report_files = [{% for m in waves %}"wave-{{ m }}/architect.json"{% if not loop.last %}, {% endif %}{% endfor %}]
+report_pr = ["retrospective.json", "index.html"]
+
+[[steps]]
+id = "complete_pr"
+title = "Complete PR to base"
+assignee = "{{ phase_lead }}"
+labels = ["stage:land", "phase-{{ phase }}"]
+needs = ["fixes_re_review", "hexide_retrospective"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/land-assignment.xml.j2"
+branch = "{{ integration_branch }}"
+base = "{{ base }}"
+
+[[steps]]
+id = "stop_phase"
+title = "Stop phase"
+assignee = "{{ phase_lead }}"
+labels = ["stage:land", "phase-{{ phase }}"]
+needs = ["complete_pr"]
+[steps.metadata]
+phase = "{{ phase }}"
+template = "references/land-assignment.xml.j2"
+branch = "{{ integration_branch }}"

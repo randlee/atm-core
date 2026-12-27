@@ -1,0 +1,38 @@
+---
+name: hexide-retrospective
+version: 0.2.0
+description: Phase hexide retrospective by hexide-bd-architect
+format: xml
+required_variables:
+- templates
+- task_id
+- phase
+- phase_lead
+- hexide_bd_repo
+defaults:
+  assigned_by: ''
+metadata:
+  examples:
+    default:
+      templates: /wheel/references
+      task_id: hxd-123
+      phase: d
+      phase_lead: hex-lead
+      hexide_bd_repo: /hexide-bd
+  type: retrospective-assignment
+---
+<atm-task id="{{ task_id }}" mode="hexide-retrospective">
+  <reports><![CDATA[<reports> (skills/hexide-bd/modes/wave.md, Reports)]]></reports>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`.]]></step>
+    <step id="b"><![CDATA[Read every wave's hexide-review report JSON under the reports folder, the quality-mgr findings audit, the phase review and the architect final review beads. Evaluate critically how hexide performed this phase; use background explore agents to check claims against code and beads. Do not restate reports.]]></step>
+    <step id="c"><![CDATA[The reports worktree is `<repo>-worktrees/hexide-report/phase-{{ phase | string | cdata_escape }}`; if missing, report to the phase-lead. Write `retrospective.json` in the reports folder matching `references/hexide-report.schema.json`: mode `retrospective`, the integration head as `frozen_head`, final crate lines and limits, `summary` (your critical evaluation) and `retrospective` with non-empty `went_sideways`, `helped` (techniques that helped), `real_issues`, `recommendations` (for next time) and `beads` (process-improvement beads created, by repo). File a change to hexide-bd itself with `bd create` run in {{ hexide_bd_repo | string | cdata_escape }} (repo: that path); file project-specific follow-ups in this repository's beads (repo: `.`). Run `bd list --all -l phase-{{ phase | string | cdata_escape }} --json`; write `retrospective.cancelled` as `[{id, reason}]` for every closed bead whose close outcome is cancelled, using its `close_reason`; use [] when none. Every listed id must exist.]]></step>
+    <step id="d"><![CDATA[In the reports folder write `notes.json` mapping each intent item (H1...) to a one-line status (delivered, partly: why, not delivered: why), run `"$(python3 <harness>/skills/atm-beads/scripts/profile-python.py hexide-bd-lite)" .claude/skills/hexide-bd-lite/references/hexide-phase-collect.py --repo <repo> --beads <repo> --phase {{ phase | string | cdata_escape }} --plan docs/plans/phase-{{ phase | string | cdata_escape }}/plan.toml --intent docs/plans/phase-{{ phase | string | cdata_escape }}/intent.md --base <phase base sha> --notes notes.json` (writes `phase.json`, the summary at the top of `index.html`), then run `python3 .claude/skills/hexide-bd-lite/references/hexide-report-render.py index.html "phase-{{ phase | string | cdata_escape }} hexide report" $(ls -d wave-* | sort -t- -k2 -n | sed 's|$|/architect.json|') retrospective.json`; every wave must be present (the close hook checks each wave's architect.json). In the report worktree `git switch -C hexide-report/phase-{{ phase | string | cdata_escape }}-retrospective` from its current HEAD, which carries every earlier unmerged wave report, commit `retrospective.json`, `notes.json`, `phase.json` and `index.html`, push, `gh pr create --base develop`, then `bd update {{ task_id | string | cdata_escape }} --set-metadata pr_url=<url>`; the lead merges it when CI is green. End every PR description and GitHub comment you post with `-- <ATM_IDENTITY>@<ATM_TEAM>`.]]></step>
+    <step id="e"><![CDATA[Read and acknowledge the inbox. Close the task with the PR URL:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<PR URL>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

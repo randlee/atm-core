@@ -1,0 +1,16 @@
+---
+name: hexide-bd-budget-escalation
+version: 0.1.0
+description: Request an architect ruling on a bead line-budget miss.
+format: markdown
+required_variables: [bead, line_budget, measured, diff_url]
+metadata:
+  examples:
+    default:
+      bead: "hxd-123"
+      line_budget: -6
+      measured: 4
+      diff_url: "https://example.org/diff"
+---
+Bead {{ bead }}: budget {{ line_budget }}, measured {{ measured }}; diff {{ diff_url }}.
+Architect: triage per architect role "Line-budget overruns".

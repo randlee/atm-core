@@ -15,7 +15,7 @@
   "findings_hash": "",
   "supersedes_task_id": "",
   "replay_nonce": "2026-05-20T00:00:00Z",
-  "source_of_truth": "- docs/plans/phase-bc.jsonl\n- docs/project-plan.md",
+  "source_of_truth": "- phase root bead for phase bc\n- docs/project-plan.md",
   "references": "- docs/requirements.md\n- docs/architecture.md",
   "questions_or_concerns": "",
   "previous_step_json": "",

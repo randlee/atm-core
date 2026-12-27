@@ -1,0 +1,96 @@
+---
+metadata:
+  examples:
+    default:
+      reviewer: "hexide-bd-reviewer senary"
+      mode: "normal"
+      scope: "crates/core"
+      frozen_head: "0123abc"
+      crates: [{"crate": "core", "lines": 900, "limit": 1000}]
+      findings: [{"id": "hxd-7", "severity": "low", "location": "crates/core/src/lib.rs:10", "summary": "dead branch", "net_line_delta": -4}]
+      net_line_delta: -4
+      copy_json: "{}"
+      panel_id: "example"
+  name: hexide-wave-report-panel
+  description: One hexide-review report panel, rendered from one references/hexide-report.schema.json file.
+required_variables:
+  - reviewer
+  - mode
+  - scope
+  - frozen_head
+  - crates
+  - findings
+  - net_line_delta
+  - copy_json
+  - panel_id
+defaults:
+  triage: []
+  overages: []
+  limit_changes: []
+  summary: ""
+  retrospective: null
+---
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="{{ panel_id | e }}">
+  <div class="section-head">
+    <h2>{{ reviewer | e }} <span class="status status-info">{{ mode | e }}</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{{ copy_json | e }}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>{{ frozen_head | e }}</code> · scope {{ scope | join(", ") | e }} · net line delta {{ net_line_delta | e }}</p>
+{% if summary %}
+  <p class="section-summary">{{ summary | e }}</p>
+{% endif %}
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+{% for row in crates %}
+      <tr><th scope="row">{{ row.crate | e }}</th><td>{{ row.lines | e }}</td><td>{% if row.lines > row.limit %}<span class="status status-fail">{{ row.limit | e }}</span>{% else %}{{ row.limit | e }}{% endif %}</td></tr>
+{% endfor %}
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+{% for item in findings %}
+      <tr><th scope="row">{{ item.id | e }}</th><td>{{ item.severity | e }}</td><td><code>{{ item.location | e }}</code></td><td>{{ item.summary | e }}</td><td>{{ item.net_line_delta | e }}</td><td>{{ item.outcome | default("open") | e }}</td></tr>
+{% else %}
+      <tr><td colspan="6">No findings.</td></tr>
+{% endfor %}
+    </tbody>
+  </table>
+{% if triage %}
+  <h3>Triage</h3>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Call</th><th scope="col">Fix bead</th><th scope="col">Reason</th></tr></thead>
+    <tbody>
+{% for item in triage %}
+      <tr><th scope="row">{{ item.finding | e }}</th><td>{{ item.call | e }}</td><td>{{ item.fix_bead | default("") | e }}</td><td>{{ item.reason | e }}</td></tr>
+{% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% for item in overages %}
+  <article class="finding">
+    <h4>Limit overage: {{ item.crate | e }}</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>{{ item.plan_followed | e }}</dd>
+      <dt>Over-designed</dt><dd>{{ item.over_designed | e }}</dd>
+      <dt>Wrong layer</dt><dd>{{ item.wrong_layer | e }}</dd>
+      <dt>Missed in plan</dt><dd>{{ item.missed_in_plan | e }}</dd>
+      <dt>Action</dt><dd>{{ item.action | e }}</dd>
+    </dl>
+  </article>
+{% endfor %}
+{% for item in limit_changes %}
+  <p>Limit {{ item.crate | e }}: {{ item["from"] | e }} → {{ item.to | e }} ({{ item.reason | e }})</p>
+{% endfor %}
+{% for pm in [retrospective] if pm %}
+  <dl>
+    <dt>What went sideways</dt><dd>{{ pm.went_sideways | e }}</dd>
+    <dt>Techniques that helped</dt><dd>{{ pm.helped | e }}</dd>
+    <dt>Real issues</dt><dd>{{ pm.real_issues | e }}</dd>
+    <dt>Recommendations for next time</dt><dd>{{ pm.recommendations | e }}</dd>
+    <dt>Cancelled beads</dt><dd><ul>{% for item in pm.cancelled | default([]) %}<li>{{ item.id | e }}: {{ item.reason | e }}</li>{% endfor %}</ul></dd>
+    <dt>Process-improvement beads</dt><dd>{% for group in pm.beads %}{{ group.ids | join(", ") | e }} ({{ group.repo | e }}){% if not loop.last %}; {% endif %}{% endfor %}</dd>
+  </dl>
+{% endfor %}
+</section>

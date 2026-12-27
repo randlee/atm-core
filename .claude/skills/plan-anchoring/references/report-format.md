@@ -1,6 +1,6 @@
 ---
 name: report-format
-version: 0.10.1
+version: 0.16.1
 description: The provenance-quoting report format for gate results, what the planning agent or quality manager should do with each verdict, and where reports are posted.
 ---
 
@@ -20,7 +20,7 @@ Run `plan-20261009T183000Z-ex-42`, model `jev-1.13.0`, threshold 0.6. Counts: no
 > **ex-42 · REQ-014 · contradicted** Anchor: All public CLI commands must support --json output with a stable schema. This bead proposes something the anchor rules out.
 
 > **ex-42 · ANC-003 · error** Anchor: Sprint 2 adds no new [dependencies] entry to any Cargo.toml. You said (planning session, Oct 9): "no new dependency for this" Judging failed; see error.
->   Error JEV.CONTEXT_EXCEEDED: item could not be shortened below 2000 characters
+>   Error DECIDR.NETWORK: Jev could not be reached
 ```
 
 Line anatomy: `item · anchor · verdict`; `Anchor:` with the judged statement; provenance, `You said (<context>, <date>): "<quote>"` for ANC or `<ID> (<register>) says: "<quote>"` for REQ and ADR when the register text differs from the statement; then a one-sentence explanation that depends only on the verdict, because Jev does not explain itself. Error rows add the code and message. Underspecified rows add one `Low:` line per low answer (question, choice, confidence), which tells the planner where the bead is weak. Satisfied and not-applicable rows are omitted unless `--all` is passed; development-gate rows add the paired deterministic check where one exists.
@@ -38,7 +38,7 @@ Before acting on a failing verdict, re-read the sent text (the composed item fil
 | `satisfied` | Nothing | Run the paired deterministic check if any |
 | `not_applicable` | Nothing. If the anchor should have applied, its `scope` is too narrow | Same |
 | `excluded` | Nothing; the report always lists it with the exclusion's reason. Remove the exclusion if the reason is wrong | Same |
-| `error` | `JEV.CONTEXT_EXCEEDED`: shorten the item; transport codes: retry later, the script already tried three times | Same |
+| `error` | Transport codes: retry later, the script already tried three times | Same |
 
 ## Where reports go
 

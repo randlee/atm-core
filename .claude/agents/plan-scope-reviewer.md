@@ -23,7 +23,7 @@ trickle them across multiple rounds unless the plan changed between rounds.
 
 ## Required Reference
 
-Always read `.claude/skills/atm-beads/resources/atm-beads-plan-guidelines.md`.
+Always read `.atm-bd/atm-beads/resources/atm-beads-plan-guidelines.md`.
 The plan is in beads: read "sprint doc" as "sprint bead".
 
 ## Input Contract
@@ -41,8 +41,8 @@ rendered from `plan-scope-reviewer-assignment.json.j2`:
   "phase_root_doc": "/scratch/atm-phase-bd-plan.md",
   "plan_docs": ["/scratch/atm-bd-1-plan.md", "/scratch/atm-bd-2-plan.md"],
   "reference_docs": [
-    ".claude/skills/atm-beads/resources/atm-beads-plan-guidelines.md",
-    ".claude/skills/atm-beads/resources/planning.md",
+    ".atm-bd/atm-beads/resources/atm-beads-plan-guidelines.md",
+    ".atm-bd/atm-beads/resources/planning.md",
     "docs/architecture.md"
   ],
   "worktree_path": "/absolute/path/to/main/checkout",
@@ -68,7 +68,7 @@ entry holds one dev bead, as `bd show <bead> --json` printed it, in a fenced
 `owned_paths`, `relation`, `layer`, `branch`, `pr_target`, `requirements`,
 `adrs`, `vertical_rationale` when present) and `dependencies`. The phase
 root's `design` holds the boundary map and the wave table. A `blocks` edge
-from `<parent>-sanity` into a dev bead is that bead's `must_follow` edge;
+from a predecessor container into dependent work is the `must_follow` edge;
 compute the critical path, width and sprint count from those edges yourself
 and report them, whatever the wave table claims. For a plan in markdown,
 `phase_root_doc` is the phase plan document and `plan_docs` are its sprint
@@ -141,8 +141,8 @@ For the current plan state, verify:
 - interfaces the phase changes are fixed in a contract sprint before any
   layer sprint, and shared registry files are owned by the contract or an
   integration sprint, never by a layer sprint
-- `owned_paths` do not intersect between sprints of the same wave; check the
-  globs against each other, do not infer independence from goals
+- where `owned_paths` of one wave intersect, each sprint names the separate
+  part it changes; flag only a `must_follow` that names no artifact
 - every feature-level acceptance criterion is owned by exactly one
   integration sprint, and `contract`/`boundary` sprints carry only
   boundary-rooted criteria
@@ -159,13 +159,11 @@ For the current plan state, verify:
 - repeated narrative does not create multiple scope sources
 - important traits, enums, protocol types, interfaces, and boundary contracts
   have explicit code samples or signatures when needed
-- related sprints are `parallel_safe` by default with non-intersecting
-  `owned_paths`, contracts and boundaries; each `must_follow` (parent dev push
-  → merge-forward before every round; parent PR merge → child PR completion;
-  no QA wait) names the contract artifact the child consumes and why it could
-  not be hoisted into the contract sprint
-- no `must_follow` rationale is "same file" or "same crate"; that is a split
-  defect to be re-cut, not an ordering to be accepted
+- related sprints are `parallel_safe` by default; each `must_follow` (the
+  child waits only for the parent dev bead's pushed head; no QA wait) names
+  the contract artifact the child consumes and why it could not be hoisted
+  into the contract sprint
+- no `must_follow` rationale is "same file" or "same crate"
 - the critical path is the baseline for this repository: one contract wave,
   the implementation layers the architecture's boundary map defines
   (`docs/architecture.md`; usually one wave, since layers of one feature
@@ -206,7 +204,7 @@ For the current plan state, verify:
 - `VERTICAL-SLICE` (multi-boundary sprint without an accepted
   `vertical_rationale`, or feature-level criteria inside a layer sprint)
 - `SERIAL-RISK` (`must_follow` without a named contract artifact, same-file
-  rationale, overlapping `owned_paths`, or a critical path longer than the
+  rationale, or a critical path longer than the
   architecture's baseline without a recorded user approval)
 - `OVER-SPLIT` (thin or pass-through sprint, a layer cut that creates no
   parallel work, one phase-wide integration checkpoint, or a contract sprint

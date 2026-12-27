@@ -53,6 +53,9 @@ def load_manifest(path: Path, *, with_channel_contracts: bool = False) -> dict:
     release_binaries = data.get("release_binaries", [])
     python_packages = data.get("python_packages", [])
     python_distributions = data.get("python_distributions", [])
+    for crate in crates:
+        if "verify_registry_visibility" in crate and type(crate["verify_registry_visibility"]) is not bool:
+            raise SystemExit("crates.verify_registry_visibility must be a boolean")
     crates = sorted(crates, key=lambda item: (item["publish_order"], item["artifact"]))
     manifest = {
         "project": data.get("project", {}),
@@ -64,6 +67,20 @@ def load_manifest(path: Path, *, with_channel_contracts: bool = False) -> dict:
         "npm_packages": data.get("npm_packages", []),
         "channels": data.get("channels", {}),
     }
+    if "archive_verification" in data:
+        from archive_verification import configuration
+        manifest["archive_verification"] = configuration(data)
+    if "rc_python_compatibility" in data:
+        from rc_python_compatibility import configuration
+        configuration(data)
+        manifest["rc_python_compatibility"] = data["rc_python_compatibility"]
+    if "go_modules" in data:
+        from go_release import configuration
+        manifest["go_modules"] = configuration(data)
+    if "publication_continuity" in data:
+        from publication_continuity import configuration
+        configuration(data)
+        manifest["publication_continuity"] = data["publication_continuity"]
     # Optional: the prerelease skill's table is validated only when declared.
     if "prerelease" in data:
         manifest["prerelease"] = data["prerelease"]
@@ -234,19 +251,23 @@ def workspace_version(workspace_toml: Path) -> str:
 
     [project].workspace_toml names the single version source for a consumer:
     a Cargo workspace manifest ([workspace.package].version) for Rust
-    consumers, or a PEP 621 pyproject.toml ([project].version) for
+    consumers, a root Cargo package ([package].version) for a single-crate
+    consumer, or a PEP 621 pyproject.toml ([project].version) for
     pure-Python consumers with no Cargo workspace.
     """
     data = tomllib.loads(workspace_toml.read_text(encoding="utf-8"))
     cargo_version = data.get("workspace", {}).get("package", {}).get("version")
     if isinstance(cargo_version, str) and cargo_version:
         return cargo_version
+    package_version = data.get("package", {}).get("version")
+    if "workspace" not in data and isinstance(package_version, str) and package_version:
+        return package_version
     project_version = data.get("project", {}).get("version")
     if isinstance(project_version, str) and project_version:
         return project_version
     raise SystemExit(
         f"{workspace_toml}: version source must declare [workspace.package].version "
-        "(Cargo workspace) or [project].version (pyproject)"
+        "(Cargo workspace), [package].version (single-crate Cargo.toml), or [project].version (pyproject)"
     )
 
 
@@ -258,6 +279,8 @@ def _assert_workspace_inherited_version(workspace_toml: Path, relative_path: str
     path = _resolve_workspace_path(workspace_toml, relative_path)
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     value = data.get("package", {}).get("version")
+    if path.resolve() == workspace_toml.resolve() and "workspace" not in data:
+        return
     if "workspace" in data and path.resolve() != workspace_toml.resolve():
         actual = data["workspace"].get("package", {}).get("version") if isinstance(value, dict) else value
         if actual != workspace_version(workspace_toml):
@@ -396,15 +419,36 @@ def validate_prerelease(manifest: dict) -> None:
     string_fields = ("tag_prefix", "tag_script", "install_root", "post_install", "verify")
     _require_keys(
         prerelease,
-        (*string_fields, "binaries", "protected_branches", "selector_dir"),
+        (*string_fields, "protected_branches", "selector_dir"),
         "[prerelease]",
     )
     if not all(isinstance(prerelease[key], str) and prerelease[key] for key in string_fields):
         raise SystemExit("[prerelease] string fields must be non-empty")
-    for key in ("binaries", "protected_branches"):
-        values = prerelease[key]
-        if not isinstance(values, list) or not values or not all(isinstance(name, str) and name for name in values):
-            raise SystemExit(f"[prerelease].{key} must be a non-empty string list")
+    protected = prerelease["protected_branches"]
+    if not isinstance(protected, list) or not protected or not all(isinstance(name, str) and name for name in protected):
+        raise SystemExit("[prerelease].protected_branches must be a non-empty string list")
+    # binaries is optional: a consumer without release binaries installs only
+    # its Python wheels from the prerelease.
+    binaries = prerelease.get("binaries", [])
+    if not isinstance(binaries, list) or not all(isinstance(name, str) and name for name in binaries):
+        raise SystemExit("[prerelease].binaries must be a string list")
+    declared = {
+        entry.get("name")
+        for entry in manifest.get("release_binaries", [])
+        if isinstance(entry, dict)
+    }
+    undeclared = sorted(set(binaries) - declared)
+    if undeclared:
+        raise SystemExit(
+            "[prerelease].binaries references undeclared release binary(s): " + ", ".join(undeclared)
+        )
+    if not binaries and not any(
+        isinstance(entry, dict) and entry.get("wheels")
+        for entry in manifest.get("python_distributions", [])
+    ):
+        raise SystemExit(
+            "[prerelease] installs nothing: declare [prerelease].binaries or python_distributions wheels"
+        )
     selector_dir = prerelease["selector_dir"]
     if (
         not isinstance(selector_dir, dict)
@@ -504,6 +548,30 @@ def _validate_homebrew_formulas(
         paths.add(formula["path"])
 
     return formulas
+
+
+def _validate_scoop_binaries(channel: dict, available_binaries: set[str]) -> None:
+    """Require exactly one of Scoop's single binary path or its list of release binaries."""
+    if ("binary" in channel) == ("binaries" in channel):
+        raise SystemExit("[channels.scoop] must define exactly one of binary or binaries")
+    if "binary" in channel:
+        if not isinstance(channel["binary"], str) or not channel["binary"]:
+            raise SystemExit("[channels.scoop].binary must be a non-empty string")
+        return
+    binaries = channel["binaries"]
+    if (
+        not isinstance(binaries, list)
+        or not binaries
+        or not all(isinstance(binary, str) and binary for binary in binaries)
+        or len(set(binaries)) != len(binaries)
+    ):
+        raise SystemExit("[channels.scoop].binaries must be a non-empty list of unique strings")
+    undeclared = sorted(set(binaries) - available_binaries)
+    if undeclared:
+        raise SystemExit(
+            "[channels.scoop].binaries references undeclared release binary(s): "
+            + ", ".join(undeclared)
+        )
 
 
 def _homebrew_formulas_for_tag(
@@ -608,8 +676,10 @@ def check_version_publication(
     }
     unexpected, preserved = [], []
     for crate in manifest["crates"]:
+        if not crate.get("publish", True):
+            continue
         check = _public_registry_checks(
-            manifest["channel_contracts"], "crates_io", crate["package"], version
+            manifest["channel_contracts"], "crates_io", crate["package"], crate.get("version", version)
         )[0]
         if registry_version_state(check["version_lookup_url"]) == "published":
             (preserved if check["channel"] in preserved_channels else unexpected).append(
@@ -683,6 +753,12 @@ def _channel_preflight_result(
             "requirements": [requirement],
             "status": _preflight_outcome_status(outcomes.get(outcome_key)),
         })
+    if channel.get("publication_continuity"):
+        checks.append({
+            "kind": "publication_continuity",
+            "requirements": ["preserve previous publications or record user-approved deprecations"],
+            "status": _preflight_outcome_status(outcomes.get("publication_continuity")),
+        })
     for key, outcome_key, fallback_key in (
         ("repository_secrets", "repository_secret_channels", "repository_secrets"),
         ("environment_secrets", "environment_secrets", None),
@@ -717,3 +793,50 @@ def _channel_preflight_result(
         "credential_rehearsal": rehearsal,
         "sanitized_diagnostic": diagnostic,
     }
+
+
+def cmd_list_publish_plan(args: object) -> int:
+    """Render the ordered plan, retaining the legacy fields unless requested."""
+    manifest = load_manifest(Path(args.manifest))
+    for crate in manifest["crates"]:
+        if not crate.get("publish", True):
+            continue
+        row = f"{crate['package']}|{crate['wait_after_publish_seconds']}"
+        if args.include_manifest:
+            row += f"|{crate['cargo_toml']}"
+        if args.include_visibility:
+            row += "|" + str(crate.get("verify_registry_visibility", False)).lower()
+        if args.include_version:
+            row += "|" + crate.get("version", "")
+        print(row)
+    return 0
+
+
+def _channel_credential_rehearsal(
+    manifest: dict, channel_name: str
+) -> tuple[str, dict[str, str]] | None:
+    """Return a safe channel rehearsal for credentials not safely probed in preflight."""
+    channel = _channel_config(manifest, channel_name)
+    rehearsal_inputs = channel.get("credential_rehearsal_inputs")
+    if rehearsal_inputs is None:
+        return None
+    if not isinstance(rehearsal_inputs, dict) or not all(
+        isinstance(key, str) and isinstance(value, str)
+        for key, value in rehearsal_inputs.items()
+    ):
+        raise SystemExit(
+            f"[channels.{channel_name}].credential_rehearsal_inputs "
+            "must be a string-to-string table"
+        )
+    if "tag" in rehearsal_inputs:
+        raise SystemExit(
+            f"[channels.{channel_name}].credential_rehearsal_inputs must not override tag"
+        )
+    workflow = channel.get("workflow")
+    workflow = channel.get("credential_rehearsal_workflow", workflow)
+    if not isinstance(workflow, str) or not workflow:
+        raise SystemExit(f"[channels.{channel_name}].credential_rehearsal_workflow must be a non-empty string")
+    tag_input = channel.get("credential_rehearsal_tag_input", "tag")
+    if not isinstance(tag_input, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", tag_input) or tag_input in rehearsal_inputs:
+        raise SystemExit(f"[channels.{channel_name}].credential_rehearsal_tag_input must be a unique workflow input identifier")
+    return workflow, rehearsal_inputs

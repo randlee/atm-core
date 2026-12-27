@@ -99,29 +99,25 @@ jobs:
             local crate="$1"
             local wait_seconds="${2:-0}"
             local cargo_manifest="$3"
+            local verify_visibility="${4:-false}"
+            local version="${5:-$version}"
             if crate_exists "$crate" "$version"; then
               echo "${crate} ${version} already published; skipping"
               return 0
             fi
-            # Stopgap until #2626: these crates' dev-dependency on
-            # atm-runtime-test-support is a cycle crates.io cannot publish,
-            # so the packaged manifest omits it. Removing it changes the
-            # lockfile, so --locked is dropped for these crates only.
-            case "$crate" in
-              agent-team-mail-core|atm-runtime)
-                sed -i '/^atm-runtime-test-support[ .=]/d' "$cargo_manifest"
-                cargo publish --manifest-path "$cargo_manifest" --allow-dirty
-                git checkout -- "$cargo_manifest" Cargo.lock
-                ;;
-              *)
-                cargo publish --manifest-path "$cargo_manifest" --locked
-                ;;
-            esac
+            # Cargo reads .cargo/config.toml from the working directory. Run outside
+            # the checkout so a repository [patch] cannot replace registry crates.
+            local manifest_path="$PWD/$cargo_manifest"
+            (cd "$RUNNER_TEMP" && cargo publish --manifest-path "$manifest_path" --locked)
             if [[ "$wait_seconds" != "0" ]]; then
               sleep "$wait_seconds"
             fi
+            if [[ "$verify_visibility" == "true" ]] && ! crate_exists "$crate" "$version"; then
+              echo "${crate}@${version} is not visible after upload; stopping before dependent crates" >&2
+              exit 1
+            fi
           }
 
-          while IFS='|' read -r package wait_secs cargo_manifest; do
-            publish_if_missing "$package" "${wait_secs:-0}" "$cargo_manifest"
-          done < <(python3 .github/scripts/release_artifacts.py list-publish-plan --include-manifest --manifest "${RELEASE_ARTIFACT_MANIFEST}")
+          while IFS='|' read -r package wait_secs cargo_manifest verify_visibility crate_version; do
+            publish_if_missing "$package" "${wait_secs:-0}" "$cargo_manifest" "${verify_visibility:-false}" "${crate_version:-$version}"
+          done < <(python3 .github/scripts/release_artifacts.py list-publish-plan --include-manifest --include-visibility --include-version --manifest "${RELEASE_ARTIFACT_MANIFEST}")

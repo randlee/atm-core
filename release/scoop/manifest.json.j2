@@ -1,17 +1,13 @@
 ---
-name: scoop-manifest
-version: 1.0.0
-description: Scoop manifest rendered by sc-publish for the Windows release asset.
-format: json
 required_variables:
-  - version
+  - binary
   - description
+  - extract_dir
   - homepage
   - license
-  - windows_url
+  - version
   - windows_sha256
-  - extract_dir
-  - binary
+  - windows_url
 ---
 {
   "version": {{ version | tojson }},

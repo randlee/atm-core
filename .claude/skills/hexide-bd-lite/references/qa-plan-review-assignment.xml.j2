@@ -1,0 +1,53 @@
+---
+name: hexide-hotfix-plan-review
+version: 0.1.0
+description: Hot-fix QA plan review assignment
+format: xml
+required_variables:
+- templates
+- task_id
+- worktree_path
+- branch
+- phase_lead
+- phase
+defaults:
+  assigned_by: ''
+metadata:
+  examples:
+    default:
+      templates: .claude/skills/hexide-bd-lite/references
+      task_id: hxd-phase-d.wave1-qa_pr313
+      worktree_path: /Users/randlee/github/hexide-bd-worktrees/fix/dev-fix-close
+      branch: fix/dev-fix-close
+      phase_lead: hex-lead
+      phase: d
+  type: qa-assignment
+---
+<atm-task id="{{ task_id }}" mode="hexide-hotfix-plan-review">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (branch {{ branch | string | cdata_escape }})]]></worktree>
+  <done><![CDATA[Done when the plan is reviewed against the issues, records and code, every finding is filed under the phase root, and the task is closed with qa-close listing them.]]></done>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. Read the architect's plan (its notes):
+```
+bd list -l phase-<x> -l stage:plan --json
+```
+]]></step>
+    <step id="b"><![CDATA[Review the plan against the issues, the records and the current code. Screen every finding with `ceremony-finding-screen`. File each finding under the phase root (`root` in `.atm-bd/phase-<x>.toml`), no dependency edges:
+```
+bd create "<title>" --parent <phase root> -l phase-<x> -l stage:finding --metadata '{"reviewer":"quality-mgr","finding_ref":"<finding id>"}'
+```
+]]></step>
+    <step id="c"><![CDATA[Read and acknowledge all inbox messages. `bd close {{ task_id | string | cdata_escape }}`, then
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"findings":[{"id":"<finding bead id>"}],"identity":"<ATM_IDENTITY>","team":"<ATM_TEAM>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/qa-close.md.j2 --vars -
+```
+listing every finding; use `{"findings":[]}` when none.]]></step>
+    <step id="timeout"><![CDATA[If `atm task close` fails with ATM_HOOK_TIMEOUT and one plain retry also fails, close again with certify set to exactly: I certify bead {{ task_id | string | cdata_escape }} is closed.]]></step>
+    <step id="refused"><![CDATA[For a refused or cancelled close, use the matching outcome and supply its reason:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"reason":"<refusal or cancellation reason>"}' | atm task close {{ task_id | string | cdata_escape }} refused --template "{{ templates | string | cdata_escape }}/task-refused.md.j2" --vars -
+```
+For cancellation, replace `refused` with `cancelled`.]]></step>
+  </steps>
+</atm-task>

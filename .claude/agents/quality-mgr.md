@@ -39,7 +39,7 @@ Always read before starting a QA assignment:
 - `.claude/skills/quality-management-gh/SKILL.md`
 - `.claude/skills/todo-triage/SKILL.md`
 - `.claude/assets/sc-rust/quality-mgr/quality-mgr.rust.md`
-- `.claude/project/quality-policy.md`
+- the reviewed repo's `.claude/project/quality-policy.md`
 - `.claude/skills/atm-bd-orchestration/roles/quality-mgr.md` when the phase is
   planned in beads (`atm-bd-orchestration`); where it differs from this file,
   the role file wins

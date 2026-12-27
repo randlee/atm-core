@@ -1,19 +1,24 @@
 # Install a prerelease
 
 Install the requested version, or the latest matching published prerelease
-when no version was supplied. The helper verifies the manifest-declared host
-archive and checksum, stages the binary set, updates the platform selector,
-and runs the manifest's post-install and verification commands.
+when no version was supplied. The helper requires every manifest-declared
+asset on the Release, then checksum-verifies and stages under
+`<install_root>/v<version>`:
 
-This is the binary-only dogfood path for randlee, Colima, m5-atmbench, and
-other tester hosts: it downloads and checksum-verifies GitHub prerelease
-assets only, with no Cargo build or package-registry publish. Then switch the
-selected pair through daemon-switch:
+- the host binary archive's `[prerelease].binaries` under `bin/`, when the
+  manifest declares binaries, and repoints the platform selector to them;
+- exactly one host wheel per declared Python distribution under `wheels/`.
+  Selection is deterministic: the running interpreter's exact CPython ABI
+  first, then the highest compatible `abi3` wheel, then pure Python, and a
+  platform-specific wheel before `any`. Linux matches `manylinux` on glibc and
+  `musllinux` on musl. A tie or no compatible wheel fails closed.
 
-```bash
-python3 .claude/skills/prerelease/scripts/prerelease.py --install X.Y.Z
-python3 .claude/skills/daemon-switch/scripts/daemon-switch.py switch --prerelease X.Y.Z --yes --discover-managed-service
-```
+Staging is atomic, so an interrupted download leaves no partial version. It
+then runs the manifest's `post_install` and `verify` commands with these
+placeholders expanded: `{version}`, `{stage_dir}`, and the shell-quoted
+`{python}` (this interpreter), `{selector_dir}`, and `{wheels}` (the staged host
+wheel paths). For example, a wheels-only consumer may declare
+`post_install = "{python} -m pip install --force-reinstall {wheels}"`.
 
 ```bash
 set -euo pipefail

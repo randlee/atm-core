@@ -4,25 +4,26 @@ from __future__ import annotations
 import argparse
 import json
 from release_python import cmd_python_wheel_matrix, wheel_targets, verify_platforms, explicit_asset_patterns
-
 import re
 import shutil
 import tarfile
 import tomllib
 import zipfile
 from email import message_from_bytes
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from release_manifest import (
     _assert_python_package_version,
     _assert_workspace_inherited_version,
     _channel_config,
+    _channel_credential_rehearsal,
     _channel_contract,
     _channel_names,
     _channel_preflight_result,
     _homebrew_formulas_for_tag,
     _public_registry_checks,
     _validate_homebrew_formulas,
+    _validate_scoop_binaries,
     _python_distribution_entries,
     _python_distribution_expectations,
     _python_project_name,
@@ -33,6 +34,7 @@ from release_manifest import (
     _require_project,
     load_channel_contracts,
     load_manifest,
+    cmd_list_publish_plan,
     manifest_python_upload_tool,
     manifest_rust_toolchain,
     manifest_workspace_toml,
@@ -64,29 +66,6 @@ def _channel_dispatch_config(manifest: dict, channel_name: str) -> tuple[str, di
         raise SystemExit(f"[channels.{channel_name}].dispatch_inputs must not override tag")
     return workflow, dispatch_inputs
 
-def _channel_credential_rehearsal(
-    manifest: dict, channel_name: str
-) -> tuple[str, dict[str, str]] | None:
-    """Return a safe channel rehearsal for credentials not safely probed in preflight."""
-    channel = _channel_config(manifest, channel_name)
-    rehearsal_inputs = channel.get("credential_rehearsal_inputs")
-    if rehearsal_inputs is None:
-        return None
-    if not isinstance(rehearsal_inputs, dict) or not all(
-        isinstance(key, str) and isinstance(value, str)
-        for key, value in rehearsal_inputs.items()
-    ):
-        raise SystemExit(
-            f"[channels.{channel_name}].credential_rehearsal_inputs "
-            "must be a string-to-string table"
-        )
-    if "tag" in rehearsal_inputs:
-        raise SystemExit(
-            f"[channels.{channel_name}].credential_rehearsal_inputs must not override tag"
-        )
-    workflow, _ = _channel_dispatch_config(manifest, channel_name)
-    return workflow, rehearsal_inputs
-
 def _post_release_channel_preflight(manifest: dict, channel_name: str) -> dict[str, object]:
     """Return the non-secret readiness contract a channel worker must consume."""
     contract = _channel_contract(manifest, channel_name)
@@ -96,47 +75,32 @@ def _post_release_channel_preflight(manifest: dict, channel_name: str) -> dict[s
     rehearsal = _channel_credential_rehearsal(manifest, channel_name)
     rehearsal_plan = None
     if rehearsal is not None:
+        _channel_dispatch_config(manifest, channel_name)
         workflow, inputs = rehearsal
         rehearsal_plan = {"workflow": workflow, "inputs": inputs}
 
+    return {**_preflight_contract_fields(contract), "credential_rehearsal": rehearsal_plan}
+
+
+def _preflight_contract_fields(contract: dict) -> dict:
     return {
         "agent": contract["agent"],
         "repository_secrets": contract.get("repository_secrets", []),
         "environment_secrets": contract.get("environment_secrets", []),
         "liveness_checks": contract.get("liveness_checks", []),
         "public_registry_checks": contract.get("public_registry_checks", False),
-        "credential_rehearsal": rehearsal_plan,
     }
 
 def _root_channel_preflight(manifest: dict) -> list[dict[str, object]]:
     """Return non-secret requirements for root-workflow publish channels."""
-    channels: list[dict[str, object]] = []
-    if manifest["crates"]:
-        contract = _channel_contract(manifest, "crates_io")
-        channels.append(
-            {
-                "name": "crates_io",
-                "agent": contract["agent"],
-                "repository_secrets": contract.get("repository_secrets", []),
-                "environment_secrets": contract.get("environment_secrets", []),
-                "liveness_checks": contract.get("liveness_checks", []),
-                "public_registry_checks": contract.get("public_registry_checks", False),
-                "credential_rehearsal": None,
-            }
-        )
-    contract = _channel_contract(manifest, "github_release")
-    channels.append(
-        {
-            "name": "github_release",
-            "agent": contract["agent"],
-            "repository_secrets": contract.get("repository_secrets", []),
-            "environment_secrets": contract.get("environment_secrets", []),
-            "liveness_checks": contract.get("liveness_checks", []),
-            "github_actions_permissions": contract.get("github_actions_permissions", []),
-            "public_registry_checks": contract.get("public_registry_checks", False),
-            "credential_rehearsal": None,
-        }
-    )
+    names = (["crates_io"] if manifest["crates"] else []) + ["github_release"]
+    channels = []
+    for name in names:
+        contract = _channel_contract(manifest, name)
+        channel = {"name": name, **_preflight_contract_fields(contract), "credential_rehearsal": None}
+        if name == "github_release":
+            channel["github_actions_permissions"] = contract.get("github_actions_permissions", [])
+        channels.append(channel)
     return channels
 def cmd_channel_preflight_results(args: argparse.Namespace) -> int:
     """Emit one non-secret result for every root and post-release channel."""
@@ -170,6 +134,9 @@ def cmd_channel_preflight_results(args: argparse.Namespace) -> int:
             for channel_name in _channel_names(manifest)
         ],
     ]
+    if "publication_continuity" in manifest:
+        for channel in contracts:
+            channel["publication_continuity"] = True
     tag = args.tag or None
     results = [
         _channel_preflight_result(channel, outcomes, tag) for channel in contracts
@@ -183,10 +150,10 @@ def cmd_public_registry_check_plan(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest), with_channel_contracts=True)
     checks: list[dict[str, str | None]] = []
 
-    for crate in manifest["crates"]:
+    for crate in (entry for entry in manifest["crates"] if entry.get("publish", True)):
         checks.extend(
             _public_registry_checks(
-                manifest["channel_contracts"], "crates_io", crate["package"], args.version
+                manifest["channel_contracts"], "crates_io", crate["package"], crate.get("version", args.version)
             )
         )
 
@@ -272,12 +239,13 @@ def _validate_scoop_channel(manifest: dict) -> None:
     channel = _channel_config(manifest, "scoop")
     _require_keys(
         channel,
-        ("bucket_repository", "manifest_path", "manifest_template", "binary"),
+        ("bucket_repository", "manifest_path", "manifest_template"),
         "[channels.scoop]",
     )
-    for key in ("bucket_repository", "manifest_path", "manifest_template", "binary"):
+    for key in ("bucket_repository", "manifest_path", "manifest_template"):
         if not isinstance(channel[key], str) or not channel[key]:
             raise SystemExit(f"[channels.scoop].{key} must be a non-empty string")
+    _validate_scoop_binaries(channel, {binary["name"] for binary in _release_binaries(manifest)})
 
 
 def _channel_asset_patterns(manifest: dict, channel_name: str) -> list[str]:
@@ -347,10 +315,14 @@ def cmd_validate_manifest(args: argparse.Namespace) -> int:
         _validate_scoop_channel(manifest)
     seen = set()
     if manifest["crates"]:
-        members = workspace_members(Path(args.workspace_toml))
+        workspace_toml = Path(args.workspace_toml)
+        members = workspace_members(workspace_toml)
         missing = []
         for crate in manifest["crates"]:
-            if crate["cargo_toml"].removesuffix("/Cargo.toml") not in members and "workspace" not in tomllib.loads(Path(crate["cargo_toml"]).read_text()):
+            cargo_path = (workspace_toml.parent / crate["cargo_toml"]).resolve()
+            if cargo_path == workspace_toml.resolve():
+                continue
+            if crate["cargo_toml"].removesuffix("/Cargo.toml") not in members and "workspace" not in tomllib.loads(Path(crate["cargo_toml"]).read_text(encoding="utf-8")):
                 missing.append(crate["cargo_toml"])
         if missing:
             raise SystemExit(f"manifest references non-member crates: {', '.join(missing)}")
@@ -366,7 +338,7 @@ def cmd_validate_manifest(args: argparse.Namespace) -> int:
     python_packages_by_name: dict[str, dict] = {}
     python_distributions_by_name = {entry["name"]: entry for entry in manifest["python_distributions"]}
     for index, package in enumerate(manifest["python_packages"], start=1):
-        _require_keys(package, ("artifact", "package", "manifest", "module", "publish"), f"[[python_packages]] #{index}")
+        _require_keys(package, ("artifact", "package", "manifest", "module"), f"[[python_packages]] #{index}")
         artifact = package["artifact"]
         if artifact in seen or artifact in python_artifacts:
             raise SystemExit(f"duplicate artifact: {artifact}")
@@ -402,7 +374,7 @@ def cmd_validate_manifest(args: argparse.Namespace) -> int:
         if not isinstance(distribution["sdist"], bool):
             raise SystemExit(f"[[python_distributions]] #{index}: sdist must be a boolean")
         wheels = distribution["wheels"]
-        wheel_targets(distribution)
+        wheel_targets(distribution, continuity="publication_continuity" in manifest)
         cargo_manifest = distribution.get("cargo_manifest")
         if cargo_manifest and not (Path(cargo_manifest)).is_file():
             raise SystemExit(
@@ -417,15 +389,6 @@ def cmd_validate_manifest(args: argparse.Namespace) -> int:
     # A missing or unsupported distribution build_system is a validation failure.
     _python_distribution_entries(manifest)
     print("manifest validation passed")
-    return 0
-
-
-def cmd_list_publish_plan(args: argparse.Namespace) -> int:
-    manifest = load_manifest(Path(args.manifest))
-    for crate in manifest["crates"]:
-        if not crate.get("publish", True):
-            continue
-        print(f"{crate['package']}|{crate['wait_after_publish_seconds']}" + (f"|{crate['cargo_toml']}" if args.include_manifest else ""))
     return 0
 
 
@@ -479,6 +442,8 @@ def cmd_release_asset_patterns(args: argparse.Namespace) -> int:
         print(pattern)
     for package in manifest.get("npm_packages", []):
         print("^" + re.escape(package["name"].replace("@", "").replace("/", "-")) + r"-[0-9].*\.tgz$")
+    from go_release import print_asset_patterns
+    print_asset_patterns(manifest)
     return 0
 
 
@@ -535,9 +500,11 @@ def cmd_channel_dispatch_plan(args: argparse.Namespace) -> int:
         rehearsal = preflight["credential_rehearsal"]
         rehearsal_plan = None
         if rehearsal is not None:
+            channel = _channel_config(manifest, channel_name)
+            tag_input = channel.get("credential_rehearsal_tag_input", "tag")
             rehearsal_plan = {
                 "workflow": rehearsal["workflow"],
-                "inputs": {"tag": args.tag, **rehearsal["inputs"]},
+                "inputs": {tag_input: args.tag, **rehearsal["inputs"]},
             }
         channels.append(
             {
@@ -594,7 +561,8 @@ def cmd_preflight_secret_plan(args: argparse.Namespace) -> int:
     # Preflight verifies workflow GitHub environments before release dispatch.
     github_environments: list[str] = []
     contracts = manifest["channel_contracts"]
-    for contract_name in ("crates_io", "github_release", *channel_names):
+    root_contracts = ("crates_io", "github_release") if manifest["crates"] else ("github_release",)
+    for contract_name in (*root_contracts, *channel_names):
         for environment in contracts.get(contract_name, {}).get("environments", []):
             if environment not in github_environments:
                 github_environments.append(environment)
@@ -633,12 +601,17 @@ def _python_distribution_name_from_wheel(path: Path, expected: set[str]) -> str:
 
 def _python_distribution_name_from_sdist(path: Path, expected: set[str]) -> str | None:
     with tarfile.open(path, "r:gz") as archive:
-        # Root-level PKG-INFO only: setuptools sdists also carry *.egg-info/PKG-INFO (sc-publish#74).
-        metadata = [m for m in archive.getmembers() if m.name.endswith("/PKG-INFO") and m.name.count("/") == 1]
+        # Only <root>/PKG-INFO describes the distribution; setuptools also writes
+        # <root>/<name>.egg-info/PKG-INFO.
+        metadata = [
+            member
+            for member in archive.getmembers()
+            if len(PurePosixPath(member.name).parts) == 2 and member.name.endswith("/PKG-INFO")
+        ]
         if not metadata:
             return None
         if len(metadata) != 1:
-            raise SystemExit(f"{path}: expected exactly one root-level sdist PKG-INFO file")
+            raise SystemExit(f"{path}: expected exactly one sdist PKG-INFO file")
         extracted = archive.extractfile(metadata[0])
         if extracted is None:
             raise SystemExit(f"{path}: unable to read sdist PKG-INFO")
@@ -683,7 +656,7 @@ def cmd_verify_python_release_assets(args: argparse.Namespace) -> int:
             f"expected {expected}, found {found}"
         )
     for distribution in _python_distribution_entries(manifest):
-        verify_platforms(distribution, wheel_paths[distribution["name"]])
+        verify_platforms(distribution, wheel_paths[distribution["name"]], continuity="publication_continuity" in manifest)
     print(f"verified Python release assets: {expected}")
     return 0
 
@@ -702,10 +675,18 @@ def cmd_verify_version(args: argparse.Namespace) -> int:
             actual = version
         else:
             raise SystemExit(f"{crate['package']}: unsupported version shape: {pkg_version!r}")
-        if actual != version:
-            raise SystemExit(f"{crate['package']}: version mismatch: expected {version}, got {actual}")
+        expected = crate.get("version", version)
+        if actual != expected:
+            raise SystemExit(f"{crate['package']}: version mismatch: expected {expected}, got {actual}")
     print("version verification passed")
     return 0
+
+
+def _assert_explicit_crate_version(workspace_toml: Path, cargo_toml: str, expected: str) -> None:
+    data = tomllib.loads((workspace_toml.parent / cargo_toml).read_text(encoding="utf-8"))
+    actual = data.get("package", {}).get("version")
+    if actual != expected or not isinstance(actual, str):
+        raise SystemExit(f"{cargo_toml}: [package].version must be {expected!r}, got {actual!r}")
 
 
 def cmd_verify_version_lockstep(args: argparse.Namespace) -> int:
@@ -715,11 +696,14 @@ def cmd_verify_version_lockstep(args: argparse.Namespace) -> int:
     checked_cargo_manifests: set[str] = set()
     for crate in manifest["crates"]:
         cargo_toml = crate["cargo_toml"]
-        _assert_workspace_inherited_version(
-            workspace_toml,
-            cargo_toml,
-            allow_literal_base=not crate.get("publish", True),
-        )
+        if "version" in crate:
+            _assert_explicit_crate_version(workspace_toml, cargo_toml, crate["version"])
+        else:
+            _assert_workspace_inherited_version(
+                workspace_toml,
+                cargo_toml,
+                allow_literal_base=not crate.get("publish", True),
+            )
         checked_cargo_manifests.add(cargo_toml)
     for distribution in _python_distribution_entries(manifest):
         cargo_toml = distribution["cargo_manifest"]
@@ -748,65 +732,34 @@ def cmd_verify_python_version(args: argparse.Namespace) -> int:
     if version != args.version:
         raise SystemExit(f"workspace version mismatch: expected {args.version}, got {version}")
     actual = _python_project_version(Path(args.pyproject))
-    if actual != version:
+    if actual not in ("", version):  # "" is dynamic
         raise SystemExit(f"python package version mismatch: expected {version}, got {actual}")
     print("python version verification passed")
     return 0
 
 
 def cmd_sync_python_version(args: argparse.Namespace) -> int:
-    workspace_toml = Path(args.workspace_toml).resolve()
-    version = workspace_version(workspace_toml)
+    version = workspace_version(Path(args.workspace_toml))
     pyproject = Path(args.pyproject)
-    text = pyproject.read_text(encoding="utf-8")
-    project = tomllib.loads(text).get("project", {})
-    dependencies = project.get("dependencies", [])
-    if not isinstance(dependencies, list) or not all(isinstance(dep, str) for dep in dependencies):
-        raise SystemExit(f"{pyproject}: [project].dependencies must be an array of strings")
+    lines = pyproject.read_text(encoding="utf-8").splitlines()
+    output: list[str] = []
+    in_project = False
+    updated = False
 
-    def canonical(name: str) -> str:
-        return re.sub(r"[-_.]+", "-", name).lower()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_project = stripped == "[project]"
+        if in_project and re.match(r'^\s*version\s*=\s*"[^"]+"\s*$', line):
+            output.append(re.sub(r'"[^"]+"', f'"{version}"', line, count=1))
+            updated = True
+            continue
+        output.append(line)
 
-    workspace_names = set()
-    for path in (workspace_toml.parent / "crates").glob("*/pyproject.toml"):
-        name = tomllib.loads(path.read_text(encoding="utf-8")).get("project", {}).get("name")
-        if isinstance(name, str):
-            workspace_names.add(canonical(name))
+    if not updated and _python_project_version(pyproject):  # "" is dynamic
+        raise SystemExit(f"{pyproject}: could not find [project].version to rewrite")
 
-    section = re.search(r"(?ms)^\[project\]\s*$.*?(?=^\[|\Z)", text)
-    if section is None:
-        raise SystemExit(f"{pyproject}: could not find [project] to rewrite")
-    body = section.group()
-    version_pattern = r'(?m)^(\s*version\s*=\s*)"[^"]+"(\s*(?:#.*)?)$'
-    body, count = re.subn(version_pattern, lambda m: f'{m[1]}"{version}"{m[2]}', body)
-    if count != 1:
-        raise SystemExit(f"{pyproject}: could not find one [project].version to rewrite")
-
-    # Exact pins couple co-installed wheels only; daemon compatibility uses RPC/schema versions.
-    workspace_dependencies = []
-    for dep in dependencies:
-        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$", dep.strip())
-        if match and canonical(match[1]) in workspace_names:
-            if not re.fullmatch(r"\s*(?:[<>=!~][0-9A-Za-z.*+!,<>=~\s-]*)?", match[2]):
-                raise SystemExit(f"{pyproject}: cannot rewrite workspace dependency {dep!r}")
-            workspace_dependencies.append((dep, match[1]))
-    if workspace_dependencies:
-        array = re.search(r"(?ms)^[ \t]*dependencies\s*=\s*\[(.*?)\]", body)
-        if array is None:
-            raise SystemExit(f"{pyproject}: cannot rewrite [project].dependencies")
-        items = array.group(1)
-        for dep, name in workspace_dependencies:
-            literal = re.compile(r"([\"'])" + re.escape(dep) + r"\1")
-            items, count = literal.subn(lambda m: f'{m[1]}{name}=={version}{m[1]}', items, count=1)
-            if count != 1:
-                raise SystemExit(f"{pyproject}: cannot rewrite workspace dependency {dep!r}")
-        body = body[:array.start(1)] + items + body[array.end(1):]
-    updated = text[:section.start()] + body + text[section.end():]
-    parsed = tomllib.loads(updated).get("project", {})
-    expected = [f"{name}=={version}" if (name := next((n for d, n in workspace_dependencies if d == dep), None)) else dep for dep in dependencies]
-    if parsed.get("version") != version or parsed.get("dependencies", []) != expected:
-        raise SystemExit(f"{pyproject}: cannot safely rewrite [project].dependencies")
-    pyproject.write_text(updated, encoding="utf-8")
+    pyproject.write_text("\n".join(output) + "\n", encoding="utf-8")
     print(f"synced python package version to {version}")
     return 0
 
@@ -903,6 +856,8 @@ def main() -> int:
 
     p = sub.add_parser("list-publish-plan")
     p.add_argument("--include-manifest", action="store_true")
+    p.add_argument("--include-visibility", action="store_true", help="Append the consumer-declared registry visibility check flag")
+    p.add_argument("--include-version", action="store_true", help="Append the optional crate version")
     p.add_argument("--manifest", required=True)
     p.set_defaults(func=cmd_list_publish_plan)
 

@@ -1,0 +1,30 @@
+---
+name: plan-skeleton
+version: 0.1.0
+description: "Planning: skeleton by wave and parallel track"
+format: xml
+required_variables: [templates, task_id, worktree_path, branch, phase_lead, phase]
+metadata:
+  examples:
+    default: {templates: /wheel/references, task_id: hxd-123, worktree_path: /repo-worktrees/plan/phase-e, branch: plan/phase-e, phase_lead: hex-lead, phase: e}
+  type: plan-assignment
+---
+<atm-task id="{{ task_id | string | cdata_escape }}" mode="plan-skeleton">
+  <worktree><![CDATA[{{ worktree_path | string | cdata_escape }} (branch {{ branch | string | cdata_escape }})]]></worktree>
+  <done><![CDATA[Done when plan.toml lists every wave and track with modules, owned paths and dependencies, every dependency names the item it uses, and it is pushed.]]></done>
+  <phase><![CDATA[{{ phase | string | cdata_escape }}]]></phase>
+  <steps>
+    <step id="a"><![CDATA[`bd update {{ task_id | string | cdata_escape }} --claim`, then `printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"task_id":{{ task_id | tojson | cdata_escape }} }' | atm task start {{ task_id | string | cdata_escape }} --template "{{ templates | string | cdata_escape }}/task-start.md.j2" --vars -`. Read the phase intent, anchors and plan in `docs/plans/phase-{{ phase | string | cdata_escape }}/` and every closed plan bead before this one.]]></step>
+    <step id="b"><![CDATA[Read docs/plans/phase-{{ phase | string | cdata_escape }}/intent.md and anchors.json.]]></step>
+    <step id="c"><![CDATA[Read the code each anchor touches, at origin/develop. Read `git log --diff-filter=D` for each touched path.]]></step>
+    <step id="d"><![CDATA[Write each work item with its evidence: file:line of what exists, what is missing, what was removed.]]></step>
+    <step id="e"><![CDATA[Read the crate dependency graph (which crate uses which) and `.atm-bd/hexide-bd-base/resources/parallel-work.md`.]]></step>
+    <step id="f"><![CDATA[Write docs/plans/phase-{{ phase | string | cdata_escape }}/plan.toml laid out by crate, lowest layer first: each crate's work items, owned paths and record folder. One track per crate; split a large crate's work into several tracks by module or file. Owned paths never intersect. Cut waves across the crates, most tracks per wave.]]></step>
+    <step id="g"><![CDATA[Write a dependency only where a sprint uses another sprint's output, naming the item it uses. Put every other sprint in the earliest wave; split a sprint whose only dependency is part of another.]]></step>
+    <step id="close"><![CDATA[Commit and push the plan branch. Read and acknowledge all inbox messages; close with the deliverable summary and commit:
+```
+printf '%s\n' '{"phase":{{ phase | tojson | cdata_escape }},"report":"<deliverables, commit>"}' | atm task close {{ task_id | string | cdata_escape }} completed --template {{ templates | string | cdata_escape }}/report-close.md.j2 --vars -
+```
+]]></step>
+  </steps>
+</atm-task>

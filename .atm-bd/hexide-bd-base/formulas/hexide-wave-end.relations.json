@@ -1,0 +1,10 @@
+{
+  "relations": [
+    {
+      "each": "dev_beads",
+      "from": "step:{vars.review_step}",
+      "to": "bead:{each}",
+      "type": "blocks"
+    }
+  ]
+}
