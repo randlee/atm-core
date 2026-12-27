@@ -45,8 +45,7 @@ pub(crate) fn test_remaining(deadline: RequestDeadline) -> Option<Duration> {
     if !TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
         return deadline.remaining();
     }
-    let millis = deadline.remaining_ms_at(Instant::now().into_std());
-    (millis != 0).then(|| Duration::from_millis(millis))
+    deadline.remaining_at(Instant::now().into_std())
 }
 
 /// Upper bound on addresses dialled for one peer. A resolver answer larger
