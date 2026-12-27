@@ -77,15 +77,6 @@ pub struct MemberSummary {
     pub extra: serde_json::Map<String, Value>,
 }
 
-impl MemberSummary {
-    /// Returns the canonical typed backend projection used by runtime ports.
-    /// The compatibility-facing string fields remain unchanged in JSON.
-    #[must_use]
-    pub fn local_message_received_backend(&self) -> Option<&LocalMessageReceivedBackend> {
-        self.local_backend.as_ref()
-    }
-}
-
 /// Result of listing all current members for one team.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MembersList {
@@ -162,6 +153,7 @@ pub struct RestorePlan {
     // operator sees the exact on-disk artifact names that would be replayed.
     pub would_restore_inboxes: Vec<String>,
     pub would_restore_tasks: usize,
+    pub skipped_entries: usize,
 }
 
 /// Applied restore summary for one team restore operation.
@@ -173,6 +165,7 @@ pub struct RestoreOutcome {
     pub members_restored: usize,
     pub inboxes_restored: usize,
     pub tasks_restored: usize,
+    pub skipped_entries: usize,
 }
 
 /// Result of a restore command, either as a dry-run plan or applied change.
@@ -198,7 +191,9 @@ impl SetNudgeTemplateOverrideRequest {
         kind: &str,
         template_body: String,
     ) -> Result<Self, AtmError> {
-        validate_nudge_template_body(&template_body)?;
+        if template_body.trim().is_empty() {
+            return Err(AtmError::empty_nudge_template_body());
+        }
         Ok(Self {
             caller_team,
             team: team.parse()?,
@@ -299,26 +294,6 @@ pub fn list_teams_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     current_team: TeamName,
 ) -> Result<TeamsList, AtmError> {
-    list_teams_from_roster_store(roster_store, current_team)
-}
-
-/// List the current member roster for one team.
-///
-/// # Errors
-///
-/// Returns [`AtmError`] when the canonical ATM roster store cannot load the
-/// target team roster or when the team is absent from canonical ATM state.
-pub fn list_members_with_roster_store(
-    roster_store: &(dyn RosterStore + Send + Sync),
-    query: MembersQuery,
-) -> Result<MembersList, AtmError> {
-    list_members_from_roster_store(roster_store, query)
-}
-
-fn list_teams_from_roster_store(
-    roster_store: &dyn RosterStore,
-    current_team: TeamName,
-) -> Result<TeamsList, AtmError> {
     let mut teams = roster_store
         .list_teams()?
         .into_iter()
@@ -337,8 +312,14 @@ fn list_teams_from_roster_store(
     })
 }
 
-fn list_members_from_roster_store(
-    roster_store: &dyn RosterStore,
+/// List the current member roster for one team.
+///
+/// # Errors
+///
+/// Returns [`AtmError`] when the canonical ATM roster store cannot load the
+/// target team roster or when the team is absent from canonical ATM state.
+pub fn list_members_with_roster_store(
+    roster_store: &(dyn RosterStore + Send + Sync),
     query: MembersQuery,
 ) -> Result<MembersList, AtmError> {
     projection::list_members_from_roster_store(roster_store, query)
@@ -381,12 +362,7 @@ pub fn set_nudge_template_override_with_store(
     override_store: &(dyn NudgeTemplateOverrideStore + Send + Sync),
     request: SetNudgeTemplateOverrideRequest,
 ) -> Result<SetNudgeTemplateOverrideOutcome, AtmError> {
-    validate_nudge_template_override_team(
-        request.caller_team.clone(),
-        request.team.clone(),
-        "set-nudge-template",
-    )?;
-    validate_nudge_template_body(&request.template_body)?;
+    validate_nudge_template_override_team(&request.caller_team, &request.team)?;
     if request.kind == BuiltInNudgeTemplateKind::Cron {
         crate::send::nudge_template::validate_cron_nudge_template_body(&request.template_body)?;
     } else {
@@ -421,11 +397,7 @@ pub fn disable_nudge_template_override_with_store(
     override_store: &(dyn NudgeTemplateOverrideStore + Send + Sync),
     request: DisableNudgeTemplateOverrideRequest,
 ) -> Result<DisableNudgeTemplateOverrideOutcome, AtmError> {
-    validate_nudge_template_override_team(
-        request.caller_team,
-        request.team.clone(),
-        "disable-nudge-template",
-    )?;
+    validate_nudge_template_override_team(&request.caller_team, &request.team)?;
     let row = override_store.disable_template_override(&request.team, request.kind)?;
     debug_assert!(matches!(row.mode, TeamNudgeTemplateOverrideMode::Disabled));
     Ok(DisableNudgeTemplateOverrideOutcome {
@@ -446,11 +418,7 @@ pub fn clear_nudge_template_override_with_store(
     override_store: &(dyn NudgeTemplateOverrideStore + Send + Sync),
     request: ClearNudgeTemplateOverrideRequest,
 ) -> Result<ClearNudgeTemplateOverrideOutcome, AtmError> {
-    validate_nudge_template_override_team(
-        request.caller_team,
-        request.team.clone(),
-        "clear-nudge-template",
-    )?;
+    validate_nudge_template_override_team(&request.caller_team, &request.team)?;
     let cleared = override_store.clear_template_override(&request.team, &request.kind)?;
     Ok(ClearNudgeTemplateOverrideOutcome {
         action: "clear-nudge-template",
@@ -461,22 +429,14 @@ pub fn clear_nudge_template_override_with_store(
 }
 
 fn validate_nudge_template_override_team(
-    caller_team: TeamName,
-    team: TeamName,
-    _action: &'static str,
+    caller_team: &TeamName,
+    team: &TeamName,
 ) -> Result<(), AtmError> {
     if caller_team != team {
         return Err(AtmError::validation(format!(
             "caller team '{}' does not match nudge-template target team '{}'",
             caller_team, team
         )));
-    }
-    Ok(())
-}
-
-fn validate_nudge_template_body(template_body: &str) -> Result<(), AtmError> {
-    if template_body.trim().is_empty() {
-        return Err(AtmError::empty_nudge_template_body());
     }
     Ok(())
 }
@@ -712,14 +672,20 @@ mod tests {
     #[test]
     fn add_member_rejects_invalid_member_segment() {
         let tempdir = tempdir().expect("tempdir");
-        let error = AddMemberRequest::new(
+        let error = AddMemberRequest::new_with_backend(
             tempdir.path().to_path_buf(),
             TEST_TEAM,
             "../evil",
             "worker".to_string(),
             "gpt-5".to_string(),
             tempdir.path().to_path_buf(),
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect_err("invalid member");
 
@@ -736,14 +702,20 @@ mod tests {
             .load_roster(&TEST_TEAM.parse().expect("team"))
             .expect("roster");
 
-        let request = AddMemberRequest::new(
+        let request = AddMemberRequest::new_with_backend(
             tempdir.path().to_path_buf(),
             TEST_TEAM,
             "atm-daemon",
             "worker".to_owned(),
             "gpt-5".to_owned(),
             tempdir.path().to_path_buf(),
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request parses");
         let error = add_member_with_roster_store(&roster_store, request)
@@ -791,7 +763,6 @@ mod tests {
                 harness: None,
                 agent_type: None,
                 model: None,
-                tmux_pane_id: None,
                 local_backend: None,
                 alias: None,
                 backend_warning: None,
@@ -834,7 +805,6 @@ mod tests {
             },
         )
         .expect("Herdr request");
-        assert!(request.tmux_pane_id.is_none());
         assert!(matches!(
             request.local_backend,
             Some(crate::delivery_channel::LocalMessageReceivedBackend::Herdr { .. })
@@ -903,14 +873,20 @@ mod tests {
     #[test]
     fn add_member_rejects_invalid_team_segment() {
         let tempdir = tempdir().expect("tempdir");
-        let error = AddMemberRequest::new(
+        let error = AddMemberRequest::new_with_backend(
             tempdir.path().to_path_buf(),
             "../evil",
             TEST_SENDER,
             "worker".to_string(),
             "gpt-5".to_string(),
             tempdir.path().to_path_buf(),
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect_err("invalid team");
 
@@ -932,8 +908,9 @@ mod tests {
                 agent_type: crate::schema::AgentType::from("worker".to_string()),
                 model: crate::types::ModelName::new("gpt-5").expect("model"),
                 member_home_dir: tempdir.path().to_path_buf().into(),
-                tmux_pane_id: Some(crate::types::PaneId::from_cli("7").expect("pane")),
-                local_backend: None,
+                local_backend: Some(crate::delivery_channel::LocalMessageReceivedBackend::Tmux {
+                    pane_id: crate::types::PaneId::from_cli("7").expect("pane"),
+                }),
                 alias: None,
                 backend_warning: None,
                 host: None,
@@ -973,8 +950,9 @@ mod tests {
                 agent_type: crate::schema::AgentType::from("worker".to_string()),
                 model: crate::types::ModelName::new("gpt-5").expect("model"),
                 member_home_dir: tempdir.path().to_path_buf().into(),
-                tmux_pane_id: Some(crate::types::PaneId::from_cli("session:1.2").expect("pane")),
-                local_backend: None,
+                local_backend: Some(crate::delivery_channel::LocalMessageReceivedBackend::Tmux {
+                    pane_id: crate::types::PaneId::from_cli("session:1.2").expect("pane"),
+                }),
                 alias: None,
                 backend_warning: None,
                 host: None,
@@ -1102,8 +1080,9 @@ mod tests {
                 agent_type: crate::schema::AgentType::from("worker".to_string()),
                 model: crate::types::ModelName::new("gpt-5").expect("model"),
                 member_home_dir: tempdir.path().to_path_buf().into(),
-                tmux_pane_id: Some(crate::types::PaneId::from_cli("%12").expect("pane")),
-                local_backend: None,
+                local_backend: Some(crate::delivery_channel::LocalMessageReceivedBackend::Tmux {
+                    pane_id: crate::types::PaneId::from_cli("%12").expect("pane"),
+                }),
                 alias: None,
                 backend_warning: None,
                 host: None,
@@ -1139,14 +1118,20 @@ mod tests {
         let roster_store = RecordingRosterStore::default();
         roster_store.seed_team(TEST_TEAM, vec![roster_member(TEST_TEAM, ROLE_TEAM_LEAD)]);
 
-        let request = AddMemberRequest::new(
+        let request = AddMemberRequest::new_with_backend(
             tempdir.path().to_path_buf(),
             TEST_TEAM,
             TEST_SENDER,
             "worker".to_string(),
             "gpt-5".to_string(),
             tempdir.path().to_path_buf(),
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_host(Some("rand-m5.local"))
@@ -1208,14 +1193,20 @@ mod tests {
     #[test]
     fn add_member_rejects_an_invalid_host() {
         let tempdir = tempdir().expect("tempdir");
-        let error = AddMemberRequest::new(
+        let error = AddMemberRequest::new_with_backend(
             tempdir.path().to_path_buf(),
             TEST_TEAM,
             TEST_SENDER,
             "worker".to_string(),
             "gpt-5".to_string(),
             tempdir.path().to_path_buf(),
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_host(Some("has a space"))
@@ -1237,7 +1228,7 @@ mod tests {
             ],
         );
 
-        let request = UpdateMemberRequest::new(
+        let request = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             TEST_TEAM.parse().expect("caller team"),
             TEST_TEAM,
@@ -1247,7 +1238,13 @@ mod tests {
             None,
             None,
             None,
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_host(Some("fastpc4.local"))
@@ -1309,7 +1306,7 @@ mod tests {
             TEST_TEAM,
             vec![roster_member(TEST_TEAM, ROLE_TEAM_LEAD), member],
         );
-        let host_request = UpdateMemberRequest::new(
+        let host_request = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             TEST_TEAM.parse().expect("caller team"),
             TEST_TEAM,
@@ -1319,14 +1316,20 @@ mod tests {
             None,
             None,
             None,
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_host(Some("fastpc4.local"))
         .expect("valid host");
         update_member_with_roster_store(&roster_store, host_request).expect("set host");
 
-        let max_tasks_request = UpdateMemberRequest::new(
+        let max_tasks_request = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             TEST_TEAM.parse().expect("caller team"),
             TEST_TEAM,
@@ -1336,7 +1339,13 @@ mod tests {
             None,
             None,
             None,
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_max_tasks(Some(3))
@@ -1356,7 +1365,7 @@ mod tests {
             Some(&serde_json::json!("local"))
         );
 
-        let untouched_request = UpdateMemberRequest::new(
+        let untouched_request = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             TEST_TEAM.parse().expect("caller team"),
             TEST_TEAM,
@@ -1366,7 +1375,13 @@ mod tests {
             None,
             None,
             None,
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_max_tasks(None)
@@ -1381,7 +1396,7 @@ mod tests {
 
     #[test]
     fn update_member_max_tasks_zero_is_a_validation_error() {
-        let Err(error) = UpdateMemberRequest::new(
+        let Err(error) = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
             TEST_TEAM.parse().expect("caller team"),
             TEST_TEAM,
@@ -1391,7 +1406,13 @@ mod tests {
             None,
             None,
             None,
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect("request")
         .with_max_tasks(Some(0)) else {
@@ -1427,8 +1448,9 @@ mod tests {
                 harness: Some(RosterHarness::CodexCli),
                 agent_type: Some(crate::schema::AgentType::from("worker".to_string())),
                 model: Some(crate::types::ModelName::new("gpt-5").expect("model")),
-                tmux_pane_id: Some(crate::types::PaneId::from_cli("22").expect("pane")),
-                local_backend: None,
+                local_backend: Some(crate::delivery_channel::LocalMessageReceivedBackend::Tmux {
+                    pane_id: crate::types::PaneId::from_cli("22").expect("pane"),
+                }),
                 alias: None,
                 backend_warning: None,
                 host: None,
@@ -1492,8 +1514,9 @@ mod tests {
                 harness: None,
                 agent_type: None,
                 model: None,
-                tmux_pane_id: Some(crate::types::PaneId::from_cli("%0").expect("pane")),
-                local_backend: None,
+                local_backend: Some(crate::delivery_channel::LocalMessageReceivedBackend::Tmux {
+                    pane_id: crate::types::PaneId::from_cli("%0").expect("pane"),
+                }),
                 alias: None,
                 backend_warning: None,
                 host: None,
@@ -1514,8 +1537,9 @@ mod tests {
                 harness: None,
                 agent_type: None,
                 model: None,
-                tmux_pane_id: Some(crate::types::PaneId::from_cli("%1").expect("pane")),
-                local_backend: None,
+                local_backend: Some(crate::delivery_channel::LocalMessageReceivedBackend::Tmux {
+                    pane_id: crate::types::PaneId::from_cli("%1").expect("pane"),
+                }),
                 alias: None,
                 backend_warning: None,
                 host: None,
@@ -1565,7 +1589,6 @@ mod tests {
                 harness: None,
                 agent_type: None,
                 model: None,
-                tmux_pane_id: None,
                 local_backend: None,
                 alias: None,
                 backend_warning: None,
@@ -1598,7 +1621,6 @@ mod tests {
                 harness: None,
                 agent_type: None,
                 model: None,
-                tmux_pane_id: None,
                 local_backend: None,
                 alias: None,
                 backend_warning: None,
@@ -1631,7 +1653,6 @@ mod tests {
                 harness: None,
                 agent_type: None,
                 model: None,
-                tmux_pane_id: None,
                 local_backend: None,
                 alias: None,
                 backend_warning: None,
@@ -2066,14 +2087,20 @@ mod tests {
     #[test]
     fn add_member_rejects_overlong_model_metadata() {
         let tempdir = tempdir().expect("tempdir");
-        let error = AddMemberRequest::new(
+        let error = AddMemberRequest::new_with_backend(
             tempdir.path().to_path_buf(),
             TEST_TEAM,
             TEST_SENDER,
             "worker".to_string(),
             "m".repeat(MAX_MEMBER_METADATA_FIELD_LEN + 1),
             tempdir.path().to_path_buf(),
-            None,
+            super::BackendOptions {
+                backend: None,
+                target: None,
+                session: None,
+                alias: None,
+                clear_alias: false,
+            },
         )
         .expect_err("invalid model");
 
@@ -2096,24 +2123,6 @@ mod tests {
         let tempdir = tempdir().expect("tempdir");
 
         let error = RestoreRequest::new(tempdir.path().to_path_buf(), "../evil", None, false)
-            .expect_err("invalid team");
-
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
-    }
-
-    #[test]
-    fn backup_root_from_home_rejects_invalid_team_segment() {
-        let tempdir = tempdir().expect("tempdir");
-        let error = super::filesystem::backup_root_from_home(tempdir.path(), "../evil")
-            .expect_err("invalid team");
-
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
-    }
-
-    #[test]
-    fn tasks_dir_from_home_rejects_invalid_team_segment() {
-        let tempdir = tempdir().expect("tempdir");
-        let error = super::filesystem::tasks_dir_from_home(tempdir.path(), "../evil")
             .expect_err("invalid team");
 
         assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);

@@ -168,7 +168,7 @@ fn herdr_roster_groups(
     let mut sessions = roster
         .members
         .iter()
-        .filter_map(|member| match member.local_message_received_backend() {
+        .filter_map(|member| match member.local_backend.as_ref() {
             Some(atm_core::LocalMessageReceivedBackend::Herdr { session, .. }) => {
                 Some(session.clone())
             }
@@ -189,26 +189,24 @@ fn herdr_roster_groups(
                 .members
                 .iter()
                 .enumerate()
-                .filter_map(
-                    |(ordinal, member)| match member.local_message_received_backend() {
-                        Some(atm_core::LocalMessageReceivedBackend::Herdr {
-                            session: member_session,
-                            agent,
-                        }) if *member_session == session => {
-                            atm_core::delivery_channel::resolve_herdr_agent_target(
-                                &member.name,
-                                agent.clone(),
-                                "herdr_endpoint_doctor",
-                            )
-                            .map(|herdr_agent| HerdrRosterMember {
-                                ordinal,
-                                name: member.name.clone(),
-                                herdr_agent,
-                            })
-                        }
-                        _ => None,
-                    },
-                )
+                .filter_map(|(ordinal, member)| match member.local_backend.as_ref() {
+                    Some(atm_core::LocalMessageReceivedBackend::Herdr {
+                        session: member_session,
+                        agent,
+                    }) if *member_session == session => {
+                        atm_core::delivery_channel::resolve_herdr_agent_target(
+                            &member.name,
+                            agent.clone(),
+                            "herdr_endpoint_doctor",
+                        )
+                        .map(|herdr_agent| HerdrRosterMember {
+                            ordinal,
+                            name: member.name.clone(),
+                            herdr_agent,
+                        })
+                    }
+                    _ => None,
+                })
                 .collect();
             (session, members)
         })
