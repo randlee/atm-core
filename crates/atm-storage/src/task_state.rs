@@ -149,9 +149,6 @@ impl MaxTasks {
     }
 }
 
-/// Active-task limit for a member whose roster row has no `max_tasks` key.
-pub const DEFAULT_MAX_TASKS: MaxTasks = MaxTasks::DEFAULT;
-
 /// Open state and a terminal outcome are unrepresentable together. JSON goes
 /// through `TaskRowWire` / `TaskEventRowWire` (scalar `state` + `close_outcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

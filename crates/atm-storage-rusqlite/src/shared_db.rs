@@ -12,7 +12,6 @@ use atm_storage::{AsyncMailboxReader, ReadLaneError};
 #[cfg(test)]
 use rusqlite::OpenFlags;
 use rusqlite::{Connection, Error as RusqliteError, TransactionBehavior};
-use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::LazyLock;
@@ -577,14 +576,6 @@ impl SharedDb {
 
     pub(crate) fn error(&self, message: impl Into<String>, source: RusqliteError) -> AtmError {
         sqlite_error(self.target.as_ref(), message, source)
-    }
-
-    pub(crate) fn target_path(&self) -> Option<&PathBuf> {
-        match self.target.as_ref() {
-            SharedDbTarget::Path(path) => Some(path),
-            #[cfg(test)]
-            SharedDbTarget::InMemory { .. } => None,
-        }
     }
 }
 

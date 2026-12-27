@@ -21,7 +21,6 @@ use crate::types::HostName;
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedPeerCatalogAudit {
-    durable_enabled: Vec<HostName>,
     durable_disabled: Vec<HostName>,
     legacy_literal_enabled: Vec<HostName>,
     legacy_literal_disabled: Vec<HostName>,
@@ -35,7 +34,7 @@ impl TrustedPeerCatalogAudit {
         for peer in peers {
             let durable = peer.host.is_durable_hostname();
             let bucket = match (durable, peer.enabled) {
-                (true, true) => &mut audit.durable_enabled,
+                (true, true) => continue,
                 (true, false) => &mut audit.durable_disabled,
                 (false, true) => &mut audit.legacy_literal_enabled,
                 (false, false) => &mut audit.legacy_literal_disabled,
@@ -43,12 +42,6 @@ impl TrustedPeerCatalogAudit {
             bucket.push(peer.host.clone());
         }
         audit
-    }
-
-    /// Durable-hostname peers currently enabled for outbound/inbound mTLS.
-    #[must_use]
-    pub fn durable_enabled_hosts(&self) -> &[HostName] {
-        &self.durable_enabled
     }
 
     /// Legacy literal-IP rows that are enabled and would otherwise be used
@@ -127,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_catalog_partitions_every_bucket() {
+    fn mixed_catalog_classifies_relevant_buckets() {
         let peers = vec![
             peer("rand-m5.local", true),
             peer("rand-m4.local", false),
@@ -135,10 +128,6 @@ mod tests {
             peer("10.0.0.5", false),
         ];
         let audit = TrustedPeerCatalogAudit::from_peers(&peers);
-        assert_eq!(
-            audit.durable_enabled_hosts(),
-            &["rand-m5.local".parse::<HostName>().expect("host")]
-        );
         assert_eq!(audit.durable_disabled.len(), 1);
         assert_eq!(
             audit.legacy_literal_enabled_hosts(),

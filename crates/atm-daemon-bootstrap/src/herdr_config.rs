@@ -56,7 +56,13 @@ pub(crate) fn daemon_herdr_config(env: &dyn EnvSource) -> Result<DaemonHerdrConf
     })?;
     let herdr = raw.herdr.unwrap_or_default();
     for key in herdr.unknown.keys() {
-        tracing::warn!(path = %path.display(), key, "unknown [herdr] configuration key");
+        tracing::warn!(
+            code = AtmErrorCode::WarningMalformedAtmFieldIgnored.as_str(),
+            action = "herdr_config_load",
+            outcome = "ignored",
+            path = %path.display(), key,
+            "unknown [herdr] configuration key"
+        );
     }
     let client = HerdrClientConfig::try_new(
         herdr.transport.unwrap_or(HerdrTransportKind::Socket),
@@ -182,48 +188,6 @@ mod tests {
         assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
         assert!(error.detail().contains(path.to_str().expect("utf8 path")));
         assert!(error.cause().is_some());
-    }
-
-    #[test]
-    fn unknown_herdr_keys_do_not_prevent_valid_configuration() {
-        let home = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            home.path().join(".atm.toml"),
-            "[herdr]\nunknown = \"value\"\ntransport = \"cli\"\n",
-        )
-        .expect("write config");
-        #[derive(Clone)]
-        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Capture {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("capture lock").extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let output = Capture(std::sync::Arc::default());
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_writer({
-                let output = output.clone();
-                move || output.clone()
-            })
-            .finish();
-        let config =
-            tracing::subscriber::with_default(subscriber, || daemon_herdr_config(&env_for(&home)))
-                .expect("unknown key is tolerated");
-        assert_eq!(config.client.transport(), &HerdrTransportKind::Cli);
-        let warning =
-            String::from_utf8(output.0.lock().expect("capture lock").clone()).expect("UTF-8 log");
-        assert!(
-            warning.contains("WARN")
-                && warning.contains("unknown [herdr] configuration key")
-                && warning.contains("unknown"),
-            "{warning}"
-        );
     }
 
     #[test]

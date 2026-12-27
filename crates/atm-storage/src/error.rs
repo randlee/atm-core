@@ -220,15 +220,6 @@ impl AtmError {
         Self::new(AtmErrorCode::PeerWireModeSourceForbidden, message)
     }
 
-    /// Reports an attempt to treat untrusted plaintext diagnostics as
-    /// authenticated peer transport.
-    pub fn peer_wire_plaintext_authentication_required(message: impl Into<String>) -> Self {
-        Self::new(
-            AtmErrorCode::PeerWirePlaintextAuthenticationRequired,
-            message,
-        )
-    }
-
     pub fn peer_config_validation(message: impl Into<String>) -> Self {
         Self::new(AtmErrorCode::PeerConfigValidationFailed, message)
     }
@@ -642,11 +633,6 @@ mod tests {
                 AtmError::peer_wire_mode_source_forbidden("ATM_PEER_WIRE_SECURITY"),
                 "ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN",
                 "daemon launch argument",
-            ),
-            (
-                AtmError::peer_wire_plaintext_authentication_required("authenticated proof"),
-                "ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED",
-                "mutual-TLS mode",
             ),
         ];
 

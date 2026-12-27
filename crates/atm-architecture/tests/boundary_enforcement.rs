@@ -270,8 +270,7 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
     assert!(
         launch_config.contains(".list_interfaces()?")
             && launch_config.contains(".create_new(true)")
-            && launch_config.contains("store.save_interface(&interface)")
-            && launch_config.contains("retired flag is ignored"),
+            && launch_config.contains("store.save_interface(&interface)"),
         "direct-peer launch configuration must claim and persist the account interface port"
     );
     let plaintext_adapter_arm = bootstrap
@@ -408,11 +407,17 @@ fn ao4_benchmark_targets_cannot_introduce_an_alternate_daemon_pipeline() {
         .and_then(|source| source.split("fn peer_stream_adapter_for_mode").next())
         .expect("feature-gated benchmark daemon must delegate through bootstrap");
 
+    let shared_daemon = bootstrap
+        .split("async fn run_replacement_daemon_with_selector(")
+        .nth(1)
+        .and_then(|source| source.split("fn replacement_handler_config").next())
+        .expect("shared production daemon composition");
+
     assert!(
         bootstrap_manifest.contains("benchmark-harness = []")
             && bootstrap_manifest.contains("name = \"atm-daemon-benchmark\"")
             && benchmark_daemon.contains("run_replacement_daemon_with_selector")
-            && benchmark_daemon.contains("parse_peer_wire_mode"),
+            && shared_daemon.contains("parse_peer_wire_mode(std::env::args_os())"),
         "the feature-gated benchmark daemon must select the ordinary AO2 peer-wire mode and delegate into the shared bootstrap"
     );
     for forbidden in ["HttpRuntimeBuilder", "StorageAndNudgeRouter", "TcpListener"] {

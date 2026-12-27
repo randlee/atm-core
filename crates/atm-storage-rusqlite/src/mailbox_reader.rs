@@ -178,7 +178,7 @@ fn list_matching_messages(
     let compiled = compile_sql_filters_for(&query.filters, SqlFilterAliases::MAILBOX);
     let limit = query
         .limit
-        .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+        .map(crate::task_sql::clamp_limit_to_i64)
         .unwrap_or(-1);
     let sql = format!(
         "SELECT m.message_key, m.envelope_json, ms.message_key, ms.read,
@@ -367,7 +367,7 @@ fn list_messages(
     }
     let limit = query
         .limit
-        .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+        .map(crate::task_sql::clamp_limit_to_i64)
         .unwrap_or(-1);
     let transaction = open_reader_transaction(connection, target)?;
     let mut statement = transaction

@@ -67,8 +67,8 @@ use replacement_handler::{
 };
 
 use daemon_observability::DaemonObservability;
-pub use owner_gate::DaemonOwnerGuard;
-pub use peer_launch_config::{
+use owner_gate::DaemonOwnerGuard;
+use peer_launch_config::{
     configured_direct_peer_port, parse_peer_pool_config, parse_peer_wire_mode,
 };
 #[cfg(feature = "benchmark-harness")]
@@ -76,7 +76,7 @@ pub use received_hook_selector::BenchmarkHookMode;
 
 static INSTALL_RETAINED_RUNTIME_FACTORY: Once = Once::new();
 /// Architecture §21.6.4's single replacement-daemon drain deadline.
-pub const REPLACEMENT_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+pub(crate) const REPLACEMENT_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// Space reserved above one valid message body for the canonical HTTP JSON
 /// envelope (routing, identity, acknowledgement, and protocol metadata).
 ///
@@ -92,13 +92,13 @@ const CANONICAL_WRITE_ENVELOPE_OVERHEAD_BYTES: usize = 64 * 1024;
 /// read at process startup and lets the runtime-health reporter receive typed
 /// values rather than consulting a mutable process environment on requests.
 #[derive(Debug, Clone, Default)]
-pub struct DaemonLaunchIdentity {
-    pub team: Option<TeamName>,
-    pub identity: Option<AgentName>,
+pub(crate) struct DaemonLaunchIdentity {
+    pub(crate) team: Option<TeamName>,
+    pub(crate) identity: Option<AgentName>,
 }
 
 /// Resolve the daemon's launch identity before the runtime starts serving.
-pub fn resolve_daemon_launch_identity() -> DaemonLaunchIdentity {
+fn resolve_daemon_launch_identity() -> DaemonLaunchIdentity {
     DaemonLaunchIdentity {
         team: atm_core::caller_context::read_cli_team_from_env_or_warn(
             "atm_daemon_bootstrap::resolve_daemon_launch_identity",
@@ -144,40 +144,10 @@ pub fn install_sqlite_retained_runtime_factory() {
     });
 }
 
-/// Assemble the host-scoped runtime through the one approved concrete backend
-/// selection point. Callers receive only backend-neutral runtime handles.
-pub fn assemble_host_runtime(
-    config_current_dir: PathBuf,
-    non_claude_outbound: Arc<dyn NonClaudeOutbound + Send + Sync>,
-) -> Result<RuntimeAssembly, AtmError> {
-    assemble_host_runtime_with_template_composer(
-        config_current_dir,
-        non_claude_outbound,
-        Some(template_composer()),
-    )
-}
-
 /// Construct the approved renderer adapter for callers that only need local
 /// composition (for example `atm compose`) and must not touch mailbox state.
 pub fn template_composer() -> Arc<dyn TemplateComposer> {
     Arc::new(atm_template_sc_compose::ScComposeTemplateComposer::new())
-}
-
-/// Assemble the host-scoped runtime with the sole bootstrap-owned template
-/// port. The concrete adapter remains invisible to `atm-runtime` and every
-/// caller downstream of this composition root.
-pub fn assemble_host_runtime_with_template_composer(
-    config_current_dir: PathBuf,
-    non_claude_outbound: Arc<dyn NonClaudeOutbound + Send + Sync>,
-    template_composer: Option<Arc<dyn TemplateComposer>>,
-) -> Result<RuntimeAssembly, AtmError> {
-    assemble_host_runtime_with_storage_factory(
-        config_current_dir,
-        non_claude_outbound,
-        template_composer,
-        SqliteStorageFactory::host_scoped(),
-        None,
-    )
 }
 
 fn assemble_host_runtime_with_storage_factory(
@@ -202,9 +172,12 @@ pub fn assemble_default_runtime() -> Result<RuntimeAssembly, AtmError> {
     let config_current_dir = std::env::current_dir().map_err(|_source| {
         AtmError::config("failed to resolve current directory for runtime assembly")
     })?;
-    assemble_host_runtime(
+    assemble_host_runtime_with_storage_factory(
         config_current_dir,
         Arc::new(LocalFileNonClaudeOutbound::new()),
+        Some(template_composer()),
+        SqliteStorageFactory::host_scoped(),
+        None,
     )
 }
 
@@ -257,16 +230,8 @@ pub async fn run_replacement_daemon() -> Result<(), AtmError> {
     let observability = DaemonObservability::bootstrap().await?;
     observability.install_tracing_bridge()?;
     observability.report_export_config();
-    run_replacement_daemon_with_owner(Some(observability)).await
-}
-
-async fn run_replacement_daemon_with_owner(
-    observability: Option<DaemonObservability>,
-) -> Result<(), AtmError> {
-    let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
-    let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     run_replacement_daemon_with_selector(
-        observability,
+        Some(observability),
         |service_runtime, herdr_process, runtime_health, bare_cli| {
             received_hook_selector::active_received_hook_transports_with_health_and_fifo(
                 service_runtime,
@@ -276,9 +241,6 @@ async fn run_replacement_daemon_with_owner(
                 bare_cli.queue_full_drops(),
             )
         },
-        resolve_daemon_launch_identity(),
-        peer_wire_mode,
-        peer_pool_config,
         None,
     )
     .await
@@ -291,8 +253,6 @@ async fn run_replacement_daemon_with_owner(
 /// explicit peer-wire launch mode as the production Tokio/Axum daemon.
 #[cfg(feature = "benchmark-harness")]
 pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), AtmError> {
-    let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
-    let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     run_replacement_daemon_with_selector(
         None,
         move |service_runtime, herdr_process, runtime_health, bare_cli| {
@@ -305,9 +265,6 @@ pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), At
                 bare_cli.queue_full_drops(),
             )
         },
-        resolve_daemon_launch_identity(),
-        peer_wire_mode,
-        peer_pool_config,
         Some(Arc::new(
             received_hook_selector::BenchmarkNoopHerdrProcessAdapter,
         )),
@@ -430,11 +387,11 @@ async fn run_replacement_daemon_with_selector(
         RuntimeHealth,
         BareCliRuntime,
     ) -> received_hook_selector::ReceivedHookTransports,
-    daemon_launch_identity: DaemonLaunchIdentity,
-    peer_wire_mode: PeerWireMode,
-    peer_pool_config: PeerPoolConfig,
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
 ) -> Result<(), AtmError> {
+    let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
+    let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
+    let daemon_launch_identity = resolve_daemon_launch_identity();
     let observability = observability_port(obs_owner.as_ref());
     let (scope, owner) = acquire_verified_singleton_scope()?;
     let runtime_health = RuntimeHealth::with_owner(std::process::id());
@@ -445,7 +402,6 @@ async fn run_replacement_daemon_with_selector(
     let assembly = assemble_daemon_runtime(obs_owner.as_ref())?;
     let direct_peer_tcp = DirectPeerTcpConfig::configured(configured_direct_peer_port(
         assembly.peer_config_store().as_ref(),
-        std::env::args_os(),
     )?);
     let telemetry = assembly.task_telemetry.clone();
     let diagnostic_timeline = Arc::clone(&assembly.diagnostic_timeline);
@@ -1126,7 +1082,7 @@ mod replacement_runtime_tests {
     use super::peer_launch_config::parse_peer_pool_config_with_environment;
     use super::{
         DaemonLaunchIdentity, REPLACEMENT_DRAIN_DEADLINE, ReplacementHandlerConfig,
-        SelectedPeerAdapterSelection, ShutdownSignal, assemble_host_runtime_with_template_composer,
+        SelectedPeerAdapterSelection, ShutdownSignal, assemble_host_runtime_with_storage_factory,
         build_replacement_handler, legacy_literal_ip_policy_from_value, parse_peer_wire_mode,
         peer_stream_adapter_for_mode, replacement_runtime_config_with_direct_peer,
         start_replacement_runtime_for_test, write_ready_signal_if_requested,
@@ -1649,10 +1605,12 @@ mod replacement_runtime_tests {
         let raw = b"bootstrap adapter".to_vec();
         let adapter = ScComposeTemplateComposer::new();
         let temp = tempfile::tempdir().expect("temporary bootstrap directory");
-        let assembly = assemble_host_runtime_with_template_composer(
+        let assembly = assemble_host_runtime_with_storage_factory(
             temp.path().to_path_buf(),
             std::sync::Arc::new(atm_core::LocalFileNonClaudeOutbound::new()),
             Some(std::sync::Arc::new(adapter)),
+            atm_storage_rusqlite::SqliteStorageFactory::host_scoped(),
+            None,
         )
         .expect("bootstrap accepts the core-owned template port");
 
