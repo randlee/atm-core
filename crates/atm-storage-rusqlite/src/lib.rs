@@ -71,14 +71,10 @@ mod template_catalog_store;
 mod template_override_migration;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
-mod tool_sender_peer_admission;
-mod tool_sender_registry;
 mod writer;
 
 pub use reader_pool::{ReaderLaneMetricsSnapshot, ReaderLanesMetricsSnapshot};
 pub use schema_version::STORAGE_SCHEMA_VERSION;
-pub use tool_sender_peer_admission::{ToolSenderPeerAdmissionConfig, TrustedToolOriginKey};
-pub use tool_sender_registry::{ToolSenderRegistryConfig, TrustedToolInstallerKey};
 
 pub use crate::analyst_query::open_analyst_query_store;
 #[cfg(feature = "test-support")]
@@ -95,14 +91,13 @@ pub use crate::observability::{
 };
 use atm_storage::contract::{
     AsyncGraftReceiverEndpointStore, AsyncMailboxReader, AsyncMessageStore, AsyncTaskLedgerReader,
-    Message, MessageKey, MessageStore, PeerConfigStore, RosterStore,
+    MessageStore, PeerConfigStore, RosterStore,
 };
-use atm_storage::schema::MessageEnvelope;
+#[cfg(test)]
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{
     AsyncMessageSearchStore, CronScheduleStore, CronTransitionStore, HookRegistrationStore,
-    MessageSearchStore, TaskStore, TemplateCatalogStore, ToolSenderPeerAdmissionStore,
-    ToolSenderRegistry,
+    MessageSearchStore, TaskStore, TemplateCatalogStore,
 };
 use atm_storage::{
     AtmError, EffectiveReaderPool, EffectiveReaderPoolMetrics, StorageFactory, StorageHandleParts,
@@ -128,10 +123,8 @@ pub use test_support::{
     TemplateAdmissionMessage, TemplateAdmissionSnapshot, create_legacy_cron_table_for_test,
     cron_failure_code_for_test, cron_transition_kinds_for_test, diagnostic_queue_batches_for_test,
     inspect_mail_message_state_columns_for_test, inspect_message_ack_state_for_test,
-    inspect_pending_marker_state_for_test, inspect_template_admission_for_test,
+    inspect_pending_marker_state_for_test, inspect_template_admission_for_test, seed_sql_for_test,
 };
-use tool_sender_peer_admission::tool_sender_peer_admission_store;
-use tool_sender_registry::tool_sender_registry;
 pub use writer::DiagnosticTimelinePersistenceStats;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -303,8 +296,6 @@ pub struct SqliteStorageBackend {
     hook_registration_store: Arc<dyn HookRegistrationStore + Send + Sync>,
     cron_schedule_store: Arc<dyn CronScheduleStore + Send + Sync>,
     cron_transition_store: Arc<dyn CronTransitionStore + Send + Sync>,
-    tool_sender_registry: Arc<dyn ToolSenderRegistry + Send + Sync>,
-    tool_sender_peer_admission_store: Arc<dyn ToolSenderPeerAdmissionStore + Send + Sync>,
     graft_receiver_endpoint_store: Arc<SqliteGraftReceiverEndpointStore>,
     peer_config_store: Arc<SqlitePeerConfigStore>,
     template_catalog_store: Arc<dyn TemplateCatalogStore>,
@@ -329,8 +320,6 @@ impl std::fmt::Debug for SqliteStorageBackend {
 pub struct SqliteStorageFactory {
     database_path: Option<PathBuf>,
     read_pool_config: reader_pool::SharedReadPoolConfig,
-    tool_sender_registry_config: Option<ToolSenderRegistryConfig>,
-    tool_sender_peer_admission_config: Option<ToolSenderPeerAdmissionConfig>,
     observability: Arc<dyn SqliteObservability>,
     timeline_observer: Option<Arc<dyn Fn(Arc<SqliteDiagnosticTimeline>) + Send + Sync>>,
 }
@@ -340,8 +329,6 @@ impl Default for SqliteStorageFactory {
         Self {
             database_path: None,
             read_pool_config: reader_pool::SharedReadPoolConfig::default(),
-            tool_sender_registry_config: None,
-            tool_sender_peer_admission_config: None,
             observability: Arc::new(observability::PassiveSqliteObservability),
             timeline_observer: None,
         }
@@ -376,23 +363,6 @@ impl SqliteStorageFactory {
     /// composition root. Tests retain the null adapter by default.
     pub fn with_observability(mut self, observability: Arc<dyn SqliteObservability>) -> Self {
         self.observability = observability;
-        self
-    }
-
-    /// Supplies the local, adapter-owned trust root for signed virtual senders.
-    /// Without it, signed registration and runtime admission fail closed.
-    pub fn with_tool_sender_registry_config(mut self, config: ToolSenderRegistryConfig) -> Self {
-        self.tool_sender_registry_config = Some(config);
-        self
-    }
-
-    /// Supplies the immutable enrolled origin-host keys and sender policy for
-    /// peer attestation verification. Protected loading stays in daemon composition.
-    pub fn with_tool_sender_peer_admission_config(
-        mut self,
-        config: ToolSenderPeerAdmissionConfig,
-    ) -> Self {
-        self.tool_sender_peer_admission_config = Some(config);
         self
     }
 
@@ -434,8 +404,6 @@ impl StorageFactory for SqliteStorageFactory {
                 self.database_path(durable_state_root),
                 Arc::clone(&self.observability),
                 self.read_pool_config,
-                self.tool_sender_registry_config.clone(),
-                self.tool_sender_peer_admission_config.clone(),
             )?,
         );
         if let Some(observer) = &self.timeline_observer {
@@ -460,8 +428,6 @@ impl StorageFactory for SqliteStorageFactory {
                         retired_replaced_workers: lane.retired_replaced_workers,
                         quarantine_exhausted_rejections: lane.quarantine_exhausted_rejections,
                         pool_size: lane.pool_size,
-                        last_checkpoint_succeeded: lane.last_checkpoint_succeeded,
-                        current_wal_frames: lane.current_wal_frames,
                     })
             });
         // The write-through roster seam hydrates its RAM mirror here, fail
@@ -494,37 +460,12 @@ impl StorageFactory for SqliteStorageFactory {
 }
 
 impl SqliteStorageBackend {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(path: impl AsRef<Path>) -> Result<Self, AtmError> {
-        Self::new_with_observability(path, Arc::new(observability::PassiveSqliteObservability))
-    }
-
-    /// Opens a backend with protected virtual-sender trust roots. Daemon
-    /// composition supplies these values after loading host-local secrets and
-    /// peer enrollment policy; request data cannot populate either policy.
-    pub fn new_with_tool_sender_configs(
-        path: impl AsRef<Path>,
-        registry_config: Option<ToolSenderRegistryConfig>,
-        peer_admission_config: Option<ToolSenderPeerAdmissionConfig>,
-    ) -> Result<Self, AtmError> {
         Self::new_with_observability_and_read_pool_config(
             path,
             Arc::new(observability::PassiveSqliteObservability),
             reader_pool::SharedReadPoolConfig::default(),
-            registry_config,
-            peer_admission_config,
-        )
-    }
-
-    pub fn new_with_observability(
-        path: impl AsRef<Path>,
-        observability: Arc<dyn SqliteObservability>,
-    ) -> Result<Self, AtmError> {
-        Self::new_with_observability_and_read_pool_config(
-            path,
-            observability,
-            reader_pool::SharedReadPoolConfig::default(),
-            None,
-            None,
         )
     }
 
@@ -532,8 +473,6 @@ impl SqliteStorageBackend {
         path: impl AsRef<Path>,
         observability: Arc<dyn SqliteObservability>,
         read_pool_config: reader_pool::SharedReadPoolConfig,
-        tool_sender_registry_config: Option<ToolSenderRegistryConfig>,
-        tool_sender_peer_admission_config: Option<ToolSenderPeerAdmissionConfig>,
     ) -> Result<Self, AtmError> {
         let db = Arc::new(SharedDb::new(path, observability, read_pool_config)?);
         Ok(Self {
@@ -550,14 +489,6 @@ impl SqliteStorageBackend {
             hook_registration_store: hook_registration_store(Arc::clone(&db)),
             cron_schedule_store: cron_schedule_store(Arc::clone(&db)),
             cron_transition_store: cron_transition_store(Arc::clone(&db)),
-            tool_sender_registry: tool_sender_registry(
-                Arc::clone(&db),
-                tool_sender_registry_config,
-            ),
-            tool_sender_peer_admission_store: tool_sender_peer_admission_store(
-                Arc::clone(&db),
-                tool_sender_peer_admission_config,
-            ),
             graft_receiver_endpoint_store: Arc::new(SqliteGraftReceiverEndpointStore::new(
                 Arc::clone(&db),
             )),
@@ -587,11 +518,6 @@ impl SqliteStorageBackend {
             hook_registration_store: hook_registration_store(Arc::clone(&db)),
             cron_schedule_store: cron_schedule_store(Arc::clone(&db)),
             cron_transition_store: cron_transition_store(Arc::clone(&db)),
-            tool_sender_registry: tool_sender_registry(Arc::clone(&db), None),
-            tool_sender_peer_admission_store: tool_sender_peer_admission_store(
-                Arc::clone(&db),
-                None,
-            ),
             graft_receiver_endpoint_store: Arc::new(SqliteGraftReceiverEndpointStore::new(
                 Arc::clone(&db),
             )),
@@ -625,21 +551,6 @@ impl SqliteStorageBackend {
         Arc::clone(&self.diagnostic_timeline)
     }
 
-    pub fn save_message_record(
-        &self,
-        team: TeamName,
-        agent: AgentName,
-        message_key: MessageKey,
-        envelope: MessageEnvelope,
-    ) -> Result<(), AtmError> {
-        self.message_store().save_message(&Message {
-            team,
-            agent,
-            message_key,
-            envelope,
-        })
-    }
-
     pub fn roster_store(&self) -> Arc<dyn RosterStore + Send + Sync> {
         self.roster_store.clone()
     }
@@ -671,17 +582,6 @@ impl SqliteStorageBackend {
         self.cron_transition_store.clone()
     }
 
-    /// Returns the persisted, inspection-only tool-sender registry adapter.
-    pub fn tool_sender_registry(&self) -> Arc<dyn ToolSenderRegistry + Send + Sync> {
-        self.tool_sender_registry.clone()
-    }
-
-    pub fn tool_sender_peer_admission_store(
-        &self,
-    ) -> Arc<dyn ToolSenderPeerAdmissionStore + Send + Sync> {
-        self.tool_sender_peer_admission_store.clone()
-    }
-
     pub fn graft_receiver_endpoint_store(
         &self,
     ) -> Arc<dyn AsyncGraftReceiverEndpointStore + Send + Sync> {
@@ -704,44 +604,9 @@ impl SqliteStorageBackend {
         self.async_message_search_store.clone()
     }
 
-    /// Rebuilds both external-content FTS projections from canonical durable
-    /// rows. This is the backend half of `atm admin reindex-search`; the CLI
-    /// command is deliberately added with AN.6's public command surface.
-    pub fn reindex_search(&self) -> Result<(), AtmError> {
-        self.message_store.db.with_transaction(|transaction| {
-            search_schema::rebuild(transaction, self.message_store.db.target())
-        })
-    }
-
     #[cfg(test)]
     pub(crate) fn shared_db_for_test(&self) -> Arc<SharedDb> {
         Arc::clone(&self.nudge_template_override_store.db)
-    }
-
-    pub fn replace_roster(
-        &self,
-        team: TeamName,
-        members: Vec<atm_storage::contract::RosterMember>,
-    ) -> Result<(), AtmError> {
-        self.roster_store()
-            .save_roster(&atm_storage::contract::RosterSnapshot {
-                team_name: team,
-                members,
-                refreshed_at: None,
-            })
-    }
-
-    pub fn load_roster_members(
-        &self,
-        team: &TeamName,
-    ) -> Result<Vec<atm_storage::contract::RosterMember>, AtmError> {
-        self.roster_store()
-            .load_roster(team)
-            .map(|snapshot| snapshot.members)
-    }
-
-    pub fn checkpoint_wal(&self) -> Result<(), AtmError> {
-        self.message_store.db.checkpoint_wal()
     }
 
     /// Samples mailbox/search reader-lane diagnostics without scheduling a
@@ -749,13 +614,6 @@ impl SqliteStorageBackend {
     #[must_use]
     pub fn reader_lane_metrics(&self) -> ReaderLanesMetricsSnapshot {
         self.message_store.db.reader_lane_metrics()
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        match self.message_store.db.target_path() {
-            Some(path) => Some(path.as_path()),
-            None => None,
-        }
     }
 
     #[cfg(test)]
@@ -766,14 +624,6 @@ impl SqliteStorageBackend {
         limit: Option<usize>,
     ) -> Result<Vec<SqliteMailboxMetadataRow>, AtmError> {
         query_mailbox_metadata_rows(&self.message_store.db, team, agent, limit)
-    }
-
-    pub fn inspect_mail_store(&self) -> Result<(), AtmError> {
-        self.message_store.db.with_connection(|_| Ok(()))
-    }
-
-    pub fn inspect_roster_store(&self) -> Result<(), AtmError> {
-        self.roster_store.db.with_connection(|_| Ok(()))
     }
 }
 
@@ -896,6 +746,12 @@ mod tests {
             .collect::<Vec<_>>();
         rows.sort_by_key(|(_, position)| *position);
         rows
+    }
+
+    fn rebuild_search(backend: &SqliteStorageBackend) {
+        let db = backend.shared_db_for_test();
+        db.with_transaction(|transaction| crate::search_schema::rebuild(transaction, db.target()))
+            .expect("rebuild search projections");
     }
 
     #[test]
@@ -1111,126 +967,6 @@ mod tests {
         let message = error.message();
         assert!(message.contains("read_pool=8"));
         assert!(message.contains("max_connections=17"));
-    }
-
-    #[tokio::test]
-    async fn reader_lane_metrics_export_wal_health_after_a_bounded_read() {
-        let root = tempfile::tempdir().expect("temporary storage root");
-        let backend = SqliteStorageBackend::new(root.path().join("mail.db")).expect("backend");
-        backend
-            .message_store()
-            .save_message(&message("atm:metrics", "metrics"))
-            .expect("writer admission");
-        let scope = MailboxScope::new(team(), agent());
-        backend
-            .async_mailbox_reader()
-            .list_messages(
-                scope.clone(),
-                MessageQuery {
-                    team: scope.team,
-                    agent: scope.agent,
-                    sender: None,
-                    task_id: None,
-                    limit: None,
-                },
-                ReadDeadline::new(std::time::Duration::from_secs(1)).expect("deadline"),
-            )
-            .await
-            .expect("bounded read");
-        backend.checkpoint_wal().expect("checkpoint");
-        let metrics = backend.reader_lane_metrics();
-        let shared = metrics.lane("shared").expect("shared pool metrics");
-        assert_eq!(metrics.iter().count(), 1);
-        assert_eq!(shared.lane, "shared");
-        assert_eq!(shared.last_checkpoint_succeeded, Some(true));
-        assert!(shared.current_wal_frames.is_some());
-    }
-
-    #[tokio::test]
-    async fn sustained_reader_and_writer_load_releases_read_transactions_for_wal_checkpointing() {
-        let root = tempfile::tempdir().expect("temporary storage root");
-        let backend =
-            Arc::new(SqliteStorageBackend::new(root.path().join("mail.db")).expect("backend"));
-        let writer = backend.async_message_store();
-        let reader = backend.async_mailbox_reader();
-        let search = backend.async_message_search_store();
-        let scope = MailboxScope::new(team(), agent());
-        let (checkpoint_tx, mut checkpoint_rx) = tokio::sync::mpsc::unbounded_channel();
-        let writer_task = tokio::spawn(async move {
-            for index in 0..24 {
-                writer
-                    .save_message_if_absent_async(message(
-                        &format!("atm:wal-{index}"),
-                        "sustained writer",
-                    ))
-                    .await
-                    .expect("writer admission");
-                checkpoint_tx
-                    .send(())
-                    .expect("checkpoint sampler remains live");
-            }
-        });
-        let reader_task = {
-            let scope = scope.clone();
-            tokio::spawn(async move {
-                for _ in 0..24 {
-                    reader
-                        .list_messages(
-                            scope.clone(),
-                            MessageQuery {
-                                team: scope.team.clone(),
-                                agent: scope.agent.clone(),
-                                sender: None,
-                                task_id: None,
-                                limit: Some(8),
-                            },
-                            ReadDeadline::new(std::time::Duration::from_secs(1)).expect("deadline"),
-                        )
-                        .await
-                        .expect("reader response");
-                }
-            })
-        };
-        let search_task = tokio::spawn(async move {
-            for _ in 0..24 {
-                search
-                    .search_async(
-                        MessageSearchQuery::default(),
-                        SearchDeadline::new(std::time::Duration::from_secs(1))
-                            .expect("search deadline"),
-                    )
-                    .await
-                    .expect("search reader response");
-            }
-        });
-        let sampler_backend = Arc::clone(&backend);
-        let checkpoint_task = tokio::spawn(async move {
-            let mut samples = Vec::new();
-            while checkpoint_rx.recv().await.is_some() {
-                sampler_backend
-                    .checkpoint_wal()
-                    .expect("progressing checkpoint");
-                let metrics = sampler_backend.reader_lane_metrics();
-                let frames = metrics
-                    .lane("shared")
-                    .expect("shared read-pool metrics")
-                    .current_wal_frames
-                    .expect("checkpoint records mailbox WAL frames");
-                assert!(frames <= 512, "WAL frames stay bounded during load");
-                samples.push(frames);
-            }
-            samples
-        });
-        writer_task.await.expect("writer join");
-        reader_task.await.expect("reader join");
-        search_task.await.expect("search join");
-        let samples = checkpoint_task.await.expect("checkpoint sampler join");
-        assert_eq!(samples.len(), 24, "sample every writer commit during load");
-        let metrics = backend.reader_lane_metrics();
-        let shared = metrics.lane("shared").expect("shared read-pool metrics");
-        assert_eq!(shared.current_quarantined_workers, 0);
-        assert_eq!(shared.last_checkpoint_succeeded, Some(true));
-        assert!(shared.current_wal_frames.is_some());
     }
 
     fn message(key: &str, text: &str) -> Message {
@@ -1887,7 +1623,7 @@ mod tests {
                 .len(),
             1
         );
-        backend.reindex_search().expect("rebuild");
+        rebuild_search(&backend);
         assert_eq!(
             backend
                 .message_search_store()
@@ -2232,7 +1968,7 @@ mod tests {
                 )
             })
             .expect("transactional template snapshot");
-        backend.reindex_search().expect("rebuild");
+        rebuild_search(&backend);
         let after = backend
             .shared_db_for_test()
             .with_connection(|connection| {
@@ -3085,7 +2821,7 @@ mod tests {
                 )
             })
             .expect("historical template backfill projection");
-        historical.reindex_search().expect("historical rebuild");
+        rebuild_search(&historical);
         assert_eq!(
             historical_projection_before_reindex,
             historical
@@ -4931,7 +4667,7 @@ mod tests {
     }
 
     #[test]
-    fn load_roster_rejects_invalid_model() {
+    fn load_roster_skips_invalid_model_and_save_removes_it() {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
         let team = team();
         let invalid_model = "m".repeat(257);
@@ -4957,14 +4693,28 @@ mod tests {
             })
             .expect("seed roster");
 
-        let error = backend
+        let roster = backend
             .roster_store()
             .load_roster(&team)
-            .expect_err("invalid model should fail");
-        assert!(
-            error
-                .message()
-                .contains("failed to parse canonical team-roster model")
-        );
+            .expect("skip invalid model");
+        assert!(roster.members.is_empty());
+        backend
+            .roster_store()
+            .save_roster(&roster)
+            .expect("save cleaned roster");
+        let remaining = backend
+            .roster_store
+            .db
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM team_roster WHERE team_name = ?1",
+                        [team.as_str()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|error| AtmError::validation(error.to_string()))
+            })
+            .expect("count remaining rows");
+        assert_eq!(remaining, 0);
     }
 }

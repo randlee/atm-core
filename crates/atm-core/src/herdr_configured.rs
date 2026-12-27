@@ -12,7 +12,7 @@ use crate::team_admin::MembersList;
 pub fn herdr_is_configured(roster: &MembersList) -> bool {
     roster.members.iter().any(|member| {
         matches!(
-            member.local_message_received_backend(),
+            member.local_backend.as_ref(),
             Some(LocalMessageReceivedBackend::Herdr { .. })
         )
     })

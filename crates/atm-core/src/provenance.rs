@@ -33,7 +33,6 @@ pub struct WriteProvenance<'a> {
 pub struct ValidatedWriteProvenance {
     target_host_qualified: bool,
     authenticated_peer: bool,
-    origin_metadata: bool,
 }
 
 impl ValidatedWriteProvenance {
@@ -45,11 +44,6 @@ impl ValidatedWriteProvenance {
     #[must_use]
     pub const fn is_authenticated_peer(self) -> bool {
         self.authenticated_peer
-    }
-
-    #[must_use]
-    pub const fn has_origin_metadata(self) -> bool {
-        self.origin_metadata
     }
 
     /// A host-qualified request without authenticated peer provenance is an
@@ -110,7 +104,6 @@ pub fn validate_write_provenance(
     Ok(ValidatedWriteProvenance {
         target_host_qualified: provenance.target_host.is_some(),
         authenticated_peer,
-        origin_metadata: has_complete_origin_metadata,
     })
 }
 

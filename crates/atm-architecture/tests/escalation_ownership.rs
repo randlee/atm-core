@@ -48,7 +48,7 @@ impl RuntimeStateVisitor {
     fn permitted(&self) -> bool {
         matches!(
             self.function.as_deref(),
-            Some("dispose" | "runtime_state" | "still_idle" | "queue_drain_eligible")
+            Some("dispose" | "runtime_state" | "still_idle" | "list_eligible")
         ) || (self.function.as_deref() == Some("observe")
             && self.impl_type.as_deref() == Some("EscalationState"))
     }

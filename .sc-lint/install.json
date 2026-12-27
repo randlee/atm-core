@@ -196,8 +196,7 @@
             "tonic",
             "tracing",
             "tracing-subscriber",
-            "ulid",
-            "windows-sys"
+            "ulid"
           ],
           "boundary_record_path": [
             "boundaries/atm-daemon-bootstrap/replacement-bootstrap.toml",
@@ -318,7 +317,6 @@
             "serde_json",
             "sha2",
             "toml",
-            "trybuild",
             "ulid",
             "x509-parser",
             "zeroize"
@@ -329,20 +327,16 @@
           "allowed_dependencies": [
             "async-trait",
             "atm-storage",
-            "base64",
             "chrono",
-            "ring",
             "rusqlite",
             "sc-lint-attributes",
             "serde",
             "serde_json",
-            "sha2",
             "tempfile",
             "tokio",
             "tracing",
             "tracing-subscriber"
           ],
-          "boundary_record_path": "boundaries/atm-storage-rusqlite/tool-sender-registry-sqlite.toml",
           "owner_manifest_path": "crates/atm-storage-rusqlite/Cargo.toml"
         },
         {

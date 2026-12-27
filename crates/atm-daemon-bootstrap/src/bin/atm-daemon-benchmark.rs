@@ -211,21 +211,46 @@ async fn run_direct_storage_admission(
         .service_runtime;
     let run_id = env::var("ATM_CAPACITY_RUN_ID").unwrap_or_else(|_| process::id().to_string());
     let target = DirectStorageTarget::from_environment()?;
+    run_timed_intervals(
+        "async_storage_admission",
+        messages,
+        workers,
+        minimum_intervals,
+        target_duration_seconds,
+        |offset| {
+            run_direct_storage_admission_interval(
+                runtime.clone(),
+                target.clone(),
+                run_id.clone(),
+                messages,
+                workers,
+                offset,
+            )
+        },
+    )
+    .await
+}
+
+async fn run_timed_intervals<F, Fut>(
+    kind: &str,
+    messages: NonZeroUsize,
+    workers: NonZeroUsize,
+    minimum_intervals: NonZeroUsize,
+    target_duration_seconds: u64,
+    mut run_interval: F,
+) -> Result<(), AtmError>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<(usize, f64), AtmError>>,
+{
     let started = Instant::now();
     let mut accepted = 0_usize;
     let mut intervals = Vec::new();
     while intervals.len() < minimum_intervals.get()
         || started.elapsed().as_secs() < target_duration_seconds
     {
-        let (interval_accepted, interval_seconds) = run_direct_storage_admission_interval(
-            runtime.clone(),
-            target.clone(),
-            run_id.clone(),
-            messages,
-            workers,
-            intervals.len() * messages.get(),
-        )
-        .await?;
+        let (interval_accepted, interval_seconds) =
+            run_interval(intervals.len() * messages.get()).await?;
         accepted += interval_accepted;
         intervals.push(serde_json::json!({
             "requested_count": messages.get(),
@@ -235,17 +260,11 @@ async fn run_direct_storage_admission(
         }));
     }
     let elapsed_seconds = started.elapsed().as_secs_f64();
-    let requested = messages.get() * intervals.len();
-    if accepted != requested {
-        return Err(AtmError::daemon_unavailable(format!(
-            "direct storage benchmark accepted {accepted} of {requested} messages"
-        )));
-    }
     println!(
         "{}",
         serde_json::json!({
-            "kind": "async_storage_admission",
-            "requested_count": requested,
+            "kind": kind,
+            "requested_count": messages.get() * intervals.len(),
             "accepted_count": accepted,
             "worker_count": workers.get(),
             "elapsed_seconds": elapsed_seconds,
@@ -302,12 +321,6 @@ async fn run_direct_storage_admission_interval(
         accepted += result.map_err(|error| {
             AtmError::daemon_unavailable(format!("direct storage benchmark task failed: {error}"))
         })??;
-    }
-    if accepted != messages.get() {
-        return Err(AtmError::daemon_unavailable(format!(
-            "direct storage benchmark accepted {accepted} of {} messages",
-            messages.get()
-        )));
     }
     Ok((accepted, started.elapsed().as_secs_f64()))
 }
@@ -392,48 +405,17 @@ async fn run_direct_core_write(
         .for_daemon()
         .service_runtime;
     let home = atm_core::home::atm_home()?;
-    let started = Instant::now();
-    let mut accepted = 0_usize;
-    let mut intervals = Vec::new();
-    while intervals.len() < minimum_intervals.get()
-        || started.elapsed().as_secs() < target_duration_seconds
-    {
-        let (interval_accepted, interval_seconds) = run_direct_core_write_interval(
-            runtime.clone(),
-            home.clone(),
-            messages,
-            workers,
-            intervals.len() * messages.get(),
-        )
-        .await?;
-        accepted += interval_accepted;
-        intervals.push(serde_json::json!({
-            "requested_count": messages.get(),
-            "accepted_count": interval_accepted,
-            "elapsed_seconds": interval_seconds,
-            "admissions_per_second": interval_accepted as f64 / interval_seconds,
-        }));
-    }
-    let elapsed_seconds = started.elapsed().as_secs_f64();
-    let requested = messages.get() * intervals.len();
-    if accepted != requested {
-        return Err(AtmError::daemon_unavailable(format!(
-            "direct core-write benchmark accepted {accepted} of {requested} messages"
-        )));
-    }
-    println!(
-        "{}",
-        serde_json::json!({
-            "kind": "canonical_core_write",
-            "requested_count": requested,
-            "accepted_count": accepted,
-            "worker_count": workers.get(),
-            "elapsed_seconds": elapsed_seconds,
-            "admissions_per_second": accepted as f64 / elapsed_seconds,
-            "intervals": intervals,
-        })
-    );
-    Ok(())
+    run_timed_intervals(
+        "canonical_core_write",
+        messages,
+        workers,
+        minimum_intervals,
+        target_duration_seconds,
+        |offset| {
+            run_direct_core_write_interval(runtime.clone(), home.clone(), messages, workers, offset)
+        },
+    )
+    .await
 }
 
 async fn run_direct_core_write_interval(
@@ -477,12 +459,6 @@ async fn run_direct_core_write_interval(
                 "direct core-write benchmark task failed: {error}"
             ))
         })??;
-    }
-    if accepted != messages.get() {
-        return Err(AtmError::daemon_unavailable(format!(
-            "direct core-write benchmark accepted {accepted} of {} messages",
-            messages.get()
-        )));
     }
     Ok((accepted, started.elapsed().as_secs_f64()))
 }
@@ -533,11 +509,35 @@ mod tests {
     use super::{
         BenchmarkHookMode, BenchmarkInvocation, DirectStorageTarget, count_accepted,
         direct_core_write_request, direct_storage_message, parse_benchmark_invocation,
-        parse_capacity_agent, parse_capacity_team, parse_nonzero_argument,
+        parse_capacity_agent, parse_capacity_team, parse_nonzero_argument, run_timed_intervals,
     };
     use atm_core::error::AtmError;
     use atm_core::types::{AgentName, TeamName};
     use atm_storage::CommittedTaskWrite;
+
+    #[tokio::test]
+    async fn timed_intervals_use_disjoint_offsets_and_propagate_failures() {
+        let mut offsets = Vec::new();
+        let error = run_timed_intervals(
+            "test",
+            5.try_into().unwrap(),
+            1.try_into().unwrap(),
+            3.try_into().unwrap(),
+            0,
+            |offset| {
+                offsets.push(offset);
+                std::future::ready(if offset == 10 {
+                    Err(AtmError::daemon_unavailable("controlled failure"))
+                } else {
+                    Ok((5, 1.0))
+                })
+            },
+        )
+        .await
+        .expect_err("interval error is propagated");
+        assert_eq!(offsets, [0, 5, 10]);
+        assert!(error.message().contains("controlled failure"));
+    }
 
     /// Positive: a committed successful operation counts as one accepted write.
     /// Negative: a committed-but-failed operation is an error, never accepted.

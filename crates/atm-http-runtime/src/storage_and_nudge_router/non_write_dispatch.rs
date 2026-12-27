@@ -9,11 +9,6 @@ use atm_core::protocol::{RequestId, ResponseEnvelope};
 
 use super::{StorageAndNudgeRouter, compatibility_verdict};
 
-enum TaskCommandRoute {
-    Continue(ApiRequest),
-    Complete(ApiResponse),
-}
-
 impl StorageAndNudgeRouter {
     pub(super) async fn dispatch_non_write(
         &self,
@@ -27,37 +22,19 @@ impl StorageAndNudgeRouter {
                 "request deadline expired before replacement route dispatch",
             ));
         }
-        let request = match self
-            .task_command_route(request, ingress.clone(), deadline, request_id)
-            .await?
-        {
-            TaskCommandRoute::Continue(request) => request,
-            TaskCommandRoute::Complete(response) => return Ok(response),
-        };
-        self.dispatch_standard_non_write(request, ingress, deadline)
-            .await
-    }
-
-    async fn task_command_route(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Result<TaskCommandRoute, AtmError> {
         let request = match self.hooks.task_commands.clone() {
             None => request,
             Some(commands) => match TaskCommand::classify(request) {
                 Ok(command) => {
-                    let response = self
+                    return self
                         .call_task_command(&*commands, command, ingress, deadline, request_id)
-                        .await?;
-                    return Ok(TaskCommandRoute::Complete(response));
+                        .await;
                 }
                 Err(request) => request,
             },
         };
-        Ok(TaskCommandRoute::Continue(request))
+        self.dispatch_standard_non_write(request, ingress, deadline)
+            .await
     }
 
     async fn dispatch_standard_non_write(
@@ -68,17 +45,16 @@ impl StorageAndNudgeRouter {
     ) -> Result<ApiResponse, AtmError> {
         match request {
             ApiRequest::Write(_) => unreachable!("writes use the canonical write path"),
-            ApiRequest::Messages(request) => match *request {
-                atm_core::api::MessageCollectionRequest::List(query) => {
-                    self.list_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Peek(query) => {
-                    self.peek_messages(query, deadline).await
-                }
-                atm_core::api::MessageCollectionRequest::Receive(query) => {
-                    self.receive_messages(query, deadline).await
-                }
-            },
+            ApiRequest::List(query) => self.list_messages(query, deadline).await,
+            ApiRequest::Peek(query) => self.peek_messages(query, deadline).await,
+            ApiRequest::Receive(query) => {
+                self.receive_messages_with_origin(
+                    query,
+                    deadline,
+                    atm_core::send::MessageWriteOrigin::Local,
+                )
+                .await
+            }
             ApiRequest::Clear(query) => {
                 self.clear_messages(query, deadline, atm_core::send::MessageWriteOrigin::Local)
                     .await
@@ -119,25 +95,17 @@ impl StorageAndNudgeRouter {
             ApiRequest::CronTrigger(request) => self.cron_trigger(request, ingress, deadline).await,
             ApiRequest::CronEnd(request) => self.cron_end(request, ingress, deadline).await,
             ApiRequest::CronList(request) => self.cron_list(request, ingress, deadline).await,
-            ApiRequest::ToolSenderApply(request) => {
-                self.tool_sender_apply(request, ingress, deadline).await
-            }
-            ApiRequest::ToolSenderUnregister(request) => {
-                self.tool_sender_unregister(request, ingress, deadline)
-                    .await
-            }
         }
     }
 
-    pub(super) fn reload_runtime_view_impl(
+    pub(super) fn reload_runtime_view(
         &self,
         ingress: AuthenticatedIngress,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "runtime reload is available only through authenticated local HTTP adapters",
-            ));
-        }
+        crate::router_support::require_local_ingress(
+            ingress,
+            "runtime reload is available only through authenticated local HTTP adapters",
+        )?;
         // Write-through already keeps the RAM roster mirror synchronized
         // with every durable mutation; this re-hydration is not the
         // synchronization mechanism, it only re-derives RAM from durable

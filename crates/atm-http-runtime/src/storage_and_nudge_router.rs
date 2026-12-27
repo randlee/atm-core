@@ -20,18 +20,16 @@ use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
 use atm_core::error::AtmError;
 use atm_core::graft_store_error;
-use atm_core::list::ListQuery;
 use atm_core::observability::ObservabilityPort;
 use atm_core::observability_counters::{DiagnosticCounters, DiagnosticCountersSource};
 use atm_core::protocol::{
     CompatibilityVerdict, GraftReceiverRegistration, GraftReceiverUnregistration, ReleaseVersion,
     RequestEnvelope, RequestId, ResponseEnvelope, SendResponseEnvelope, TaskMoveOutcome,
 };
-use atm_core::read::{PeekQuery, ReadQuery};
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
-    prepare_write_with_preflight_async_runtime, prepare_write_with_tool_capability_async_runtime,
+    prepare_write_with_preflight_async_runtime,
 };
 use atm_runtime::{
     AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext, PeerPortResolver,
@@ -44,8 +42,8 @@ use crate::bare_cli_fifo::{BareCliFifo, BareCliQueueFullDrops, drain_bare_cli_me
 use crate::doctor_observability::{append_counter_finding, project_counter_health};
 use crate::router_support::{
     ControlPathSyncBridge, DetachedReceivedHooks, WriteSourcePreflightBridge, append_warnings,
-    hook_warning, receiver_hook_deadline, retry_deferred_marker, validate_graft_receiver_member,
-    write_response,
+    hook_warning, receiver_hook_deadline, require_local_ingress, retry_deferred_marker,
+    validate_roster_member, write_response,
 };
 
 pub(crate) mod hook_wiring;
@@ -54,7 +52,9 @@ mod peer_port;
 mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
-mod tool_sender_routes;
+
+const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
+    "request deadline expired before graft receiver lease lookup";
 
 /// The replacement implementation of the canonical write operation.
 ///
@@ -72,7 +72,6 @@ pub struct StorageAndNudgeRouter {
     doctor_projection: Option<Arc<dyn DoctorProjection>>,
     daemon_home: PathBuf,
     runtime_health: RuntimeHealth,
-    doctor_ports: Option<atm_core::doctor::RuntimeDoctorPorts>,
     daemon_context: Option<atm_core::doctor::DoctorExecutionContext>,
     diagnostic_counters: Option<Arc<dyn DiagnosticCountersSource>>,
     peer_port_resolver: Option<PeerPortResolver>,
@@ -107,35 +106,10 @@ impl StorageAndNudgeRouter {
         )
     }
 
-    pub(super) async fn peek_messages(
-        &self,
-        query: PeekQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.peek_messages_impl(query, deadline).await
-    }
-
-    pub(super) async fn receive_messages(
-        &self,
-        query: ReadQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.receive_messages_impl(query, deadline).await
-    }
-
-    pub(crate) async fn list_messages(
-        &self,
-        query: ListQuery,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
-        self.list_messages_impl(query, deadline).await
-    }
-
     async fn prepare_and_commit_write(
         &self,
         request: atm_core::send::WriteRequest,
         deadline: RequestDeadline,
-        tool_capability: Option<atm_core::boundary::ToolSenderCapability>,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
@@ -145,11 +119,6 @@ impl StorageAndNudgeRouter {
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
         let execution = if let Some(permit) = cron_permit {
-            if tool_capability.is_some() {
-                return Err(AtmError::validation(
-                    "cron action cannot combine a cron permit with tool sender admission",
-                ));
-            }
             match stable_message_id {
                 Some(message_id) => {
                     prepare_cron_module_mail_async_runtime(
@@ -174,15 +143,6 @@ impl StorageAndNudgeRouter {
                     .await?
                 }
             }
-        } else if let Some(capability) = tool_capability {
-            prepare_write_with_tool_capability_async_runtime(
-                request,
-                capability,
-                self.observability.as_ref(),
-                &self.service_runtime,
-                source_preflight,
-            )
-            .await?
         } else {
             prepare_write_with_preflight_async_runtime(
                 request,
@@ -264,7 +224,6 @@ impl StorageAndNudgeRouter {
         message_id: atm_core::schema::AtmMessageId,
         timestamp: atm_core::types::IsoTimestamp,
         deadline: RequestDeadline,
-        _request_id: RequestId,
     ) -> Result<WriteOutcome, AtmError> {
         let Some(host) = request.to.as_ref().and_then(|recipient| recipient.host()) else {
             return Err(AtmError::validation(
@@ -283,14 +242,12 @@ impl StorageAndNudgeRouter {
                 port,
                 remaining,
                 pool.clone(),
-            )?,
+            ),
             None => match self.shared_direct_peer_client.as_ref() {
-                Some(client) => crate::client::direct_peer_tcp_client_with_shared_client(
-                    host.clone(),
-                    port,
+                Some(client) => crate::client::peer_write_client(
+                    crate::client::DirectPeerTcpConnector::new(client.clone(), host.clone(), port),
                     remaining,
-                    client.clone(),
-                )?,
+                ),
                 None => crate::client::direct_peer_tcp_client(host.clone(), port, remaining)?,
             },
         };
@@ -342,7 +299,6 @@ impl StorageAndNudgeRouter {
         request: &atm_core::send::WriteRequest,
         ingress: &AuthenticatedIngress,
         deadline: RequestDeadline,
-        request_id: RequestId,
     ) -> Result<Option<WriteOutcome>, AtmError> {
         if *ingress != AuthenticatedIngress::Local
             || request
@@ -354,7 +310,7 @@ impl StorageAndNudgeRouter {
             return Ok(None);
         }
         let (message_id, timestamp) = atm_core::schema::AtmMessageId::new_with_timestamp();
-        self.dispatch_resolved_peer_write(request, message_id, timestamp, deadline, request_id)
+        self.dispatch_resolved_peer_write(request, message_id, timestamp, deadline)
             .await
             .map(Some)
     }
@@ -369,11 +325,6 @@ impl StorageAndNudgeRouter {
                 "received-message hook was skipped to reserve the durable write response handoff",
             ))];
         };
-        if deadline.expired() {
-            return vec![hook_warning(AtmError::daemon_unavailable(
-                "received-message hook was skipped because the request deadline was exhausted after persistence",
-            ))];
-        }
         let dispatches = match dispatches {
             Ok(dispatches) => dispatches,
             Err(error) => return vec![hook_warning(error)],
@@ -446,11 +397,10 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "task move is available only through authenticated local HTTP adapters",
-            ));
-        }
+        require_local_ingress(
+            ingress,
+            "task move is available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let task_id = request.task_id.clone();
         let origin = cron_permit
@@ -579,11 +529,10 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "heartbeats are available only through authenticated local HTTP adapters",
-            ));
-        }
+        require_local_ingress(
+            ingress,
+            "heartbeats are available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let sink = self.member_state_transition_sink.clone();
         self.control_path_sync_bridge
@@ -649,16 +598,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        if ingress != AuthenticatedIngress::Local {
-            return Err(AtmError::validation(
-                "bare-CLI queue pulls are available only through authenticated local HTTP adapters",
-            ));
-        }
+        require_local_ingress(
+            ingress,
+            "bare-CLI queue pulls are available only through authenticated local HTTP adapters",
+        )?;
         let runtime = self.service_runtime.clone();
         let fifo = self.bare_cli_fifo.clone();
         self.control_path_sync_bridge
             .run(deadline, move || {
-                validate_heartbeat_member(&runtime, &request.team, &request.member)?;
+                validate_roster_member(&runtime, &request.team, &request.member)?;
                 let member = atm_core::boundary::MemberKey::new(request.team, request.member);
                 drain_bare_cli_messages(&fifo, &member).map(|messages| {
                     ApiResponse::new(ResponseEnvelope::QueueGetNext(
@@ -669,18 +617,47 @@ impl StorageAndNudgeRouter {
             .await
     }
 
+    async fn update_graft_receiver(
+        &self,
+        team: atm_core::types::TeamName,
+        agent: atm_core::types::AgentName,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+        response: ResponseEnvelope,
+        update: impl FnOnce() -> Result<(), AtmError> + Send + 'static,
+    ) -> Result<ApiResponse, AtmError> {
+        require_local_ingress(
+            ingress,
+            "graft receiver registration is available only through authenticated local HTTP adapters",
+        )?;
+        let runtime = self.service_runtime.clone();
+        self.control_path_sync_bridge
+            .run(deadline, move || {
+                validate_roster_member(&runtime, &team, &agent)?;
+                update()?;
+                runtime.invalidate_graft_receiver_lease(&team, &agent);
+                Ok(ApiResponse::new(response))
+            })
+            .await
+    }
+
     async fn graft_receiver_register(
         &self,
         request: GraftReceiverRegistration,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
-        self.control_path_sync_bridge
-            .run(deadline, move || {
-                validate_graft_receiver_member(&runtime, &request.team, &request.agent)?;
+        let team = request.team.clone();
+        let agent = request.agent.clone();
+        self.update_graft_receiver(
+            team,
+            agent,
+            ingress,
+            deadline,
+            ResponseEnvelope::GraftReceiverRegister,
+            move || {
                 let local_endpoint = match request.endpoint.ip() {
                     IpAddr::V4(address) => address == Ipv4Addr::LOCALHOST,
                     IpAddr::V6(address) => address == Ipv6Addr::LOCALHOST,
@@ -692,11 +669,10 @@ impl StorageAndNudgeRouter {
                 }
                 store
                     .register(&request, atm_core::types::IsoTimestamp::now().into_inner())
-                    .map_err(graft_store_error)?;
-                runtime.invalidate_graft_receiver_lease(&request.team, &request.agent);
-                Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverRegister))
-            })
-            .await
+                    .map_err(graft_store_error)
+            },
+        )
+        .await
     }
 
     /// Owner-checked liveness keepalive per ADR-056: unlike `register`, this
@@ -710,12 +686,17 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
-        self.control_path_sync_bridge
-            .run(deadline, move || {
-                validate_graft_receiver_member(&runtime, &request.team, &request.agent)?;
+        let team = request.team.clone();
+        let agent = request.agent.clone();
+        self.update_graft_receiver(
+            team,
+            agent,
+            ingress,
+            deadline,
+            ResponseEnvelope::GraftReceiverRefresh,
+            move || {
                 store
                     .refresh(
                         &request.team,
@@ -723,11 +704,10 @@ impl StorageAndNudgeRouter {
                         &request.owner_generation,
                         atm_core::types::IsoTimestamp::now().into_inner(),
                     )
-                    .map_err(graft_store_error)?;
-                runtime.invalidate_graft_receiver_lease(&request.team, &request.agent);
-                Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverRefresh))
-            })
-            .await
+                    .map_err(graft_store_error)
+            },
+        )
+        .await
     }
 
     async fn graft_receiver_unregister(
@@ -736,19 +716,23 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
-        self.control_path_sync_bridge
-            .run(deadline, move || {
-                validate_graft_receiver_member(&runtime, &request.team, &request.agent)?;
+        let team = request.team.clone();
+        let agent = request.agent.clone();
+        self.update_graft_receiver(
+            team,
+            agent,
+            ingress,
+            deadline,
+            ResponseEnvelope::GraftReceiverUnregister,
+            move || {
                 store
                     .unregister(&request.team, &request.agent, &request.owner_generation)
-                    .map_err(graft_store_error)?;
-                runtime.invalidate_graft_receiver_lease(&request.team, &request.agent);
-                Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverUnregister))
-            })
-            .await
+                    .map_err(graft_store_error)
+            },
+        )
+        .await
     }
 
     async fn graft_receiver_lookup(
@@ -758,13 +742,13 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local_graft_ingress(ingress)?;
-        validate_graft_receiver_member(&self.service_runtime, &team, &agent)?;
-        let remaining = deadline.remaining().ok_or_else(|| {
-            AtmError::daemon_unavailable(
-                "request deadline expired before graft receiver lease lookup",
-            )
-        })?;
+        require_local_ingress(
+            ingress,
+            "graft receiver registration is available only through authenticated local HTTP adapters",
+        )?;
+        validate_roster_member(&self.service_runtime, &team, &agent)?;
+        let remaining = crate::peer_dial::remaining(deadline)
+            .ok_or_else(|| AtmError::daemon_unavailable(GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED))?;
         let store = self.service_runtime.graft_receiver_endpoint_store()?;
         let lease = store
             .lookup_with_deadline_async(&team, &agent, remaining)
@@ -773,10 +757,6 @@ impl StorageAndNudgeRouter {
         Ok(ApiResponse::new(ResponseEnvelope::GraftReceiverLookup(
             lease,
         )))
-    }
-
-    fn reload_runtime_view(&self, ingress: AuthenticatedIngress) -> Result<ApiResponse, AtmError> {
-        self.reload_runtime_view_impl(ingress)
     }
 }
 
@@ -809,21 +789,30 @@ struct CommittedWrite {
 impl atm_core::boundary::sealed::Sealed for StorageAndNudgeRouter {}
 
 impl CanonicalWriteHandler for StorageAndNudgeRouter {
-    fn write(
+    fn dispatch_with_request_id(
         &self,
-        request: atm_core::send::WriteRequest,
+        request: ApiRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
+        request_id: RequestId,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        self.write_with_request_id(
-            request,
-            ingress,
-            deadline,
-            atm_core::protocol::next_request_id(),
-        )
+        Box::pin(async move {
+            match request {
+                ApiRequest::Write(request) => {
+                    self.write_with_request_id(*request, ingress, deadline, request_id)
+                        .await
+                }
+                request => {
+                    self.dispatch_non_write(request, ingress, deadline, request_id)
+                        .await
+                }
+            }
+        })
     }
+}
 
-    fn write_with_request_id(
+impl StorageAndNudgeRouter {
+    pub(crate) fn write_with_request_id(
         &self,
         request: atm_core::send::WriteRequest,
         ingress: AuthenticatedIngress,
@@ -850,43 +839,6 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
         })
     }
 
-    fn dispatch(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        self.dispatch_with_request_id(
-            request,
-            ingress,
-            deadline,
-            atm_core::protocol::next_request_id(),
-        )
-    }
-
-    fn dispatch_with_request_id(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
-        Box::pin(async move {
-            match request {
-                ApiRequest::Write(request) => {
-                    self.write_with_request_id(*request, ingress, deadline, request_id)
-                        .await
-                }
-                request => {
-                    self.dispatch_non_write(request, ingress, deadline, request_id)
-                        .await
-                }
-            }
-        })
-    }
-}
-
-impl StorageAndNudgeRouter {
     /// The un-hooked write body: the single owner of the write path that
     /// `NormalTaskCommands` and an un-hooked router both call.
     pub(crate) fn write_unhooked(
@@ -909,7 +861,11 @@ impl StorageAndNudgeRouter {
         cron_sender: bool,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + 'a>> {
         Box::pin(async move {
-            if deadline.expired() {
+            #[cfg(test)]
+            let expired = self.control_path_sync_bridge.deadline_expired(deadline);
+            #[cfg(not(test))]
+            let expired = deadline.expired();
+            if expired {
                 return Err(AtmError::daemon_unavailable(
                     "request deadline expired before replacement storage-writer ingress",
                 ));
@@ -921,28 +877,13 @@ impl StorageAndNudgeRouter {
             request.current_dir = self.daemon_home.clone();
             if cron_permit.is_none()
                 && let Some(outcome) = self
-                    .dispatch_raw_host_qualified_local_write(
-                        &request, &ingress, deadline, request_id,
-                    )
+                    .dispatch_raw_host_qualified_local_write(&request, &ingress, deadline)
                     .await?
             {
                 return Ok(ApiResponse::new(write_response(outcome)));
             }
-            let tool_capability = if cron_permit.is_some() {
-                None
-            } else {
-                self.admit_tool_write(&request, ingress.clone(), deadline)
-                    .await?
-            };
             let committed = self
-                .prepare_and_commit_write(
-                    request,
-                    deadline,
-                    tool_capability,
-                    cron_permit,
-                    None,
-                    cron_sender,
-                )
+                .prepare_and_commit_write(request, deadline, cron_permit, None, cron_sender)
                 .await?;
             let (outcome, task_rejection) = self
                 .finish_write_delivery(committed, ingress, deadline, request_id)
@@ -979,17 +920,16 @@ impl StorageAndNudgeRouter {
                     committed.message_id,
                     committed.persisted_timestamp,
                     deadline,
-                    request_id,
                 )
                 .await?;
         }
+        let mut outcome = committed.outcome.clone();
+        let task_rejection = committed.task_rejection.take();
         if committed.newly_persisted && !is_remote_recipient {
             // A host-qualified local admission has already been handed to
             // its peer above. Its receiver hook belongs to that peer's
             // ingress, not to this sender's local roster.
             let hook = self.clone();
-            let mut outcome = committed.outcome.clone();
-            let task_rejection = committed.task_rejection.take();
             let hook_task = async move {
                 hook.emit_received_hook(committed.received_hook_dispatches, deadline)
                     .await
@@ -1004,14 +944,12 @@ impl StorageAndNudgeRouter {
                     request_id,
                     hook_task,
                 );
-                return Ok((outcome, task_rejection));
             } else {
                 let warnings = hook_task.await;
                 append_warnings(&mut outcome, warnings);
-                return Ok((outcome, task_rejection));
             }
         }
-        Ok((committed.outcome, committed.task_rejection))
+        Ok((outcome, task_rejection))
     }
 }
 
@@ -1040,26 +978,6 @@ pub(crate) fn compatibility_verdict(
             code: atm_core::error::AtmErrorCode::ClientDaemonVersionIncompatible,
         }
     }
-}
-
-pub(crate) fn validate_heartbeat_member(
-    runtime: &LocalServiceRuntime,
-    team: &atm_core::types::TeamName,
-    member: &atm_core::types::AgentName,
-) -> Result<(), AtmError> {
-    if runtime.load_roster_member(team, member).is_none() {
-        return Err(AtmError::agent_not_found(member.as_str(), team.as_str()));
-    }
-    Ok(())
-}
-
-pub(crate) fn require_local_graft_ingress(ingress: AuthenticatedIngress) -> Result<(), AtmError> {
-    if ingress != AuthenticatedIngress::Local {
-        return Err(AtmError::validation(
-            "graft receiver registration is available only through authenticated local HTTP adapters",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1105,6 +1023,7 @@ pub(crate) mod tests {
         StorageDoctorProjection,
     };
     use atm_runtime_test_support::{RecordedWriterOutcome, mailbox_runtime_with_recording_ingress};
+
     use atm_runtime_test_support::{
         inspect_template_admission_for_test, install_sqlite_message_write_failure,
         open_graft_receiver_endpoint_store, open_sqlite_boundary,
@@ -1128,12 +1047,26 @@ pub(crate) mod tests {
         direct_peer_tcp_client, shared_direct_peer_client,
     };
     use crate::{
-        AuthenticatedConnector, BareCliFifo, BareCliQueueFullDrops, CanonicalWriteHandler,
-        NonZeroDuration, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, append_bare_cli_message,
-        canonical_api_router, canonical_message_router,
+        AuthenticatedConnector, BareCliFifo, BareCliQueueFullDrops, NonZeroDuration, RuntimeHealth,
+        RuntimeLimits, RuntimeTimeouts, append_bare_cli_message, canonical_api_router,
     };
     #[cfg(unix)]
     use crate::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
+
+    struct TestPeerClock;
+
+    impl TestPeerClock {
+        fn new() -> Self {
+            crate::peer_dial::set_test_virtual_time(true);
+            Self
+        }
+    }
+
+    impl Drop for TestPeerClock {
+        fn drop(&mut self) {
+            crate::peer_dial::set_test_virtual_time(false);
+        }
+    }
 
     struct RecordingReceivedHook {
         message_store: Arc<dyn MessageStore + Send + Sync>,
@@ -1421,6 +1354,15 @@ pub(crate) mod tests {
                 .wait_while(count, |count| *count < expected)
                 .expect("test signal wait");
             assert!(*count >= expected, "test signal reached expected count");
+        }
+
+        fn wait_for_with_timeout(&self, expected: usize, timeout: Duration) -> bool {
+            let count = self.count.lock().expect("test signal lock");
+            let (count, _) = self
+                .changed
+                .wait_timeout_while(count, timeout, |count| *count < expected)
+                .expect("test signal wait");
+            *count >= expected
         }
     }
 
@@ -1811,8 +1753,8 @@ pub(crate) mod tests {
             Arc::new(NullObservability),
             select(received_hook.clone()),
             home_dir.clone(),
-        )
-        .with_runtime_health(health.clone(), assembly.doctor_ports);
+            health.clone(),
+        );
         Fixture {
             _temporary_root: temporary_root,
             router,
@@ -1939,11 +1881,20 @@ pub(crate) mod tests {
         roster_store: &Arc<dyn StorageRosterStore + Send + Sync>,
         team: &TeamName,
     ) {
+        seed_fixture_roster_with_members(roster_store, team, &["recipient", "sender", "third"]);
+    }
+
+    fn seed_fixture_roster_with_members(
+        roster_store: &Arc<dyn StorageRosterStore + Send + Sync>,
+        team: &TeamName,
+        members: &[&str],
+    ) {
         roster_store
             .save_roster(&RosterSnapshot {
                 team_name: team.clone(),
-                members: ["recipient", "sender", "third"]
-                    .into_iter()
+                members: members
+                    .iter()
+                    .copied()
                     .map(|agent_name| RosterEntry {
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
@@ -2000,6 +1951,224 @@ pub(crate) mod tests {
             false,
         )
         .expect("write request")
+    }
+
+    // A blocking task prevents paused Tokio time from auto-advancing while
+    // the real SQLite writer runs on its own thread. The owner releases it and
+    // aborts the body if this future is cancelled.
+    async fn with_paused_sqlite_clock(
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+        fail_guard: bool,
+        finished: Option<tokio::sync::oneshot::Sender<()>>,
+    ) {
+        struct ClockRelease {
+            signal: Option<Arc<TestSignal>>,
+            body: Option<tokio::task::AbortHandle>,
+        }
+        impl Drop for ClockRelease {
+            fn drop(&mut self) {
+                if let Some(body) = self.body.take() {
+                    body.abort();
+                }
+                if let Some(signal) = self.signal.take() {
+                    signal.signal();
+                }
+            }
+        }
+        let signal = Arc::new(TestSignal::default());
+        let worker_signal = Arc::clone(&signal);
+        let mut release = ClockRelease {
+            signal: Some(signal),
+            body: None,
+        };
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let mut guard = tokio::task::spawn_blocking(move || {
+            started_tx.send(()).expect("clock guard started");
+            let result =
+                !fail_guard && worker_signal.wait_for_with_timeout(1, atm_storage::HANG_GUARD);
+            if let Some(finished) = finished {
+                let _ = finished.send(());
+            }
+            result
+        });
+        tokio::time::timeout(atm_storage::HANG_GUARD, started_rx)
+            .await
+            .expect("clock guard startup hang bound")
+            .expect("clock guard entered");
+        let mut body = tokio::spawn(work);
+        release.body = Some(body.abort_handle());
+        let outcome = tokio::select! {
+            result = &mut body => result,
+            guard_result = &mut guard => {
+                body.abort();
+                let body_result = body.await;
+                panic!("clock guard ended before release: {guard_result:?}; body: {body_result:?}");
+            }
+        };
+        release.signal.take().expect("clock guard release").signal();
+        assert!(
+            guard.await.expect("clock guard joined"),
+            "clock guard timed out"
+        );
+        outcome.expect("router test body completed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn roster_tool_sender_delivers_and_cron_identity_remains_reserved() {
+        with_paused_sqlite_clock(
+            async move {
+                let mut fixture = fixture(true, None, None);
+                let origin = std::time::Instant::now();
+                fixture
+                    .router
+                    .control_path_sync_bridge
+                    .set_test_clock(Arc::new(move || origin), origin + Duration::from_secs(1));
+                let deadline = RequestDeadline::after_at(origin, Duration::from_secs(1));
+                let assembly =
+                    open_sqlite_boundary(&fixture.database_path).expect("open roster store");
+                seed_fixture_roster_with_members(
+                    &assembly.shared_roster_store_arc(),
+                    &"tool".parse().expect("tool team"),
+                    &["tool-sender", "cron"],
+                );
+                let mut request =
+                    write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
+                request.caller_team = "tool".parse().expect("tool team");
+                request.caller_identity = "tool-sender".parse().expect("tool sender");
+                let response = fixture
+                    .router
+                    .dispatch(
+                        ApiRequest::new(RequestEnvelope::Write(Box::new(request.clone()))),
+                        AuthenticatedIngress::Local,
+                        deadline,
+                    )
+                    .await
+                    .expect("roster tool sender delivers")
+                    .into_inner();
+                let ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) = response else {
+                    panic!("expected sent outcome");
+                };
+                assert_eq!(outcome.sender.as_str(), "tool-sender");
+                let stored = fixture
+                    .message_store
+                    .load_message(&MessageKey::from(outcome.message_id))
+                    .expect("read delivered message")
+                    .expect("message persisted");
+                assert_eq!(stored.envelope.from.as_str(), "tool-sender");
+                assert_eq!(
+                    stored
+                        .envelope
+                        .source_team
+                        .as_ref()
+                        .map(|team| team.as_str()),
+                    Some("tool")
+                );
+                request.caller_identity = "cron".parse().expect("cron identity");
+                let error = fixture
+                    .router
+                    .dispatch(
+                        ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+                        AuthenticatedIngress::Local,
+                        deadline,
+                    )
+                    .await
+                    .expect_err("cron sender is reserved");
+                assert!(error.message().contains("cron@tool"));
+            },
+            false,
+            None,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_sqlite_guard_releases_after_body_panic() {
+        tokio::time::timeout(atm_storage::HANG_GUARD, async {
+            let (finished, done) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(with_paused_sqlite_clock(
+                async { panic!("controlled body panic") },
+                false,
+                Some(finished),
+            ));
+            assert!(task.await.expect_err("panic propagates").is_panic());
+            done.await.expect("blocking guard finished");
+        })
+        .await
+        .expect("guard cleanup hang bound");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_sqlite_guard_failure_aborts_body_and_fails() {
+        tokio::time::timeout(atm_storage::HANG_GUARD, async {
+            let (finished, done) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(with_paused_sqlite_clock(
+                std::future::pending(),
+                true,
+                Some(finished),
+            ));
+            assert!(task.await.expect_err("guard failure propagates").is_panic());
+            done.await.expect("blocking guard finished");
+        })
+        .await
+        .expect("guard cleanup hang bound");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_sqlite_guard_cancellation_releases_worker_and_body() {
+        tokio::time::timeout(atm_storage::HANG_GUARD, async {
+            struct BodyDrop(Option<tokio::sync::oneshot::Sender<()>>);
+            impl Drop for BodyDrop {
+                fn drop(&mut self) {
+                    if let Some(done) = self.0.take() {
+                        let _ = done.send(());
+                    }
+                }
+            }
+            let (finished, guard_done) = tokio::sync::oneshot::channel();
+            let (started, body_started) = tokio::sync::oneshot::channel();
+            let (dropped, body_dropped) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(with_paused_sqlite_clock(
+                async move {
+                    let _body_drop = BodyDrop(Some(dropped));
+                    started.send(()).expect("body entered");
+                    std::future::pending::<()>().await;
+                },
+                false,
+                Some(finished),
+            ));
+            body_started.await.expect("body entered");
+            task.abort();
+            assert!(task.await.expect_err("outer task cancelled").is_cancelled());
+            guard_done.await.expect("blocking guard finished");
+            body_dropped.await.expect("body was aborted");
+        })
+        .await
+        .expect("guard cleanup hang bound");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_ingress_uses_controlled_expired_deadline() {
+        let mut fixture = fixture(true, None, None);
+        let origin = std::time::Instant::now();
+        fixture
+            .router
+            .control_path_sync_bridge
+            .set_test_clock(Arc::new(move || origin), origin);
+        let request = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
+        let error = fixture
+            .router
+            .dispatch(
+                ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after_at(origin, Duration::ZERO),
+            )
+            .await
+            .expect_err("expired ingress must refuse");
+        assert!(
+            error
+                .message()
+                .contains("deadline expired before replacement storage-writer ingress")
+        );
     }
 
     pub(crate) fn task_write_request(fixture: &Fixture, task_id: &str) -> WriteRequest {
@@ -2071,22 +2240,23 @@ pub(crate) mod tests {
         router_with_timeout(fixture, connector, Duration::from_secs(10))
     }
 
+    fn timeouts(request: Duration) -> RuntimeTimeouts {
+        RuntimeTimeouts::new(NonZeroDuration::new(request).expect("non-zero request timeout"))
+    }
+
     fn router_with_timeout(
         fixture: &Fixture,
         connector: AuthenticatedConnector,
         request_timeout: Duration,
     ) -> axum::Router {
-        canonical_message_router(
+        canonical_api_router(
             Arc::new(fixture.router.clone()),
             connector,
             RuntimeLimits::new(
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(request_timeout).expect("non-zero request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
-            ),
+            timeouts(request_timeout),
         )
     }
 
@@ -2109,6 +2279,7 @@ pub(crate) mod tests {
                 emitter: fixture.received_hook.clone(),
             }),
             fixture.home_dir.clone(),
+            RuntimeHealth::default(),
         )
         .with_async_mailbox_runtime(Arc::new(mailbox_runtime));
         let endpoint_record = fixture
@@ -2130,15 +2301,13 @@ pub(crate) mod tests {
                 endpoint_record.clone(),
                 daemon_instance_id,
             ),
+            #[cfg(unix)]
             None,
             RuntimeLimits::new(
                 NonZeroUsize::new(4096).expect("body limit"),
                 NonZeroUsize::new(4).expect("connection limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(Duration::from_secs(5)).expect("request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-            ),
+            timeouts(Duration::from_secs(5)),
         );
         let running = HttpRuntimeBuilder::new(config, Arc::new(handler))
             .build()
@@ -2211,16 +2380,8 @@ pub(crate) mod tests {
                 member: None,
             },
         );
-        serde_json::to_value(
-            daemon_request(
-                client,
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
-            )
-            .await,
-        )
-        .expect("serialize task events")
+        serde_json::to_value(daemon_request(client, ApiRequest::List(query)).await)
+            .expect("serialize task events")
     }
 
     async fn mailbox_via_daemon(
@@ -2229,16 +2390,8 @@ pub(crate) mod tests {
         member: &str,
     ) -> serde_json::Value {
         let query = lifecycle_list_query(fixture, member, Some(member));
-        serde_json::to_value(
-            daemon_request(
-                client,
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
-            )
-            .await,
-        )
-        .expect("serialize mailbox")
+        serde_json::to_value(daemon_request(client, ApiRequest::List(query)).await)
+            .expect("serialize mailbox")
     }
 
     async fn non_assigner_reassign_is_refused_without_mail_or_task_mutation_through_daemon_body(
@@ -2369,16 +2522,13 @@ pub(crate) mod tests {
                 fixture._temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             RuntimeLimits::new(
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT)
-                    .expect("request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-            ),
+            timeouts(DIRECT_PEER_TEST_SERVER_REQUEST_TIMEOUT),
         )
         .with_direct_peer_tcp(direct_peer)
     }
@@ -2468,14 +2618,17 @@ pub(crate) mod tests {
         let advanced = Arc::new(AtomicBool::new(false));
         let clock_state = Arc::clone(&advanced);
         let origin = std::time::Instant::now();
-        admission.set_test_clock(Arc::new(move || {
-            origin
-                + if clock_state.load(Ordering::SeqCst) {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::ZERO
-                }
-        }));
+        admission.set_test_clock(
+            Arc::new(move || {
+                origin
+                    + if clock_state.load(Ordering::SeqCst) {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::ZERO
+                    }
+            }),
+            origin + Duration::from_secs(30),
+        );
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let release_tx = Arc::new(TestSignal::default());
         let release_rx = Arc::clone(&release_tx);
@@ -3297,7 +3450,7 @@ pub(crate) mod tests {
             .clone()
             .with_doctor_projection(Arc::new(doctor_projection))
             .with_daemon_context(daemon_context.clone())
-            .with_diagnostic_counters(Arc::new(CounterFixture(counters)))
+            .with_diagnostic_counters_option(Some(Arc::new(CounterFixture(counters))))
             .dispatch(
                 ApiRequest::new(atm_core::protocol::RequestEnvelope::Doctor(
                     atm_core::doctor::DoctorQuery::default(),
@@ -3523,9 +3676,7 @@ pub(crate) mod tests {
         let listed = fixture
             .router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    query,
-                ))),
+                ApiRequest::List(query),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3586,9 +3737,7 @@ pub(crate) mod tests {
         .expect("list query");
         let listed = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list,
-                ))),
+                ApiRequest::List(list),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3615,9 +3764,7 @@ pub(crate) mod tests {
         .expect("peek query");
         let peeked = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                    peek,
-                ))),
+                ApiRequest::Peek(peek),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3645,9 +3792,7 @@ pub(crate) mod tests {
         .expect("read query");
         let read = router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read,
-                ))),
+                ApiRequest::Receive(read),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3750,12 +3895,8 @@ pub(crate) mod tests {
         .expect("read query");
 
         for request in [
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                list,
-            ))),
-            ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                peek,
-            ))),
+            ApiRequest::List(list),
+            ApiRequest::Peek(peek),
             ApiRequest::Doctor(atm_core::doctor::DoctorQuery::default()),
         ] {
             router
@@ -3774,9 +3915,7 @@ pub(crate) mod tests {
 
         router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read.clone(),
-                ))),
+                ApiRequest::Receive(read.clone()),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3794,9 +3933,7 @@ pub(crate) mod tests {
         ingress.set_rejecting(true);
         router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Receive(
-                    read,
-                ))),
+                ApiRequest::Receive(read),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -3911,15 +4048,9 @@ pub(crate) mod tests {
         for index in 0..12 {
             let router = router.clone();
             let request = match index % 4 {
-                0 => ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list.clone(),
-                ))),
-                1 => ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::Peek(
-                    peek.clone(),
-                ))),
-                2 => ApiRequest::Messages(Box::new(
-                    atm_core::api::MessageCollectionRequest::Receive(read.clone()),
-                )),
+                0 => ApiRequest::List(list.clone()),
+                1 => ApiRequest::Peek(peek.clone()),
+                2 => ApiRequest::Receive(read.clone()),
                 _ => ApiRequest::Doctor(atm_core::doctor::DoctorQuery::default()),
             };
             calls.push(tokio::spawn(async move {
@@ -4032,9 +4163,7 @@ pub(crate) mod tests {
         let listed = fixture
             .router
             .dispatch(
-                ApiRequest::Messages(Box::new(atm_core::api::MessageCollectionRequest::List(
-                    list,
-                ))),
+                ApiRequest::List(list),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(deadline),
             )
@@ -4389,10 +4518,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(4).expect("non-zero request limit"),
             ),
-            RuntimeTimeouts::new(
-                NonZeroDuration::new(Duration::from_secs(10)).expect("non-zero request timeout"),
-                NonZeroDuration::new(Duration::from_secs(1)).expect("non-zero shutdown timeout"),
-            ),
+            timeouts(Duration::from_secs(10)),
         );
         let lookup_path = atm_core::api::http_route_surface()
             .find(|route| {
@@ -4648,9 +4774,25 @@ pub(crate) mod tests {
 
     // AC 6: `GraftReceiverLookup` round-trips: hit, miss (`Ok(None)`, not an
     // error), and non-local ingress rejected.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn graft_receiver_lookup_round_trips_hit_miss_and_rejects_non_local_ingress() {
-        let fixture = fixture(true, None, None);
+        let _clock = TestPeerClock::new();
+        let mut fixture = fixture(true, None, None);
+        fixture.router.service_runtime = fixture
+            .router
+            .service_runtime
+            .clone()
+            .with_graft_receiver_endpoint_store(Arc::new(
+                atm_storage::testing::InMemoryGraftReceiverEndpointStore::default(),
+            ));
+        let request_origin = tokio::time::Instant::now().into_std();
+        let deadline_budget = Duration::from_secs(1);
+        let deadline_at = request_origin + deadline_budget;
+        let deadline = crate::peer_dial::test_after_at(request_origin, deadline_budget);
+        fixture
+            .router
+            .control_path_sync_bridge
+            .set_test_clock(Arc::new(move || request_origin), deadline_at);
         let team: TeamName = "test-team".parse().expect("team");
         let registered_agent: AgentName = "recipient".parse().expect("agent");
         let unleased_agent: AgentName = "sender".parse().expect("agent");
@@ -4664,26 +4806,18 @@ pub(crate) mod tests {
         };
         fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverRegister(registration.clone())),
-                AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
-            )
+            .graft_receiver_register(registration.clone(), AuthenticatedIngress::Local, deadline)
             .await
             .expect("register response");
 
         // Hit: a registered member returns its lease.
         let hit = fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team: team.clone(),
-                    agent: registered_agent,
-                }),
+            .graft_receiver_lookup(
+                team.clone(),
+                registered_agent,
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await
             .expect("lookup response")
@@ -4698,14 +4832,11 @@ pub(crate) mod tests {
         // not an error.
         let miss = fixture
             .router
-            .clone()
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team: team.clone(),
-                    agent: unleased_agent,
-                }),
+            .graft_receiver_lookup(
+                team.clone(),
+                unleased_agent,
                 AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await
             .expect("lookup response for a member with no lease")
@@ -4719,13 +4850,11 @@ pub(crate) mod tests {
         // register/unregister.
         let non_local = fixture
             .router
-            .dispatch(
-                ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
-                    team,
-                    agent: "recipient".parse().expect("agent"),
-                }),
+            .graft_receiver_lookup(
+                team,
+                "recipient".parse().expect("agent"),
                 AuthenticatedIngress::Peer,
-                RequestDeadline::after(Duration::from_secs(1)),
+                deadline,
             )
             .await;
         assert!(non_local.is_err(), "peer ingress must not look up leases");
@@ -5557,6 +5686,7 @@ pub(crate) mod tests {
                     fixture._temporary_root.path().join("local-http.json"),
                     ulid::Ulid::new(),
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5566,10 +5696,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )
@@ -5634,8 +5761,11 @@ pub(crate) mod tests {
         let fixture = fixture(true, None, None);
         fixture
             .router
-            .write(
-                write_request(fixture.home_dir.clone(), fixture.current_dir.clone()),
+            .dispatch(
+                ApiRequest::Write(Box::new(write_request(
+                    fixture.home_dir.clone(),
+                    fixture.current_dir.clone(),
+                ))),
                 AuthenticatedIngress::Local,
                 RequestDeadline::after(Duration::from_secs(1)),
             )
@@ -5665,6 +5795,7 @@ pub(crate) mod tests {
                     endpoint_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5674,10 +5805,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )
@@ -5758,6 +5886,7 @@ pub(crate) mod tests {
                         .join("template-local-http.json"),
                     ulid::Ulid::new(),
                 ),
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(uid),
@@ -5767,10 +5896,7 @@ pub(crate) mod tests {
                     std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                     std::num::NonZeroUsize::new(1).expect("non-zero request limit"),
                 ),
-                RuntimeTimeouts::new(
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("request timeout"),
-                    NonZeroDuration::new(Duration::from_secs(1)).expect("shutdown timeout"),
-                ),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(fixture.router.clone()),
         )

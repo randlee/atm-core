@@ -10,8 +10,6 @@
 //! `disable_twice_keeps_first_disabled_at`,
 //! `list_orders_active_first_then_registered_at_then_phase`,
 //! `list_schedules_orders_active_first_then_created_at_then_phase`,
-//! `record_run_on_ended_row_changes_nothing`, `record_stop_ends_the_row_once`,
-//! `record_with_stale_generation_changes_nothing`,
 //! `register_second_phase_same_hook_succeeds`,
 //! `reregister_active_key_keeps_chain_position`,
 //! `reregister_disabled_key_lists_last`,
@@ -26,8 +24,8 @@ use std::path::PathBuf;
 use atm_storage::testing::{InMemoryCronScheduleStore, InMemoryHookRegistrationStore};
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
-    AtmErrorCode, CronGeneration, CronSchedule, CronScheduleStore, HookName, HookRegistration,
-    HookRegistrationStore, NewCronSchedule, PhaseId, StopCondition, TaskHook, stopped_outcome,
+    AtmErrorCode, CronScheduleStore, HookName, HookRegistration, HookRegistrationStore,
+    NewCronSchedule, PhaseId, StopCondition, TaskHook, stopped_outcome,
 };
 use chrono::{TimeZone, Utc};
 
@@ -98,10 +96,6 @@ fn phases(rows: &[HookRegistration]) -> Vec<String> {
     rows.iter()
         .map(|row| row.phase.as_str().to_owned())
         .collect()
-}
-
-fn generation(value: u32) -> CronGeneration {
-    CronGeneration::new(value).expect("generation")
 }
 
 #[test]
@@ -604,33 +598,6 @@ fn jitter_custom_and_created_at_round_trip() {
 }
 
 #[test]
-fn record_stop_ends_the_row_once() {
-    let store = InMemoryCronScheduleStore::new();
-    let row = store
-        .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
-        .expect("start");
-    assert!(
-        store
-            .record_stop(row.id, generation(1), stamp(4), "phase bead closed")
-            .expect("stop")
-    );
-    let ended = store.list(None, None).expect("list");
-    assert!(!ended[0].active);
-    assert_eq!(ended[0].ended_at, Some(stamp(4)));
-    let expected_outcome = stopped_outcome("phase bead closed");
-    assert_eq!(
-        ended[0].last_outcome.as_deref(),
-        Some(expected_outcome.as_str())
-    );
-    assert!(store.active_all().expect("active").is_empty());
-    assert!(
-        !store
-            .record_stop(row.id, generation(1), stamp(5), "again")
-            .expect("second stop")
-    );
-}
-
-#[test]
 fn stopped_outcome_has_the_contract_format() {
     assert_eq!(
         stopped_outcome("phase bead closed"),
@@ -692,33 +659,7 @@ fn start_refuses_active_duplicate() {
 }
 
 #[test]
-fn record_with_stale_generation_changes_nothing() {
-    let store = InMemoryCronScheduleStore::new();
-    let first = store
-        .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
-        .expect("start");
-    store
-        .end(&team(), &phase("bk"), Some("nightly"), stamp(4))
-        .expect("end");
-    store
-        .start(cron_spec("nightly", StopCondition::Hook, stamp(6)))
-        .expect("restart");
-    let before = store.list(None, None).expect("list");
-    assert!(
-        !store
-            .record_run(first.id, generation(1), stamp(7), "ok")
-            .expect("stale run")
-    );
-    assert!(
-        !store
-            .record_stop(first.id, generation(1), stamp(7), "stale")
-            .expect("stale stop")
-    );
-    assert_eq!(store.list(None, None).expect("list"), before);
-}
-
-#[test]
-fn cron_write_counter_excludes_fenced_and_noop_calls() {
+fn cron_write_counter_excludes_noop_end() {
     use std::sync::atomic::Ordering;
 
     let store = InMemoryCronScheduleStore::new();
@@ -726,12 +667,6 @@ fn cron_write_counter_excludes_fenced_and_noop_calls() {
         .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
         .expect("start");
     assert_eq!(store.writes.load(Ordering::SeqCst), 1);
-    assert!(
-        store
-            .record_run(first.id, generation(1), stamp(4), "ok")
-            .unwrap()
-    );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 2);
     assert_eq!(
         store
             .end(&team(), &phase("bk"), None, stamp(5))
@@ -739,62 +674,21 @@ fn cron_write_counter_excludes_fenced_and_noop_calls() {
             .len(),
         1
     );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 3);
+    assert_eq!(store.writes.load(Ordering::SeqCst), 2);
     assert!(
         store
             .end(&team(), &phase("bk"), None, stamp(6))
             .unwrap()
             .is_empty()
     );
-    assert!(
-        !store
-            .record_run(first.id, generation(1), stamp(6), "ended")
-            .unwrap()
-    );
-    assert!(
-        !store
-            .record_stop(first.id, generation(1), stamp(6), "ended")
-            .unwrap()
-    );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 3);
-
+    assert_eq!(store.writes.load(Ordering::SeqCst), 2);
     let restarted = store
         .start(cron_spec("nightly", StopCondition::Hook, stamp(7)))
         .expect("restart");
     assert_eq!(restarted.id, first.id);
     assert_eq!(restarted.generation.get(), 2);
-    assert_eq!(store.writes.load(Ordering::SeqCst), 4);
-    assert!(
-        !store
-            .record_run(first.id, generation(1), stamp(8), "stale")
-            .unwrap()
-    );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 4);
-    assert!(
-        !store
-            .record_stop(first.id, generation(1), stamp(8), "stale")
-            .unwrap()
-    );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 4);
-    let missing = atm_storage::CronScheduleId::new(first.id.get() + 1);
-    assert!(
-        !store
-            .record_run(missing, generation(2), stamp(8), "missing")
-            .unwrap()
-    );
-    assert!(
-        !store
-            .record_stop(missing, generation(2), stamp(8), "missing")
-            .unwrap()
-    );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 4);
-    assert!(
-        store
-            .record_stop(first.id, generation(2), stamp(9), "done")
-            .unwrap()
-    );
-    assert_eq!(store.writes.load(Ordering::SeqCst), 5);
-    assert_eq!(store.calls.load(Ordering::SeqCst), 12);
+    assert_eq!(store.writes.load(Ordering::SeqCst), 3);
+    assert_eq!(store.calls.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -847,24 +741,6 @@ fn write_failure_preserves_rows_and_write_count() {
         rows_before
     );
     assert_eq!(store.writes.load(Ordering::SeqCst), writes_before);
-}
-
-#[test]
-fn record_run_on_ended_row_changes_nothing() {
-    let store = InMemoryCronScheduleStore::new();
-    let row = store
-        .start(cron_spec("nightly", StopCondition::Hook, stamp(3)))
-        .expect("start");
-    store
-        .end(&team(), &phase("bk"), Some("nightly"), stamp(4))
-        .expect("end");
-    let before: CronSchedule = store.list(None, None).expect("list").remove(0);
-    assert!(
-        !store
-            .record_run(row.id, generation(1), stamp(5), "ok")
-            .expect("run on ended")
-    );
-    assert_eq!(store.list(None, None).expect("list")[0], before);
 }
 
 #[test]

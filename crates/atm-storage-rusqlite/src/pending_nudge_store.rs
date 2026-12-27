@@ -4,12 +4,14 @@ use atm_storage::error::AtmError;
 use atm_storage::schema::AtmMessageId;
 use atm_storage::types::{IsoTimestamp, MemberKey};
 use atm_storage::{MAX_NUDGE_ATTEMPTS, PendingNudgeStore, next_reminder_due};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Params, params};
 use std::sync::Arc;
 
 /// A queue item is open while unread, or while an acknowledgement is owed.
 const OPEN_ITEM_SQL: &str =
     "(read = 0 OR (pending_ack_at IS NOT NULL AND acknowledged_at IS NULL)) AND deleted_at IS NULL";
+
+const MEMBER_WHERE_SQL: &str = "team = ?1 AND agent = ?2 AND message_key = ?3";
 
 #[derive(Debug)]
 pub(crate) struct SqlitePendingNudgeStore {
@@ -19,6 +21,67 @@ pub(crate) struct SqlitePendingNudgeStore {
 impl SqlitePendingNudgeStore {
     pub(crate) fn new(db: Arc<SharedDb>) -> Self {
         Self { db }
+    }
+
+    fn claim_at(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+    ) -> Result<Option<NudgeClaim>, AtmError> {
+        self.db
+            .with_transaction(|connection| self.claim_in_transaction(connection, member, now))
+    }
+
+    fn claim_in_transaction(
+        &self,
+        connection: &rusqlite::Transaction<'_>,
+        member: &MemberKey,
+        now: IsoTimestamp,
+    ) -> Result<Option<NudgeClaim>, AtmError> {
+        let at_raw = now.to_string();
+        let next_due = next_reminder_due(now).to_string();
+        connection
+            .query_row(
+                &format!(
+                    "UPDATE mail_message_states
+                     SET nudge_pending_at = ?5, updated_at = ?4
+                     WHERE rowid = (
+                         SELECT rowid FROM mail_message_states
+                         WHERE team = ?1 AND agent = ?2 AND nudge_pending_at IS NOT NULL
+                           AND nudge_pending_at <= ?4 AND {OPEN_ITEM_SQL} AND nudge_attempts < ?3
+                         ORDER BY message_key ASC LIMIT 1
+                     )
+                     RETURNING message_key, nudge_attempts;"
+                ),
+                params![
+                    member.team().as_str(),
+                    member.agent().as_str(),
+                    MAX_NUDGE_ATTEMPTS,
+                    &at_raw,
+                    &next_due,
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
+            )
+            .optional()
+            .map_err(|error| self.db.error("failed to claim next pending nudge", error))?
+            .map(|(message_key, attempt)| {
+                let msg = MessageKey::new(message_key)?.as_atm_message_id()?;
+                Ok(NudgeClaim { msg, attempt })
+            })
+            .transpose()
+    }
+
+    fn update_pending(
+        &self,
+        sql: &str,
+        params: impl Params,
+        context: &str,
+    ) -> Result<usize, AtmError> {
+        self.db.with_transaction(|connection| {
+            connection
+                .execute(sql, params)
+                .map_err(|error| self.db.error(context, error))
+        })
     }
 }
 
@@ -37,64 +100,26 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         // concurrent callers wait under the configured busy_timeout instead
         // of hitting shared-cache SQLITE_LOCKED during deferred lock
         // escalation; see SharedDb::with_transaction.
-        self.db.with_transaction(|connection| {
-            let changed = connection
-                .execute(
-                    "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = ?4, nudge_attempts = 0, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
-                       AND read = 0 AND deleted_at IS NULL;",
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &at_raw,
-                    ],
-                )
-                .map_err(|error| self.db.error("failed to mark pending nudge", error))?;
-            Ok(changed == 1)
-        })
+                     WHERE {MEMBER_WHERE_SQL}
+                       AND read = 0 AND deleted_at IS NULL;"
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &at_raw,
+            ],
+            "failed to mark pending nudge",
+        )
+        .map(|changed| changed == 1)
     }
 
     fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, AtmError> {
-        let now = IsoTimestamp::now();
-        let at_raw = now.to_string();
-        let next_due = next_reminder_due(now).to_string();
-        // THE at-most-once mechanism: an IMMEDIATE transaction acquires the
-        // write lock up front so a second concurrent claimant blocks under
-        // busy_timeout and observes the first claimant's committed row
-        // state, instead of racing on an ad-hoc connection.
-        self.db.with_transaction(|connection| {
-            connection
-                .query_row(
-                    &format!(
-                        "UPDATE mail_message_states
-                     SET nudge_pending_at = ?5, updated_at = ?4
-                     WHERE rowid = (
-                         SELECT rowid FROM mail_message_states
-                         WHERE team = ?1 AND agent = ?2 AND nudge_pending_at IS NOT NULL
-                           AND nudge_pending_at <= ?4 AND {OPEN_ITEM_SQL} AND nudge_attempts < ?3
-                         ORDER BY message_key ASC LIMIT 1
-                     )
-                     RETURNING message_key, nudge_attempts;"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        MAX_NUDGE_ATTEMPTS,
-                        &at_raw,
-                        &next_due,
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
-                )
-                .optional()
-                .map_err(|error| self.db.error("failed to claim next pending nudge", error))?
-                .map(|(message_key, attempt)| {
-                    let msg = MessageKey::new(message_key)?.as_atm_message_id()?;
-                    Ok(NudgeClaim { msg, attempt })
-                })
-                .transpose()
-        })
+        self.claim_at(member, IsoTimestamp::now())
     }
 
     fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
@@ -103,15 +128,13 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         let at_raw = now.to_string();
         let next_due = next_reminder_due(now).to_string();
         let next_attempt = claim.attempt + 1;
-        self.db.with_transaction(|connection| {
-            connection
-                .execute(
-                    &format!("UPDATE mail_message_states
+        self.update_pending(
+            &format!("UPDATE mail_message_states
                      SET nudge_pending_at = CASE WHEN ?5 >= ?7 THEN ?8 ELSE ?4 END,
                          nudge_attempts = CASE WHEN ?5 >= ?7 THEN 0 ELSE ?5 END, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?6 AND {OPEN_ITEM_SQL};"),
-                    params![
+            params![
                         member.team().as_str(),
                         member.agent().as_str(),
                         message_key.as_str(),
@@ -121,33 +144,27 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
                         MAX_NUDGE_ATTEMPTS,
                         &next_due,
                     ],
-                )
-                .map_err(|error| self.db.error("failed to requeue pending nudge", error))?;
-            Ok(())
-        })
+            "failed to requeue pending nudge",
+        ).map(|_| ())
     }
 
     fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
         let message_key = MessageKey::from(claim.msg);
         let at_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            connection
-                .execute(
-                    &format!("UPDATE mail_message_states
+        self.update_pending(
+            &format!("UPDATE mail_message_states
                      SET nudge_pending_at = ?4, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?5 AND {OPEN_ITEM_SQL};"),
-                    params![
+            params![
                         member.team().as_str(),
                         member.agent().as_str(),
                         message_key.as_str(),
                         &at_raw,
                         claim.attempt,
                     ],
-                )
-                .map_err(|error| self.db.error("failed to release pending nudge", error))?;
-            Ok(())
-        })
+            "failed to release pending nudge",
+        ).map(|_| ())
     }
 
     fn rearm_pending_after_handoff(
@@ -159,28 +176,22 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         let message_key = MessageKey::from(*msg);
         let next_due_raw = next_due.to_string();
         let now_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            connection
-                .execute(
-                    &format!(
-                        "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = ?4, updated_at = ?5
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3 AND {OPEN_ITEM_SQL};"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &next_due_raw,
-                        &now_raw,
-                    ],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to rearm pending nudge after handoff", error)
-                })?;
-            Ok(())
-        })
+                     WHERE {MEMBER_WHERE_SQL} AND {OPEN_ITEM_SQL};"
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &next_due_raw,
+                &now_raw,
+            ],
+            "failed to rearm pending nudge after handoff",
+        )
+        .map(|_| ())
     }
 
     fn complete_pending_before_terminal_handoff(
@@ -195,30 +206,24 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         // they cannot call mark_pending to create another episode for this ID.
         let message_key = MessageKey::from(claim.msg);
         let now_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            let changed = connection
-                .execute(
-                    &format!(
-                        "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = NULL, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?5
                        AND {OPEN_ITEM_SQL};"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &now_raw,
-                        claim.attempt,
-                    ],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to reserve terminal nudge before handoff", error)
-                })?;
-            Ok(changed == 1)
-        })
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &now_raw,
+                claim.attempt,
+            ],
+            "failed to reserve terminal nudge before handoff",
+        )
+        .map(|changed| changed == 1)
     }
 
     fn restore_pending_after_failed_terminal_handoff(
@@ -228,30 +233,24 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
     ) -> Result<bool, AtmError> {
         let message_key = MessageKey::from(claim.msg);
         let now_raw = IsoTimestamp::now().to_string();
-        self.db.with_transaction(|connection| {
-            let changed = connection
-                .execute(
-                    &format!(
-                        "UPDATE mail_message_states
+        self.update_pending(
+            &format!(
+                "UPDATE mail_message_states
                      SET nudge_pending_at = ?4, updated_at = ?4
-                     WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                     WHERE {MEMBER_WHERE_SQL}
                        AND nudge_pending_at IS NULL AND nudge_attempts = ?5
                        AND {OPEN_ITEM_SQL};"
-                    ),
-                    params![
-                        member.team().as_str(),
-                        member.agent().as_str(),
-                        message_key.as_str(),
-                        &now_raw,
-                        claim.attempt,
-                    ],
-                )
-                .map_err(|error| {
-                    self.db
-                        .error("failed to restore rejected terminal nudge handoff", error)
-                })?;
-            Ok(changed == 1)
-        })
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                message_key.as_str(),
+                &now_raw,
+                claim.attempt,
+            ],
+            "failed to restore rejected terminal nudge handoff",
+        )
+        .map(|changed| changed == 1)
     }
 
     fn list_pending_members(&self) -> Result<Vec<MemberKey>, AtmError> {
@@ -268,23 +267,26 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(|error| db.error("failed to list pending members", error))?;
-            rows.into_iter()
-                .map(|entry| {
-                    let (team, agent) = entry
-                        .map_err(|error| db.error("failed to read pending member row", error))?;
-                    let team = team.parse().map_err(|error| {
-                        AtmError::validation(format!(
-                            "invalid team in mail_message_states: {error}"
-                        ))
-                    })?;
-                    let agent = agent.parse().map_err(|error| {
-                        AtmError::validation(format!(
-                            "invalid agent in mail_message_states: {error}"
-                        ))
-                    })?;
-                    Ok(MemberKey::new(team, agent))
-                })
-                .collect()
+            let mut members = Vec::new();
+            for entry in rows {
+                let (team, agent) =
+                    entry.map_err(|error| db.error("failed to read pending member row", error))?;
+                let parsed = (|| {
+                    let parsed_team = team
+                        .parse()
+                        .map_err(|error: AtmError| ("team", error.to_string()))?;
+                    let parsed_agent = agent
+                        .parse()
+                        .map_err(|error: AtmError| ("agent", error.to_string()))?;
+                    Ok(MemberKey::new(parsed_team, parsed_agent))
+                })();
+                if let Some(member) =
+                    crate::roster_store::skip_invalid("mail_message_states", &team, &agent, parsed)
+                {
+                    members.push(member);
+                }
+            }
+            Ok(members)
         })
     }
 }
@@ -292,14 +294,14 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
 #[cfg(test)]
 mod tests {
     use crate::SqliteStorageBackend;
-    use atm_storage::MAX_NUDGE_ATTEMPTS;
     use atm_storage::contract::{MailboxScope, Message, MessageKey};
     use atm_storage::schema::{AtmMessageId, MessageEnvelope};
     use atm_storage::types::{AgentName, IsoTimestamp, MemberKey, TeamName};
+    use atm_storage::{MAX_NUDGE_ATTEMPTS, PendingNudgeStore};
     use chrono::Utc;
     use serde_json::Map;
     use std::str::FromStr;
-    use std::sync::{Arc, Barrier};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::thread;
 
     fn team() -> TeamName {
@@ -497,6 +499,35 @@ mod tests {
                 .map_err(|error| db.error("set pending marker for test", error))
         })
         .expect("set pending marker");
+    }
+
+    #[test]
+    fn pending_members_skip_invalid_stored_identity() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let id = AtmMessageId::new();
+        seed_message(&backend, id, false);
+        set_marker(&backend, id, IsoTimestamp::now());
+        let db = backend.shared_db_for_test();
+        db.with_connection(|connection| {
+            connection
+                .execute_batch(
+                    "PRAGMA foreign_keys = OFF;
+                INSERT INTO mail_message_states(team, agent, message_key, read, nudge_pending_at)
+                VALUES ('../bad', 'bad', 'bad-1', 0, '2026-01-01T00:00:00Z'),
+                       ('test-team', '../bad', 'bad-2', 0, '2026-01-01T00:00:00Z');
+                PRAGMA foreign_keys = ON;",
+                )
+                .map_err(|e| atm_storage::AtmError::validation(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            backend
+                .pending_nudge_store()
+                .list_pending_members()
+                .unwrap(),
+            vec![member()]
+        );
     }
 
     #[test]
@@ -1029,45 +1060,110 @@ mod tests {
 
     #[test]
     fn two_concurrent_claims_race_to_exactly_one_winner() {
-        // A real on-disk (WAL) database, not the in-memory shared-cache
-        // fixture: shared-cache in-memory SQLite raises SQLITE_LOCKED for
-        // cross-connection table contention, which busy_timeout does not
-        // retry, unlike the file-locking WAL uses in production (and here).
+        use atm_storage::testing::HANG_GUARD;
+        type BusyControl = (mpsc::Sender<()>, mpsc::Receiver<()>);
+        static BUSY: Mutex<Option<BusyControl>> = Mutex::new(None);
+        fn on_busy(_: i32) -> bool {
+            let guard = BUSY.lock().expect("busy control");
+            let Some((entered, resume)) = guard.as_ref() else {
+                return false;
+            };
+            entered.send(()).is_ok()
+                && resume
+                    .recv_timeout(atm_storage::testing::HANG_GUARD)
+                    .is_ok()
+        }
+        struct Cleanup {
+            release: mpsc::Sender<()>,
+            resume: mpsc::Sender<()>,
+            threads: Vec<
+                thread::JoinHandle<
+                    Result<Option<atm_storage::contract::NudgeClaim>, atm_storage::AtmError>,
+                >,
+            >,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.release.send(());
+                let _ = self.resume.send(());
+                for handle in self.threads.drain(..) {
+                    let _ = handle.join();
+                }
+                *BUSY
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+        }
         let tempdir = tempfile::tempdir().expect("temporary database directory");
-        let backend = SqliteStorageBackend::new(tempdir.path().join("pending-nudge-claim-race.db"))
-            .expect("backend");
+        let path = tempdir.path().join("pending-nudge-claim-race.db");
+        let first_backend = SqliteStorageBackend::new(&path).expect("first backend");
+        let second_backend = SqliteStorageBackend::new(&path).expect("second backend");
         let member = member();
         let msg = AtmMessageId::new();
-        seed_message(&backend, msg, false);
-
-        let store = backend.pending_nudge_store();
-        store
-            .mark_pending(&member, &msg, IsoTimestamp::now())
-            .expect("mark pending");
-
-        let barrier = Arc::new(Barrier::new(2));
-        let handles: Vec<_> = (0..2)
-            .map(|_| {
-                let store = Arc::clone(&store);
-                let member = member.clone();
-                let barrier = Arc::clone(&barrier);
-                thread::spawn(move || {
-                    barrier.wait();
-                    store.claim_next_pending(&member).expect("claim")
-                })
+        seed_message(&first_backend, msg, false);
+        let at: IsoTimestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        first_backend
+            .pending_nudge_store
+            .mark_pending(&member, &msg, at)
+            .unwrap();
+        let first = Arc::clone(&first_backend.pending_nudge_store);
+        let second = Arc::clone(&second_backend.pending_nudge_store);
+        let (busy_entered_tx, busy_entered_rx) = mpsc::channel();
+        let (resume_busy_tx, resume_busy_rx) = mpsc::channel();
+        *BUSY.lock().unwrap() = Some((busy_entered_tx, resume_busy_rx));
+        second
+            .db
+            .with_connection(|connection| {
+                connection
+                    .busy_handler(Some(on_busy))
+                    .map_err(|e| atm_storage::AtmError::validation(e.to_string()))
             })
-            .collect();
-
-        let results: Vec<_> = handles
-            .into_iter()
-            .map(|handle| handle.join().expect("claim thread"))
-            .collect();
-        let some_count = results.iter().filter(|claim| claim.is_some()).count();
-        let none_count = results.iter().filter(|claim| claim.is_none()).count();
-        assert_eq!(some_count, 1, "exactly one thread must win the claim");
-        assert_eq!(
-            none_count, 1,
-            "the losing thread must observe no eligible row"
+            .unwrap();
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first_member = member.clone();
+        let mut cleanup = Cleanup {
+            release: release_tx,
+            resume: resume_busy_tx,
+            threads: Vec::new(),
+        };
+        cleanup.threads.push(thread::spawn(move || {
+            first.db.with_transaction(|transaction| {
+                let claim = first.claim_in_transaction(transaction, &first_member, at)?;
+                held_tx.send(()).expect("signal held transaction");
+                release_rx
+                    .recv_timeout(HANG_GUARD)
+                    .expect("release first transaction");
+                Ok(claim)
+            })
+        }));
+        held_rx
+            .recv_timeout(HANG_GUARD)
+            .expect("first transaction acquired");
+        cleanup
+            .threads
+            .push(thread::spawn(move || second.claim_at(&member, at)));
+        busy_entered_rx
+            .recv_timeout(HANG_GUARD)
+            .expect("second SQLite connection observed contention");
+        cleanup.release.send(()).unwrap();
+        let first_result = cleanup
+            .threads
+            .remove(0)
+            .join()
+            .expect("first thread")
+            .expect("first claim");
+        cleanup.resume.send(()).unwrap();
+        let second_result = cleanup
+            .threads
+            .remove(0)
+            .join()
+            .expect("second thread")
+            .expect("second claim");
+        assert_eq!(first_result.expect("winner").msg, msg);
+        assert!(
+            second_result.is_none(),
+            "contender observes committed claim at same instant"
         );
     }
 

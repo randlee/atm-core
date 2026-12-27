@@ -581,8 +581,10 @@ mod tests {
 /// Scripted deterministic double for the sealed cron-only runner contract.
 #[derive(Default)]
 pub struct ScriptedCronHookRunner {
+    /// Optional deterministic gate shared with existing hook-runner tests.
+    pub before_reply: std::sync::Mutex<Option<atm_core::boundary::BeforeReply>>,
     /// Controlled test callback run when a tick enters the runner.
-    pub on_tick: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    pub on_tick: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     pub tick_replies: std::sync::Mutex<
         std::collections::VecDeque<
             Result<atm_core::hook::CronHookOutcome, atm_core::error::AtmError>,
@@ -613,15 +615,20 @@ impl atm_core::boundary::CronHookRunner for ScriptedCronHookRunner {
         request: &atm_core::hook::HookRequest,
         deadline: atm_core::api::RequestDeadline,
     ) -> Result<atm_core::hook::CronHookOutcome, atm_core::error::AtmError> {
-        if let Some(callback) = self.on_tick.lock().expect("cron callback mutex").as_ref() {
+        let callback = self.on_tick.lock().expect("cron callback mutex").clone();
+        if let Some(callback) = callback {
             callback();
         }
-        self.calls.lock().expect("cron runner calls mutex").push((
-            target.clone(),
-            request.clone(),
-            deadline,
-            false,
-        ));
+        let index = {
+            let mut calls = self.calls.lock().expect("cron runner calls mutex");
+            let index = calls.len();
+            calls.push((target.clone(), request.clone(), deadline, false));
+            index
+        };
+        let before_reply = self.before_reply.lock().expect("cron gate mutex").clone();
+        if let Some(before_reply) = before_reply {
+            before_reply(index).await;
+        }
         self.tick_replies
             .lock()
             .expect("cron tick replies mutex")
@@ -793,5 +800,27 @@ impl atm_core::boundary::CronModuleMailDelivery for RecordingCronModuleMailDeliv
                     "RecordingCronModuleMailDelivery reply queue is empty",
                 ))
             })
+    }
+}
+
+/// Builds a retained logger for isolated test fixtures with their chosen policy.
+pub fn retained_logger(
+    name: &str,
+    directory: &std::path::Path,
+    policy: atm_observability::RetainedLogPolicy,
+) -> atm_observability::RetainedLogger {
+    atm_observability::build_retained_logger(name, directory, policy, None)
+        .expect("test retained logger")
+}
+
+/// Common retained-log policy for test fixtures.
+pub fn retained_log_policy() -> atm_observability::RetainedLogPolicy {
+    atm_observability::RetainedLogPolicy {
+        rotation_max_bytes: 1024 * 1024,
+        rotation_max_files: 2,
+        retention_max_age: std::time::Duration::from_secs(60),
+        maintenance_cadence: std::time::Duration::from_secs(60),
+        writer_shutdown_timeout: std::time::Duration::from_secs(1),
+        maintenance_max_work_per_pass: Some(2),
     }
 }

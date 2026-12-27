@@ -8,21 +8,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 
-use crate::clear::ClearQuery;
-use crate::doctor::DoctorQuery;
 use crate::error::AtmError;
-use crate::hook::{
-    CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, HookActionsResponse,
-    HookDisableRequest, HookListQuery, HookRegisterRequest,
-};
-use crate::list::ListQuery;
-use crate::protocol::{
-    CompatibilityPreflight, QueueGetNextRequest, RequestEnvelope, ResponseEnvelope,
-    TaskMoveRequest, TeamMemberHeartbeatRequest,
-};
-use crate::read::{PeekQuery, ReadQuery};
-use crate::search::SearchRequest;
-use crate::send::WriteRequest;
+use crate::hook::HookActionsResponse;
+use crate::protocol::{RequestEnvelope, ResponseEnvelope};
 use crate::types::HostName;
 use base64::Engine as _;
 
@@ -57,7 +45,6 @@ const CRON_START_PATH: &str = "/v1/atm/cron/start";
 const CRON_TRIGGER_PATH: &str = "/v1/atm/cron/trigger";
 const CRON_END_PATH: &str = "/v1/atm/cron/end";
 const CRON_LIST_PATH: &str = "/v1/atm/cron/list";
-const TOOL_SENDERS_PATH: &str = "/v1/atm/tool-senders";
 
 /// One registered HTTP route, published from the same constants as request encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,8 +78,6 @@ pub enum HttpRouteKind {
     CronTrigger,
     CronEnd,
     CronList,
-    ToolSenderApply,
-    ToolSenderUnregister,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -265,20 +250,6 @@ const HTTP_ROUTE_SPECS: &[HttpRouteSpec] = &[
             path_template: CRON_TRIGGER_PATH,
         },
     },
-    HttpRouteSpec {
-        kind: HttpRouteKind::ToolSenderApply,
-        route: HttpRoute {
-            method: "POST",
-            path_template: TOOL_SENDERS_PATH,
-        },
-    },
-    HttpRouteSpec {
-        kind: HttpRouteKind::ToolSenderUnregister,
-        route: HttpRoute {
-            method: "DELETE",
-            path_template: TOOL_SENDERS_PATH,
-        },
-    },
 ];
 
 /// Registered HTTP route inventory for documentation conformance tests.
@@ -313,8 +284,6 @@ fn route_spec(kind: HttpRouteKind) -> &'static HttpRouteSpec {
         HttpRouteKind::CronEnd => &HTTP_ROUTE_SPECS[20],
         HttpRouteKind::CronList => &HTTP_ROUTE_SPECS[21],
         HttpRouteKind::CronTrigger => &HTTP_ROUTE_SPECS[22],
-        HttpRouteKind::ToolSenderApply => &HTTP_ROUTE_SPECS[23],
-        HttpRouteKind::ToolSenderUnregister => &HTTP_ROUTE_SPECS[24],
     }
 }
 
@@ -336,8 +305,6 @@ fn route_kind_for_request(request: &RequestEnvelope) -> HttpRouteKind {
         RequestEnvelope::CronTrigger(_) => HttpRouteKind::CronTrigger,
         RequestEnvelope::CronEnd(_) => HttpRouteKind::CronEnd,
         RequestEnvelope::CronList(_) => HttpRouteKind::CronList,
-        RequestEnvelope::ToolSenderApply(_) => HttpRouteKind::ToolSenderApply,
-        RequestEnvelope::ToolSenderUnregister(_) => HttpRouteKind::ToolSenderUnregister,
         RequestEnvelope::CompatibilityPreflight(_) => HttpRouteKind::Compatibility,
         RequestEnvelope::Heartbeat(_) => HttpRouteKind::Heartbeat,
         RequestEnvelope::QueueGetNext(_) => HttpRouteKind::QueueGetNext,
@@ -525,8 +492,6 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, AtmError> {
         RequestEnvelope::CronTrigger(value) => serde_json::to_vec(value),
         RequestEnvelope::CronEnd(value) => serde_json::to_vec(value),
         RequestEnvelope::CronList(value) => serde_json::to_vec(value),
-        RequestEnvelope::ToolSenderApply(value) => serde_json::to_vec(value),
-        RequestEnvelope::ToolSenderUnregister(value) => serde_json::to_vec(value),
     }
     .map_err(AtmError::from)
 }
@@ -586,9 +551,6 @@ fn decode_success_response(
         | RequestEnvelope::CronTrigger(_)
         | RequestEnvelope::CronEnd(_)
         | RequestEnvelope::CronList(_) => decode_control_success_response(body, request),
-        RequestEnvelope::ToolSenderApply(_) | RequestEnvelope::ToolSenderUnregister(_) => {
-            decode_control_success_response(body, request)
-        }
     }
 }
 
@@ -677,13 +639,6 @@ fn decode_control_success_response(
         RequestEnvelope::CronList(_) => {
             decode_response_as(body, "cron list", ResponseEnvelope::CronList)
         }
-        RequestEnvelope::ToolSenderApply(_) | RequestEnvelope::ToolSenderUnregister(_) => {
-            decode_response_as(
-                body,
-                "tool sender operation",
-                ResponseEnvelope::ToolSenderApplied,
-            )
-        }
         _ => unreachable!("control response helper only receives control requests"),
     }
 }
@@ -705,128 +660,15 @@ fn http_header<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
     })
 }
 
-#[derive(Debug, Clone)]
-pub enum ApiRequest {
-    Messages(Box<MessageCollectionRequest>),
-    Write(Box<WriteRequest>),
-    TaskMove(TaskMoveRequest),
-    Clear(ClearQuery),
-    Doctor(DoctorQuery),
-    Search(Box<SearchRequest>),
-    CompatibilityPreflight(CompatibilityPreflight),
-    Heartbeat(TeamMemberHeartbeatRequest),
-    QueueGetNext(QueueGetNextRequest),
-    GraftReceiverRegister(atm_storage::GraftReceiverRegistration),
-    GraftReceiverRefresh(crate::protocol::GraftReceiverRefreshRequest),
-    GraftReceiverUnregister(crate::protocol::GraftReceiverUnregistration),
-    GraftReceiverLookup {
-        team: crate::types::TeamName,
-        agent: crate::types::AgentName,
-    },
-    ReloadRuntimeView,
-    HookRegister(HookRegisterRequest),
-    HookDisable(HookDisableRequest),
-    HookList(HookListQuery),
-    CronStart(CronStartRequest),
-    CronTrigger(CronTriggerRequest),
-    CronEnd(CronEndRequest),
-    CronList(CronListQuery),
-    ToolSenderApply(crate::protocol::ToolInstallerRequest),
-    ToolSenderUnregister(crate::protocol::ToolInstallerRequest),
-}
+/// The router uses the same typed request envelope as transport.
+pub type ApiRequest = RequestEnvelope;
 
-#[derive(Debug, Clone)]
-pub enum MessageCollectionRequest {
-    List(ListQuery),
-    Peek(PeekQuery),
-    Receive(ReadQuery),
-}
-
-impl ApiRequest {
-    pub fn new(request: RequestEnvelope) -> Self {
-        Self::from(request)
+impl RequestEnvelope {
+    pub fn new(request: Self) -> Self {
+        request
     }
-
-    pub fn into_inner(self) -> RequestEnvelope {
-        match self {
-            Self::Messages(request) => match *request {
-                MessageCollectionRequest::List(query) => RequestEnvelope::List(query),
-                MessageCollectionRequest::Peek(query) => RequestEnvelope::Peek(query),
-                MessageCollectionRequest::Receive(query) => RequestEnvelope::Receive(query),
-            },
-            Self::Write(request) => RequestEnvelope::Write(request),
-            Self::TaskMove(request) => RequestEnvelope::TaskMove(request),
-            Self::Clear(query) => RequestEnvelope::Clear(query),
-            Self::Doctor(query) => RequestEnvelope::Doctor(query),
-            Self::Search(query) => RequestEnvelope::Search(query),
-            Self::CompatibilityPreflight(preflight) => {
-                RequestEnvelope::CompatibilityPreflight(preflight)
-            }
-            Self::Heartbeat(request) => RequestEnvelope::Heartbeat(request),
-            Self::QueueGetNext(request) => RequestEnvelope::QueueGetNext(request),
-            Self::GraftReceiverRegister(request) => RequestEnvelope::GraftReceiverRegister(request),
-            Self::GraftReceiverRefresh(request) => RequestEnvelope::GraftReceiverRefresh(request),
-            Self::GraftReceiverUnregister(request) => {
-                RequestEnvelope::GraftReceiverUnregister(request)
-            }
-            Self::GraftReceiverLookup { team, agent } => {
-                RequestEnvelope::GraftReceiverLookup { team, agent }
-            }
-            Self::ReloadRuntimeView => RequestEnvelope::ReloadRuntimeView,
-            Self::HookRegister(request) => RequestEnvelope::HookRegister(request),
-            Self::HookDisable(request) => RequestEnvelope::HookDisable(request),
-            Self::HookList(query) => RequestEnvelope::HookList(query),
-            Self::CronStart(request) => RequestEnvelope::CronStart(request),
-            Self::CronTrigger(request) => RequestEnvelope::CronTrigger(request),
-            Self::CronEnd(request) => RequestEnvelope::CronEnd(request),
-            Self::CronList(query) => RequestEnvelope::CronList(query),
-            Self::ToolSenderApply(request) => RequestEnvelope::ToolSenderApply(request),
-            Self::ToolSenderUnregister(request) => RequestEnvelope::ToolSenderUnregister(request),
-        }
-    }
-}
-
-impl From<RequestEnvelope> for ApiRequest {
-    fn from(request: RequestEnvelope) -> Self {
-        match request {
-            RequestEnvelope::Write(request) => Self::Write(request),
-            RequestEnvelope::TaskMove(request) => Self::TaskMove(request),
-            RequestEnvelope::List(query) => {
-                Self::Messages(Box::new(MessageCollectionRequest::List(query)))
-            }
-            RequestEnvelope::Peek(query) => {
-                Self::Messages(Box::new(MessageCollectionRequest::Peek(query)))
-            }
-            RequestEnvelope::Receive(query) => {
-                Self::Messages(Box::new(MessageCollectionRequest::Receive(query)))
-            }
-            RequestEnvelope::Clear(query) => Self::Clear(query),
-            RequestEnvelope::Doctor(query) => Self::Doctor(query),
-            RequestEnvelope::Search(query) => Self::Search(query),
-            RequestEnvelope::CompatibilityPreflight(preflight) => {
-                Self::CompatibilityPreflight(preflight)
-            }
-            RequestEnvelope::Heartbeat(request) => Self::Heartbeat(request),
-            RequestEnvelope::QueueGetNext(request) => Self::QueueGetNext(request),
-            RequestEnvelope::GraftReceiverRegister(request) => Self::GraftReceiverRegister(request),
-            RequestEnvelope::GraftReceiverRefresh(request) => Self::GraftReceiverRefresh(request),
-            RequestEnvelope::GraftReceiverUnregister(request) => {
-                Self::GraftReceiverUnregister(request)
-            }
-            RequestEnvelope::GraftReceiverLookup { team, agent } => {
-                Self::GraftReceiverLookup { team, agent }
-            }
-            RequestEnvelope::ReloadRuntimeView => Self::ReloadRuntimeView,
-            RequestEnvelope::HookRegister(request) => Self::HookRegister(request),
-            RequestEnvelope::HookDisable(request) => Self::HookDisable(request),
-            RequestEnvelope::HookList(query) => Self::HookList(query),
-            RequestEnvelope::CronStart(request) => Self::CronStart(request),
-            RequestEnvelope::CronTrigger(request) => Self::CronTrigger(request),
-            RequestEnvelope::CronEnd(request) => Self::CronEnd(request),
-            RequestEnvelope::CronList(query) => Self::CronList(query),
-            RequestEnvelope::ToolSenderApply(request) => Self::ToolSenderApply(request),
-            RequestEnvelope::ToolSenderUnregister(request) => Self::ToolSenderUnregister(request),
-        }
+    pub fn into_inner(self) -> Self {
+        self
     }
 }
 
@@ -861,49 +703,54 @@ mod tests {
 
     #[test]
     fn request_deadline_uses_injected_instants() {
-        let now = std::time::Instant::now();
-        let deadline =
-            super::RequestDeadline::after_at(now, std::time::Duration::from_millis(20500));
-        assert_eq!(deadline.remaining_ms_at(now), 20500);
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        for duration in [
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            Duration::from_millis(1),
+        ] {
+            let deadline = super::RequestDeadline::after_at(now, duration);
+            assert_eq!(deadline.remaining_at(now), Some(duration));
+            assert_eq!(deadline.remaining_at(now + duration), None);
+            assert_eq!(
+                deadline.remaining_at(now + duration + Duration::from_nanos(1)),
+                None
+            );
+        }
         assert_eq!(
-            deadline.remaining_ms_at(now + std::time::Duration::from_millis(500)),
-            20000
-        );
-        assert_eq!(
-            deadline.remaining_ms_at(now + std::time::Duration::from_millis(20500)),
-            0
-        );
-        assert_eq!(
-            deadline.remaining_ms_at(now + std::time::Duration::from_secs(30)),
-            0
+            super::RequestDeadline::after_at(now, Duration::ZERO).remaining_at(now),
+            None
         );
     }
 
     #[test]
-    fn request_deadline_equality_minus_and_remaining_ms() {
-        let deadline = super::RequestDeadline::after(std::time::Duration::from_secs(10));
+    fn request_deadline_equality_and_minus() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let deadline = super::RequestDeadline::after_at(now, Duration::from_secs(10));
         assert_eq!(
-            deadline.minus(std::time::Duration::from_secs(4)),
+            deadline.minus(Duration::from_secs(4)),
             deadline
-                .minus(std::time::Duration::from_secs(1))
-                .minus(std::time::Duration::from_secs(3))
+                .minus(Duration::from_secs(1))
+                .minus(Duration::from_secs(3))
         );
-        assert_ne!(
-            deadline,
-            deadline.minus(std::time::Duration::from_millis(1))
-        );
+        assert_ne!(deadline, deadline.minus(Duration::from_millis(1)));
         assert_eq!(
-            super::RequestDeadline::after(std::time::Duration::ZERO).remaining_ms(),
-            0
+            deadline.minus(Duration::from_secs(20)).remaining_at(now),
+            None
         );
-        assert!(deadline.remaining_ms() <= 10_000);
-        assert_eq!(
+        assert!(deadline.minus(Duration::MAX).expired());
+        assert!(
+            super::RequestDeadline::after(Duration::ZERO)
+                .remaining()
+                .is_none()
+        );
+        assert!(
             deadline
-                .minus(std::time::Duration::from_secs(20))
-                .remaining_ms(),
-            0
+                .remaining()
+                .is_none_or(|remaining| remaining <= Duration::from_secs(10))
         );
-        assert_eq!(deadline.minus(std::time::Duration::MAX).remaining_ms(), 0);
     }
 
     #[test]
@@ -1273,20 +1120,13 @@ impl RequestDeadline {
     }
 
     pub fn remaining(self) -> Option<Duration> {
-        self.0
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
+        self.remaining_at(Instant::now())
     }
 
-    pub fn remaining_ms(self) -> u64 {
-        self.remaining_ms_at(Instant::now())
-    }
-
-    pub fn remaining_ms_at(self, now: Instant) -> u64 {
+    pub(crate) fn remaining_at(self, now: Instant) -> Option<Duration> {
         self.0
             .checked_duration_since(now)
-            .map(|remaining| remaining.as_millis().min(u128::from(u64::MAX)) as u64)
-            .unwrap_or(0)
+            .filter(|remaining| !remaining.is_zero())
     }
 
     pub fn minus(self, duration: Duration) -> Self {
@@ -1310,18 +1150,4 @@ pub trait ApiRouter: crate::boundary::sealed::Sealed + Send + Sync {
 pub trait DaemonApiClient: crate::boundary::sealed::Sealed + Send + Sync {
     /// Executes one API request through the configured transport adapter.
     async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError>;
-}
-
-/// Requests that must prove the retained client/daemon compatibility contract
-/// before they cross a mutating or runtime-control boundary.
-///
-/// This is intentionally shared by the CLI and graft adapters: allowing each
-/// client crate to keep its own match list previously let their compatibility
-/// requirements drift apart.
-#[must_use]
-pub fn request_requires_compatibility_verification(request: &RequestEnvelope) -> bool {
-    matches!(
-        request,
-        RequestEnvelope::Write(_) | RequestEnvelope::Clear(_) | RequestEnvelope::ReloadRuntimeView
-    )
 }

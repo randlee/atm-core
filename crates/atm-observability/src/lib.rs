@@ -24,20 +24,29 @@ use sc_observability_types::{
 };
 use serde_json::Map;
 
+fn safe_roster_diagnostic(
+    component: &str,
+    level: sc_observability_types::Level,
+    value: &serde_json::Value,
+) -> Option<String> {
+    if !matches!(
+        component,
+        "atm_storage_rusqlite::roster_store" | "atm_storage_rusqlite::pending_nudge_store"
+    ) || !matches!(
+        level,
+        sc_observability_types::Level::Warn | sc_observability_types::Level::Error
+    ) {
+        return None;
+    }
+    let text = value.as_str()?;
+    let redacted = atm_core::observability::redact_cron_diagnostic(text);
+    let escaped = redacted.replace('\r', "\\r").replace('\n', "\\n");
+    Some(escaped)
+}
+
 /// Opaque shared retained logger handle. Its concrete backend is deliberately
 /// confined to this facade.
 pub struct RetainedLogger(std::sync::Arc<sc_observability::v2::Logger>);
-
-struct AdmitDirectScRecords;
-
-impl sc_observability_log::BridgeEventPolicy for AdmitDirectScRecords {
-    fn decide(
-        &self,
-        _: &sc_observability_types::LogEvent,
-    ) -> sc_observability_log::BridgeEventDecision {
-        sc_observability_log::BridgeEventDecision::Admit
-    }
-}
 
 /// ATM-owned logging level for the retained logger bootstrap boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,24 +90,6 @@ pub struct RetainedCommandEvent<'a> {
 }
 
 impl RetainedLogger {
-    /// Attaches the process-local `sc_observability_log` facade to this
-    /// existing retained logger. The caller owns the returned non-owning
-    /// attachment and must detach it before the logger is shut down.
-    pub fn attach_sc_log_facade(
-        &self,
-    ) -> Result<sc_observability_log::LogAttachment, sc_observability_log::DetachError> {
-        sc_observability_log::attach_logger(
-            std::sync::Arc::clone(&self.0),
-            sc_observability_log::AttachmentOptions::new(
-                sc_observability_log::BridgeOptions {
-                    default_action: sc_observability_types::ActionName::new("atm.direct_sc")
-                        .expect("literal direct-sc action"),
-                    parse_bracket_action: true,
-                },
-                std::sync::Arc::new(AdmitDirectScRecords),
-            ),
-        )
-    }
     /// Projects backend health onto ATM's public doctor contract.
     pub fn health_at(&self, active_log_path: PathBuf) -> Result<AtmObservabilityHealth, AtmError> {
         let report = self.0.health();
@@ -147,7 +138,12 @@ impl RetainedLogger {
         self.0.health()
     }
 
-    pub(crate) fn try_log(&self, event: LogEvent) -> RetainedLogOffer {
+    pub(crate) fn try_log(&self, mut event: LogEvent) -> RetainedLogOffer {
+        event.fields.remove("roster_diagnostic");
+        self.try_log_tracing(event)
+    }
+
+    pub(crate) fn try_log_tracing(&self, event: LogEvent) -> RetainedLogOffer {
         #[cfg(test)]
         if queue_full_for_test() {
             return RetainedLogOffer::QueueFull;
@@ -512,7 +508,8 @@ fn maintenance_state_label(state: sc_observability_types::MaintenanceWorkerState
     }
 }
 
-fn map_logging_state(
+/// Projects shared logging health into ATM health.
+pub fn map_logging_state(
     state: sc_observability_types::LoggingHealthState,
 ) -> AtmObservabilityHealthState {
     match state {
@@ -555,7 +552,8 @@ fn map_maintenance_report(
     })
 }
 
-fn map_diagnostic_summary(
+/// Projects a shared diagnostic into ATM health.
+pub fn map_diagnostic_summary(
     summary: sc_observability_types::DiagnosticSummary,
 ) -> AtmObservabilityDiagnostic {
     AtmObservabilityDiagnostic {

@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import sys
+import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +20,22 @@ def load_runner():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def cleanup_child(process):
+    if process.poll() is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+
+
+def observe_unreaped_exit(process):
+    observation = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+    if observation.si_pid != process.pid:
+        raise RuntimeError("waitid observed an unexpected child")
+    return observation
 
 
 RUNNER = load_runner()
@@ -52,6 +71,69 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
                         "import sys; print('fixture daemon failure', file=sys.stderr); sys.exit(1)",
                     ),
                 )
+
+    @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "POSIX waitid required")
+    def test_owned_exited_child_is_reaped(self):
+        process = subprocess.Popen([sys.executable, "-c", "pass"])
+        try:
+            observe_unreaped_exit(process)
+            RUNNER.stop_owned_daemon(process)
+            self.assertEqual(process.returncode, 0)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(process.pid, os.WNOHANG)
+        finally:
+            cleanup_child(process)
+
+    def test_owned_child_timeout_kills_reaps_and_reports(self):
+        class ControlledProcess:
+            pid = 123
+            def __init__(self):
+                self.calls = []
+            def poll(self):
+                return None
+            def terminate(self):
+                self.calls.append("terminate")
+            def kill(self):
+                self.calls.append("kill")
+            def wait(self, timeout):
+                self.calls.append(("wait", timeout))
+                if timeout == 10.0:
+                    raise subprocess.TimeoutExpired("daemon", timeout)
+                return -9
+        process = ControlledProcess()
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            RUNNER.stop_owned_daemon(process)
+        self.assertEqual(process.calls, ["terminate", ("wait", 10.0), "kill", ("wait", 5.0)])
+
+    def test_unexpected_daemon_exit_is_reported(self):
+        process = SimpleNamespace(pid=123, poll=lambda: 7, wait=lambda timeout: 7)
+        with self.assertRaisesRegex(RuntimeError, "status 7"):
+            RUNNER.stop_owned_daemon(process)
+
+    def test_shared_host_rosters_have_a_lead_per_team(self):
+        first = SimpleNamespace(workspace_dir=Path("a"), team_name="team-a", operator="operator-a", recipient="recipient-a")
+        second = SimpleNamespace(workspace_dir=Path("b"), team_name="team-b", operator="operator-b", recipient="recipient-b")
+        rosters = {}
+
+        def add_member(root, env, cwd, *args):
+            self.assertEqual(args[:2], ("teams", "add-member"))
+            team, member = args[2:4]
+            self.assertEqual(args[4], "--agent-type")
+            rosters.setdefault(team, {})[member] = args[5]
+            return {"exit_code": 0}
+
+        with patch.object(RUNNER, "run_atm_result", side_effect=add_member):
+            RUNNER.seed_shared_host_rosters(Path("root"), ((first, {}), (second, {})))
+        self.assertEqual(rosters, {
+            "team-a": {"operator-a": "lead", "recipient-a": "general-purpose"},
+            "team-b": {"operator-b": "lead", "recipient-b": "general-purpose"},
+        })
+
+    def test_shared_host_roster_creation_failure_is_reported(self):
+        fixture = SimpleNamespace(workspace_dir=Path("a"), team_name="team-a", operator="operator-a", recipient="recipient-a")
+        with patch.object(RUNNER, "run_atm_result", return_value={"exit_code": 1, "stderr": "cannot create lead"}):
+            with self.assertRaisesRegex(RuntimeError, "cannot create lead"):
+                RUNNER.seed_shared_host_rosters(Path("root"), ((fixture, {}),))
 
     def test_accepts_ready_replacement_runtime_with_owner(self):
         self.assertEqual(

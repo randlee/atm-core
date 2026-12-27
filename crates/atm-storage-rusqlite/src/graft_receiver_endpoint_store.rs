@@ -470,6 +470,7 @@ mod tests {
     async fn async_lookup_returns_hit_miss_and_deadline_error_from_reader_pool() {
         let store = store();
         let (team, agent) = names();
+        store.db.read_pool.use_completion_guard_for_test();
         let registration = registration(GENERATION_ONE, "127.0.0.1:43101");
         store
             .register(&registration, timestamp(10))

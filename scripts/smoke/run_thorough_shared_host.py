@@ -19,10 +19,9 @@ from daemon_lifecycle import (
     count_atm_daemon_processes,
     process_is_alive,
     require_clean_host_daemon_state,
-    terminate_process,
-    wait_for_process_exit,
+    stop_owned_daemon,
 )
-from fixtures import create_shared_host_fixture_pair, repo_root, smoke_env
+from fixtures import SmokeFixture, create_shared_host_fixture_pair, repo_root, smoke_env
 
 DaemonProcess = subprocess.Popen[str]
 
@@ -295,6 +294,34 @@ def maybe_inject_leaked_child() -> subprocess.Popen[str] | None:
     )
 
 
+def seed_shared_host_rosters(root: Path, fixture_env_pairs: tuple[tuple[SmokeFixture, dict[str, str]], ...]) -> None:
+    """Give each smoke team a real lead before asking doctor for health."""
+    for fixture_item, env_item in fixture_env_pairs:
+        for member, agent_type in (
+            (fixture_item.operator, "lead"),
+            (fixture_item.recipient, "general-purpose"),
+        ):
+            completed = run_atm_result(
+                root,
+                env_item,
+                fixture_item.workspace_dir,
+                "teams",
+                "add-member",
+                fixture_item.team_name,
+                member,
+                "--agent-type",
+                agent_type,
+                "--json",
+            )
+            if completed["exit_code"] == 0:
+                continue
+            stderr = str(completed.get("stderr", ""))
+            if "already exists in team" in stderr:
+                continue
+            raise RuntimeError(json.dumps(completed, indent=2))
+
+
+
 def main() -> int:
     root = repo_root()
     verify_af1_preflight_contract()
@@ -318,7 +345,7 @@ def main() -> int:
     daemon_binary = str(smoke_binary(root, "atm-daemon"))
     shared_env_a["ATM_DAEMON_BIN"] = daemon_binary
     shared_env_b["ATM_DAEMON_BIN"] = daemon_binary
-    shared_daemon_pid: int | None = None
+    daemon: DaemonProcess | None = None
     injected_leak_child = maybe_inject_leaked_child()
     try:
         verify_removed_cli_flags_stay_rejected(root, shared_env_a, shared_a.workspace_dir)
@@ -329,7 +356,8 @@ def main() -> int:
         # workspace.
         require_clean_host_daemon_state(smoke_label="shared-host smoke")
         daemon = start_shared_host_smoke_daemon(daemon_binary, shared_env_a)
-        shared_daemon_pid = daemon.pid
+        seed_shared_host_rosters(root, ((shared_a, shared_env_a), (shared_b, shared_env_b)))
+
         shared_doctor_a = parse_json_output(
             run_atm(root, shared_env_a, shared_a.workspace_dir, "doctor", "--json")
         )
@@ -338,33 +366,7 @@ def main() -> int:
         )
         shared_pid_a = assert_replacement_runtime_status(shared_doctor_a, label="workspace A")
         shared_pid_b = assert_replacement_runtime_status(shared_doctor_b, label="workspace B")
-        shared_daemon_pid = shared_pid_a
-        def ensure_member(
-            fixture_item: object,
-            env_item: dict[str, str],
-            member: str,
-        ) -> None:
-            completed = run_atm_result(
-                root,
-                env_item,
-                fixture_item.workspace_dir,  # type: ignore[attr-defined]
-                "teams",
-                "add-member",
-                fixture_item.team_name,  # type: ignore[attr-defined]
-                member,
-                "--json",
-            )
-            if completed["exit_code"] == 0:
-                return
-            stderr = str(completed.get("stderr", ""))
-            if "already exists in team" in stderr:
-                return
-            raise RuntimeError(json.dumps(completed, indent=2))
         daemon_pids_during = count_atm_daemon_processes()
-
-        for fixture_item, env_item in ((shared_a, shared_env_a), (shared_b, shared_env_b)):
-            ensure_member(fixture_item, env_item, fixture_item.operator)  # type: ignore[attr-defined]
-            ensure_member(fixture_item, env_item, fixture_item.recipient)  # type: ignore[attr-defined]
 
         def run_send(
             fixture_item: object,
@@ -387,6 +389,24 @@ def main() -> int:
                     stdin=stdin,
                 )
             )
+
+        tool_member = f"z21-tool-{unique}"
+        tool_dir = shared_a.atm_home / ".claude" / "teams" / "tool"
+        (tool_dir / "inboxes").mkdir(parents=True, exist_ok=True)
+        (tool_dir / "config.json").write_text('{"members":[]}\n', encoding="utf-8")
+        run_atm(root, shared_env_a, shared_a.workspace_dir, "teams", "add-member", "tool", tool_member, "--json")
+        tool_env = shared_env_a.copy()
+        tool_env["ATM_TEAM"] = "tool"
+        tool_env["ATM_IDENTITY"] = tool_member
+        tool_body = "tool-team-sender-proof"
+        tool_send = parse_json_output(run_atm(root, tool_env, shared_a.workspace_dir, "send", f"{shared_a.recipient}@{shared_a.team_name}", tool_body, "--json"))
+        tool_recipient_env = shared_env_a.copy()
+        tool_recipient_env["ATM_IDENTITY"] = shared_a.recipient
+        tool_read = parse_json_output(run_atm(root, tool_recipient_env, shared_a.workspace_dir, "read", "--team", shared_a.team_name, "--all", "--message-id", str(tool_send["message_id"]), "--json"))
+        tool_message = tool_read.get("message", {})
+        tool_sender_ok = (tool_send.get("outcome") == "sent" and isinstance(tool_message, dict)
+            and tool_message.get("from") == tool_member and tool_message.get("source_team") == "tool"
+            and tool_message.get("text") == tool_body)
 
         shared_send_a = run_send(shared_a, shared_env_a, "shared-host message from workspace A")
         shared_send_b = run_send(shared_b, shared_env_b, "shared-host message from workspace B")
@@ -547,6 +567,7 @@ def main() -> int:
             and shared_inline_send.get("outcome") == "sent"
             and shared_file_send.get("outcome") == "sent"
             and invalid_stdin_invariant_ok
+            and tool_sender_ok
             and all(input_bodies_ok)
             and shared_read_ack_a["read"].get("selected_message_id") == shared_message_id_a
             and shared_read_ack_b["read"].get("selected_message_id") == shared_message_id_b
@@ -563,6 +584,7 @@ def main() -> int:
                     {
                         "status": "passed",
                         "note": "two workspaces with one shared ATM_HOME daemon/database/log root handled raw CLI send/read/ack traffic without cross-workspace leakage; invalid stdin failed locally without changing daemon PID set",
+                        "tool_sender_ok": tool_sender_ok,
                         "daemon_pids_before": daemon_pids_before,
                         "daemon_pids_during": daemon_pids_during,
                     }
@@ -576,6 +598,9 @@ def main() -> int:
                     "status": "failed",
                     "doctor_a": shared_doctor_a,
                     "doctor_b": shared_doctor_b,
+                    "tool_send": tool_send,
+                    "tool_read": tool_read,
+                    "tool_sender_ok": tool_sender_ok,
                     "send_a": shared_send_a,
                     "send_b": shared_send_b,
                     "invalid_stdin_send": invalid_stdin_send,
@@ -600,24 +625,18 @@ def main() -> int:
         )
         return 1
     finally:
-        terminate_process(shared_daemon_pid)
-        wait_for_process_exit(
-            shared_daemon_pid,
-            process_label="shared-host smoke daemon",
-        )
-        daemon_pids_after = count_atm_daemon_processes()
-        if injected_leak_child is not None and injected_leak_child.poll() is None:
-            injected_leak_child.terminate()
-            injected_leak_child.wait(timeout=5)
-            raise RuntimeError(
-                "shared-host smoke leak fault injection detected a surviving child process"
-            )
-        assert_no_process_leak(
-            daemon_pids_before,
-            daemon_pids_after,
-            smoke_label="shared-host smoke",
-        )
-        shutil.rmtree(shared_host_fixture_pair.root, ignore_errors=True)
+        try:
+            stop_owned_daemon(daemon)
+        finally:
+            try:
+                daemon_pids_after = count_atm_daemon_processes()
+                if injected_leak_child is not None and injected_leak_child.poll() is None:
+                    injected_leak_child.terminate()
+                    injected_leak_child.wait(timeout=5)
+                    raise RuntimeError("shared-host smoke leak fault injection detected a surviving child process")
+                assert_no_process_leak(daemon_pids_before, daemon_pids_after, smoke_label="shared-host smoke")
+            finally:
+                shutil.rmtree(shared_host_fixture_pair.root, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -9,8 +9,7 @@ use crate::types::{AgentName, ChatId, HostName, PaneId, TaskId, TeamName};
 #[doc(inline)]
 pub use atm_storage::contract::RosterStore as DurableRosterStore;
 pub use atm_storage::contract::{
-    AckTransition, AsyncMailboxReader, MailboxScope, Message, MessageKey, MessageQuery,
-    ReadLaneError,
+    AsyncMailboxReader, MailboxScope, Message, MessageKey, MessageQuery, ReadLaneError,
 };
 pub use atm_storage::{
     AsyncTaskLedgerReader, BuiltInNudgeTemplateKind, DAEMON_ACTOR_NAME, EscalationScope,
@@ -92,7 +91,6 @@ mod message_received_hook_emitter;
 mod store;
 mod task_commands;
 mod template_composer;
-mod tool_sender;
 
 pub use crate::hook::HookTarget;
 pub use atm_storage::request_budget::{
@@ -145,9 +143,6 @@ pub use store::*;
 pub use template_composer::{
     RenderedBody, SourceSpan, TemplateComposer, TemplateInspection, TemplateReference,
     TemplateReferenceKind, TemplateRoot, TemplateSource,
-};
-pub use tool_sender::{
-    SenderClaim, ToolSenderCapability, claim_verified_tool_runtime, resolve_sender_claim,
 };
 
 /// BOUNDARY-StatusSource — see docs/atm-core/boundaries.md.

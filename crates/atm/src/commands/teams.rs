@@ -435,14 +435,14 @@ impl AddMemberCommand {
                 },
             )
         } else {
-            AddMemberRequest::new(
+            AddMemberRequest::new_with_backend(
                 atm_home_dir,
                 &self.team,
                 &self.member,
                 self.agent_type,
                 self.model,
                 member_home_dir,
-                self.pane_id,
+                atm_core::team_admin::BackendOptions::tmux_pane(self.pane_id.as_deref()),
             )
         }?;
         request
@@ -459,12 +459,20 @@ impl BackupCommand {
         let outcome = with_retained_roster_store(|roster_store| {
             team_admin::backup_team_with_roster_store(roster_store, request)
         })?;
+        if let Some(warning) = backup_skipped_warning(outcome.skipped_entries, json) {
+            eprintln!("{warning}");
+        }
         output::print_backup_result(&outcome, json)
     }
 
     fn build_request(self, home_dir: PathBuf) -> Result<BackupRequest> {
         BackupRequest::new(home_dir, &self.team).map_err(Into::into)
     }
+}
+
+fn backup_skipped_warning(skipped: usize, json: bool) -> Option<String> {
+    (!json && skipped > 0)
+        .then(|| format!("Warning: skipped {skipped} unreadable directory entries during backup"))
 }
 
 impl SetNudgeTemplateCommand {
@@ -576,7 +584,7 @@ impl UpdateMemberCommand {
                 },
             )
         } else {
-            UpdateMemberRequest::new(
+            UpdateMemberRequest::new_with_backend(
                 caller_context.caller_identity,
                 caller_context.caller_team,
                 &self.team,
@@ -586,7 +594,7 @@ impl UpdateMemberCommand {
                 self.harness,
                 self.agent_type,
                 self.model,
-                self.pane_id,
+                atm_core::team_admin::BackendOptions::tmux_pane(self.pane_id.as_deref()),
             )
         }?;
         request
@@ -626,10 +634,24 @@ impl RestoreCommand {
             team_admin::restore_team_with_roster_store(roster_store, request)
         })? {
             RestoreResult::Applied(outcome) => {
+                if !json && outcome.skipped_entries > 0 {
+                    eprintln!(
+                        "Warning: skipped {} unreadable directory entries during restore",
+                        outcome.skipped_entries
+                    );
+                }
                 reload_runtime_view().await?;
                 output::print_restore_result(&outcome, json)
             }
-            RestoreResult::DryRun(plan) => output::print_restore_plan(&plan, json),
+            RestoreResult::DryRun(plan) => {
+                if !json && plan.skipped_entries > 0 {
+                    eprintln!(
+                        "Warning: skipped {} unreadable directory entries while planning restore",
+                        plan.skipped_entries
+                    );
+                }
+                output::print_restore_plan(&plan, json)
+            }
         }
     }
 
@@ -1008,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn set_nudge_template_rejects_retired_task_kind_with_hint() {
+    fn set_nudge_template_rejects_retired_task_kind_as_unsupported() {
         for kind in [
             "task",
             "acknowledge_task",
@@ -1034,7 +1056,9 @@ mod tests {
             let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
             assert_eq!(atm_error.code(), AtmErrorCode::MessageValidationFailed);
             assert!(
-                atm_error.message().contains("use one of task_queued"),
+                atm_error.message().contains(&format!(
+                    "unsupported built-in nudge template kind `{kind}`"
+                )),
                 "{atm_error}"
             );
             assert_eq!(crate::exit_code_for_atm_error(atm_error), 3);
@@ -1113,7 +1137,9 @@ mod tests {
 
         assert_eq!(request.atm_home_dir.as_ref(), atm_home_dir.as_path());
         assert_eq!(request.member_home_dir.as_ref(), member_home_dir.as_path());
-        assert_eq!(request.tmux_pane_id.as_deref(), Some("%17"));
+        assert!(
+            matches!(request.local_backend, Some(atm_core::delivery_channel::LocalMessageReceivedBackend::Tmux { ref pane_id }) if pane_id.as_str() == "%17")
+        );
     }
 
     #[test]
@@ -1252,7 +1278,9 @@ mod tests {
             request.home_dir.as_ref().map(AsRef::as_ref),
             Some(member_home_dir.as_path())
         );
-        assert_eq!(request.tmux_pane_id.as_deref(), Some("%17"));
+        assert!(
+            matches!(request.local_backend, Some(atm_core::delivery_channel::LocalMessageReceivedBackend::Tmux { ref pane_id }) if pane_id.as_str() == "%17")
+        );
     }
 
     #[test]
@@ -1481,6 +1509,16 @@ mod tests {
                 .block_on(command.run(&CliObservability::fallback()))
                 .expect("teams --members run");
         });
+    }
+
+    #[test]
+    fn backup_cli_reports_skipped_entries_only_for_human_output() {
+        assert_eq!(
+            super::backup_skipped_warning(1, false).as_deref(),
+            Some("Warning: skipped 1 unreadable directory entries during backup")
+        );
+        assert_eq!(super::backup_skipped_warning(0, false), None);
+        assert_eq!(super::backup_skipped_warning(1, true), None);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use atm_core::LocalServiceRuntime;
-use atm_core::api::RequestDeadline;
+use atm_core::api::{AuthenticatedIngress, RequestDeadline};
 use atm_core::send::{
     SendMessageSource, WriteRequest, WriteSourcePreflight, preflight_write_source_request,
 };
@@ -82,7 +82,10 @@ pub struct BoundedBlockingBridge {
     permits: Arc<tokio::sync::Semaphore>,
     runtime_health: RuntimeHealth,
     #[cfg(test)]
-    clock: Option<Arc<dyn Fn() -> std::time::Instant + Send + Sync>>,
+    clock: Option<(
+        Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+        std::time::Instant,
+    )>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +126,7 @@ impl BoundedBlockingBridge {
 
     #[cfg(test)]
     fn now(&self) -> std::time::Instant {
-        if let Some(clock) = &self.clock {
+        if let Some((clock, _)) = &self.clock {
             return clock();
         }
         std::time::Instant::now()
@@ -133,16 +136,22 @@ impl BoundedBlockingBridge {
     pub(crate) fn set_test_clock(
         &mut self,
         clock: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+        deadline_at: std::time::Instant,
     ) {
-        self.clock = Some(clock);
+        self.clock = Some((clock, deadline_at));
     }
 
     #[cfg(test)]
     fn remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
         match &self.clock {
-            Some(clock) => {
-                let millis = deadline.remaining_ms_at(clock());
-                (millis != 0).then(|| std::time::Duration::from_millis(millis))
+            Some((clock, deadline_at)) => {
+                assert_eq!(
+                    deadline,
+                    RequestDeadline::after_at(*deadline_at, std::time::Duration::ZERO)
+                );
+                deadline_at
+                    .checked_duration_since(clock())
+                    .filter(|duration| !duration.is_zero())
             }
             None => deadline.remaining(),
         }
@@ -395,8 +404,14 @@ impl ControlPathSyncBridge {
     pub(crate) fn set_test_clock(
         &mut self,
         clock: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+        deadline_at: std::time::Instant,
     ) {
-        self.bridge.set_test_clock(clock);
+        self.bridge.set_test_clock(clock, deadline_at);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deadline_expired(&self, deadline: RequestDeadline) -> bool {
+        self.bridge.remaining(deadline).is_none()
     }
 
     pub(crate) fn blocking_bridge(&self) -> &BoundedBlockingBridge {
@@ -522,7 +537,7 @@ pub(super) fn hook_warning(error: AtmError) -> WarningEntry {
     )
 }
 
-pub(super) fn validate_graft_receiver_member(
+pub(super) fn validate_roster_member(
     runtime: &LocalServiceRuntime,
     team: &TeamName,
     agent: &AgentName,
@@ -531,4 +546,55 @@ pub(super) fn validate_graft_receiver_member(
         return Err(AtmError::agent_not_found(agent.as_str(), team.as_str()));
     }
     Ok(())
+}
+
+pub(super) fn require_local_ingress(
+    ingress: AuthenticatedIngress,
+    message: &str,
+) -> Result<(), AtmError> {
+    if ingress != AuthenticatedIngress::Local {
+        return Err(AtmError::validation(message));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod deadline_precision_tests {
+    use super::{BoundedBlockingBridge, RequestDeadline, RuntimeHealth};
+    use std::{
+        num::NonZeroUsize,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn controlled_deadline_preserves_submillisecond_precision() {
+        let now = Instant::now();
+        let mut bridge =
+            BoundedBlockingBridge::new(NonZeroUsize::new(1).unwrap(), RuntimeHealth::default());
+        for duration in [
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            Duration::from_millis(1),
+        ] {
+            bridge.set_test_clock(Arc::new(move || now), now + duration);
+            assert_eq!(
+                bridge.remaining(RequestDeadline::after_at(now, duration)),
+                Some(duration)
+            );
+        }
+        bridge.set_test_clock(Arc::new(move || now), now);
+        assert_eq!(
+            bridge.remaining(RequestDeadline::after_at(now, Duration::ZERO)),
+            None
+        );
+        bridge.set_test_clock(Arc::new(move || now), now - Duration::from_nanos(1));
+        assert_eq!(
+            bridge.remaining(RequestDeadline::after_at(
+                now - Duration::from_nanos(1),
+                Duration::ZERO
+            )),
+            None
+        );
+    }
 }

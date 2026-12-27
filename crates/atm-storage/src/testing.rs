@@ -29,12 +29,12 @@ pub use crate::contract::DummyPendingNudgeStore;
 
 pub mod cron_schedule_store;
 pub mod cron_transition_store;
+mod graft;
 pub mod hook_registration_store;
-pub mod tool_sender_registry;
 pub use cron_schedule_store::InMemoryCronScheduleStore;
 pub use cron_transition_store::{InMemoryCommittedCronNoticeRecord, InMemoryCronTransitionStore};
+pub use graft::InMemoryGraftReceiverEndpointStore;
 pub use hook_registration_store::{ActiveAllPause, InMemoryHookRegistrationStore};
-pub use tool_sender_registry::InMemoryToolSenderRegistry;
 
 /// A `GraftReceiverEndpointStore` that accepts every write and reports no
 /// lease. Used by callers that need a wired store to compile against but
@@ -869,6 +869,7 @@ pub(crate) struct PendingStoreState {
     rearm_failure: Option<AtmError>,
     operation_calls: std::sync::atomic::AtomicUsize,
     rearm_calls: std::sync::atomic::AtomicUsize,
+    rearm_arguments: std::sync::Mutex<Vec<(MemberKey, AtmMessageId, IsoTimestamp)>>,
     mark_pending_calls: std::sync::Mutex<Vec<(MemberKey, AtmMessageId)>>,
 }
 
@@ -881,6 +882,7 @@ impl Default for DummyPendingNudgeStore {
             rearm_failure: None,
             operation_calls: std::sync::atomic::AtomicUsize::new(0),
             rearm_calls: std::sync::atomic::AtomicUsize::new(0),
+            rearm_arguments: std::sync::Mutex::new(Vec::new()),
             mark_pending_calls: std::sync::Mutex::new(Vec::new()),
         })
     }
@@ -995,7 +997,26 @@ impl DummyPendingNudgeStore {
             .map_or(Ok(()), |inner| inner.release_pending(member, claim))
     }
 
-    pub(crate) fn rearm_failure(&self) -> Option<AtmError> {
+    /// Returns the recorded rearm inputs for deterministic fixture assertions.
+    pub fn rearm_arguments(&self) -> Vec<(MemberKey, AtmMessageId, IsoTimestamp)> {
+        self.0
+            .rearm_arguments
+            .lock()
+            .expect("rearm arguments")
+            .clone()
+    }
+
+    pub(crate) fn rearm_failure(
+        &self,
+        member: &MemberKey,
+        msg: &AtmMessageId,
+        next_due: IsoTimestamp,
+    ) -> Option<AtmError> {
+        self.0
+            .rearm_arguments
+            .lock()
+            .expect("rearm arguments")
+            .push((member.clone(), *msg, next_due));
         self.record_operation();
         self.0
             .rearm_calls

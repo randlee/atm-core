@@ -179,10 +179,6 @@ impl AtmError {
         )
     }
 
-    pub fn identity_conflict(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::IdentityConflict, message)
-    }
-
     pub fn member_already_exists(member: &str, team: &str) -> Self {
         Self::new(
             AtmErrorCode::MemberAlreadyExists,
@@ -222,15 +218,6 @@ impl AtmError {
     /// Reports an unsupported durable or environment peer-wire selector.
     pub fn peer_wire_mode_source_forbidden(message: impl Into<String>) -> Self {
         Self::new(AtmErrorCode::PeerWireModeSourceForbidden, message)
-    }
-
-    /// Reports an attempt to treat untrusted plaintext diagnostics as
-    /// authenticated peer transport.
-    pub fn peer_wire_plaintext_authentication_required(message: impl Into<String>) -> Self {
-        Self::new(
-            AtmErrorCode::PeerWirePlaintextAuthenticationRequired,
-            message,
-        )
     }
 
     pub fn peer_config_validation(message: impl Into<String>) -> Self {
@@ -273,10 +260,6 @@ impl AtmError {
         Self::new(AtmErrorCode::RuntimeRootInvalid, message)
     }
 
-    pub fn runtime_bootstrap_refused(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::RuntimeBootstrapRefused, message)
-    }
-
     pub fn socket_override_forbidden(message: impl Into<String>) -> Self {
         Self::new(AtmErrorCode::SocketOverrideForbidden, message)
     }
@@ -289,35 +272,12 @@ impl AtmError {
         Self::new(AtmErrorCode::DaemonLifecycleWedge, message)
     }
 
-    pub fn daemon_advisory_session_already_registered(message: impl Into<String>) -> Self {
-        Self::new(
-            AtmErrorCode::DaemonAdvisorySessionAlreadyRegistered,
-            message,
-        )
-    }
-
-    pub fn daemon_advisory_session_not_registered(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::DaemonAdvisorySessionNotRegistered, message)
-    }
-
-    pub fn daemon_advisory_session_cleanup_failed(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::DaemonAdvisorySessionCleanupFailed, message)
-    }
-
-    pub fn daemon_launch_gate_rejected(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::DaemonLaunchGateRejected, message)
-    }
-
     pub fn daemon_serving_state_rejected(message: impl Into<String>) -> Self {
         Self::new(AtmErrorCode::DaemonServingStateRejected, message)
     }
 
     pub fn daemon_stale_owner_recovery_failed(message: impl Into<String>) -> Self {
         Self::new(AtmErrorCode::DaemonStaleOwnerRecoveryFailed, message)
-    }
-
-    pub fn daemon_auto_start_failed(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::DaemonAutoStartFailed, message)
     }
 
     /// Reports bounded daemon admission capacity without claiming the daemon is unavailable.
@@ -334,10 +294,6 @@ impl AtmError {
 
     pub fn help_topic_not_found(message: impl Into<String>) -> Self {
         Self::new(AtmErrorCode::HelpTopicNotFound, message)
-    }
-
-    pub fn test_fake_transport_injection_failed(message: impl Into<String>) -> Self {
-        Self::new(AtmErrorCode::TestFakeTransportInjectionFailed, message)
     }
 
     pub fn team_unavailable() -> Self {
@@ -525,19 +481,6 @@ impl AtmError {
         Self::new(AtmErrorCode::MailboxLockFailed, message)
     }
 
-    pub fn mailbox_lock_read_only_filesystem(
-        operation: impl fmt::Display,
-        path: &std::path::Path,
-    ) -> Self {
-        Self::new(
-            AtmErrorCode::MailboxLockReadOnlyFilesystem,
-            format!(
-                "mailbox lock {operation} failed for {}: filesystem is read-only",
-                path.display()
-            ),
-        )
-    }
-
     pub fn mailbox_lock_timeout(path: &std::path::Path) -> Self {
         Self::new(
             AtmErrorCode::MailboxLockTimeout,
@@ -690,11 +633,6 @@ mod tests {
                 AtmError::peer_wire_mode_source_forbidden("ATM_PEER_WIRE_SECURITY"),
                 "ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN",
                 "daemon launch argument",
-            ),
-            (
-                AtmError::peer_wire_plaintext_authentication_required("authenticated proof"),
-                "ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED",
-                "mutual-TLS mode",
             ),
         ];
 

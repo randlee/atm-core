@@ -7,11 +7,12 @@ use atm_herdr::HerdrClientConfig;
 use serde::Deserialize;
 
 #[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
 struct RawHerdrConfig {
     transport: Option<HerdrTransportKind>,
     binary_path: Option<PathBuf>,
     socket_path: Option<PathBuf>,
+    #[serde(flatten)]
+    unknown: std::collections::BTreeMap<String, toml::Value>,
 }
 #[derive(Deserialize, Default)]
 struct RawConfig {
@@ -54,6 +55,15 @@ pub(crate) fn daemon_herdr_config(env: &dyn EnvSource) -> Result<DaemonHerdrConf
         .with_cause(error)
     })?;
     let herdr = raw.herdr.unwrap_or_default();
+    for key in herdr.unknown.keys() {
+        tracing::warn!(
+            code = AtmErrorCode::WarningMalformedAtmFieldIgnored.as_str(),
+            action = "herdr_config_load",
+            outcome = "ignored",
+            path = %path.display(), key,
+            "unknown [herdr] configuration key"
+        );
+    }
     let client = HerdrClientConfig::try_new(
         herdr.transport.unwrap_or(HerdrTransportKind::Socket),
         herdr.binary_path,
@@ -177,20 +187,6 @@ mod tests {
 
         assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
         assert!(error.detail().contains(path.to_str().expect("utf8 path")));
-        assert!(error.cause().is_some());
-    }
-
-    #[test]
-    fn rejects_unknown_herdr_key_with_file_context() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let path = home.path().join(".atm.toml");
-        std::fs::write(&path, "[herdr]\nunknown = \"value\"\n").expect("write config");
-
-        let error = daemon_herdr_config(&env_for(&home)).expect_err("must fail");
-
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(error.detail().contains(path.to_str().expect("utf8 path")));
-        assert!(error.detail().contains("unknown"));
         assert!(error.cause().is_some());
     }
 

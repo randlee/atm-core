@@ -34,9 +34,12 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
+#[cfg(unix)]
+use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroUsize};
 #[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -103,8 +106,7 @@ use unix_socket::{
 };
 
 pub use bare_cli_fifo::{
-    BARE_CLI_FIFO_CAPACITY, BareCliFifo, BareCliQueueFullDrops, append_bare_cli_message,
-    drain_bare_cli_messages,
+    BareCliFifo, BareCliQueueFullDrops, append_bare_cli_message, drain_bare_cli_messages,
 };
 #[cfg(unix)]
 pub use client::unix_socket_client;
@@ -115,18 +117,13 @@ pub use client::{
     preferred_local_client, selected_write_transport, shared_direct_peer_client,
 };
 pub use cron_delivery::{CronLifecycleNudgerAdapter, CronModuleMailDeliveryAdapter};
-pub use diagnostics_route::{DEFAULT_DIAGNOSTICS_LIMIT, MAX_DIAGNOSTICS_LIMIT};
-pub use herdr_queue_wake::{
-    HERDR_MAX_CONSECUTIVE_RELEASES, HERDR_MAX_PROMPTS_PER_TICK, HERDR_POLL_INTERVAL_MS,
-    HerdrQueueWakePump,
-};
+pub use diagnostics_route::DEFAULT_DIAGNOSTICS_LIMIT;
+pub use herdr_queue_wake::{HERDR_MAX_PROMPTS_PER_TICK, HerdrQueueWakePump};
 pub use hook_actions::UnhookedRouter;
-pub use hook_chains::ChainTracker;
 pub use hook_filter::{ActiveHookSnapshot, HookedTaskCommands};
 pub use loopback_tcp::LoopbackTcpConfig;
-pub use message_handler::{
-    AuthenticatedConnector, CanonicalWriteHandler, canonical_api_router, canonical_message_router,
-};
+pub use message_handler::CanonicalWriteHandler;
+use message_handler::{AuthenticatedConnector, canonical_api_router};
 pub use peer_connection_pool::{PeerConnectionPool, PeerPoolConfig};
 pub use peer_stream::{
     AcceptedPeerStream, AuthenticatedPeerStream, EstablishedPeerStream, PeerStreamAdapter,
@@ -137,7 +134,6 @@ pub use runtime_health::{MemberStateTransitionSink, RuntimeHealth};
 use runtime_maintenance::{ABORT_JOIN_GRACE, ENDPOINT_CLEANUP_RESERVE, join_aborted};
 pub use runtime_maintenance::{Draining, Running, RuntimeMaintenance, Stopped};
 pub use storage_and_nudge_router::StorageAndNudgeRouter;
-pub use task_commands::NormalTaskCommands;
 
 /// Validated configuration for the maintained Tokio HTTP runtime.
 ///
@@ -146,6 +142,7 @@ pub use task_commands::NormalTaskCommands;
 #[derive(Clone)]
 pub struct HttpRuntimeConfig {
     loopback_tcp: LoopbackTcpConfig,
+    #[cfg(unix)]
     unix_socket: Option<UnixSocketConfig>,
     direct_peer_tcp: Option<DirectPeerTcpConfig>,
     peer_stream_adapter: Option<Arc<dyn PeerStreamAdapter>>,
@@ -156,10 +153,11 @@ pub struct HttpRuntimeConfig {
 
 impl std::fmt::Debug for HttpRuntimeConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HttpRuntimeConfig")
-            .field("loopback_tcp", &self.loopback_tcp)
-            .field("unix_socket", &self.unix_socket)
+        let mut debug = formatter.debug_struct("HttpRuntimeConfig");
+        debug.field("loopback_tcp", &self.loopback_tcp);
+        #[cfg(unix)]
+        debug.field("unix_socket", &self.unix_socket);
+        debug
             .field("direct_peer_tcp", &self.direct_peer_tcp)
             .field(
                 "peer_stream_adapter",
@@ -178,12 +176,13 @@ impl HttpRuntimeConfig {
     #[must_use]
     pub fn new(
         loopback_tcp: LoopbackTcpConfig,
-        unix_socket: Option<UnixSocketConfig>,
+        #[cfg(unix)] unix_socket: Option<UnixSocketConfig>,
         limits: RuntimeLimits,
         timeouts: RuntimeTimeouts,
     ) -> Self {
         Self {
             loopback_tcp,
+            #[cfg(unix)]
             unix_socket,
             direct_peer_tcp: None,
             peer_stream_adapter: None,
@@ -232,7 +231,6 @@ impl HttpRuntimeConfig {
 #[derive(Debug, Clone)]
 pub struct DirectPeerTcpConfig {
     port: u16,
-    allow_ephemeral_test_port: bool,
 }
 
 impl DirectPeerTcpConfig {
@@ -246,10 +244,7 @@ impl DirectPeerTcpConfig {
     /// Production composition can use only validated launch configuration.
     #[must_use]
     pub(crate) fn new(port: u16) -> Self {
-        Self {
-            port,
-            allow_ephemeral_test_port: false,
-        }
+        Self { port }
     }
 
     /// Test-support-only isolated listener selection without a probe/rebind race.
@@ -259,10 +254,7 @@ impl DirectPeerTcpConfig {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn ephemeral_for_test() -> Self {
-        Self {
-            port: 0,
-            allow_ephemeral_test_port: true,
-        }
+        Self { port: 0 }
     }
 
     #[must_use]
@@ -273,38 +265,17 @@ impl DirectPeerTcpConfig {
 
 /// Unix-domain socket preflight input.
 ///
-/// The data type remains available on every target so shared configuration can
-/// be decoded consistently, but a configured Unix socket is accepted only on
-/// Unix. AL.1 never binds it; later Unix adapter work owns binding, ownership,
-/// and permission application.
+/// This configuration is available on Unix, where the runtime binds and
+/// validates the socket alongside its loopback TCP listener.
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub struct UnixSocketConfig {
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "AL.5 owns Unix socket ownership application; AL.1 retains its validated configuration input"
-        )
-    )]
     path: PathBuf,
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "AL.5 owns Unix socket ownership application; AL.1 retains its validated configuration input"
-        )
-    )]
     owner_uid: UnixSocketOwnerUid,
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "AL.5 owns Unix socket ownership application; AL.1 retains its validated configuration input"
-        )
-    )]
     mode: UnixSocketMode,
 }
 
+#[cfg(unix)]
 impl UnixSocketConfig {
     #[must_use]
     pub fn new(path: PathBuf, owner_uid: UnixSocketOwnerUid, mode: UnixSocketMode) -> Self {
@@ -318,16 +289,11 @@ impl UnixSocketConfig {
 
 /// Validated Unix socket owner identity, kept distinct from its mode so
 /// composition cannot accidentally swap two numeric configuration values.
-#[cfg_attr(
-    not(unix),
-    expect(
-        dead_code,
-        reason = "AL.5 retains Unix socket configuration for cross-platform decoding; ownership application is Unix-only"
-    )
-)]
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub struct UnixSocketOwnerUid(NonZeroU32);
 
+#[cfg(unix)]
 impl UnixSocketOwnerUid {
     #[must_use]
     pub const fn new(value: NonZeroU32) -> Self {
@@ -343,16 +309,11 @@ impl UnixSocketOwnerUid {
 }
 
 /// Configured Unix socket permission bits, distinct from the owner identity.
-#[cfg_attr(
-    not(unix),
-    expect(
-        dead_code,
-        reason = "AL.5 retains Unix socket configuration for cross-platform decoding; permission application is Unix-only"
-    )
-)]
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub struct UnixSocketMode(NonZeroU32);
 
+#[cfg(unix)]
 impl UnixSocketMode {
     #[must_use]
     pub const fn new(value: NonZeroU32) -> Self {
@@ -408,15 +369,13 @@ impl NonZeroDuration {
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeTimeouts {
     request: Duration,
-    shutdown: Duration,
 }
 
 impl RuntimeTimeouts {
     #[must_use]
-    pub const fn new(request: NonZeroDuration, shutdown: NonZeroDuration) -> Self {
+    pub const fn new(request: NonZeroDuration) -> Self {
         Self {
             request: request.get(),
-            shutdown: shutdown.get(),
         }
     }
 }
@@ -488,27 +447,29 @@ impl HttpRuntimeBuilder {
             return Err(error);
         }
         Ok(HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
-            state: Configured,
+            state: Configured {
+                config: self.config,
+                handler: self.handler,
+                maintenance: self.maintenance,
+                diagnostic_counters: self.diagnostic_counters,
+                diagnostic_timeline: self.diagnostic_timeline,
+            },
         })
     }
 }
 
 /// Validated but not started runtime state.
-pub struct Configured;
-/// Non-cloneable lifecycle owner. State transitions consume this value.
-pub struct HttpRuntime<State> {
+pub struct Configured {
     config: HttpRuntimeConfig,
     handler: Arc<dyn CanonicalWriteHandler>,
-    health: RuntimeHealth,
     maintenance: Option<Arc<dyn RuntimeMaintenance>>,
     diagnostic_counters: Option<Arc<dyn DiagnosticCountersSource>>,
     diagnostic_timeline: Option<Arc<dyn atm_runtime::DiagnosticTimelineStore>>,
+}
+/// Non-cloneable lifecycle owner. State transitions consume this value.
+pub struct HttpRuntime<State> {
+    health: RuntimeHealth,
     state: State,
 }
 
@@ -528,22 +489,28 @@ impl HttpRuntime<Configured> {
     pub async fn start(self) -> Result<HttpRuntime<Running>, AtmError> {
         ensure_process_descriptor_limit();
         let (listener, local_address) =
-            runtime_listener::bind_loopback_listener(&self.config, &self.health).await?;
+            runtime_listener::bind_loopback_listener(&self.state.config, &self.health).await?;
         // Every enabled listener must be bound before publishing the loopback
         // endpoint record.  Otherwise a client could observe a Ready-looking
         // record while the additive UDS adapter still fails to start.
-        let direct_peer_listener =
-            runtime_listener::bind_configured_direct_peer_listener(&self.config, &self.health)
-                .await?;
+        let direct_peer_listener = runtime_listener::bind_configured_direct_peer_listener(
+            &self.state.config,
+            &self.health,
+        )
+        .await?;
         let direct_peer_address = direct_peer_listener
             .as_ref()
             .and_then(|listener| listener.local_addr().ok());
         #[cfg(unix)]
         let unix_listener =
-            runtime_listener::bind_configured_unix_listener(&self.config, &self.health).await?;
-        let (capability, endpoint_record) =
-            runtime_listener::publish_loopback_endpoint(&self.config, local_address, &self.health)
+            runtime_listener::bind_configured_unix_listener(&self.state.config, &self.health)
                 .await?;
+        let (capability, endpoint_record) = runtime_listener::publish_loopback_endpoint(
+            &self.state.config,
+            local_address,
+            &self.health,
+        )
+        .await?;
         let (shutdown_tx, shutdown_rx) = watch::channel(());
         let maintenance_shutdown_rx = shutdown_rx.clone();
         let (server_stopped_tx, server_stopped_rx) = watch::channel(false);
@@ -551,45 +518,32 @@ impl HttpRuntime<Configured> {
         let loopback_router = authenticated_loopback_router(canonical_router.clone(), capability);
         let direct_peer = build_direct_peer_server(
             direct_peer_listener,
-            &self.config,
-            Arc::clone(&self.handler),
+            &self.state.config,
+            Arc::clone(&self.state.handler),
         );
-        let server_task = match start_server_task(ServerTaskInputs {
-            listener,
-            loopback_router,
-            direct_peer,
-            #[cfg(unix)]
-            canonical_router,
-            #[cfg(unix)]
-            unix_listener,
-            max_connections: self.config.limits.max_connections,
-            header_read_timeout: self.config.timeouts.request,
-            shutdown_tx: shutdown_tx.clone(),
-            shutdown_rx,
+        let server_task = spawn_supervised_server(
+            self.health.clone(),
             server_stopped_tx,
-            health: self.health.clone(),
-        })
-        .await
-        {
-            Ok(server_task) => server_task,
-            Err(error) => {
-                let _ = cleanup_loopback_endpoint_record(endpoint_record).await;
-                self.health.mark_not_ready(error.to_string());
-                return Err(error);
-            }
-        };
+            drain_server_group(ServerGroupInputs {
+                loopback: (listener, loopback_router),
+                direct_peer,
+                #[cfg(unix)]
+                unix_socket: unix_listener
+                    .map(|(listener, cleanup)| (listener, cleanup, canonical_router)),
+                max_connections: self.state.config.limits.max_connections,
+                header_read_timeout: self.state.config.timeouts.request,
+                shutdown_tx: shutdown_tx.clone(),
+                shutdown_rx,
+            }),
+        );
         self.health.mark_ready();
         let maintenance_task = self
+            .state
             .maintenance
             .as_ref()
             .map(|maintenance| maintenance.start(maintenance_shutdown_rx));
         Ok(HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
             state: Running {
                 local_address,
                 direct_peer_address,
@@ -600,6 +554,26 @@ impl HttpRuntime<Configured> {
                 endpoint_record,
             },
         })
+    }
+    fn canonical_router(&self) -> axum::Router {
+        let auxiliary_routes = with_auxiliary_admission(
+            health_route::health_router(self.state.diagnostic_counters.clone()).merge(
+                diagnostics_route::diagnostics_router(
+                    self.state.diagnostic_timeline.clone(),
+                    self.state.config.timeouts.request,
+                    self.state.config.limits.max_connections,
+                ),
+            ),
+            self.state.config.limits.max_connections,
+        );
+
+        canonical_api_router(
+            Arc::clone(&self.state.handler),
+            AuthenticatedConnector::local(),
+            self.state.config.limits,
+            self.state.config.timeouts,
+        )
+        .merge(auxiliary_routes)
     }
 }
 
@@ -629,45 +603,6 @@ fn with_auxiliary_admission(router: axum::Router, max_connections: usize) -> axu
             .layer(tower::limit::ConcurrencyLimitLayer::new(max_connections))
             .service(router),
     )
-}
-
-impl HttpRuntime<Configured> {
-    fn canonical_router(&self) -> axum::Router {
-        let auxiliary_routes = with_auxiliary_admission(
-            health_route::health_router(self.diagnostic_counters.clone()).merge(
-                diagnostics_route::diagnostics_router(
-                    self.diagnostic_timeline.clone(),
-                    self.config.timeouts.request,
-                    self.config.limits.max_connections,
-                ),
-            ),
-            self.config.limits.max_connections,
-        );
-
-        canonical_api_router(
-            Arc::clone(&self.handler),
-            AuthenticatedConnector::local(),
-            self.config.limits,
-            self.config.timeouts,
-        )
-        .merge(auxiliary_routes)
-    }
-}
-
-struct ServerTaskInputs {
-    listener: TcpListener,
-    loopback_router: axum::Router,
-    direct_peer: Option<DirectPeerServer>,
-    #[cfg(unix)]
-    canonical_router: axum::Router,
-    #[cfg(unix)]
-    unix_listener: Option<(UnixListener, UnixSocketPathGuard)>,
-    max_connections: usize,
-    header_read_timeout: Duration,
-    shutdown_tx: watch::Sender<()>,
-    shutdown_rx: watch::Receiver<()>,
-    server_stopped_tx: watch::Sender<bool>,
-    health: RuntimeHealth,
 }
 
 enum DirectPeerServer {
@@ -717,44 +652,6 @@ where
     })
 }
 
-async fn start_server_task(
-    inputs: ServerTaskInputs,
-) -> Result<JoinHandle<std::io::Result<()>>, AtmError> {
-    let ServerTaskInputs {
-        listener,
-        loopback_router,
-        direct_peer,
-        #[cfg(unix)]
-        canonical_router,
-        #[cfg(unix)]
-        unix_listener,
-        max_connections,
-        header_read_timeout,
-        shutdown_tx,
-        shutdown_rx,
-        server_stopped_tx,
-        health,
-    } = inputs;
-    Ok(spawn_supervised_server(
-        health,
-        server_stopped_tx,
-        async move {
-            drain_server_group(ServerGroupInputs {
-                loopback: (listener, loopback_router),
-                direct_peer,
-                #[cfg(unix)]
-                unix_socket: unix_listener
-                    .map(|(listener, cleanup)| (listener, cleanup, canonical_router)),
-                max_connections,
-                header_read_timeout,
-                shutdown_rx,
-                shutdown_tx,
-            })
-            .await
-        },
-    ))
-}
-
 struct ServerGroupInputs {
     loopback: (TcpListener, axum::Router),
     direct_peer: Option<DirectPeerServer>,
@@ -789,13 +686,27 @@ async fn drain_server_group(inputs: ServerGroupInputs) -> std::io::Result<()> {
         shutdown_rx.clone(),
     ));
     if let Some(direct_peer) = direct_peer {
-        spawn_direct_peer_server(
-            &mut servers,
-            direct_peer,
-            max_connections,
-            header_read_timeout,
-            shutdown_rx.clone(),
-        );
+        match direct_peer {
+            DirectPeerServer::Plaintext(listener, router) => {
+                servers.spawn(serve_loopback_http1(
+                    listener,
+                    router,
+                    max_connections,
+                    header_read_timeout,
+                    shutdown_rx.clone(),
+                ));
+            }
+            DirectPeerServer::Authenticated(listener, adapter, handler, limits, timeouts) => {
+                servers.spawn(serve_authenticated_peer_http1(
+                    listener,
+                    adapter,
+                    handler,
+                    limits,
+                    timeouts,
+                    shutdown_rx.clone(),
+                ));
+            }
+        }
     }
     #[cfg(unix)]
     if let Some((listener, cleanup, router)) = unix_socket {
@@ -838,36 +749,6 @@ async fn drain_server_group(inputs: ServerGroupInputs) -> std::io::Result<()> {
     first
 }
 
-fn spawn_direct_peer_server(
-    servers: &mut tokio::task::JoinSet<std::io::Result<()>>,
-    direct_peer: DirectPeerServer,
-    max_connections: usize,
-    header_read_timeout: Duration,
-    shutdown_rx: watch::Receiver<()>,
-) {
-    match direct_peer {
-        DirectPeerServer::Plaintext(listener, router) => {
-            servers.spawn(serve_loopback_http1(
-                listener,
-                router,
-                max_connections,
-                header_read_timeout,
-                shutdown_rx,
-            ));
-        }
-        DirectPeerServer::Authenticated(listener, adapter, handler, limits, timeouts) => {
-            servers.spawn(serve_authenticated_peer_http1(
-                listener,
-                adapter,
-                handler,
-                limits,
-                timeouts,
-                shutdown_rx,
-            ));
-        }
-    }
-}
-
 impl HttpRuntime<Running> {
     /// Returns the actual listener address selected at start.
     #[must_use]
@@ -900,12 +781,7 @@ impl HttpRuntime<Running> {
         let _ = self.state.shutdown_tx.send(());
         self.health.begin_drain();
         HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
             state: Draining {
                 server_task: self.state.server_task,
                 maintenance_task: self.state.maintenance_task,
@@ -992,12 +868,7 @@ impl HttpRuntime<Draining> {
         self.health.mark_stopped();
         result?;
         Ok(HttpRuntime {
-            config: self.config,
-            handler: self.handler,
             health: self.health,
-            maintenance: self.maintenance,
-            diagnostic_counters: self.diagnostic_counters,
-            diagnostic_timeline: self.diagnostic_timeline,
             state: Stopped,
         })
     }
@@ -1027,10 +898,11 @@ mod tests {
     use super::{
         AcceptedPeerStream, AuthenticatedPeerStream, CanonicalWriteHandler, DirectPeerTcpConfig,
         HttpRuntimeBuilder, HttpRuntimeConfig, LoopbackTcpConfig, NonZeroDuration,
-        PeerStreamAdapter, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, UnixSocketConfig,
-        UnixSocketMode, UnixSocketOwnerUid, diagnostics_route, direct_peer_tcp_client,
-        health_route, with_auxiliary_admission,
+        PeerStreamAdapter, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, diagnostics_route,
+        direct_peer_tcp_client, health_route, with_auxiliary_admission,
     };
+    #[cfg(unix)]
+    use super::{UnixSocketConfig, UnixSocketMode, UnixSocketOwnerUid};
     use ulid::Ulid;
 
     struct TestRouter;
@@ -1125,11 +997,12 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for ImmediateCountingLoopbackRouter {}
 
     impl CanonicalWriteHandler for ImmediateCountingLoopbackRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1145,11 +1018,12 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for CountingLoopbackRouter {}
 
     impl CanonicalWriteHandler for CountingLoopbackRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1175,14 +1049,19 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for RecordingPeerRouter {}
 
     impl CanonicalWriteHandler for RecordingPeerRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            request: atm_core::send::WriteRequest,
+            request: atm_core::api::ApiRequest,
             ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
+            let atm_core::api::ApiRequest::Write(request) = request else {
+                panic!("expected write")
+            };
+            let request = *request;
             self.calls
                 .lock()
                 .expect("recorded peer calls")
@@ -1196,11 +1075,12 @@ mod tests {
     }
 
     impl CanonicalWriteHandler for TestRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1217,11 +1097,12 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for CanonicalUdsRouter {}
 
     impl CanonicalWriteHandler for CanonicalUdsRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1269,11 +1150,12 @@ mod tests {
 
     #[cfg(unix)]
     impl CanonicalWriteHandler for BlockingUdsRouter {
-        fn write(
+        fn dispatch_with_request_id(
             &self,
-            _request: atm_core::send::WriteRequest,
+            _request: atm_core::api::ApiRequest,
             _ingress: AuthenticatedIngress,
             _deadline: RequestDeadline,
+            _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
         > {
@@ -1331,13 +1213,14 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 endpoint_record_path,
             ),
+            #[cfg(unix)]
             Some(UnixSocketConfig::new(
                 socket_path,
                 UnixSocketOwnerUid::new(owner_uid),
                 UnixSocketMode::new(NonZeroU32::new(0o600).expect("owner-only socket mode")),
             )),
             limits(1024, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
     }
 
@@ -1350,9 +1233,10 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
                 endpoint_record_path,
             ),
+            #[cfg(unix)]
             None,
             limits(1024, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
     }
 
@@ -1384,14 +1268,15 @@ mod tests {
         bind_address: SocketAddr,
         record_path: std::path::PathBuf,
         daemon_instance_id: Ulid,
-        unix_socket: Option<UnixSocketConfig>,
+        #[cfg(unix)] unix_socket: Option<UnixSocketConfig>,
         max_body_bytes: usize,
     ) -> HttpRuntimeConfig {
         HttpRuntimeConfig::new(
             loopback_tcp_with_instance(bind_address, record_path, daemon_instance_id),
+            #[cfg(unix)]
             unix_socket,
             limits(max_body_bytes, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
     }
 
@@ -1402,11 +1287,8 @@ mod tests {
         )
     }
 
-    fn timeouts(request: Duration, shutdown: Duration) -> RuntimeTimeouts {
-        RuntimeTimeouts::new(
-            NonZeroDuration::new(request).expect("test timeout is non-zero"),
-            NonZeroDuration::new(shutdown).expect("test timeout is non-zero"),
-        )
+    fn timeouts(request: Duration) -> RuntimeTimeouts {
+        RuntimeTimeouts::new(NonZeroDuration::new(request).expect("test timeout is non-zero"))
     }
 
     fn bounded_test_http_client() -> reqwest::Client {
@@ -1443,20 +1325,6 @@ mod tests {
             RuntimeReadinessState::Unavailable,
             "invalid configuration never reports Ready"
         );
-    }
-
-    #[test]
-    fn direct_peer_configuration_rejects_zero_port_before_binding() {
-        let temporary_directory = tempfile::tempdir().expect("temporary directory");
-        let config = config_with_record(0, temporary_directory.path().join("local-http.json"))
-            .with_direct_peer_tcp(DirectPeerTcpConfig::new(0));
-
-        let error = match HttpRuntimeBuilder::new(config, Arc::new(TestRouter)).build() {
-            Ok(_) => panic!("peer listener port zero must fail preflight"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("direct_peer_tcp.port"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1641,9 +1509,10 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
                     std::path::PathBuf::from("local-http.json"),
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(TestRouter),
         )
@@ -1681,6 +1550,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path,
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -1722,13 +1592,14 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 PathBuf::from("local-http.json"),
             ),
+            #[cfg(unix)]
             Some(UnixSocketConfig::new(
                 PathBuf::new(),
                 UnixSocketOwnerUid::new(NonZeroU32::new(1).expect("test uid is non-zero")),
                 UnixSocketMode::new(NonZeroU32::new(0o1000).expect("test mode is non-zero")),
             )),
             limits(1, 1),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         );
         let error = match HttpRuntimeBuilder::new(invalid_uds, Arc::new(TestRouter)).build() {
             Ok(_) => panic!("invalid UDS configuration must be rejected"),
@@ -1742,13 +1613,14 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 PathBuf::from("local-http.json"),
             ),
+            #[cfg(unix)]
             Some(UnixSocketConfig::new(
                 PathBuf::from("owner-only.sock"),
                 UnixSocketOwnerUid::new(NonZeroU32::new(1).expect("test uid is non-zero")),
                 UnixSocketMode::new(NonZeroU32::new(0o660).expect("test mode is non-zero")),
             )),
             limits(1, 1),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         );
         let error = match HttpRuntimeBuilder::new(group_access, Arc::new(TestRouter)).build() {
             Ok(_) => panic!("group-accessible UDS mode must be rejected"),
@@ -1783,9 +1655,10 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     temporary_directory.path().join("local-http.json"),
                 ),
+                #[cfg(unix)]
                 Some(unix_socket.clone()),
                 limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(TestRouter),
         )
@@ -1798,9 +1671,10 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     temporary_directory.path().join("local-http.json"),
                 ),
+                #[cfg(unix)]
                 Some(unix_socket),
                 limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             Arc::new(TestRouter),
         )
@@ -1869,11 +1743,11 @@ mod tests {
             unreachable!("UDS fixture always builds a write request")
         };
         let body = serde_json::to_vec(&write).expect("encode canonical write body");
-        let expected = super::canonical_message_router(
+        let expected = super::canonical_api_router(
             handler.clone(),
             super::AuthenticatedConnector::local(),
             limits(1024, 8),
-            timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+            timeouts(Duration::from_secs(1)),
         )
         .oneshot(
             Request::builder()
@@ -2129,39 +2003,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(unix))]
-    #[test]
-    fn unix_socket_configuration_is_rejected_on_non_unix_targets() {
-        use std::path::PathBuf;
-
-        let error = match HttpRuntimeBuilder::new(
-            HttpRuntimeConfig::new(
-                loopback_tcp(
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-                    PathBuf::from("local-http.json"),
-                ),
-                Some(UnixSocketConfig::new(
-                    PathBuf::from("atm-http-runtime-test.sock"),
-                    UnixSocketOwnerUid::new(NonZeroU32::new(1).expect("test uid is non-zero")),
-                    UnixSocketMode::new(NonZeroU32::new(0o600).expect("test mode is non-zero")),
-                )),
-                limits(1, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
-            ),
-            Arc::new(TestRouter),
-        )
-        .build()
-        {
-            Ok(_) => panic!("non-Unix targets cannot configure a Unix socket"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert_eq!(
-            error.cause(),
-            Some("Unix-domain socket configuration is unsupported on this platform")
-        );
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_is_consuming_and_requires_validated_configuration() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
@@ -2311,6 +2152,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -2347,9 +2189,10 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     temporary_directory.path().join("local-http.json"),
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 8),
-                timeouts(Duration::from_millis(25), Duration::from_secs(1)),
+                timeouts(Duration::from_millis(25)),
             ),
             Arc::new(TestRouter),
         )
@@ -2392,9 +2235,10 @@ mod tests {
                     record_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 1),
-                timeouts(Duration::from_secs(1), Duration::from_secs(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             handler.clone(),
         )
@@ -2451,6 +2295,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     record_path.clone(),
                     instance_id,
+                    #[cfg(unix)]
                     None,
                     1024,
                 ),
@@ -2522,6 +2367,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     record_path.clone(),
                     first_instance_id,
+                    #[cfg(unix)]
                     None,
                     1024,
                 ),
@@ -2561,6 +2407,7 @@ mod tests {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     record_path.clone(),
                     second_instance_id,
+                    #[cfg(unix)]
                     None,
                     1024,
                 ),
@@ -2622,6 +2469,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -2819,6 +2667,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 Some(UnixSocketConfig::new(
                     socket_path.clone(),
                     UnixSocketOwnerUid::new(owner_uid(temporary_directory.path())),
@@ -2867,6 +2716,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 8,
             ),
@@ -2921,6 +2771,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -2983,9 +2834,10 @@ mod tests {
                     record_path.clone(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 8),
-                timeouts(Duration::from_secs(1), Duration::from_millis(1)),
+                timeouts(Duration::from_secs(1)),
             ),
             handler.clone(),
         )
@@ -3031,6 +2883,7 @@ mod tests {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 record_path.clone(),
                 instance_id,
+                #[cfg(unix)]
                 None,
                 1024,
             ),
@@ -3272,9 +3125,10 @@ mod tests {
                     record_path.to_path_buf(),
                     instance_id,
                 ),
+                #[cfg(unix)]
                 None,
                 limits(1024, 8),
-                timeouts(Duration::from_secs(5), PROBE_SHUTDOWN),
+                timeouts(Duration::from_secs(5)),
             ),
             handler,
         )

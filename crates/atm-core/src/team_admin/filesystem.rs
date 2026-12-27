@@ -6,7 +6,6 @@ use serde_json::json;
 use tracing::warn;
 
 use super::BackupOutcome;
-use crate::address::validate_path_segment;
 use crate::error::{AtmError, AtmErrorCode};
 use crate::persistence;
 use atm_storage::RosterStore;
@@ -25,15 +24,18 @@ pub(super) fn backup_team_from_roster_store(
         ))
     })?;
 
+    let mut skipped_entries = 0;
     copy_regular_files(
         &team_dir.join("inboxes"),
         &backup_dir.join("inboxes"),
         |name| !name.starts_with('.') && !name.ends_with(".lock"),
+        &mut skipped_entries,
     )?;
     copy_regular_files(
         &tasks_dir_from_home(&request.home_dir, &request.team)?,
         &backup_dir.join("tasks"),
         |name| name == ".highwatermark" || name.ends_with(".json"),
+        &mut skipped_entries,
     )?;
     write_roster_audit_snapshot(&backup_dir, roster_store, &request.team)?;
 
@@ -41,6 +43,7 @@ pub(super) fn backup_team_from_roster_store(
         action: "backup",
         team: request.team,
         backup_path: backup_dir,
+        skipped_entries,
     })
 }
 
@@ -71,29 +74,29 @@ pub(super) fn ensure_inbox_exists(inbox_path: &Path) -> Result<bool, AtmError> {
     Ok(true)
 }
 
-pub(super) fn backup_root_from_home(home_dir: &Path, team: &str) -> Result<PathBuf, AtmError> {
-    validate_path_segment(team, "team")?;
-    Ok(teams_root_from_home(home_dir).join(".backups").join(team))
+pub(super) fn backup_root_from_home(
+    home_dir: &Path,
+    team: &crate::types::TeamName,
+) -> Result<PathBuf, AtmError> {
+    Ok(teams_root_from_home(home_dir, team)?
+        .join(".backups")
+        .join(team.as_str()))
 }
 
-pub(super) fn tasks_dir_from_home(home_dir: &Path, team: &str) -> Result<PathBuf, AtmError> {
-    validate_path_segment(team, "team")?;
-    Ok(home_dir.join(".claude").join("tasks").join(team))
+pub(super) fn tasks_dir_from_home(
+    home_dir: &Path,
+    team: &crate::types::TeamName,
+) -> Result<PathBuf, AtmError> {
+    Ok(home_dir.join(".claude").join("tasks").join(team.as_str()))
 }
 
-pub(super) fn copy_regular_files_strict<F>(
-    src: &Path,
-    dst: &Path,
-    include: F,
-) -> Result<(), AtmError>
-where
-    F: Fn(&str) -> bool,
-{
-    copy_regular_files_with_policy(src, dst, include, DirEntryErrorPolicy::FailClosed)
-}
-
-fn teams_root_from_home(home_dir: &Path) -> PathBuf {
-    home_dir.join(".claude").join("teams")
+fn teams_root_from_home(
+    home_dir: &Path,
+    team: &crate::types::TeamName,
+) -> Result<PathBuf, AtmError> {
+    let mut path = crate::home::team_dir_from_home(home_dir, team)?;
+    path.pop();
+    Ok(path)
 }
 
 fn timestamp_dir() -> String {
@@ -125,29 +128,77 @@ fn write_roster_audit_snapshot(
     )
 }
 
-fn copy_regular_files<F>(src: &Path, dst: &Path, include: F) -> Result<(), AtmError>
-where
-    F: Fn(&str) -> bool,
-{
-    copy_regular_files_with_policy(src, dst, include, DirEntryErrorPolicy::WarnAndSkip)
+pub(super) fn read_directory(
+    path: &Path,
+    skipped: &mut usize,
+    on_error: impl FnOnce(std::io::Error) -> AtmError,
+) -> Result<Vec<fs::DirEntry>, AtmError> {
+    let entries = fs::read_dir(path).map_err(on_error)?;
+    #[cfg(test)]
+    let entries = {
+        let inject = ENTRY_ERROR.with(|state| {
+            let mut state = state.borrow_mut();
+            match state.as_mut() {
+                Some((directory, name, scans)) if directory == path && *scans == 0 => {
+                    Some(name.clone())
+                }
+                Some((directory, _, scans)) if directory == path => {
+                    *scans -= 1;
+                    None
+                }
+                _ => None,
+            }
+        });
+        entries.map(move |entry| match (entry, &inject) {
+            (Ok(entry), Some(name)) if entry.file_name() == *name => {
+                ENTRY_ERROR.with(|state| *state.borrow_mut() = None);
+                Err(std::io::Error::other("controlled directory entry failure"))
+            }
+            (entry, _) => entry,
+        })
+    };
+    Ok(readable_entries(entries, path, skipped))
 }
 
-enum DirEntryErrorPolicy {
-    WarnAndSkip,
-    FailClosed,
+#[cfg(test)]
+thread_local! {
+    static ENTRY_ERROR: std::cell::RefCell<Option<(PathBuf, std::ffi::OsString, usize)>> = const { std::cell::RefCell::new(None) };
 }
 
-fn copy_regular_files_with_policy<F>(
+#[cfg(test)]
+pub(super) fn fail_entry_after_scans(directory: PathBuf, name: std::ffi::OsString, scans: usize) {
+    ENTRY_ERROR.with(|state| *state.borrow_mut() = Some((directory, name, scans)));
+}
+
+fn readable_entries<T>(
+    entries: impl IntoIterator<Item = std::io::Result<T>>,
+    path: &Path,
+    skipped: &mut usize,
+) -> Vec<T> {
+    entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                *skipped += 1;
+                warn!(directory = %path.display(), %error, "skipping unreadable directory entry");
+                None
+            }
+        })
+        .collect()
+}
+
+pub(super) fn copy_regular_files<F>(
     src: &Path,
     dst: &Path,
     include: F,
-    dir_entry_error_policy: DirEntryErrorPolicy,
-) -> Result<(), AtmError>
+    skipped: &mut usize,
+) -> Result<Vec<PathBuf>, AtmError>
 where
     F: Fn(&str) -> bool,
 {
     if !src.exists() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     fs::create_dir_all(dst).map_err(|error| {
         AtmError::file_policy(format!(
@@ -155,39 +206,18 @@ where
             dst.display()
         ))
     })?;
-
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(src).map_err(|error| {
+    let mut entries = read_directory(src, skipped, |error| {
         AtmError::file_policy(format!(
             "failed to read source directory {}: {error}",
             src.display()
         ))
-    })? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => match dir_entry_error_policy {
-                DirEntryErrorPolicy::WarnAndSkip => {
-                    warn!(
-                        source = %src.display(),
-                        %error,
-                        "skipping unreadable source directory entry during backup copy"
-                    );
-                    continue;
-                }
-                DirEntryErrorPolicy::FailClosed => {
-                    return Err(AtmError::file_policy(format!(
-                        "failed to read source directory entry under {}: {error}",
-                        src.display()
-                    )));
-                }
-            },
-        };
-        if entry.path().is_file() && include(&entry.file_name().to_string_lossy()) {
-            entries.push(entry);
-        }
-    }
+    })?
+    .into_iter()
+    .filter(|entry| entry.path().is_file() && include(&entry.file_name().to_string_lossy()))
+    .collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.file_name());
 
+    let mut copied = Vec::with_capacity(entries.len());
     for entry in entries {
         let from = entry.path();
         let to = dst.join(entry.file_name());
@@ -198,7 +228,25 @@ where
                 to.display()
             ))
         })?;
+        copied.push(to);
     }
 
-    Ok(())
+    Ok(copied)
+}
+
+#[cfg(test)]
+mod entry_tests {
+    #[test]
+    fn unreadable_entries_are_counted_and_other_entries_are_retained() {
+        let entries = vec![
+            Ok(1),
+            Err(std::io::Error::other("injected entry error")),
+            Ok(2),
+        ];
+        let mut skipped = 0;
+        let readable =
+            super::readable_entries(entries, std::path::Path::new("backup"), &mut skipped);
+        assert_eq!(readable, vec![1, 2]);
+        assert_eq!(skipped, 1);
+    }
 }

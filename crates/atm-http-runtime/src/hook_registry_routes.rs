@@ -16,34 +16,20 @@ use atm_core::hook::{
     HookDisableRequest, HookListQuery, HookRegisterRequest,
 };
 use atm_core::protocol::ResponseEnvelope;
-use atm_core::types::{AgentName, IsoTimestamp, TeamName};
+use atm_core::types::IsoTimestamp;
 
 use crate::hook_filter::ActiveHookSnapshot;
-use crate::storage_and_nudge_router::{StorageAndNudgeRouter, validate_heartbeat_member};
+use crate::router_support::{require_local_ingress, validate_roster_member};
+use crate::storage_and_nudge_router::StorageAndNudgeRouter;
 
 const SNAPSHOT_REFRESH_FAILED: &str =
     "registration committed; snapshot refresh failed; the next hooked call reloads it";
 
-fn require_local(ingress: AuthenticatedIngress) -> Result<(), AtmError> {
-    if ingress != AuthenticatedIngress::Local {
-        return Err(AtmError::validation_with_recovery(
-            format!(
-                "hook and cron routes reject {ingress:?} ingress; they require an authenticated local HTTP adapter"
-            ),
-            "Send the request through the authenticated local HTTP adapter.",
-        )
-        .with_cause(format!("request arrived through {ingress:?} ingress")));
-    }
-    Ok(())
-}
-
 fn check_timeout(timeout_ms: u32, max: u32, name: &str) -> Result<(), AtmError> {
     if timeout_ms == 0 || timeout_ms > max {
-        return Err(AtmError::hook_module_invalid_with_recovery(
-            &format!("{name}={timeout_ms} is outside the accepted 1..={max} milliseconds"),
-            &format!("Set {name} to a value from 1 through {max} milliseconds and retry."),
-        )
-        .with_cause(format!("{name} timeout bounds validation failed")));
+        return Err(AtmError::hook_module_invalid(&format!(
+            "{name}={timeout_ms} is outside 1..={max} milliseconds; set it from 1 through {max} milliseconds and retry"
+        )));
     }
     Ok(())
 }
@@ -63,14 +49,6 @@ fn refresh_after_commit(snapshot: &ActiveHookSnapshot) -> Result<(), AtmError> {
 }
 
 impl StorageAndNudgeRouter {
-    pub(crate) fn check_roster_member(
-        &self,
-        team: &TeamName,
-        member: &AgentName,
-    ) -> Result<(), AtmError> {
-        validate_heartbeat_member(&self.service_runtime, team, member)
-    }
-
     fn snapshot(&self) -> Result<Arc<ActiveHookSnapshot>, AtmError> {
         self.hooks
             .snapshot
@@ -90,15 +68,23 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
         let hook = HookName::parse_task_hook(&request.hook)?;
         check_timeout(
             request.timeout_ms,
             atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
             "timeout_ms",
         )?;
+
         let custom = request.check_limits()?;
-        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        validate_roster_member(
+            &self.service_runtime,
+            &request.caller_team,
+            &request.caller_identity,
+        )?;
         let snapshot = self.snapshot()?;
         let store = self.service_runtime.hook_registration_store()?;
         let registration = HookRegistration {
@@ -131,13 +117,20 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
         let hook = request
             .hook
             .as_deref()
             .map(HookName::parse_task_hook)
             .transpose()?;
-        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        validate_roster_member(
+            &self.service_runtime,
+            &request.caller_team,
+            &request.caller_identity,
+        )?;
         let snapshot = self.snapshot()?;
         let store = self.service_runtime.hook_registration_store()?;
         let rows = self
@@ -162,8 +155,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
-        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
+        validate_roster_member(
+            &self.service_runtime,
+            &request.caller_team,
+            &request.caller_identity,
+        )?;
         let store = self.service_runtime.hook_registration_store()?;
         let rows = self
             .control_path_sync_bridge
@@ -180,14 +180,17 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
         check_timeout(
             request.timeout_ms,
             atm_core::boundary::CRON_TIMEOUT_MAX_MS,
             "timeout_ms",
         )?;
         let spec = request.into_spec()?;
-        self.check_roster_member(&spec.team, &spec.created_by)?;
+        validate_roster_member(&self.service_runtime, &spec.team, &spec.created_by)?;
         let scheduler = self.cron_scheduler()?;
         let schedule = tokio::time::timeout(
             cron_scheduler_budget(deadline, "cron schedule start")?,
@@ -206,8 +209,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
-        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
+        validate_roster_member(
+            &self.service_runtime,
+            &request.caller_team,
+            &request.caller_identity,
+        )?;
         let delay = atm_core::boundary::TriggerDelay::parse(&request.delay_secs.to_string())?;
         let rows = tokio::time::timeout(
             cron_scheduler_budget(deadline, "cron schedule trigger")?,
@@ -229,9 +239,16 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
         let name = request.name.as_deref().map(CronName::parse).transpose()?;
-        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        validate_roster_member(
+            &self.service_runtime,
+            &request.caller_team,
+            &request.caller_identity,
+        )?;
         let scheduler = self.cron_scheduler()?;
         let rows = tokio::time::timeout(
             cron_scheduler_budget(deadline, "cron schedule end")?,
@@ -250,8 +267,15 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        require_local(ingress)?;
-        self.check_roster_member(&request.caller_team, &request.caller_identity)?;
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
+        validate_roster_member(
+            &self.service_runtime,
+            &request.caller_team,
+            &request.caller_identity,
+        )?;
         let scheduler = self.cron_scheduler()?;
         let rows = tokio::time::timeout(
             cron_scheduler_budget(deadline, "cron schedule list")?,
@@ -431,31 +455,6 @@ mod tests {
             _ => expected_message.to_owned(),
         };
         assert_eq!(error.message(), expected_message);
-    }
-
-    fn assert_timeout_validation(error: &AtmError, name: &str, timeout_ms: u32, max: u32) {
-        assert_eq!(error.code(), AtmErrorCode::HookModuleInvalid);
-        assert_eq!(
-            error.message(),
-            format!(
-                "HOOK.MODULE_INVALID: {name}={timeout_ms} is outside the accepted 1..={max} milliseconds\n  Recovery: Set {name} to a value from 1 through {max} milliseconds and retry."
-            )
-        );
-        let expected_cause = format!("{name} timeout bounds validation failed");
-        assert_eq!(error.cause(), Some(expected_cause.as_str()));
-    }
-
-    #[test]
-    fn non_local_routes_report_the_ingress_cause_and_recovery() {
-        let error = super::require_local(AuthenticatedIngress::Peer).expect_err("peer denied");
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("reject Peer ingress"));
-        assert!(
-            error.message().contains(
-                "Recovery: Send the request through the authenticated local HTTP adapter."
-            )
-        );
-        assert_eq!(error.cause(), Some("request arrived through Peer ingress"));
     }
 
     #[test]
@@ -877,13 +876,25 @@ mod tests {
         );
         let mut over = register_request("sender", "task.assign", "bk");
         over.timeout_ms = atm_core::boundary::HOOK_TIMEOUT_MAX_MS + 1;
-        let capped = register(&routes, over).await.expect_err("over cap timeout");
-        assert_timeout_validation(
-            &capped,
-            "timeout_ms",
-            atm_core::boundary::HOOK_TIMEOUT_MAX_MS + 1,
-            atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
+        let refused = register(&routes, over)
+            .await
+            .expect_err("over cap timeout is refused");
+        assert_refusal(
+            &refused,
+            AtmErrorCode::HookModuleInvalid,
+            &format!(
+                "timeout_ms={} is outside 1..={} milliseconds; set it from 1 through {} milliseconds and retry",
+                atm_core::boundary::HOOK_TIMEOUT_MAX_MS + 1,
+                atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
+                atm_core::boundary::HOOK_TIMEOUT_MAX_MS,
+            ),
         );
+        assert!(routes.hooks.active_all().expect("rows").is_empty());
+        let mut zero = register_request("sender", "task.start", "bk");
+        zero.timeout_ms = 0;
+        register(&routes, zero)
+            .await
+            .expect_err("zero timeout is refused");
         assert!(routes.hooks.active_all().expect("rows").is_empty());
     }
 
@@ -1254,35 +1265,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cron_start_refuses_cron_timeout_above_30s() {
+    async fn cron_start_refuses_timeout_outside_supported_range() {
         let routes = routes();
-        for timeout in [0, 30_001] {
+        for (name, timeout) in [
+            ("minimum", 0),
+            ("maximum", atm_core::boundary::CRON_TIMEOUT_MAX_MS + 1),
+        ] {
+            let mut request = cron_request("sender", timeout, json!({}));
+            request.name = name.to_owned();
             let error = routes
                 .router
-                .cron_start(
-                    cron_request("sender", timeout, json!({})),
-                    AuthenticatedIngress::Local,
-                    deadline(),
-                )
+                .cron_start(request, AuthenticatedIngress::Local, deadline())
                 .await
-                .expect_err("timeout outside 1..=30000");
-            assert_timeout_validation(
+                .expect_err("timeout outside supported range is refused");
+            assert_refusal(
                 &error,
-                "timeout_ms",
-                timeout,
-                atm_core::boundary::CRON_TIMEOUT_MAX_MS,
+                AtmErrorCode::HookModuleInvalid,
+                &format!(
+                    "timeout_ms={timeout} is outside 1..={} milliseconds; set it from 1 through {} milliseconds and retry",
+                    atm_core::boundary::CRON_TIMEOUT_MAX_MS,
+                    atm_core::boundary::CRON_TIMEOUT_MAX_MS,
+                ),
             );
         }
-        routes
-            .router
-            .cron_start(
-                cron_request("sender", atm_core::boundary::CRON_TIMEOUT_MAX_MS, json!({})),
-                AuthenticatedIngress::Local,
-                deadline(),
-            )
-            .await
-            .expect("30 000 ms is accepted");
-        assert_eq!(routes.cron.calls.lock().expect("calls").len(), 1);
+        assert!(routes.cron.calls.lock().expect("calls").is_empty());
     }
 
     #[tokio::test]

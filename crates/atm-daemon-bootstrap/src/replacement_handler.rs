@@ -42,6 +42,7 @@ use crate::received_hook_selector::ReceivedHookTransports;
 
 struct ComposedStorageRouter {
     handler: StorageAndNudgeRouter,
+    #[cfg(test)]
     runner: Arc<dyn HookRunner>,
     cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
     dispatcher: Arc<UnhookedRouter>,
@@ -53,6 +54,7 @@ struct ComposedStorageRouter {
 pub(crate) struct ReplacementHandler {
     pub(crate) handler: Arc<StorageAndNudgeRouter>,
     pub(crate) recovery_sweep: queue_drain::RecoverySweepHandle,
+    #[cfg(test)]
     pub(crate) runner: Arc<dyn HookRunner>,
     pub(crate) cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
     pub(crate) dispatcher: Arc<UnhookedRouter>,
@@ -166,7 +168,7 @@ fn herdr_roster_groups(
     let mut sessions = roster
         .members
         .iter()
-        .filter_map(|member| match member.local_message_received_backend() {
+        .filter_map(|member| match member.local_backend.as_ref() {
             Some(atm_core::LocalMessageReceivedBackend::Herdr { session, .. }) => {
                 Some(session.clone())
             }
@@ -187,26 +189,24 @@ fn herdr_roster_groups(
                 .members
                 .iter()
                 .enumerate()
-                .filter_map(
-                    |(ordinal, member)| match member.local_message_received_backend() {
-                        Some(atm_core::LocalMessageReceivedBackend::Herdr {
-                            session: member_session,
-                            agent,
-                        }) if *member_session == session => {
-                            atm_core::delivery_channel::resolve_herdr_agent_target(
-                                &member.name,
-                                agent.clone(),
-                                "herdr_endpoint_doctor",
-                            )
-                            .map(|herdr_agent| HerdrRosterMember {
-                                ordinal,
-                                name: member.name.clone(),
-                                herdr_agent,
-                            })
-                        }
-                        _ => None,
-                    },
-                )
+                .filter_map(|(ordinal, member)| match member.local_backend.as_ref() {
+                    Some(atm_core::LocalMessageReceivedBackend::Herdr {
+                        session: member_session,
+                        agent,
+                    }) if *member_session == session => {
+                        atm_core::delivery_channel::resolve_herdr_agent_target(
+                            &member.name,
+                            agent.clone(),
+                            "herdr_endpoint_doctor",
+                        )
+                        .map(|herdr_agent| HerdrRosterMember {
+                            ordinal,
+                            name: member.name.clone(),
+                            herdr_agent,
+                        })
+                    }
+                    _ => None,
+                })
                 .collect();
             (session, members)
         })
@@ -303,6 +303,7 @@ pub(crate) fn build_replacement_handler(
     Ok(ReplacementHandler {
         handler: Arc::new(composed.handler),
         recovery_sweep,
+        #[cfg(test)]
         runner: composed.runner,
         cron_runner: composed.cron_runner,
         dispatcher: composed.dispatcher,
@@ -352,12 +353,12 @@ fn compose_storage_router(
         observability,
         selector,
         daemon_home,
+        runtime_health,
     )
     .with_async_mailbox_runtime(Arc::new(async_mailbox_runtime))
     .with_peer_port_resolver(peer_port_resolver)
     .with_doctor_projection(Arc::new(doctor_projection))
     .with_maintenance(queue_wake_pump)
-    .with_runtime_health(runtime_health, assembly.doctor_ports)
     .with_diagnostic_counters_option(diagnostic_counters)
     .with_member_state_transition_sink(transition_sink)
     .with_bare_cli_fifo(bare_cli.fifo(), bare_cli.queue_full_drops())
@@ -381,6 +382,7 @@ fn compose_storage_router(
     let filter = handler.compose_hook_filter(snapshot, runner.clone(), dispatcher.clone());
     Ok(ComposedStorageRouter {
         handler: handler.with_hook_filter(Arc::clone(&filter)),
+        #[cfg(test)]
         runner,
         cron_runner,
         dispatcher,

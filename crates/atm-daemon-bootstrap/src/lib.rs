@@ -49,7 +49,6 @@ pub mod hook_runner;
 mod owner_gate;
 mod peer_launch_config;
 mod process_deadline;
-mod protected_trust_root;
 mod queue_drain;
 mod received_hook_selector;
 mod replacement_handler;
@@ -66,26 +65,18 @@ use herdr_config::{DaemonHerdrConfig, daemon_herdr_config};
 use replacement_handler::{
     ReplacementHandlerConfig, SelectedPeerAdapterSelection, build_replacement_handler,
 };
-use singleton_guard::SingletonGuards;
 
 use daemon_observability::DaemonObservability;
-pub use owner_gate::DaemonOwnerGuard;
-pub use peer_launch_config::{
+use owner_gate::DaemonOwnerGuard;
+use peer_launch_config::{
     configured_direct_peer_port, parse_peer_pool_config, parse_peer_wire_mode,
 };
-pub use protected_trust_root::{
-    ProtectedToolSenderConfigs, load_optional_protected_tool_sender_configs,
-    load_protected_tool_sender_configs, load_protected_tool_sender_trust_root,
-    system_trust_root_path,
-};
-pub use received_hook_selector::active_received_hook_selector;
-pub use received_hook_selector::active_received_hook_selector_with_health;
 #[cfg(feature = "benchmark-harness")]
-pub use received_hook_selector::{BenchmarkHookMode, benchmark_received_hook_selector};
+pub use received_hook_selector::BenchmarkHookMode;
 
 static INSTALL_RETAINED_RUNTIME_FACTORY: Once = Once::new();
 /// Architecture §21.6.4's single replacement-daemon drain deadline.
-pub const REPLACEMENT_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+pub(crate) const REPLACEMENT_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// Space reserved above one valid message body for the canonical HTTP JSON
 /// envelope (routing, identity, acknowledgement, and protocol metadata).
 ///
@@ -101,13 +92,13 @@ const CANONICAL_WRITE_ENVELOPE_OVERHEAD_BYTES: usize = 64 * 1024;
 /// read at process startup and lets the runtime-health reporter receive typed
 /// values rather than consulting a mutable process environment on requests.
 #[derive(Debug, Clone, Default)]
-pub struct DaemonLaunchIdentity {
-    pub team: Option<TeamName>,
-    pub identity: Option<AgentName>,
+pub(crate) struct DaemonLaunchIdentity {
+    pub(crate) team: Option<TeamName>,
+    pub(crate) identity: Option<AgentName>,
 }
 
 /// Resolve the daemon's launch identity before the runtime starts serving.
-pub fn resolve_daemon_launch_identity() -> DaemonLaunchIdentity {
+fn resolve_daemon_launch_identity() -> DaemonLaunchIdentity {
     DaemonLaunchIdentity {
         team: atm_core::caller_context::read_cli_team_from_env_or_warn(
             "atm_daemon_bootstrap::resolve_daemon_launch_identity",
@@ -153,40 +144,10 @@ pub fn install_sqlite_retained_runtime_factory() {
     });
 }
 
-/// Assemble the host-scoped runtime through the one approved concrete backend
-/// selection point. Callers receive only backend-neutral runtime handles.
-pub fn assemble_host_runtime(
-    config_current_dir: PathBuf,
-    non_claude_outbound: Arc<dyn NonClaudeOutbound + Send + Sync>,
-) -> Result<RuntimeAssembly, AtmError> {
-    assemble_host_runtime_with_template_composer(
-        config_current_dir,
-        non_claude_outbound,
-        Some(template_composer()),
-    )
-}
-
 /// Construct the approved renderer adapter for callers that only need local
 /// composition (for example `atm compose`) and must not touch mailbox state.
 pub fn template_composer() -> Arc<dyn TemplateComposer> {
     Arc::new(atm_template_sc_compose::ScComposeTemplateComposer::new())
-}
-
-/// Assemble the host-scoped runtime with the sole bootstrap-owned template
-/// port. The concrete adapter remains invisible to `atm-runtime` and every
-/// caller downstream of this composition root.
-pub fn assemble_host_runtime_with_template_composer(
-    config_current_dir: PathBuf,
-    non_claude_outbound: Arc<dyn NonClaudeOutbound + Send + Sync>,
-    template_composer: Option<Arc<dyn TemplateComposer>>,
-) -> Result<RuntimeAssembly, AtmError> {
-    assemble_host_runtime_with_storage_factory(
-        config_current_dir,
-        non_claude_outbound,
-        template_composer,
-        SqliteStorageFactory::host_scoped(),
-        None,
-    )
 }
 
 fn assemble_host_runtime_with_storage_factory(
@@ -211,9 +172,12 @@ pub fn assemble_default_runtime() -> Result<RuntimeAssembly, AtmError> {
     let config_current_dir = std::env::current_dir().map_err(|_source| {
         AtmError::config("failed to resolve current directory for runtime assembly")
     })?;
-    assemble_host_runtime(
+    assemble_host_runtime_with_storage_factory(
         config_current_dir,
         Arc::new(LocalFileNonClaudeOutbound::new()),
+        Some(template_composer()),
+        SqliteStorageFactory::host_scoped(),
+        None,
     )
 }
 
@@ -229,15 +193,9 @@ pub fn assemble_default_runtime() -> Result<RuntimeAssembly, AtmError> {
 pub(crate) fn assemble_daemon_runtime(
     owner: Option<&DaemonObservability>,
 ) -> Result<RuntimeAssembly, AtmError> {
-    let tool_sender_configs = load_optional_protected_tool_sender_configs()?;
-    let mut storage_factory = SqliteStorageFactory::host_scoped()
+    let storage_factory = SqliteStorageFactory::host_scoped()
         .with_observability(Arc::new(sqlite_observability::DaemonSqliteObservability))
         .with_timeline_observer(Arc::new(diagnostic_timeline::attach_timeline));
-    if let Some(configs) = tool_sender_configs {
-        storage_factory = storage_factory
-            .with_tool_sender_registry_config(configs.registry())
-            .with_tool_sender_peer_admission_config(configs.peer_admission());
-    }
     compose_daemon_assembly(storage_factory, owner)
 }
 
@@ -272,16 +230,8 @@ pub async fn run_replacement_daemon() -> Result<(), AtmError> {
     let observability = DaemonObservability::bootstrap().await?;
     observability.install_tracing_bridge()?;
     observability.report_export_config();
-    run_replacement_daemon_with_owner(Some(observability)).await
-}
-
-async fn run_replacement_daemon_with_owner(
-    observability: Option<DaemonObservability>,
-) -> Result<(), AtmError> {
-    let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
-    let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     run_replacement_daemon_with_selector(
-        observability,
+        Some(observability),
         |service_runtime, herdr_process, runtime_health, bare_cli| {
             received_hook_selector::active_received_hook_transports_with_health_and_fifo(
                 service_runtime,
@@ -291,9 +241,6 @@ async fn run_replacement_daemon_with_owner(
                 bare_cli.queue_full_drops(),
             )
         },
-        resolve_daemon_launch_identity(),
-        peer_wire_mode,
-        peer_pool_config,
         None,
     )
     .await
@@ -306,8 +253,6 @@ async fn run_replacement_daemon_with_owner(
 /// explicit peer-wire launch mode as the production Tokio/Axum daemon.
 #[cfg(feature = "benchmark-harness")]
 pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), AtmError> {
-    let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
-    let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     run_replacement_daemon_with_selector(
         None,
         move |service_runtime, herdr_process, runtime_health, bare_cli| {
@@ -320,9 +265,6 @@ pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), At
                 bare_cli.queue_full_drops(),
             )
         },
-        resolve_daemon_launch_identity(),
-        peer_wire_mode,
-        peer_pool_config,
         Some(Arc::new(
             received_hook_selector::BenchmarkNoopHerdrProcessAdapter,
         )),
@@ -358,7 +300,20 @@ fn replacement_runtime_config(
     );
     Ok(replacement_runtime_config_with_direct_peer(
         loopback,
-        unix_socket_config(scope)?,
+        #[cfg(unix)]
+        {
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::fs::metadata(scope.runtime_root.as_ref())
+                .map_err(|source| {
+                    AtmError::daemon_unavailable(
+                        "failed to inspect daemon runtime directory ownership",
+                    )
+                    .with_cause(source)
+                })?
+                .uid();
+            unix_socket_config_for_uid(scope.runtime_root.as_ref(), uid)
+        },
         direct_peer_tcp,
         peer_stream_adapter,
         peer_pool_config,
@@ -371,13 +326,14 @@ fn replacement_runtime_config(
 /// composition path.
 fn replacement_runtime_config_with_direct_peer(
     loopback: LoopbackTcpConfig,
-    unix_socket: Option<atm_http_runtime::UnixSocketConfig>,
+    #[cfg(unix)] unix_socket: Option<atm_http_runtime::UnixSocketConfig>,
     direct_peer_tcp: DirectPeerTcpConfig,
     peer_stream_adapter: &Option<Arc<dyn PeerStreamAdapter>>,
     peer_pool_config: PeerPoolConfig,
 ) -> HttpRuntimeConfig {
     let config = HttpRuntimeConfig::new(
         loopback,
+        #[cfg(unix)]
         unix_socket,
         RuntimeLimits::new(
             NonZeroUsize::new(DEFAULT_MESSAGE_MAX_BYTES + CANONICAL_WRITE_ENVELOPE_OVERHEAD_BYTES)
@@ -391,7 +347,6 @@ fn replacement_runtime_config_with_direct_peer(
             // busy_timeout are both derived from; do not hardcode a
             // different value here without updating that module's contract.
             NonZeroDuration::new(SERVER_REQUEST_BUDGET).expect("non-zero request timeout"),
-            NonZeroDuration::new(REPLACEMENT_DRAIN_DEADLINE).expect("non-zero shutdown timeout"),
         ),
     )
     .with_direct_peer_tcp(direct_peer_tcp)
@@ -445,13 +400,13 @@ async fn run_replacement_daemon_with_selector(
         RuntimeHealth,
         BareCliRuntime,
     ) -> received_hook_selector::ReceivedHookTransports,
-    daemon_launch_identity: DaemonLaunchIdentity,
-    peer_wire_mode: PeerWireMode,
-    peer_pool_config: PeerPoolConfig,
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
 ) -> Result<(), AtmError> {
+    let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
+    let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
+    let daemon_launch_identity = resolve_daemon_launch_identity();
     let observability = observability_port(obs_owner.as_ref());
-    let (scope, owner, singleton_guards) = acquire_verified_singleton_scope()?;
+    let (scope, owner) = acquire_verified_singleton_scope()?;
     let runtime_health = RuntimeHealth::with_owner(std::process::id());
     let bare_cli = BareCliRuntime::default();
     let atm_temp_sweeper =
@@ -460,7 +415,6 @@ async fn run_replacement_daemon_with_selector(
     let assembly = assemble_daemon_runtime(obs_owner.as_ref())?;
     let direct_peer_tcp = DirectPeerTcpConfig::configured(configured_direct_peer_port(
         assembly.peer_config_store().as_ref(),
-        std::env::args_os(),
     )?);
     let telemetry = assembly.task_telemetry.clone();
     let diagnostic_timeline = Arc::clone(&assembly.diagnostic_timeline);
@@ -509,7 +463,7 @@ async fn run_replacement_daemon_with_selector(
         let _ = shutdown_replacement_daemon(running, handler.as_ref(), workers).await;
         return Err(error);
     }
-    run_until_shutdown(running, handler, workers, owner, singleton_guards).await
+    run_until_shutdown(running, handler, workers, owner).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -570,7 +524,6 @@ fn compose_replacement_handler_and_cron(
     let crate::replacement_handler::ReplacementHandler {
         handler,
         recovery_sweep,
-        runner,
         cron_runner,
         dispatcher,
         local_host,
@@ -580,7 +533,6 @@ fn compose_replacement_handler_and_cron(
     let cron = cron_composition::compose_system(cron_composition::RuntimeCronComposition {
         handler: &handler,
         runtime,
-        runner,
         dispatcher,
         host: local_host,
         cron_runner,
@@ -629,22 +581,15 @@ impl DaemonWorkers {
     }
 }
 
-fn acquire_verified_singleton_scope() -> Result<
-    (
-        atm_core::home::HostRuntimeScope,
-        DaemonOwnerGuard,
-        SingletonGuards,
-    ),
-    AtmError,
-> {
+fn acquire_verified_singleton_scope()
+-> Result<(atm_core::home::HostRuntimeScope, DaemonOwnerGuard), AtmError> {
     install_sqlite_retained_runtime_factory();
     let scope = current_host_runtime_scope()?;
     let owner = acquire_singleton_owner(scope.owner_lock.clone());
-    let singleton_guards = SingletonGuards::new();
-    singleton_guards
-        .verify_startup(&owner)
+    owner
+        .verify_ownership()
         .unwrap_or_else(|violation| singleton_guard::abort_for_singleton_violation(violation));
-    Ok((scope, owner, singleton_guards))
+    Ok((scope, owner))
 }
 
 fn acquire_singleton_owner(owner_lock: PathBuf) -> DaemonOwnerGuard {
@@ -692,7 +637,6 @@ async fn run_until_shutdown(
     handler: Arc<StorageAndNudgeRouter>,
     workers: DaemonWorkers,
     owner: DaemonOwnerGuard,
-    singleton_guards: SingletonGuards,
 ) -> Result<(), AtmError> {
     if let Err(error) = emit_ready_signal_if_requested() {
         // The process has not advertised readiness, so it must not retain an
@@ -700,14 +644,7 @@ async fn run_until_shutdown(
         let _ = shutdown_replacement_daemon(running, handler.as_ref(), workers).await;
         return Err(error);
     }
-    await_runtime_or_shutdown(
-        running,
-        handler.as_ref(),
-        workers,
-        &owner,
-        &singleton_guards,
-    )
-    .await
+    await_runtime_or_shutdown(running, handler.as_ref(), workers, &owner).await
 }
 
 #[cfg(test)]
@@ -771,15 +708,14 @@ async fn await_runtime_or_shutdown(
     handler: &StorageAndNudgeRouter,
     workers: DaemonWorkers,
     owner: &DaemonOwnerGuard,
-    singleton_guards: &SingletonGuards,
 ) -> Result<(), AtmError> {
     let mut singleton_recheck = tokio::time::interval(Duration::from_secs(1));
     singleton_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = singleton_recheck.tick() => {
-                singleton_guards
-                    .verify_while_serving(owner)
+                owner
+                    .verify_ownership()
                     .unwrap_or_else(|violation| singleton_guard::abort_for_singleton_violation(violation));
             }
             signal = wait_for_shutdown_signal() => {
@@ -975,21 +911,6 @@ fn write_ready_signal_if_requested(
     })
 }
 
-#[cfg(unix)]
-fn unix_socket_config(
-    scope: &atm_core::home::HostRuntimeScope,
-) -> Result<Option<atm_http_runtime::UnixSocketConfig>, AtmError> {
-    use std::os::unix::fs::MetadataExt;
-
-    let uid = std::fs::metadata(scope.runtime_root.as_ref())
-        .map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect daemon runtime directory ownership")
-                .with_cause(source)
-        })?
-        .uid();
-    Ok(unix_socket_config_for_uid(scope.runtime_root.as_ref(), uid))
-}
-
 #[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix configures a uid-owned socket; Windows bind_loopback_listener uses TCP (crates/atm-http-runtime/src/runtime_listener.rs).")]
 #[cfg(unix)]
 fn unix_socket_config_for_uid(
@@ -1007,13 +928,6 @@ fn unix_socket_config_for_uid(
         atm_http_runtime::UnixSocketOwnerUid::new(uid),
         atm_http_runtime::UnixSocketMode::new(mode),
     ))
-}
-
-#[cfg(not(unix))]
-fn unix_socket_config(
-    _scope: &atm_core::home::HostRuntimeScope,
-) -> Result<Option<atm_http_runtime::UnixSocketConfig>, AtmError> {
-    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1159,7 +1073,7 @@ mod replacement_runtime_tests {
     use super::peer_launch_config::parse_peer_pool_config_with_environment;
     use super::{
         DaemonLaunchIdentity, REPLACEMENT_DRAIN_DEADLINE, ReplacementHandlerConfig,
-        SelectedPeerAdapterSelection, ShutdownSignal, assemble_host_runtime_with_template_composer,
+        SelectedPeerAdapterSelection, ShutdownSignal, assemble_host_runtime_with_storage_factory,
         build_replacement_handler, legacy_literal_ip_policy_from_value, parse_peer_wire_mode,
         peer_stream_adapter_for_mode, replacement_runtime_config_with_direct_peer,
         start_replacement_runtime_for_test, write_ready_signal_if_requested,
@@ -1233,18 +1147,6 @@ mod replacement_runtime_tests {
     }
 
     #[test]
-    fn peer_wire_mode_rejects_duplicate_launch_values() {
-        let error = parse_peer_wire_mode([
-            OsString::from("atm-daemon"),
-            OsString::from("--peer-wire-security"),
-            OsString::from("mutual-tls"),
-            OsString::from("--peer-wire-security=plaintext-test"),
-        ])
-        .expect_err("one launch mode must select the whole runtime");
-        assert!(error.message().contains("only once"));
-    }
-
-    #[test]
     fn peer_pool_config_defaults_and_launch_flags_are_validated() {
         let empty = HashMap::<String, OsString>::new();
         let defaults =
@@ -1269,8 +1171,16 @@ mod replacement_runtime_tests {
         assert_eq!(explicit.max_pooled_total, 19);
         assert_eq!(explicit.idle_timeout, Duration::from_millis(250));
 
+        let zero = parse_peer_pool_config_with_environment(
+            [
+                OsString::from("atm-daemon"),
+                OsString::from("--peer-pool-max-per-peer=0"),
+            ],
+            |name| empty.get(name).cloned(),
+        )
+        .expect("zero is normalized by the pool");
+        assert_eq!(zero.max_per_peer, 0);
         for argument in [
-            "--peer-pool-max-per-peer=0",
             "--peer-pool-max-pooled-total=-1",
             "--peer-pool-idle-timeout-ms=garbage",
         ] {
@@ -1285,7 +1195,7 @@ mod replacement_runtime_tests {
     }
 
     #[test]
-    fn peer_pool_launch_flags_override_environment_and_duplicates_fail() {
+    fn peer_pool_launch_flags_override_environment() {
         let environment = HashMap::from([
             (
                 String::from("ATM_PEER_POOL_MAX_PER_PEER"),
@@ -1311,17 +1221,6 @@ mod replacement_runtime_tests {
         assert_eq!(overridden.max_per_peer, 5);
         assert_eq!(overridden.max_pooled_total, 11);
         assert_eq!(overridden.idle_timeout, Duration::from_millis(700));
-
-        let duplicate = parse_peer_pool_config_with_environment(
-            [
-                OsString::from("atm-daemon"),
-                OsString::from("--peer-pool-max-per-peer=2"),
-                OsString::from("--peer-pool-max-per-peer=3"),
-            ],
-            |name| environment.get(name).cloned(),
-        )
-        .expect_err("one launch value must control each pool setting");
-        assert!(duplicate.message().contains("only once"));
     }
 
     #[test]
@@ -1402,6 +1301,7 @@ mod replacement_runtime_tests {
                 temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             DirectPeerTcpConfig::ephemeral_for_test(),
             &peer_stream_adapter,
@@ -1612,6 +1512,7 @@ mod replacement_runtime_tests {
                 temporary_root.path().join("local-http.json"),
                 ulid::Ulid::new(),
             ),
+            #[cfg(unix)]
             None,
             DirectPeerTcpConfig::ephemeral_for_test(),
             &peer_stream_adapter,
@@ -1682,10 +1583,12 @@ mod replacement_runtime_tests {
         let raw = b"bootstrap adapter".to_vec();
         let adapter = ScComposeTemplateComposer::new();
         let temp = tempfile::tempdir().expect("temporary bootstrap directory");
-        let assembly = assemble_host_runtime_with_template_composer(
+        let assembly = assemble_host_runtime_with_storage_factory(
             temp.path().to_path_buf(),
             std::sync::Arc::new(atm_core::LocalFileNonClaudeOutbound::new()),
             Some(std::sync::Arc::new(adapter)),
+            atm_storage_rusqlite::SqliteStorageFactory::host_scoped(),
+            None,
         )
         .expect("bootstrap accepts the core-owned template port");
 

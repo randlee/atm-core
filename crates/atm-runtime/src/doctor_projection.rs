@@ -69,7 +69,7 @@ pub struct StorageDoctorProjection {
     reader_lanes: Option<ReaderPoolDoctorReport>,
     workers: Arc<DoctorWorkers>,
     #[cfg(test)]
-    frozen_clock: Option<std::time::Instant>,
+    frozen_clock: Option<(RequestDeadline, std::time::Duration)>,
 }
 
 struct DoctorWorkers {
@@ -222,13 +222,13 @@ impl DoctorProjection for StorageDoctorProjection {
 impl StorageDoctorProjection {
     #[cfg(test)]
     fn test_remaining(&self, deadline: RequestDeadline) -> Option<std::time::Duration> {
-        self.frozen_clock.map_or_else(
-            || deadline.remaining(),
-            |now| {
-                let millis = deadline.remaining_ms_at(now);
-                (millis > 0).then(|| std::time::Duration::from_millis(millis))
-            },
-        )
+        match self.frozen_clock {
+            Some((expected, remaining)) => {
+                assert_eq!(deadline, expected);
+                (!remaining.is_zero()).then_some(remaining)
+            }
+            None => deadline.remaining(),
+        }
     }
 
     #[cfg(test)]
@@ -273,11 +273,10 @@ impl StorageDoctorProjection {
         .await
         {
             Ok(observations) => {
-                let findings = if scope.is_all_teams() {
-                    presence_findings_for_team(&observations, &roster.team)
-                } else {
-                    atm_core::doctor::presence_findings(&observations)
-                };
+                let findings = presence_findings_for_team(
+                    &observations,
+                    scope.is_all_teams().then_some(&roster.team),
+                );
                 report
                     .herdr
                     .endpoints
@@ -502,7 +501,7 @@ mod tests {
             Arc::new(NullObservability),
         )
         .expect("start bounded doctor projection");
-        projection.frozen_clock = Some(now);
+        projection.frozen_clock = Some((deadline, std::time::Duration::from_secs(1)));
         let projection = Arc::new(projection);
         let query = DoctorQuery {
             home_dir: root.clone(),
@@ -577,7 +576,7 @@ mod tests {
             Arc::new(NullObservability),
         )
         .expect("start bounded doctor projection");
-        projection.frozen_clock = Some(now);
+        projection.frozen_clock = Some((deadline, std::time::Duration::from_secs(1)));
         projection.workers.handles[0].abort();
         let mut request = tokio::spawn(async move {
             projection
@@ -638,7 +637,7 @@ mod tests {
             Arc::new(NullObservability),
         )
         .expect("start doctor projection");
-        projection.frozen_clock = Some(now);
+        projection.frozen_clock = Some((deadline, std::time::Duration::from_secs(1)));
         let projection = Arc::new(projection);
         let held_projection = Arc::clone(&projection);
         let mut held = tokio::spawn(async move {

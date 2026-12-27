@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
@@ -83,10 +83,6 @@ impl LocalHttpEndpointRecord {
         }
         Ok(())
     }
-}
-
-pub fn local_http_record_path(home_dir: &Path) -> PathBuf {
-    crate::home::host_runtime_dir_from_home(home_dir).join(LOCAL_HTTP_RECORD_FILENAME)
 }
 
 /// Reads the instance identifier committed by the current singleton owner.

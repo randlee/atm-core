@@ -10,11 +10,11 @@ use atm_core::{
     LocalServiceRuntime,
     api::{ApiRequest, ApiResponse, AuthenticatedIngress, RequestDeadline},
     boundary::{
-        CronScheduler, CronStartSpec, DummyHookRunner, HookOutcome, HookRegistration,
-        HookRegistrationStore, HookRunner, PhaseId, StopCondition,
+        CronScheduler, CronStartSpec, HookRegistration, HookRegistrationStore, HookRunner, PhaseId,
+        StopCondition,
     },
     error::{AtmError, AtmErrorCode},
-    hook::{CronListQuery, CronStartRequest, HookListQuery, HookRegisterRequest, HookReply},
+    hook::{CronListQuery, CronStartRequest, HookListQuery, HookRegisterRequest},
     observability::NullObservability,
     protocol::ResponseEnvelope,
     test_support::{TEST_RECIPIENT, TEST_SENDER, TEST_TEAM},
@@ -138,14 +138,13 @@ impl World {
     }
 
     fn cron(&self, clock: Arc<ManualClock>) -> Arc<AtmCron> {
-        compose_cron(&self.handler, self.deps(clock)).unwrap()
+        crate::cron_composition::compose_controlled(self.runtime_cron_composition(), clock).unwrap()
     }
 
     fn runtime_cron_composition(&self) -> crate::cron_composition::RuntimeCronComposition<'_> {
         crate::cron_composition::RuntimeCronComposition {
             handler: &self.handler,
             runtime: &self.runtime,
-            runner: self.runner.clone(),
             dispatcher: self.dispatcher.clone(),
             host: self.local_host.clone(),
             cron_runner: self.cron_runner.clone(),
@@ -156,7 +155,6 @@ impl World {
     fn deps(&self, clock: Arc<ManualClock>) -> AtmCronDeps {
         AtmCronDeps {
             store: self.runtime.cron_schedule_store().unwrap(),
-            runner: self.runner.clone(),
             dispatcher: self.dispatcher.clone(),
             clock,
             jitter: Arc::new(SeqJitter::default()),
@@ -230,11 +228,12 @@ impl World {
         request: ApiRequest,
         request_deadline: RequestDeadline,
     ) -> Result<ApiResponse, AtmError> {
-        CanonicalWriteHandler::dispatch(
+        CanonicalWriteHandler::dispatch_with_request_id(
             self.handler.as_ref(),
             request,
             AuthenticatedIngress::Local,
             request_deadline,
+            atm_core::protocol::next_request_id(),
         )
         .await
     }
@@ -338,20 +337,31 @@ async fn start_persists_row_with_args_and_timeout() {
 }
 
 #[tokio::test]
-async fn list_shows_last_run_and_outcome_after_record_run() {
-    let world = World::new();
-    let cron = world.cron(Arc::new(ManualClock::new(now())));
-    let row = cron.start(world.spec()).await.unwrap();
-    world
-        .runtime
-        .cron_schedule_store()
-        .unwrap()
-        .record_run(row.id, row.generation, now().into(), "ok")
-        .unwrap();
-    let rows = cron.list(None, None).await.unwrap();
-    assert_eq!(rows[0].last_run_at, Some(now().into()));
-    assert_eq!(rows[0].last_outcome.as_deref(), Some("ok"));
-    world.shutdown().await;
+async fn list_shows_last_run_and_outcome_after_transition() {
+    guarded_cron_test("list_shows_last_run_and_outcome_after_transition", async {
+        let world = World::new();
+        let cron = world.cron(Arc::new(ManualClock::new(now())));
+        let row = cron.start(world.spec()).await.unwrap();
+        world
+            .runtime
+            .cron_transition_store()
+            .unwrap()
+            .commit(atm_storage::CronTransitionWrite {
+                id: row.id,
+                generation: row.generation,
+                at: now().into(),
+                transition: atm_storage::CronRunTransition::Success {
+                    outcome: atm_storage::CronSuccess::Ok,
+                },
+                outputs: vec![],
+            })
+            .unwrap();
+        let rows = cron.list(None, None).await.unwrap();
+        assert_eq!(rows[0].last_run_at, Some(now().into()));
+        assert_eq!(rows[0].last_outcome.as_deref(), Some("ok"));
+        world.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -422,7 +432,6 @@ async fn filter_and_cron_share_one_runner_and_one_dispatcher() {
         Arc::new(ManualClock::new(now())),
     )
     .unwrap();
-    assert!(Arc::ptr_eq(cron.hook_runner(), filter.runner()));
     let expected: Arc<dyn atm_core::boundary::HookActionDispatcher> = filter.actions().clone();
     assert!(Arc::ptr_eq(cron.action_dispatcher(), &expected));
     world.shutdown().await;
@@ -513,11 +522,16 @@ async fn cron_worker_is_first_shutdown_step() {
 async fn blocked_cron_hook_leaves_budget_for_hook_chains_and_later_shutdown_steps() {
     let mut world = World::new();
     let clock = Arc::new(ManualClock::new(now()));
-    let runner = Arc::new(DummyHookRunner::default());
-    runner.replies.lock().unwrap().push_back(Ok(HookOutcome {
-        reply: HookReply::PassThrough,
-        elapsed_ms: 1,
-    }));
+    let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+    runner
+        .tick_replies
+        .lock()
+        .unwrap()
+        .push_back(Ok(atm_core::hook::CronHookOutcome {
+            reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+            elapsed_ms: 1,
+            stderr_tail: String::new(),
+        }));
     let (entered, mut entered_rx) = tokio::sync::watch::channel(false);
     let (_release, release_rx) = tokio::sync::watch::channel(false);
     let (cancelled, mut cancelled_rx) = tokio::sync::watch::channel(false);
@@ -537,9 +551,9 @@ async fn blocked_cron_hook_leaves_budget_for_hook_chains_and_later_shutdown_step
             let _ = release_rx.wait_for(|released| *released).await;
         })
     }));
-    let mut deps = world.deps(clock.clone());
-    deps.runner = runner;
-    let cron = compose_cron(&world.handler, deps).unwrap();
+    let mut composition = world.runtime_cron_composition();
+    composition.cron_runner = runner;
+    let cron = crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
     let mut spec = world.spec();
     spec.stop = StopCondition::Until {
         at: (now() + chrono::Duration::hours(1)).into(),
@@ -853,18 +867,20 @@ async fn daemon_restart_with_schedule_due_while_down_fires_once_at_next_occurren
         .for_daemon();
     let world = World::assemble(root, assembly).unwrap();
     let clock = Arc::new(ManualClock::new(now() + chrono::Duration::seconds(30)));
-    let runner = Arc::new(DummyHookRunner::default());
+    let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
     runner
-        .replies
+        .tick_replies
         .lock()
         .unwrap()
-        .push_back(Ok(atm_core::boundary::HookOutcome {
-            reply: atm_core::hook::HookReply::PassThrough,
+        .push_back(Ok(atm_core::hook::CronHookOutcome {
+            reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
             elapsed_ms: 0,
+            stderr_tail: String::new(),
         }));
-    let mut deps = world.deps(clock.clone());
-    deps.runner = runner.clone();
-    let restarted = compose_cron(&world.handler, deps).unwrap();
+    let mut composition = world.runtime_cron_composition();
+    composition.cron_runner = runner.clone();
+    let restarted =
+        crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
     let worker = restarted.start_worker().await.unwrap();
     clock.wait_parks_above(0).await;
     assert!(runner.calls.lock().unwrap().is_empty());
@@ -872,6 +888,70 @@ async fn daemon_restart_with_schedule_due_while_down_fires_once_at_next_occurren
     worker.shutdown(stop_deadline()).await;
     assert_eq!(runner.calls.lock().unwrap().len(), 1);
     world.shutdown().await;
+}
+
+#[tokio::test]
+async fn typed_hook_panic_detail_is_persisted_in_sqlite() {
+    guarded_cron_test("typed_hook_panic_detail_is_persisted_in_sqlite", async {
+        let world = World::new();
+        let clock = Arc::new(ManualClock::new(now()));
+        let runner = Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default());
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        *runner.on_tick.lock().unwrap() = Some(Arc::new(move || {
+            if first.swap(false, Ordering::SeqCst) {
+                panic!("durable panic marker");
+            }
+        }));
+        runner
+            .tick_replies
+            .lock()
+            .unwrap()
+            .push_back(Ok(atm_core::hook::CronHookOutcome {
+                reply: atm_core::hook::CronTickReply::PassThrough { output: vec![] },
+                elapsed_ms: 0,
+                stderr_tail: String::new(),
+            }));
+        let mut composition = world.runtime_cron_composition();
+        composition.cron_runner = runner;
+        let cron = crate::cron_composition::compose_controlled(composition, clock.clone()).unwrap();
+        let mut spec = world.spec();
+        spec.stop = StopCondition::Until {
+            at: (now() + chrono::Duration::hours(1)).into(),
+        };
+        let schedule = cron.start(spec).await.unwrap();
+        let completion = cron.register_run_completion(&schedule);
+        let worker = cron.start_worker().await.unwrap();
+        clock.wait_parks_above(0).await;
+        clock.advance(chrono::Duration::minutes(1));
+        completion.wait().await.unwrap();
+        let rows = world
+            .runtime
+            .cron_schedule_store()
+            .unwrap()
+            .list(None, None)
+            .unwrap();
+        assert_eq!(
+            rows[0].last_outcome.as_deref(),
+            Some("failure:hook runner panicked: durable panic marker")
+        );
+        let next = cron.register_run_completion(&schedule);
+        clock.advance(chrono::Duration::minutes(1));
+        next.wait().await.unwrap();
+        let rows = world
+            .runtime
+            .cron_schedule_store()
+            .unwrap()
+            .list(None, None)
+            .unwrap();
+        assert_eq!(
+            rows[0].last_outcome.as_deref(),
+            Some("ok"),
+            "worker continues after the panic"
+        );
+        worker.shutdown(stop_deadline()).await;
+        world.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1096,7 +1176,7 @@ async fn cron_tick_action_runs_unhooked() {
         .unwrap()
         .list(None, None)
         .unwrap();
-    assert_eq!(rows[0].last_outcome.as_deref(), Some("actions: 1"));
+    assert_eq!(rows[0].last_outcome.as_deref(), Some("actions:1"));
     assert!(
         world
             .runtime
@@ -1252,7 +1332,7 @@ async fn migrated_cron_stop_false_runs_tick() {
                 }));
             if distinct_instants {
                 let tick_clock = clock.clone();
-                *runner.on_tick.lock().unwrap() = Some(Box::new(move || {
+                *runner.on_tick.lock().unwrap() = Some(Arc::new(move || {
                     tick_clock.advance(chrono::Duration::milliseconds(1))
                 }));
             }
@@ -1581,27 +1661,18 @@ async fn transition_failure_reaches_retained_jsonl() {
 }
 
 fn transition_failure_reaches_retained_jsonl_inner() {
-    use atm_observability::{RetainedLogPolicy, TracingBridgeLayer, build_retained_logger};
+    use atm_observability::TracingBridgeLayer;
     use tracing_subscriber::prelude::*;
     let directory = tempfile::tempdir().unwrap();
     let logs = directory.path().join("logs");
-    let duration = Duration::from_secs(60);
-    let logger = Arc::new(
-        build_retained_logger(
-            "atm",
-            &logs,
-            RetainedLogPolicy {
-                rotation_max_bytes: 1024 * 1024,
-                rotation_max_files: 2,
-                retention_max_age: duration,
-                maintenance_cadence: duration,
-                writer_shutdown_timeout: duration,
-                maintenance_max_work_per_pass: Some(2),
-            },
-            None,
-        )
-        .unwrap(),
-    );
+    let logger = Arc::new(atm_runtime_test_support::retained_logger(
+        "atm",
+        &logs,
+        atm_observability::RetainedLogPolicy {
+            writer_shutdown_timeout: Duration::from_secs(60),
+            ..atm_runtime_test_support::retained_log_policy()
+        },
+    ));
     let subscriber = tracing_subscriber::registry().with(TracingBridgeLayer::new(logger.clone()));
     tracing::subscriber::with_default(subscriber, || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1637,20 +1708,19 @@ fn transition_failure_reaches_retained_jsonl_inner() {
                     "controlled transition failure",
                 )),
             ]);
-            let cron = Arc::new(
-                AtmCron::new(world.deps(clock.clone())).with_typed_execution(
-                    atm_cron::CronEngineDeps {
-                        runner,
-                        transitions,
-                        lifecycle_delivery: Arc::new(
-                            atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
-                        ),
-                        module_mail_delivery: Arc::new(
-                            atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
-                        ),
-                    },
-                ),
-            );
+            let cron = Arc::new(AtmCron::new(
+                world.deps(clock.clone()),
+                atm_cron::CronEngineDeps {
+                    runner,
+                    transitions,
+                    lifecycle_delivery: Arc::new(
+                        atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+                    ),
+                    module_mail_delivery: Arc::new(
+                        atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+                    ),
+                },
+            ));
             let schedule = cron.start(world.spec()).await.unwrap();
             let completion = cron.register_run_completion(&schedule);
             let worker = cron.start_worker().await.unwrap();

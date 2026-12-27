@@ -24,29 +24,49 @@ use tokio::time::Instant;
 tokio::task_local! { pub(crate) static SCRIPTED_PEER_DIAL: (); }
 
 #[cfg(test)]
-thread_local! { static TEST_PEER_VIRTUAL_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static TEST_PEER_VIRTUAL_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_PEER_DEADLINES: std::cell::RefCell<Vec<(RequestDeadline, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 #[cfg(test)]
 pub(crate) fn set_test_virtual_time(enabled: bool) {
     TEST_PEER_VIRTUAL_TIME.with(|flag| flag.set(enabled));
+    if !enabled {
+        TEST_PEER_DEADLINES.with(|deadlines| deadlines.borrow_mut().clear());
+    }
 }
 
 #[cfg(test)]
-pub(crate) fn test_after(duration: Duration) -> RequestDeadline {
+pub(crate) fn test_after_at(now: std::time::Instant, duration: Duration) -> RequestDeadline {
+    let deadline = RequestDeadline::after_at(now, duration);
+    TEST_PEER_DEADLINES.with(|deadlines| deadlines.borrow_mut().push((deadline, now + duration)));
+    deadline
+}
+
+pub(crate) fn after(duration: Duration) -> RequestDeadline {
+    #[cfg(test)]
     if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        RequestDeadline::after_at(Instant::now().into_std(), duration)
-    } else {
-        RequestDeadline::after(duration)
+        return test_after_at(Instant::now().into_std(), duration);
     }
+    RequestDeadline::after(duration)
 }
 
-#[cfg(test)]
-pub(crate) fn test_remaining(deadline: RequestDeadline) -> Option<Duration> {
-    if !TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
-        return deadline.remaining();
+pub(crate) fn remaining(deadline: RequestDeadline) -> Option<Duration> {
+    #[cfg(test)]
+    if TEST_PEER_VIRTUAL_TIME.with(|flag| flag.get()) {
+        return TEST_PEER_DEADLINES.with(|deadlines| {
+            let deadlines = deadlines.borrow();
+            let (_, at) = deadlines
+                .iter()
+                .rev()
+                .find(|(known, _)| *known == deadline)
+                .expect("virtual peer deadline must be registered");
+            at.checked_duration_since(Instant::now().into_std())
+                .filter(|duration| !duration.is_zero())
+        });
     }
-    let millis = deadline.remaining_ms_at(Instant::now().into_std());
-    (millis != 0).then(|| Duration::from_millis(millis))
+    deadline.remaining()
 }
 
 /// Upper bound on addresses dialled for one peer. A resolver answer larger
@@ -164,15 +184,7 @@ where
     let total = usable.len();
     let mut failures = Vec::with_capacity(total);
     for (index, address) in usable.into_iter().enumerate() {
-        #[cfg(not(test))]
-        let Some(remaining) = deadline.remaining() else {
-            failures.push(format!(
-                "{address}: request budget elapsed before the attempt"
-            ));
-            break;
-        };
-        #[cfg(test)]
-        let Some(remaining) = test_remaining(deadline) else {
+        let Some(remaining) = remaining(deadline) else {
             failures.push(format!(
                 "{address}: request budget elapsed before the attempt"
             ));
@@ -311,13 +323,8 @@ impl PeerAddressCache {
             // the remaining budget and `STALE_ADDRESS_DIAL_CAP`; the rest is
             // reserved for the fresh lookup and dial that follow when they no
             // longer answer.
-            #[cfg(not(test))]
-            let cached_deadline = deadline.remaining().map_or(deadline, |remaining| {
-                RequestDeadline::after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))
-            });
-            #[cfg(test)]
-            let cached_deadline = test_remaining(deadline).map_or(deadline, |remaining| {
-                test_after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))
+            let cached_deadline = remaining(deadline).map_or(deadline, |remaining| {
+                after((remaining / 2).min(STALE_ADDRESS_DIAL_CAP))
             });
             match dial_candidates(cached, cached_deadline, connect).await {
                 Ok(stream) => return Ok(stream),
@@ -332,12 +339,7 @@ impl PeerAddressCache {
             }
         }
 
-        #[cfg(not(test))]
-        let remaining = deadline
-            .remaining()
-            .ok_or_else(|| "request budget elapsed before the peer name was resolved".to_owned())?;
-        #[cfg(test)]
-        let remaining = test_remaining(deadline)
+        let remaining = remaining(deadline)
             .ok_or_else(|| "request budget elapsed before the peer name was resolved".to_owned())?;
         let resolved = tokio::time::timeout(remaining, resolve(peer.clone(), port))
             .await
@@ -406,7 +408,7 @@ mod tests {
 
     fn deadline(duration: Duration) -> RequestDeadline {
         super::set_test_virtual_time(true);
-        RequestDeadline::after_at(tokio::time::Instant::now().into_std(), duration)
+        super::test_after_at(tokio::time::Instant::now().into_std(), duration)
     }
 
     fn v6(address: &str, port: u16, scope_id: u32) -> SocketAddr {

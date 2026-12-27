@@ -14,7 +14,9 @@ use crate::observability::{CommandEvent, ObservabilityPort, action_name, outcome
 use crate::read::state;
 use crate::schema::InboxMessage;
 use crate::service_runtime::{LocalServiceRuntime, RetainedServiceRuntime};
-use crate::service_runtime_store::{RetainedMailboxRuntime, default_runtime};
+use crate::service_runtime_store::RetainedMailboxRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime_store::default_runtime;
 use crate::types::{AgentName, CommandAction, IsoTimestamp, MessageClass, TeamName};
 
 /// Parameters for clearing read or acknowledged mailbox messages.
@@ -76,6 +78,7 @@ pub struct ClearOutcome {
 /// target resolution fails, the team or agent cannot be validated, shared
 /// mailbox locks cannot be acquired, or the selected source files cannot be
 /// persisted safely.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn clear_mail(
     query: ClearQuery,
     observability: &dyn ObservabilityPort,
@@ -84,6 +87,7 @@ pub fn clear_mail(
     clear_mail_with_runtime(query, observability, &runtime)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn clear_mail_with_runtime(
     query: ClearQuery,
     observability: &dyn ObservabilityPort,

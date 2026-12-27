@@ -54,7 +54,6 @@ pub struct PreparedWrite {
     outbound_request: WriteRequest,
     persisted_timestamp: IsoTimestamp,
     post_write_needed: bool,
-    same_store_peer_receipt: bool,
     received_hook: Result<Option<PreparedReceivedHook>, AtmError>,
     acknowledgement: Option<ResolvedAcknowledgement>,
     task_rejection: Option<AtmError>,
@@ -75,20 +74,11 @@ impl PreparedWrite {
             outbound_request: request,
             persisted_timestamp: timestamp,
             post_write_needed: persistence.requires_post_write(),
-            // Same-host receipts reuse the origin ULID; duplicate storage and
-            // receiver-only hooks have already been skipped by admission.
-            same_store_peer_receipt: persistence.duplicate_disposition
-                == DuplicateWriteDisposition::SameStorePeerReceipt,
             received_hook,
             acknowledgement,
             task_rejection: persistence.task_rejection.clone(),
             task_events: Vec::new(),
         }
-    }
-
-    /// Takes the exact task-ledger rows committed by this successful write.
-    pub fn take_task_events(&mut self) -> Vec<atm_storage::TaskEventRow> {
-        std::mem::take(&mut self.task_events)
     }
 
     /// Returns the immutable identifier persisted by the canonical writer.
@@ -274,25 +264,6 @@ impl PreparedWrite {
         !self.outcome.dry_run && self.post_write_needed
     }
 
-    /// Whether this write reused an existing immutable record after an
-    /// authenticated receipt returned to the same store. This is an
-    /// idempotent receiver-side duplicate: the explicit disposition is
-    /// recorded but no second received-message hook is emitted.
-    #[must_use]
-    pub fn is_same_store_peer_receipt(&self) -> bool {
-        self.same_store_peer_receipt
-    }
-
-    /// Whether this canonical write arrived from a peer transport.
-    ///
-    /// The canonical address deliberately preserves its host qualifier.  The
-    /// post-write router therefore must use ingress provenance—not the
-    /// address—to choose the one local-vs-peer action.
-    #[must_use]
-    pub fn is_peer_receipt(&self) -> bool {
-        has_authenticated_peer_provenance(&self.outbound_request)
-    }
-
     /// Builds receiver-hook dispatches from the write's retained in-memory
     /// planning data. This is valid only after durable admission has returned
     /// successfully; it deliberately never reloads the committed record.
@@ -374,6 +345,7 @@ impl PreparedWrite {
 /// [`crate::error_codes::AtmErrorCode::MailboxWriteFailed`] when sender
 /// identity cannot be resolved, recipient or team validation fails,
 /// message/file-policy validation fails, or mailbox persistence fails.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn send_mail(
     request: SendRequest,
     observability: &dyn ObservabilityPort,
@@ -383,6 +355,7 @@ pub fn send_mail(
 }
 
 /// Execute one canonical write without daemon-owned post-write delivery.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn write_mail(
     request: WriteRequest,
     observability: &dyn ObservabilityPort,
@@ -475,6 +448,7 @@ pub fn write_current_herdr_terminal_escalation_with_runtime(
     )
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 pub fn send_mail_with_runtime(
     request: SendRequest,
     observability: &dyn ObservabilityPort,
@@ -534,33 +508,6 @@ pub async fn prepare_write_with_preflight_async_runtime(
         runtime,
         source_preflight,
         AsyncAdmission {
-            tool_capability: None,
-            cron_run_fence: None,
-            stable_message_id: None,
-            cron_sender: false,
-        },
-    )
-    .await
-}
-
-/// Persists a write whose virtual sender and stable identity were admitted by
-/// a signed local runtime proof or authenticated peer attestation. The proof
-/// itself remains in the transport request; only this non-serializable
-/// capability authorizes canonical sender/id projection.
-pub async fn prepare_write_with_tool_capability_async_runtime(
-    request: WriteRequest,
-    capability: crate::boundary::ToolSenderCapability,
-    observability: &(dyn ObservabilityPort + Send + Sync),
-    runtime: &LocalServiceRuntime,
-    source_preflight: WriteSourcePreflight,
-) -> Result<WriteExecution, AtmError> {
-    prepare_write_with_admission_async_runtime(
-        request,
-        observability,
-        runtime,
-        source_preflight,
-        AsyncAdmission {
-            tool_capability: Some(capability),
             cron_run_fence: None,
             stable_message_id: None,
             cron_sender: false,
@@ -591,18 +538,12 @@ pub async fn prepare_write_with_cron_run_permit_async_runtime(
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
 ) -> Result<WriteExecution, AtmError> {
-    let mut request = request;
-    if cron_sender {
-        request.tool_runtime_proof = None;
-        request.tool_sender_attestation = None;
-    }
     prepare_write_with_admission_async_runtime(
         request,
         observability,
         runtime,
         source_preflight,
         AsyncAdmission {
-            tool_capability: None,
             cron_run_fence: Some((permit.schedule_id(), permit.generation())),
             stable_message_id: None,
             cron_sender,
@@ -637,7 +578,6 @@ pub async fn prepare_cron_module_mail_async_runtime(
         runtime,
         source_preflight,
         AsyncAdmission {
-            tool_capability: None,
             cron_run_fence: Some((permit.schedule_id(), permit.generation())),
             stable_message_id: Some(message_id),
             cron_sender: false,
@@ -654,17 +594,11 @@ async fn prepare_write_with_admission_async_runtime(
     admission: AsyncAdmission,
 ) -> Result<WriteExecution, AtmError> {
     let AsyncAdmission {
-        tool_capability,
         cron_run_fence,
         stable_message_id,
         cron_sender,
     } = admission;
-    validate_async_write_admission(
-        &request,
-        tool_capability.is_some(),
-        cron_run_fence,
-        stable_message_id,
-    )?;
+    validate_async_write_admission(&request, cron_run_fence, stable_message_id)?;
     if request.acknowledges_message_id.is_none() || has_authenticated_peer_provenance(&request) {
         return prepare_persisted_write_async(
             request,
@@ -673,7 +607,6 @@ async fn prepare_write_with_admission_async_runtime(
             PersistedWritePreparation {
                 acknowledgement: None,
                 source_preflight,
-                tool_capability,
                 cron_run_fence,
                 stable_message_id,
                 cron_sender,
@@ -826,7 +759,6 @@ fn prepare_atomic_acknowledgement_write<
         outbound_request: acknowledgement.canonical_request,
         persisted_timestamp: reply.envelope.timestamp,
         post_write_needed: true,
-        same_store_peer_receipt: false,
         received_hook,
         acknowledgement: Some(acknowledgement.acknowledgement),
         task_rejection: None,
@@ -937,64 +869,10 @@ fn delivery_mode_for(self_task: bool, mode: DeliveryExecutionMode) -> DeliveryEx
     }
 }
 
-/// Verifies that an opaque admission still matches the exact proof and canonical
-/// body carried into persistence, then selects its immutable message id.
-fn verified_tool_message_id(
-    request: &WriteRequest,
-    capability: &crate::boundary::ToolSenderCapability,
-    body: &str,
-) -> Result<AtmMessageId, AtmError> {
-    let actual_digest = atm_storage::MessageDigest::for_message_body(body);
-    if capability.message_digest() != &actual_digest {
-        return Err(AtmError::new(
-            crate::error_codes::AtmErrorCode::ToolSignatureInvalid,
-            "canonical message body does not match the admitted tool proof digest",
-        ));
-    }
-
-    match (
-        capability.is_peer_admission(),
-        request.tool_runtime_proof.as_ref(),
-        request.tool_sender_attestation.as_ref(),
-    ) {
-        (false, Some(proof), None) if capability.matches_runtime_proof(proof) => {
-            if request.origin_message_id.is_some()
-                || request.origin_timestamp.is_some()
-                || request.authenticated_source_host.is_some()
-            {
-                return Err(AtmError::validation(
-                    "local tool proof cannot override peer origin identity or timestamp",
-                ));
-            }
-        }
-        (true, None, Some(attestation)) if capability.matches_peer_attestation(attestation) => {
-            if request.origin_message_id != Some(capability.message_id()) {
-                return Err(AtmError::validation(
-                    "peer tool proof identity does not match authenticated origin metadata",
-                ));
-            }
-            if request.authenticated_source_host.as_ref() != capability.authenticated_source_host()
-            {
-                return Err(atm_storage::ToolSenderFailure::HostMismatch.into_error(
-                    "peer tool proof host does not match authenticated origin metadata",
-                ));
-            }
-        }
-        _ => {
-            return Err(AtmError::new(
-                crate::error_codes::AtmErrorCode::ToolSignatureInvalid,
-                "tool admission capability does not match the exact proof in the write request",
-            ));
-        }
-    }
-    Ok(capability.message_id())
-}
-
 /// Prepares the canonical write after its one asynchronous durable admission.
 struct PersistedWritePreparation {
     acknowledgement: Option<ResolvedAcknowledgement>,
     source_preflight: WriteSourcePreflight,
-    tool_capability: Option<crate::boundary::ToolSenderCapability>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<AtmMessageId>,
     cron_sender: bool,
@@ -1009,17 +887,12 @@ async fn prepare_persisted_write_async(
     let PersistedWritePreparation {
         acknowledgement,
         source_preflight,
-        tool_capability,
         cron_run_fence,
         stable_message_id,
         cron_sender,
     } = preparation;
-    let mut context = crate::send::prepare_send_context_with_tool_capability(
-        runtime,
-        &mut request,
-        tool_capability.as_ref(),
-        cron_sender,
-    )?;
+    let mut context =
+        crate::send::prepare_send_context_with_cron_sender(runtime, &mut request, cron_sender)?;
     crate::send::validate_task_request(&mut request)?;
     let task_id = request.task_id.clone();
     request.nudge_mode = send_mode_for_task_request(&request, &task_id);
@@ -1028,24 +901,14 @@ async fn prepare_persisted_write_async(
     let requires_ack = request_requires_ack(&request, &task_id);
     let (body, verified_template) =
         crate::send::async_persistence::resolve_async_body(&request, source_preflight)?;
-    let message_id = match tool_capability.as_ref() {
-        Some(capability) => verified_tool_message_id(&request, capability, &body)?,
-        None => stable_message_id
-            .or(request.origin_message_id)
-            .unwrap_or_default(),
-    };
+    let message_id = stable_message_id
+        .or(request.origin_message_id)
+        .unwrap_or_default();
     annotate_path_only_body(&mut request, &mut context, &body);
     let summary = crate::send::summary::build_summary(&body, request.summary_override.clone());
-    let timestamp = if tool_capability
-        .as_ref()
-        .is_some_and(|capability| !capability.is_peer_admission())
-    {
-        IsoTimestamp::now()
-    } else {
-        stable_message_id
-            .map(|id| id.timestamp())
-            .unwrap_or_else(|| request.origin_timestamp.unwrap_or_else(IsoTimestamp::now))
-    };
+    let timestamp = stable_message_id
+        .map(|id| id.timestamp())
+        .unwrap_or_else(|| request.origin_timestamp.unwrap_or_else(IsoTimestamp::now));
     let persistence = crate::send::async_persistence::persist_send_message_async(
         runtime,
         &request,
@@ -1180,129 +1043,5 @@ pub(crate) fn send_mail_with_runtime_impl<
         WriteOutcome::Acknowledged(_) => Err(AtmError::validation(
             "test send helper cannot finish an acknowledgement write",
         )),
-    }
-}
-
-#[cfg(test)]
-mod tool_sender_admission_tests {
-    use std::str::FromStr;
-
-    use super::verified_tool_message_id;
-    use crate::boundary::{ToolSenderCapability, claim_verified_tool_runtime};
-    use crate::send::{SendMessageSource, WriteRequest};
-    use crate::types::{AgentName, TeamName};
-    use atm_storage::testing::InMemoryToolSenderRegistry;
-    use atm_storage::{
-        AtmMessageId, HostName, InstallerId, MessageDigest, PluginSenderId, ToolInstallerOperation,
-        ToolInstallerRequest, ToolKeyId, ToolNonce, ToolRuntimeProof, ToolSenderRegistry,
-    };
-
-    const MESSAGE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    const BODY: &str = "deterministic tool mail";
-
-    fn admitted() -> (ToolSenderCapability, ToolRuntimeProof) {
-        let sender = PluginSenderId::parse("test-plugin").expect("sender");
-        let key_id = ToolKeyId::parse("runtime-key").expect("runtime key");
-        let host = HostName::from_str("host.example").expect("host");
-        let now = crate::types::IsoTimestamp::now();
-        let registry = InMemoryToolSenderRegistry::default();
-        registry
-            .apply_signed(
-                ToolInstallerRequest {
-                    schema_version: "1.0.0".into(),
-                    operation: ToolInstallerOperation::Register,
-                    installer_id: InstallerId::parse("installer").expect("installer"),
-                    installer_key_id: ToolKeyId::parse("installer-key").expect("installer key"),
-                    sender: sender.clone(),
-                    package_digest: MessageDigest::parse("package-digest").expect("package digest"),
-                    registration_generation: 1,
-                    host_id: host.clone(),
-                    runtime_key_id: key_id.clone(),
-                    runtime_public_key: "test-key".into(),
-                    previous_runtime_key_id: None,
-                    nonce: ToolNonce::parse("install-nonce").expect("installer nonce"),
-                    issued_at: now,
-                    expires_at: now,
-                    signature: "test-signature".into(),
-                },
-                now,
-            )
-            .expect("register deterministic fixture");
-
-        let message_id = AtmMessageId::from_str(MESSAGE_ID).expect("message id");
-        let digest = MessageDigest::for_message_body(BODY);
-        let proof = ToolRuntimeProof {
-            runtime_key_id: key_id,
-            sender,
-            registration_generation: 1,
-            host_id: host,
-            message_id,
-            message_digest: digest.clone(),
-            nonce: ToolNonce::parse("runtime-nonce").expect("runtime nonce"),
-            signature: "runtime-signature".into(),
-        };
-        let admission = registry
-            .admit_signed_message(proof.clone(), message_id, digest, now)
-            .expect("admit deterministic fixture");
-        let claim = claim_verified_tool_runtime(admission);
-        let crate::boundary::SenderClaim::DaemonTool {
-            proof: capability, ..
-        } = claim
-        else {
-            panic!("admission yields a daemon tool claim");
-        };
-        (capability, proof)
-    }
-
-    fn request(proof: ToolRuntimeProof) -> WriteRequest {
-        let mut request = WriteRequest::new(
-            std::path::PathBuf::from("/tmp"),
-            std::path::PathBuf::from("/tmp"),
-            AgentName::from_validated("daemon"),
-            "recipient@team",
-            TeamName::from_validated("team"),
-            SendMessageSource::Inline(BODY.into()),
-            None,
-            false,
-            None,
-            false,
-        )
-        .expect("valid fixed request");
-        request.tool_runtime_proof = Some(proof);
-        request
-    }
-
-    #[test]
-    fn exact_admitted_tool_proof_keeps_the_bound_message_id_on_retry() {
-        let (capability, proof) = admitted();
-        let request = request(proof);
-        let first = verified_tool_message_id(&request, &capability, BODY).expect("first write");
-        let retry = verified_tool_message_id(&request, &capability, BODY).expect("exact retry");
-        assert_eq!(first, retry);
-        assert_eq!(first.to_string(), MESSAGE_ID);
-    }
-
-    #[test]
-    fn tool_admission_rejects_changed_body_and_substituted_proof() {
-        let (capability, proof) = admitted();
-        let original_request = request(proof.clone());
-        assert!(verified_tool_message_id(&original_request, &capability, "changed body").is_err());
-
-        let mut changed_id = proof.clone();
-        changed_id.message_id =
-            AtmMessageId::from_str("01ARZ3NDEKTSV4RRFFQ69G5FAW").expect("alternate id");
-        assert!(verified_tool_message_id(&request(changed_id), &capability, BODY).is_err());
-
-        let mut changed_sender = proof;
-        changed_sender.sender = PluginSenderId::parse("other-plugin").expect("other sender");
-        assert!(verified_tool_message_id(&request(changed_sender), &capability, BODY).is_err());
-    }
-
-    #[test]
-    fn local_tool_admission_rejects_origin_identity_overrides() {
-        let (capability, proof) = admitted();
-        let mut request = request(proof);
-        request.origin_message_id = Some(capability.message_id());
-        assert!(verified_tool_message_id(&request, &capability, BODY).is_err());
     }
 }

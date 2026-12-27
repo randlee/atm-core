@@ -9,7 +9,6 @@
 pub(crate) use pipeline::has_authenticated_peer_provenance;
 
 struct AsyncAdmission {
-    tool_capability: Option<crate::boundary::ToolSenderCapability>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<crate::schema::AtmMessageId>,
     cron_sender: bool,
@@ -32,13 +31,15 @@ use crate::provenance::{
 };
 use crate::schema::{AtmMessageId, InboxMessage, authenticated_source_host, peer_delivery_target};
 use crate::send::{
-    DeliveryExecutionMode, DuplicateWriteDisposition, PreparedReceivedHook, ResolvedRecipient,
-    SendCommandOutcome, SendMessageSource, SendOutcome, SendRequest, WriteRequest,
-    annotate_path_only_body, emit_send_command_event, finalize_send_outcome, persist_send_message,
-    prepare_received_hook, prepare_send_context, request_requires_ack, resolve_message_body,
+    DeliveryExecutionMode, PreparedReceivedHook, ResolvedRecipient, SendCommandOutcome,
+    SendMessageSource, SendOutcome, SendRequest, WriteRequest, annotate_path_only_body,
+    emit_send_command_event, finalize_send_outcome, persist_send_message, prepare_received_hook,
+    prepare_send_context, request_requires_ack, resolve_message_body,
 };
 use crate::service_runtime::{LocalServiceRuntime, RetainedServiceRuntime};
-use crate::service_runtime_store::{RetainedMailboxRuntime, default_runtime};
+use crate::service_runtime_store::RetainedMailboxRuntime;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::service_runtime_store::default_runtime;
 use crate::types::{AgentName, ChatId, CommandAction, HostName, IsoTimestamp, TaskId, TeamName};
 use atm_storage::contract::{
     AcknowledgementReplyBuilder, AcknowledgementSource, Message as StoredMessage, MessageKey,
@@ -73,8 +74,6 @@ impl AckRequest {
             authenticated_source_host: None,
             peer_http_api_version: None,
             peer_wire_security: None,
-            tool_runtime_proof: None,
-            tool_sender_attestation: None,
             origin_message_id: None,
             origin_timestamp: None,
             to: None,
@@ -207,9 +206,11 @@ pub use pipeline::{
     PreparedWrite, WriteOutcome, cron_run_message_write_origin,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
     prepare_write_with_preflight_async_runtime, prepare_write_with_runtime,
-    prepare_write_with_tool_capability_async_runtime, send_mail, send_mail_with_runtime,
-    write_current_herdr_terminal_escalation_with_runtime, write_mail, write_mail_with_runtime,
+    write_current_herdr_terminal_escalation_with_runtime, write_mail_with_runtime,
 };
+
+#[cfg(any(test, feature = "test-utils"))]
+pub use pipeline::{send_mail, send_mail_with_runtime, write_mail};
 
 #[cfg(test)]
 pub(crate) use pipeline::{send_mail_with_runtime_impl, write_mail_with_runtime_impl};

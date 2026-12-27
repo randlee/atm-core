@@ -572,6 +572,113 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_hydrates_other_teams_and_retains_each_invalid_row_warning() {
+        use atm_observability::TracingBridgeLayer;
+        use std::sync::Arc;
+        use tracing_subscriber::prelude::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roster.sqlite");
+        drop(atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap());
+        atm_storage_rusqlite::seed_sql_for_test(
+            &path,
+            r#"
+            PRAGMA ignore_check_constraints = ON;
+            INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES
+            ('alpha', 'valid-a', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
+            ('alpha', 'invalid-a', 'permanent', 'invalid-harness', 'worker', '', '{}', 'now'),
+            ('beta', 'valid-b', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
+            ('bad/team', 'bad-one', 'permanent', 'codex-cli', 'worker', '', '{}', 'now'),
+            ('bad/team', 'bad-two', 'permanent', 'codex-cli', 'worker', '', '{}', 'now');
+        "#,
+        ).expect("seed roster fixture");
+        let logger = Arc::new(atm_runtime_test_support::retained_logger(
+            "atm",
+            &directory.path().join("logs"),
+            atm_runtime_test_support::retained_log_policy(),
+        ));
+        let subscriber =
+            tracing_subscriber::Registry::default().with(TracingBridgeLayer::new(logger.clone()));
+        let assembly = tracing::subscriber::with_default(subscriber, || {
+            crate::assemble_host_runtime_with_storage_factory(
+                directory.path().to_path_buf(),
+                Arc::new(atm_core::LocalFileNonClaudeOutbound::new()),
+                None,
+                atm_storage_rusqlite::SqliteStorageFactory::at_path(&path),
+                None,
+            )
+            .expect("real bootstrap must hydrate healthy teams")
+        });
+        let roster = assembly.shared_roster_store_arc();
+        for (team, expected) in [("alpha", "valid-a"), ("beta", "valid-b")] {
+            let loaded = roster.load_roster(&team.parse().unwrap()).unwrap();
+            assert_eq!(loaded.members.len(), 1);
+            assert_eq!(loaded.members[0].agent_name.as_str(), expected);
+        }
+        assert_eq!(roster.list_teams().unwrap().len(), 2);
+        logger.flush().unwrap();
+        let content = std::fs::read_to_string(directory.path().join("logs/atm.log.jsonl")).unwrap();
+        let rows: Vec<serde_json::Value> = content
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let diagnostics: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row["fields"]["roster_diagnostic"].as_str())
+            .collect();
+        for agent in ["bad-one", "bad-two"] {
+            let matching: Vec<_> = diagnostics
+                .iter()
+                .filter(|message| {
+                    message.contains(&format!("team=bad/team agent={agent} column=team_name"))
+                })
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "one retained warning per corrupt team row"
+            );
+            assert!(matching[0].contains("table=team_roster"));
+            assert!(matching[0].contains("error="));
+            assert!(matching[0].contains("next roster save"));
+        }
+        assert!(
+            diagnostics
+                .iter()
+                .any(|message| message.contains("team=alpha agent=invalid-a column=harness"))
+        );
+    }
+
+    #[test]
+    fn corrupt_sqlite_metadata_warning_does_not_disclose_scalar() {
+        use atm_observability::TracingBridgeLayer;
+        use std::sync::Arc;
+        use tracing_subscriber::prelude::*;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roster.sqlite");
+        let backend = atm_storage_rusqlite::SqliteStorageBackend::new(&path).unwrap();
+        atm_storage_rusqlite::seed_sql_for_test(
+            &path,
+            r#"INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', 'agent-a', 'permanent', 'codex-cli', 'worker', '', '"PRIVATE_SCALAR_VALUE"', 'now');"#,
+        ).expect("seed roster fixture");
+        let logger = Arc::new(atm_runtime_test_support::retained_logger(
+            "atm",
+            &directory.path().join("logs"),
+            atm_runtime_test_support::retained_log_policy(),
+        ));
+        let subscriber =
+            tracing_subscriber::Registry::default().with(TracingBridgeLayer::new(logger.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(backend.roster_store().unique_names().unwrap().is_empty())
+        });
+        logger.flush().unwrap();
+        let log = std::fs::read_to_string(directory.path().join("logs/atm.log.jsonl")).unwrap();
+        assert!(log.contains("column=metadata_json"));
+        assert!(log.contains("invalid metadata object"));
+        assert!(!log.contains("PRIVATE_SCALAR_VALUE"));
+    }
+
+    #[test]
     fn ac2_policy_selected_info_rows_reach_the_timeline() {
         let store = std::sync::Arc::new(FixtureTimeline::default());
         let writer = fixture_writer(std::sync::Arc::clone(&store));
@@ -836,15 +943,11 @@ mod tests {
             return;
         }
         let log_dir = tempfile::tempdir().expect("temp log dir");
-        let logger = std::sync::Arc::new(
-            atm_observability::build_retained_logger(
-                "atm-test",
-                log_dir.path(),
-                test_retained_log_policy(),
-                None,
-            )
-            .expect("retained logger builds"),
-        );
+        let logger = std::sync::Arc::new(atm_runtime_test_support::retained_logger(
+            "atm-test",
+            log_dir.path(),
+            test_retained_log_policy(),
+        ));
         let bridge = std::sync::Arc::new(atm_observability::TracingBridgeLayer::new(logger));
         super::register_bridge(std::sync::Arc::clone(&bridge));
 

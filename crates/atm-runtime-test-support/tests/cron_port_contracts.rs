@@ -4,20 +4,14 @@
 //! traits.  They are deterministic contract checks rather than implementation
 //! tests for the doubles themselves.
 
-use std::str::FromStr;
-
-use atm_core::boundary::{CronLifecycleNudger, claim_verified_tool_runtime, resolve_sender_claim};
+use atm_core::boundary::CronLifecycleNudger;
 use atm_runtime_test_support::RecordingCronLifecycleNudger;
-use atm_storage::testing::{
-    InMemoryCommittedCronNoticeRecord, InMemoryCronTransitionStore, InMemoryToolSenderRegistry,
-};
+use atm_storage::testing::{InMemoryCommittedCronNoticeRecord, InMemoryCronTransitionStore};
 use atm_storage::{
-    AgentName, AtmMessageId, CronCommitResult, CronDeliveryKey, CronDiagnosticDetail,
-    CronGeneration, CronLifecycleEvent, CronName, CronNoticeIntent, CronNoticeKey,
-    CronRunTransition, CronScheduleId, CronSuccess, CronTransitionStore, CronTransitionWrite,
-    DeliveryReceipt, HostName, InstallerId, IsoTimestamp, MessageDigest, PluginSenderId, TeamName,
-    ToolInstallerOperation, ToolInstallerRequest, ToolKeyId, ToolNonce, ToolRuntimeProof,
-    ToolSenderRegistry,
+    AgentName, CronCommitResult, CronDeliveryKey, CronDiagnosticDetail, CronGeneration,
+    CronLifecycleEvent, CronName, CronNoticeIntent, CronNoticeKey, CronRunTransition,
+    CronScheduleId, CronSuccess, CronTransitionStore, CronTransitionWrite, DeliveryReceipt,
+    IsoTimestamp, TeamName,
 };
 
 fn fixed_time() -> IsoTimestamp {
@@ -110,64 +104,4 @@ fn transition_store_consumer_commits_and_marks_the_same_lifecycle_key() {
     );
     assert_eq!(store.writes.lock().expect("writes").len(), 1);
     assert_eq!(store.delivered.lock().expect("deliveries").len(), 1);
-}
-
-fn installer_request(sender: PluginSenderId) -> ToolInstallerRequest {
-    ToolInstallerRequest {
-        schema_version: "1.0.0".into(),
-        operation: ToolInstallerOperation::Register,
-        installer_id: InstallerId::parse("installer").expect("fixed installer"),
-        installer_key_id: ToolKeyId::parse("installer-key").expect("fixed key"),
-        sender,
-        package_digest: MessageDigest::parse("package-digest").expect("fixed digest"),
-        registration_generation: 1,
-        host_id: HostName::from_str("host.example").expect("fixed host"),
-        runtime_key_id: ToolKeyId::parse("runtime-key").expect("fixed runtime key"),
-        runtime_public_key: "public-key".into(),
-        previous_runtime_key_id: None,
-        nonce: ToolNonce::parse("installer-nonce").expect("fixed nonce"),
-        issued_at: fixed_time(),
-        expires_at: "2026-01-02T04:04:05Z".parse().expect("fixed expiry"),
-        signature: "opaque-signature".into(),
-    }
-}
-
-#[test]
-fn sender_registry_consumer_requires_registered_proof_binding() {
-    let registry = InMemoryToolSenderRegistry::default();
-    let sender = PluginSenderId::parse("plugin").expect("fixed sender");
-    registry
-        .apply_signed(installer_request(sender.clone()), fixed_time())
-        .expect("register sender");
-    let message_id = AtmMessageId::from_str("01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("fixed id");
-    let digest = MessageDigest::parse("message-digest").expect("fixed digest");
-    let admitted = registry
-        .admit_signed_message(
-            ToolRuntimeProof {
-                runtime_key_id: ToolKeyId::parse("runtime-key").expect("fixed runtime key"),
-                sender: sender.clone(),
-                registration_generation: 1,
-                host_id: HostName::from_str("host.example").expect("fixed host"),
-                message_id,
-                message_digest: digest.clone(),
-                nonce: ToolNonce::parse("message-nonce").expect("fixed nonce"),
-                signature: "opaque-signature".into(),
-            },
-            message_id,
-            digest,
-            fixed_time(),
-        )
-        .expect("matching proof is admitted");
-
-    assert_eq!(admitted.sender().address().to_string(), "plugin@tool");
-    assert_eq!(
-        registry.resolve(&sender).expect("registered sender"),
-        admitted.sender().clone()
-    );
-    assert_eq!(
-        resolve_sender_claim(claim_verified_tool_runtime(admitted))
-            .expect("only a verified runtime admission reaches the core claim seam")
-            .to_string(),
-        "plugin@tool"
-    );
 }

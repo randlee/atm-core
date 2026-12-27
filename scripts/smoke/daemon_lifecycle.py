@@ -131,3 +131,32 @@ def assert_no_process_leak(
         raise RuntimeError(
             f"{smoke_label} detected leaked atm-daemon pid(s): {', '.join(str(pid) for pid in leaked)}"
         )
+
+
+def stop_owned_daemon(process: subprocess.Popen | None) -> None:
+    """Terminate and reap the child we started, including an already-exited child."""
+    if process is None:
+        return
+    running = process.poll() is None
+    if running:
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            running = False
+    try:
+        status = process.wait(timeout=10.0)
+    except subprocess.TimeoutExpired as error:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=5.0)
+        except subprocess.TimeoutExpired as reap_error:
+            raise RuntimeError(f"shared-host smoke daemon pid {process.pid} could not be reaped after kill") from reap_error
+        raise RuntimeError(f"shared-host smoke daemon pid {process.pid} did not exit within 10.0s") from error
+    allowed = {0}
+    if running:
+        allowed.add(1 if os.name == "nt" else -signal.SIGTERM)
+    if status not in allowed:
+        raise RuntimeError(f"shared-host smoke daemon pid {process.pid} exited with status {status}")

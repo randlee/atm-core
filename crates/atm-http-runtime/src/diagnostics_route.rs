@@ -3,9 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use atm_core::observability_counters::{
     DIAGNOSTIC_QUERY_DEFAULT_LIMIT, DIAGNOSTIC_QUERY_MAX_LIMIT, DiagnosticTimelineRecord,
     DiagnosticTimelineResponse,
@@ -52,33 +49,28 @@ struct DiagnosticsState {
 /// releases its owned semaphore permit. This makes a test waiting on the
 /// count a proof that a subsequent request can acquire admission.
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct WorkerCompletion {
-    completed: tokio::sync::Notify,
-    completed_count: AtomicUsize,
+    completed: Arc<crate::herdr_queue_wake_test_gates::BlockingGate>,
 }
 
 #[cfg(test)]
 impl WorkerCompletion {
     fn complete(&self) {
-        self.completed_count.fetch_add(1, Ordering::SeqCst);
-        self.completed.notify_waiters();
+        self.completed.signal_entry();
     }
 
-    async fn wait_for_completed(&self, target: usize) {
-        let completion = async {
-            loop {
-                let notified = self.completed.notified();
-                tokio::pin!(notified);
-                // Register before checking: `notify_waiters` does not keep a permit.
-                notified.as_mut().enable();
-                if self.completed_count.load(Ordering::SeqCst) >= target {
-                    return;
-                }
-                notified.await;
-            }
-        };
-        completion.await;
+    async fn wait_for_completed(self: &Arc<Self>, target: usize) {
+        let completed = Arc::clone(&self.completed);
+        let completed_in_time = tokio::task::spawn_blocking(move || {
+            completed.wait_for_entries(target, atm_core::test_support::HANG_GUARD)
+        })
+        .await
+        .expect("worker completion waiter joins");
+        assert!(
+            completed_in_time,
+            "diagnostics workers finish within the failure-only wall-clock bound"
+        );
     }
 }
 
@@ -131,19 +123,10 @@ async fn query_diagnostics(
     State(state): State<DiagnosticsState>,
     Query(query): Query<DiagnosticsQuery>,
 ) -> Result<Json<DiagnosticTimelineResponse>, axum::response::Response> {
-    let limit = query.limit.unwrap_or(DEFAULT_DIAGNOSTICS_LIMIT);
-    if limit == 0 {
-        return Err(diagnostics_error(
-            StatusCode::BAD_REQUEST,
-            "limit must be greater than zero",
-        ));
-    }
-    if limit > MAX_DIAGNOSTICS_LIMIT {
-        return Err(diagnostics_error(
-            StatusCode::BAD_REQUEST,
-            format!("limit must be at most {MAX_DIAGNOSTICS_LIMIT}"),
-        ));
-    }
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_DIAGNOSTICS_LIMIT)
+        .clamp(1, MAX_DIAGNOSTICS_LIMIT);
     let cursor = query
         .cursor
         .as_deref()
@@ -262,7 +245,6 @@ fn diagnostics_error(status: StatusCode, message: impl Into<String>) -> Response
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use atm_core::error::AtmError;
@@ -279,6 +261,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{WorkerCompletion, diagnostics_router, diagnostics_router_with_worker_completion};
+    use crate::herdr_queue_wake_test_gates::{BlockingGate, BlockingGateReleaseGuard};
+    use atm_core::test_support::HANG_GUARD;
+
+    const NON_TIMEOUT_QUERY_DEADLINE: Duration = Duration::from_secs(5);
 
     /// Synchronizes a fixture query with its test so a bounded-deadline test
     /// can advance paused tokio time deterministically instead of racing a
@@ -291,15 +277,7 @@ mod tests {
     /// not stall the
     /// test's executor.
     struct QueryGate {
-        entered: tokio::sync::Notify,
-        entered_count: AtomicUsize,
-        state: std::sync::Mutex<QueryGateState>,
-        release: std::sync::Condvar,
-    }
-
-    #[derive(Debug, Default)]
-    struct QueryGateState {
-        released: bool,
+        blocking_gate: Arc<BlockingGate>,
     }
 
     impl std::fmt::Debug for QueryGate {
@@ -311,10 +289,7 @@ mod tests {
     impl QueryGate {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                entered: tokio::sync::Notify::new(),
-                entered_count: AtomicUsize::new(0),
-                state: std::sync::Mutex::new(QueryGateState::default()),
-                release: std::sync::Condvar::new(),
+                blocking_gate: Arc::new(BlockingGate::default()),
             })
         }
 
@@ -322,38 +297,23 @@ mod tests {
         /// test that the store call has genuinely started, then parks this
         /// thread (never the async executor) until the test releases it.
         fn enter_and_wait(&self) {
-            self.entered_count.fetch_add(1, Ordering::SeqCst);
-            self.entered.notify_waiters();
-            let state = self.state.lock().expect("query gate state lock");
-            let state = self
-                .release
-                .wait_while(state, |state| !state.released)
-                .expect("query gate state is not poisoned");
-            assert!(state.released, "query gate was released");
+            self.blocking_gate.enter_and_wait();
         }
 
         async fn wait_for_entered(&self, target: usize, step: &str) {
-            while self.entered_count.load(Ordering::SeqCst) < target {
-                let notified = self.entered.notified();
-                tokio::pin!(notified);
-                // Register before checking: `notify_waiters` does not keep a permit.
-                notified.as_mut().enable();
-                if self.entered_count.load(Ordering::SeqCst) >= target {
-                    return;
-                }
-                notified.await;
-            }
-            let _ = step;
+            let gate = Arc::clone(&self.blocking_gate);
+            let entered_in_time =
+                tokio::task::spawn_blocking(move || gate.wait_for_entries(target, HANG_GUARD))
+                    .await
+                    .expect("query entry waiter joins");
+            assert!(
+                entered_in_time,
+                "{step}: fixture query enters within the failure-only wall-clock bound"
+            );
         }
 
         fn entered_count(&self) -> usize {
-            self.entered_count.load(Ordering::SeqCst)
-        }
-
-        fn release(&self) {
-            let mut state = self.state.lock().expect("query gate state lock");
-            state.released = true;
-            self.release.notify_all();
+            self.blocking_gate.entered_count()
         }
     }
 
@@ -424,24 +384,35 @@ mod tests {
         (status, bytes.to_vec())
     }
 
-    #[tokio::test]
-    async fn rejects_a_limit_above_the_shared_max_cap() {
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn limits_are_clamped_to_the_shared_bounds() {
+        let rows = (0..=DIAGNOSTIC_QUERY_MAX_LIMIT)
+            .map(|id| fixture_event(id as i64, id as i64))
+            .collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
-            std::sync::Arc::new(FixtureStore::default());
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
-        let (status, _) = get(
-            router,
-            &format!("/v1/diagnostics?limit={}", DIAGNOSTIC_QUERY_MAX_LIMIT + 1),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+            std::sync::Arc::new(FixtureStore { rows, gate: None });
+        let router = diagnostics_router(Some(store), Duration::from_millis(200), 8);
+        for (requested, expected) in [
+            (0, 1),
+            (DIAGNOSTIC_QUERY_MAX_LIMIT + 1, DIAGNOSTIC_QUERY_MAX_LIMIT),
+        ] {
+            let (status, body) = get(
+                router.clone(),
+                &format!("/v1/diagnostics?limit={requested}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let page: DiagnosticTimelineResponse =
+                serde_json::from_slice(&body).expect("page JSON");
+            assert_eq!(page.records.len(), expected);
+        }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn accepts_a_limit_exactly_at_the_shared_max_cap() {
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore::default());
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
         let (status, _) = get(
             router,
             &format!("/v1/diagnostics?limit={DIAGNOSTIC_QUERY_MAX_LIMIT}"),
@@ -450,12 +421,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn truncated_flag_and_cursor_page_through_every_row_once() {
         let rows: Vec<_> = (0..7).map(|id| fixture_event(id, 100 - id)).collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore { rows, gate: None });
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
 
         let (status, body) = get(router.clone(), "/v1/diagnostics?limit=3").await;
         assert_eq!(status, StatusCode::OK);
@@ -505,11 +476,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn rejects_a_malformed_cursor() {
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore::default());
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
         let (status, _) = get(router, "/v1/diagnostics?cursor=not-a-cursor").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -517,6 +488,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_query_that_exceeds_its_deadline_is_reported_as_unavailable() {
         let gate = QueryGate::new();
+        let release_on_drop = BlockingGateReleaseGuard(Arc::clone(&gate.blocking_gate));
         let deadline = Duration::from_millis(20);
         let store: Arc<dyn DiagnosticTimelineStore> = Arc::new(FixtureStore {
             rows: vec![fixture_event(1, 1)],
@@ -536,6 +508,11 @@ mod tests {
         // (on its own `spawn_blocking` thread) before advancing the paused
         // clock, instead of racing a real sleep against the deadline.
         gate.wait_for_entered(1, "before the deadline").await;
+        tokio::task::yield_now().await;
+        assert!(
+            !request.is_finished(),
+            "the paused clock must not fire the deadline while the blocking query is held"
+        );
         tokio::time::advance(deadline + Duration::from_millis(1)).await;
 
         let (status, _) = request
@@ -545,13 +522,14 @@ mod tests {
 
         // Let the parked fixture query thread return so it does not leak
         // past the end of the test.
-        gate.release();
+        drop(release_on_drop);
         worker_completion.wait_for_completed(1).await;
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn timed_out_queries_keep_worker_admission_until_the_workers_finish() {
         let gate = QueryGate::new();
+        let release_on_drop = BlockingGateReleaseGuard(Arc::clone(&gate.blocking_gate));
         let deadline = Duration::from_millis(20);
         let store: Arc<dyn DiagnosticTimelineStore> = Arc::new(FixtureStore {
             rows: vec![fixture_event(1, 1)],
@@ -594,7 +572,7 @@ mod tests {
             "the third request must not spawn a worker after two timed-out workers retain admission"
         );
 
-        gate.release();
+        drop(release_on_drop);
         worker_completion.wait_for_completed(2).await;
 
         let (status, _) = get(router, "/v1/diagnostics").await;
@@ -605,14 +583,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn cursor_pagination_is_stable_across_rows_sharing_one_timestamp() {
         // Same millisecond timestamp for every row exercises the `id`
         // tie-break exclusively.
         let rows: Vec<_> = (0..5).map(|id| fixture_event(id, 1)).collect();
         let store: std::sync::Arc<dyn DiagnosticTimelineStore> =
             std::sync::Arc::new(FixtureStore { rows, gate: None });
-        let router = diagnostics_router(Some(store), Duration::from_secs(5), 8);
+        let router = diagnostics_router(Some(store), NON_TIMEOUT_QUERY_DEADLINE, 8);
 
         let (status, body) = get(router.clone(), "/v1/diagnostics?limit=2").await;
         assert_eq!(status, StatusCode::OK);

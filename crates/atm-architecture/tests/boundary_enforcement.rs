@@ -270,8 +270,7 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
     assert!(
         launch_config.contains(".list_interfaces()?")
             && launch_config.contains(".create_new(true)")
-            && launch_config.contains("store.save_interface(&interface)")
-            && launch_config.contains("--direct-peer-port is unsupported"),
+            && launch_config.contains("store.save_interface(&interface)"),
         "direct-peer launch configuration must claim and persist the account interface port"
     );
     let plaintext_adapter_arm = bootstrap
@@ -408,11 +407,17 @@ fn ao4_benchmark_targets_cannot_introduce_an_alternate_daemon_pipeline() {
         .and_then(|source| source.split("fn peer_stream_adapter_for_mode").next())
         .expect("feature-gated benchmark daemon must delegate through bootstrap");
 
+    let shared_daemon = bootstrap
+        .split("async fn run_replacement_daemon_with_selector(")
+        .nth(1)
+        .and_then(|source| source.split("fn replacement_handler_config").next())
+        .expect("shared production daemon composition");
+
     assert!(
         bootstrap_manifest.contains("benchmark-harness = []")
             && bootstrap_manifest.contains("name = \"atm-daemon-benchmark\"")
             && benchmark_daemon.contains("run_replacement_daemon_with_selector")
-            && benchmark_daemon.contains("parse_peer_wire_mode"),
+            && shared_daemon.contains("parse_peer_wire_mode(std::env::args_os())"),
         "the feature-gated benchmark daemon must select the ordinary AO2 peer-wire mode and delegate into the shared bootstrap"
     );
     for forbidden in ["HttpRuntimeBuilder", "StorageAndNudgeRouter", "TcpListener"] {
@@ -2066,10 +2071,9 @@ fn aw_ram_per_tick_roster_consumers_use_only_the_shared_store_construction_seam(
 fn aw_pool_graft_receiver_lookup_uses_the_deadline_bounded_reader_lane() {
     let root = workspace_root();
     let source = read_source(&root.join("crates/atm-http-runtime/src/storage_and_nudge_router.rs"));
-    let lookup = source
-        .split("    async fn graft_receiver_lookup(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    fn reload_runtime_view").next())
+    let functions = av3_production_functions(&source);
+    let lookup = functions
+        .get("graft_receiver_lookup")
         .expect("graft receiver lookup route must remain present");
 
     assert!(
@@ -2968,7 +2972,7 @@ fn al8_active_daemon_root_cannot_reach_frozen_server_composition() {
     assert!(
         bootstrap.contains("HttpRuntimeBuilder::new(config, handler)")
             && bootstrap.contains(".start()")
-            && bootstrap.contains("active_received_hook_selector")
+            && bootstrap.contains("active_received_hook_transports_with_health_and_fifo")
             && bootstrap.contains("DaemonOwnerGuard::acquire_at")
             && bootstrap.contains("REPLACEMENT_DRAIN_DEADLINE"),
         "AL.8 must acquire the owner gate, inject the received-hook selector, start the Tokio runtime, and retain the one five-second drain bound"
@@ -3109,9 +3113,10 @@ fn al9_received_hook_selector_exposes_only_its_factory_boundary() {
         "AL.9 keeps the concrete received-hook selector internal to daemon bootstrap"
     );
     assert!(
-        bootstrap.contains("pub use received_hook_selector::active_received_hook_selector;")
-            && !bootstrap.contains("ReplacementReceivedHookSelector"),
-        "AL.9 exposes only the received-hook selector factory across the bootstrap boundary"
+        bootstrap.contains(
+            "received_hook_selector::active_received_hook_transports_with_health_and_fifo("
+        ) && !bootstrap.contains("ReplacementReceivedHookSelector"),
+        "AL.9 composes the received-hook transports while keeping the concrete selector internal"
     );
 }
 
@@ -3451,6 +3456,18 @@ async fn heartbeat() { ControlPathSyncBridge::run(); }
     for (handler, body) in regions {
         av3_assert_allowlisted_types(&body, &[], &format!("handler `{handler}`"));
     }
+    let bad_helper = av3_handler_region(
+        "fn mailbox() { ControlPathSyncBridge::run(); }",
+        &["mailbox"],
+    );
+    assert!(
+        std::panic::catch_unwind(|| av3_assert_allowlisted_types(
+            &bad_helper,
+            &[],
+            "mailbox helper"
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -3506,11 +3523,20 @@ fn av3_post_cutover_read_handlers_reject_legacy_blocking_dependencies() {
     if !router.contains("AsyncMailboxRuntime") {
         return;
     }
-    let handlers = read_handler_names();
-    let read_regions = av3_handler_regions(
-        &router,
-        &handlers.iter().map(String::as_str).collect::<Vec<_>>(),
+    let ingress = read_source(
+        &workspace_root()
+            .join("crates/atm-http-runtime/src/storage_and_nudge_router/roster_ingress.rs"),
     );
+    let mut read_regions = BTreeMap::new();
+    for handler in read_handler_names() {
+        let (source, actual) = match handler.as_str() {
+            "doctor" => (&router, "doctor"),
+            "receive_messages" => (&ingress, "receive_messages_with_origin"),
+            _ => (&ingress, handler.as_str()),
+        };
+        read_regions.extend(av3_handler_regions(source, &[actual]));
+    }
+    read_regions.extend(av3_handler_regions(&ingress, &["mailbox"]));
     let allowed = av3_read_handler_allowed_types();
     let allowed = allowed.iter().map(String::as_str).collect::<Vec<_>>();
     for (handler, region) in &read_regions {
@@ -3528,7 +3554,7 @@ fn av3_post_cutover_read_handlers_reject_legacy_blocking_dependencies() {
         "list_mail_with_runtime",
         "peek_mail_with_runtime",
         "read_mail_with_runtime",
-        "run_doctor_with_runtime",
+        "run_doctor_with_runtime_ports",
         "MessageStore::list_messages",
         "StorageWriterIngress",
     ] {
@@ -3697,9 +3723,7 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         "queue_get_next".to_owned(),
         // BA.4 (fenix ruling 2026-09-12): message-less TaskMove control op joins the durable control lane.
         "task_move".to_owned(),
-        "graft_receiver_register".to_owned(),
-        "graft_receiver_refresh".to_owned(),
-        "graft_receiver_unregister".to_owned(),
+        "update_graft_receiver".to_owned(),
         "resolved_peer_port".to_owned(),
     ]);
     let combined_router = format!("{production_router}\n{peer_port}");

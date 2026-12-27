@@ -149,19 +149,18 @@ pub use atm_temp_sweeper::{
     sweep_once, sweep_once_cancellable, sweep_once_with_age_source, validate_sweep_config,
 };
 pub use boundary::{
-    AckTransition, AsyncMessageReceivedHookEmitter, BuiltInNudgeSinkTarget,
-    BuiltInNudgeTemplateKind, ConfigDoctor, ConfigDoctorReport, ConfigIngress, ConfigLoadRequest,
-    ConfigLoadResponse, DoctorFinding, HerdrNudgeTarget, InternalNudgeEnvelope,
-    LoadMailMessageStateRequest, LoadMailMessageStateResponse, LocalSteerTarget, MailMessageState,
-    MailStoreDoctor, MailStoreDoctorReport, MailStoreHealthSnapshot,
-    MailStoreMailboxMetadataCounts, MailboxMetadataRow, Message, MessageFingerprint, MessageKey,
-    MessageReceivedHookEmitter, NotificationEvent, NudgeTemplateOverrideStore, PostSendHookEvent,
-    RenderedBody, ResolvedBuiltInNudgeTemplate, RosterEntry, RosterHarness, RosterMemberKind,
-    RosterStoreDoctor, RosterStoreDoctorReport, RosterStoreHealthSnapshot, RuntimeStatusSnapshot,
-    SourceSpan, StatusSource, TaskState, TeamNudgeTemplateOverrideMode,
-    TeamNudgeTemplateOverrideRow, TemplateComposer, TemplateInspection, TemplateReference,
-    TemplateReferenceKind, TemplateRoot, TemplateSource, UpsertMailMessageStateRequest,
-    UpsertMailMessageStateResponse,
+    AsyncMessageReceivedHookEmitter, BuiltInNudgeSinkTarget, BuiltInNudgeTemplateKind,
+    ConfigDoctor, ConfigDoctorReport, ConfigIngress, ConfigLoadRequest, ConfigLoadResponse,
+    DoctorFinding, HerdrNudgeTarget, InternalNudgeEnvelope, LoadMailMessageStateRequest,
+    LoadMailMessageStateResponse, LocalSteerTarget, MailMessageState, MailStoreDoctor,
+    MailStoreDoctorReport, MailStoreHealthSnapshot, MailStoreMailboxMetadataCounts,
+    MailboxMetadataRow, Message, MessageKey, MessageReceivedHookEmitter, NotificationEvent,
+    NudgeTemplateOverrideStore, PostSendHookEvent, RenderedBody, ResolvedBuiltInNudgeTemplate,
+    RosterEntry, RosterHarness, RosterMemberKind, RosterStoreDoctor, RosterStoreDoctorReport,
+    RosterStoreHealthSnapshot, RuntimeStatusSnapshot, SourceSpan, StatusSource, TaskState,
+    TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow, TemplateComposer,
+    TemplateInspection, TemplateReference, TemplateReferenceKind, TemplateRoot, TemplateSource,
+    UpsertMailMessageStateRequest, UpsertMailMessageStateResponse,
 };
 pub use config::AtmConfig;
 pub use config::load_config as load_atm_config;

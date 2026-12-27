@@ -19,6 +19,9 @@ restructured, product docs remain in `docs/` and crate-local detail moves into
 `docs/atm/`, `docs/atm-core/`, `docs/atm-daemon/`, and
 `docs/atm-rusqlite/`.
 
+Phase BW follow-ups: remove obsolete shutdown and WAL-health plumbing, unify
+received-hook and test helpers, and correct stale boundary and architecture records.
+
 Phase-Q disposition note:
 - earlier daemon-free phases in this plan remain historical execution records
 - The former early SQLite/daemon line is abandoned as an implementation line

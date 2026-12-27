@@ -15,7 +15,6 @@ pub(super) const CRON_WORKER_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 pub(crate) struct RuntimeCronComposition<'a> {
     pub(crate) handler: &'a StorageAndNudgeRouter,
     pub(crate) runtime: &'a atm_core::LocalServiceRuntime,
-    pub(crate) runner: Arc<dyn atm_core::boundary::HookRunner>,
     pub(crate) dispatcher: Arc<atm_http_runtime::UnhookedRouter>,
     pub(crate) host: Option<HostName>,
     pub(crate) cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
@@ -44,21 +43,23 @@ fn compose_runtime_cron(
     let module_mail_delivery = Arc::new(CronModuleMailDeliveryAdapter::new(
         composition.handler.clone(),
     ));
-    compose_cron_with_typed(
-        composition.handler,
+    let cron = Arc::new(AtmCron::new(
         AtmCronDeps {
             store: composition.runtime.cron_schedule_store()?,
-            runner: composition.runner,
             dispatcher: composition.dispatcher,
             clock,
             jitter,
             host: composition.host,
         },
-        composition.cron_runner,
-        composition.runtime.cron_transition_store()?,
-        lifecycle_delivery,
-        module_mail_delivery,
-    )
+        atm_cron::CronEngineDeps {
+            runner: composition.cron_runner,
+            transitions: composition.runtime.cron_transition_store()?,
+            lifecycle_delivery,
+            module_mail_delivery,
+        },
+    ));
+    composition.handler.install_cron_scheduler(cron.clone())?;
+    Ok(cron)
 }
 
 /// Builds the same typed cron path as the daemon while substituting only the
@@ -76,27 +77,19 @@ pub(crate) fn compose_cron(
     handler: &StorageAndNudgeRouter,
     deps: AtmCronDeps,
 ) -> Result<Arc<AtmCron>, AtmError> {
-    let cron = Arc::new(AtmCron::new(deps));
-    handler.install_cron_scheduler(cron.clone())?;
-    Ok(cron)
-}
-
-fn compose_cron_with_typed(
-    handler: &StorageAndNudgeRouter,
-    deps: AtmCronDeps,
-    cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
-    transitions: Arc<dyn atm_core::boundary::CronTransitionStore>,
-    lifecycle_delivery: Arc<dyn atm_core::boundary::CronLifecycleNudger>,
-    module_mail_delivery: Arc<dyn atm_core::boundary::CronModuleMailDelivery>,
-) -> Result<Arc<AtmCron>, AtmError> {
-    let cron = Arc::new(
-        AtmCron::new(deps).with_typed_execution(atm_cron::CronEngineDeps {
-            runner: cron_runner,
-            transitions,
-            lifecycle_delivery,
-            module_mail_delivery,
-        }),
-    );
+    let cron = Arc::new(AtmCron::new(
+        deps,
+        atm_cron::CronEngineDeps {
+            runner: Arc::new(atm_runtime_test_support::ScriptedCronHookRunner::default()),
+            transitions: Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default()),
+            lifecycle_delivery: Arc::new(
+                atm_runtime_test_support::RecordingCronLifecycleNudger::default(),
+            ),
+            module_mail_delivery: Arc::new(
+                atm_runtime_test_support::RecordingCronModuleMailDelivery::default(),
+            ),
+        },
+    ));
     handler.install_cron_scheduler(cron.clone())?;
     Ok(cron)
 }

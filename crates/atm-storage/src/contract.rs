@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,44 +82,6 @@ pub use crate::peer_contract::*;
 pub use crate::read_lane_error::ReadLaneError;
 pub use crate::task_state::{TaskEventRow, TaskRow};
 pub use crate::task_store::*;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(transparent)]
-pub struct AckTransition(String);
-
-impl AckTransition {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
-        require_non_blank(value.into(), "ack transition").map(Self)
-    }
-}
-
-impl AsRef<str> for AckTransition {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Deref for AckTransition {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl fmt::Display for AckTransition {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_ref())
-    }
-}
-
-impl FromStr for AckTransition {
-    type Err = AtmError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::new(value)
-    }
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -292,40 +253,6 @@ pub struct MailMessageState {
     pub updated_at: Option<IsoTimestamp>,
 }
 
-/// Opaque hash or content-addressable identifier that marks the last
-/// successfully ingested message boundary for a replay source.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct MessageFingerprint(String);
-
-impl MessageFingerprint {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for MessageFingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl From<String> for MessageFingerprint {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-impl AsRef<str> for MessageFingerprint {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageQuery {
     pub team: TeamName,
@@ -402,14 +329,6 @@ impl ReadDeadline {
 mod roster;
 pub use roster::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MessageReceivedEvent {
-    pub team: TeamName,
-    pub agent: AgentName,
-    pub message_key: MessageKey,
-    pub timestamp: IsoTimestamp,
-}
-
 /// Identifies the pending source record that an acknowledgement admission
 /// must resolve inside the writer transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,13 +351,6 @@ pub trait AcknowledgementReplyBuilder: Send + Sync {
 pub struct AcknowledgementCommit {
     pub reply: Message,
     pub source: Message,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RosterChangedEvent {
-    pub team: TeamName,
-    pub member_count: usize,
-    pub timestamp: IsoTimestamp,
 }
 
 pub trait MessageStore: sealed::Sealed + Send + Sync {
@@ -970,11 +882,6 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
     fn reload_from_durable(&self) -> Result<(), AtmError>;
 }
 
-pub trait StorageNotifier: sealed::Sealed + Send + Sync {
-    fn message_received(&self, event: &MessageReceivedEvent) -> Result<(), AtmError>;
-    fn roster_changed(&self, event: &RosterChangedEvent) -> Result<(), AtmError>;
-}
-
 pub trait NudgeTemplateOverrideStore: sealed::Sealed + Send + Sync {
     fn list_stale_template_override_kinds(
         &self,
@@ -1151,7 +1058,7 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
         msg: &AtmMessageId,
         next_due: IsoTimestamp,
     ) -> Result<(), AtmError> {
-        if let Some(failure) = self.rearm_failure() {
+        if let Some(failure) = self.rearm_failure(member, msg, next_due) {
             return Err(failure);
         }
         self.inner().map_or(Ok(()), |inner| {
@@ -1189,10 +1096,9 @@ mod tests {
     use super::{
         AckRequirementState, AtmMessageId, BuiltInNudgeTemplateKind, CertificateFingerprint,
         GraftReceiverEndpointStore, GraftReceiverRegistration, Message, MessageKey, MessageQuery,
-        MessageReceivedEvent, MessageStore, NudgeClaim, NudgeTemplateOverrideStore,
-        PendingNudgeStore, PrivateKeyRef, RosterChangedEvent, RosterHarness, RosterMember,
-        RosterMemberKind, RosterSnapshot, RosterStore, RosterUniqueName,
-        StaleNudgeTemplateOverrideKind, StorageNotifier, TeamNudgeTemplateOverrideMode,
+        MessageStore, NudgeClaim, NudgeTemplateOverrideStore, PendingNudgeStore, PrivateKeyRef,
+        RosterHarness, RosterMember, RosterMemberKind, RosterSnapshot, RosterStore,
+        RosterUniqueName, StaleNudgeTemplateOverrideKind, TeamNudgeTemplateOverrideMode,
         TeamNudgeTemplateOverrideRow, derive_ack_requirement, roster_write_delta, sealed,
     };
     use crate::ROLE_WORKER;
@@ -1292,16 +1198,6 @@ mod tests {
         }
     }
 
-    impl StorageNotifier for DummyStore {
-        fn message_received(&self, _event: &MessageReceivedEvent) -> Result<(), AtmError> {
-            Ok(())
-        }
-
-        fn roster_changed(&self, _event: &RosterChangedEvent) -> Result<(), AtmError> {
-            Ok(())
-        }
-    }
-
     impl sealed::Sealed for DummyNudgeTemplateOverrideStore {}
 
     impl NudgeTemplateOverrideStore for DummyNudgeTemplateOverrideStore {
@@ -1366,7 +1262,6 @@ mod tests {
         let store = DummyStore;
         let message_store: &dyn MessageStore = &store;
         let roster_store: &dyn RosterStore = &store;
-        let notifier: &dyn StorageNotifier = &store;
         let pending_nudge_store: &dyn PendingNudgeStore =
             &crate::testing::DummyPendingNudgeStore::default();
         let override_store: &dyn NudgeTemplateOverrideStore = &DummyNudgeTemplateOverrideStore;
@@ -1446,22 +1341,6 @@ mod tests {
             team
         );
         assert!(roster_store.list_teams().expect("list teams").is_empty());
-
-        notifier
-            .message_received(&MessageReceivedEvent {
-                team: team.clone(),
-                agent: agent.clone(),
-                message_key: key,
-                timestamp: IsoTimestamp::from_datetime(Utc::now()),
-            })
-            .expect("message notification");
-        notifier
-            .roster_changed(&RosterChangedEvent {
-                team,
-                member_count: 1,
-                timestamp: IsoTimestamp::from_datetime(Utc::now()),
-            })
-            .expect("roster notification");
 
         let override_row = override_store
             .save_template_override(
@@ -1563,7 +1442,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_kinds_parse_to_hint_naming_the_six() {
+    fn retired_kinds_use_generic_unsupported_error() {
         for retired in [
             "task",
             "acknowledge_task",
@@ -1573,16 +1452,13 @@ mod tests {
             let error = retired
                 .parse::<BuiltInNudgeTemplateKind>()
                 .expect_err("retired kind");
-            for replacement in [
-                "task_queued",
-                "task_ready",
-                "task_reminder",
-                "task_started",
-                "task_complete",
-                "task_closed",
-            ] {
-                assert!(error.message().contains(replacement));
-            }
+            assert_eq!(
+                error.message(),
+                crate::AtmError::validation(format!(
+                    "unsupported built-in nudge template kind `{retired}`"
+                ))
+                .message()
+            );
         }
     }
 

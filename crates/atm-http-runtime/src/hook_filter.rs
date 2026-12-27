@@ -1564,9 +1564,7 @@ mod tests {
             member: None,
             limit: 5,
         });
-        let history = atm_core::api::ApiRequest::Messages(Box::new(
-            atm_core::api::MessageCollectionRequest::List(query),
-        ));
+        let history = atm_core::api::ApiRequest::List(query);
         assert!(
             atm_core::boundary::TaskCommand::classify(history).is_err(),
             "task history is not a hookable task command"

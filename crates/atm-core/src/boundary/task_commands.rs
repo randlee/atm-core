@@ -1,9 +1,7 @@
 use async_trait::async_trait;
 
 use super::{HookName, TaskHook, TaskOp, sealed};
-use crate::api::{
-    ApiRequest, ApiResponse, AuthenticatedIngress, MessageCollectionRequest, RequestDeadline,
-};
+use crate::api::{ApiRequest, ApiResponse, AuthenticatedIngress, RequestDeadline};
 use crate::error::AtmError;
 use crate::list::{ListQuery, TaskLedgerQuery};
 use crate::protocol::{RequestId, TaskMoveRequest};
@@ -75,15 +73,10 @@ impl TaskCommand {
                 }
             }
             ApiRequest::TaskMove(request) => Ok(Self::Move(request)),
-            ApiRequest::Messages(request) => match *request {
-                MessageCollectionRequest::List(query) => match query.task_ledger {
-                    Some(TaskLedgerQuery::Tasks { .. }) => Ok(Self::List(TaskList(query))),
-                    Some(TaskLedgerQuery::Events { .. }) => Ok(Self::Events(TaskEvents(query))),
-                    _ => Err(ApiRequest::Messages(Box::new(
-                        MessageCollectionRequest::List(query),
-                    ))),
-                },
-                other => Err(ApiRequest::Messages(Box::new(other))),
+            ApiRequest::List(query) => match query.task_ledger {
+                Some(TaskLedgerQuery::Tasks { .. }) => Ok(Self::List(TaskList(query))),
+                Some(TaskLedgerQuery::Events { .. }) => Ok(Self::Events(TaskEvents(query))),
+                _ => Err(ApiRequest::List(query)),
             },
             other => Err(other),
         }
@@ -278,18 +271,14 @@ mod tests {
             (ApiRequest::Write(Box::new(legacy)), "task.close"),
             (ApiRequest::TaskMove(move_request), "task.move"),
             (
-                ApiRequest::Messages(Box::new(MessageCollectionRequest::List(query(Some(
-                    TaskLedgerQuery::Tasks { member: None },
-                ))))),
+                ApiRequest::List(query(Some(TaskLedgerQuery::Tasks { member: None }))),
                 "task.list",
             ),
             (
-                ApiRequest::Messages(Box::new(MessageCollectionRequest::List(query(Some(
-                    TaskLedgerQuery::Events {
-                        task_id: "bk-2".parse().unwrap(),
-                        member: None,
-                    },
-                ))))),
+                ApiRequest::List(query(Some(TaskLedgerQuery::Events {
+                    task_id: "bk-2".parse().unwrap(),
+                    member: None,
+                }))),
                 "task.events",
             ),
         ];
@@ -297,10 +286,7 @@ mod tests {
             let expected = match &request {
                 ApiRequest::Write(value) => serde_json::to_value(value).unwrap(),
                 ApiRequest::TaskMove(value) => serde_json::to_value(value).unwrap(),
-                ApiRequest::Messages(value) => match value.as_ref() {
-                    MessageCollectionRequest::List(value) => serde_json::to_value(value).unwrap(),
-                    _ => unreachable!(),
-                },
+                ApiRequest::List(value) => serde_json::to_value(value).unwrap(),
                 _ => unreachable!(),
             };
             let command = TaskCommand::classify(request).unwrap();
@@ -314,12 +300,7 @@ mod tests {
                 limit: 5,
             }),
         ] {
-            assert!(
-                TaskCommand::classify(ApiRequest::Messages(Box::new(
-                    MessageCollectionRequest::List(query(view))
-                )))
-                .is_err()
-            );
+            assert!(TaskCommand::classify(ApiRequest::List(query(view))).is_err());
         }
         let mut ordinary = write();
         ordinary.task_id = None;
