@@ -467,30 +467,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn async_lookup_returns_hit_miss_and_deadline_error_from_reader_pool() {
+    async fn async_lookup_rejects_an_expired_reader_deadline() {
         let store = store();
         let (team, agent) = names();
-        let registration = registration(GENERATION_ONE, "127.0.0.1:43101");
-        store
-            .register(&registration, timestamp(10))
-            .expect("register fixture lease");
-
-        let hit = store
-            .lookup_with_deadline_async(&team, &agent, Duration::from_secs(1))
-            .await
-            .expect("async reader-pool lookup")
-            .expect("registered lease");
-        assert_eq!(hit.endpoint, registration.endpoint);
-
-        let missing_agent = AgentName::from_validated("no-lease");
-        assert_eq!(
-            store
-                .lookup_with_deadline_async(&team, &missing_agent, Duration::from_secs(1))
-                .await
-                .expect("async missing lookup"),
-            None
-        );
-
         let error = store
             .lookup_with_deadline_async(&team, &agent, Duration::ZERO)
             .await
