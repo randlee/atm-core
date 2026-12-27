@@ -270,6 +270,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{WorkerCompletion, diagnostics_router, diagnostics_router_with_worker_completion};
+    use crate::herdr_queue_wake_test_gates::{BlockingGate, BlockingGateReleaseGuard};
 
     const NON_TIMEOUT_QUERY_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -286,13 +287,7 @@ mod tests {
     struct QueryGate {
         entered: tokio::sync::Notify,
         entered_count: AtomicUsize,
-        state: std::sync::Mutex<QueryGateState>,
-        release: std::sync::Condvar,
-    }
-
-    #[derive(Debug, Default)]
-    struct QueryGateState {
-        released: bool,
+        blocking_gate: Arc<BlockingGate>,
     }
 
     impl std::fmt::Debug for QueryGate {
@@ -306,8 +301,7 @@ mod tests {
             Arc::new(Self {
                 entered: tokio::sync::Notify::new(),
                 entered_count: AtomicUsize::new(0),
-                state: std::sync::Mutex::new(QueryGateState::default()),
-                release: std::sync::Condvar::new(),
+                blocking_gate: Arc::new(BlockingGate::default()),
             })
         }
 
@@ -317,12 +311,7 @@ mod tests {
         fn enter_and_wait(&self) {
             self.entered_count.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_waiters();
-            let state = self.state.lock().expect("query gate state lock");
-            let state = self
-                .release
-                .wait_while(state, |state| !state.released)
-                .expect("query gate state is not poisoned");
-            assert!(state.released, "query gate was released");
+            self.blocking_gate.enter_and_wait();
         }
 
         async fn wait_for_entered(&self, target: usize, step: &str) {
@@ -341,12 +330,6 @@ mod tests {
 
         fn entered_count(&self) -> usize {
             self.entered_count.load(Ordering::SeqCst)
-        }
-
-        fn release(&self) {
-            let mut state = self.state.lock().expect("query gate state lock");
-            state.released = true;
-            self.release.notify_all();
         }
     }
 
@@ -521,6 +504,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_query_that_exceeds_its_deadline_is_reported_as_unavailable() {
         let gate = QueryGate::new();
+        let release_on_drop = BlockingGateReleaseGuard(Arc::clone(&gate.blocking_gate));
         let deadline = Duration::from_millis(20);
         let store: Arc<dyn DiagnosticTimelineStore> = Arc::new(FixtureStore {
             rows: vec![fixture_event(1, 1)],
@@ -554,13 +538,14 @@ mod tests {
 
         // Let the parked fixture query thread return so it does not leak
         // past the end of the test.
-        gate.release();
+        drop(release_on_drop);
         worker_completion.wait_for_completed(1).await;
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn timed_out_queries_keep_worker_admission_until_the_workers_finish() {
         let gate = QueryGate::new();
+        let release_on_drop = BlockingGateReleaseGuard(Arc::clone(&gate.blocking_gate));
         let deadline = Duration::from_millis(20);
         let store: Arc<dyn DiagnosticTimelineStore> = Arc::new(FixtureStore {
             rows: vec![fixture_event(1, 1)],
@@ -603,7 +588,7 @@ mod tests {
             "the third request must not spawn a worker after two timed-out workers retain admission"
         );
 
-        gate.release();
+        drop(release_on_drop);
         worker_completion.wait_for_completed(2).await;
 
         let (status, _) = get(router, "/v1/diagnostics").await;
