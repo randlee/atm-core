@@ -305,32 +305,14 @@ struct PoolInner {
     next_request: AtomicUsize,
     tool_class_slots: Arc<Semaphore>,
     metrics: Arc<ReaderLaneMetrics>,
-    deadline_policy: Mutex<DeadlinePolicy>,
+    #[cfg(test)]
+    deadline_policy: Mutex<Option<Duration>>,
     #[cfg(test)]
     lifecycle_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<WorkerLifecycleEvent>>>,
     #[cfg(test)]
     worker_exit_count: Arc<AtomicUsize>,
     #[cfg(test)]
     shutdown_count: AtomicUsize,
-}
-
-#[derive(Clone, Copy)]
-enum DeadlinePolicy {
-    WallClock,
-    #[cfg(test)]
-    CompletionGuard(Duration),
-}
-
-impl DeadlinePolicy {
-    fn budget(self, requested: Duration) -> Duration {
-        match self {
-            Self::WallClock => requested,
-            #[cfg(test)]
-            Self::CompletionGuard(guard) if !requested.is_zero() => guard,
-            #[cfg(test)]
-            Self::CompletionGuard(_) => Duration::ZERO,
-        }
-    }
 }
 
 struct PoolShutdownGuard {
@@ -446,7 +428,8 @@ impl ReaderPool {
             next_request: AtomicUsize::new(0),
             tool_class_slots: Arc::new(Semaphore::new(config.tool_class_max_in_flight)),
             metrics: Arc::new(ReaderLaneMetrics::new(lane, config.pool_size.get())),
-            deadline_policy: Mutex::new(DeadlinePolicy::WallClock),
+            #[cfg(test)]
+            deadline_policy: Mutex::new(None),
             #[cfg(test)]
             lifecycle_events: Mutex::new(None),
             #[cfg(test)]
@@ -663,16 +646,24 @@ impl ReaderPool {
             .inner
             .deadline_policy
             .lock()
-            .expect("reader deadline policy lock") =
-            DeadlinePolicy::CompletionGuard(atm_storage::testing::HANG_GUARD);
+            .expect("reader deadline policy lock") = Some(atm_storage::testing::HANG_GUARD);
     }
 
     fn deadline_budget(&self, requested: Duration) -> Duration {
-        self.inner
+        #[cfg(test)]
+        if let Some(guard) = *self
+            .inner
             .deadline_policy
             .lock()
             .expect("reader deadline policy lock")
-            .budget(requested)
+        {
+            return if requested.is_zero() {
+                requested
+            } else {
+                guard
+            };
+        }
+        requested
     }
 
     fn submit_blocking_with_class_at<T, F>(
