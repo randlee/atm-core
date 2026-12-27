@@ -3,9 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use atm_core::observability_counters::{
     DIAGNOSTIC_QUERY_DEFAULT_LIMIT, DIAGNOSTIC_QUERY_MAX_LIMIT, DiagnosticTimelineRecord,
     DiagnosticTimelineResponse,
@@ -52,33 +49,28 @@ struct DiagnosticsState {
 /// releases its owned semaphore permit. This makes a test waiting on the
 /// count a proof that a subsequent request can acquire admission.
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct WorkerCompletion {
-    completed: tokio::sync::Notify,
-    completed_count: AtomicUsize,
+    completed: Arc<crate::herdr_queue_wake_test_gates::BlockingGate>,
 }
 
 #[cfg(test)]
 impl WorkerCompletion {
     fn complete(&self) {
-        self.completed_count.fetch_add(1, Ordering::SeqCst);
-        self.completed.notify_waiters();
+        self.completed.signal_entry();
     }
 
-    async fn wait_for_completed(&self, target: usize) {
-        let completion = async {
-            loop {
-                let notified = self.completed.notified();
-                tokio::pin!(notified);
-                // Register before checking: `notify_waiters` does not keep a permit.
-                notified.as_mut().enable();
-                if self.completed_count.load(Ordering::SeqCst) >= target {
-                    return;
-                }
-                notified.await;
-            }
-        };
-        completion.await;
+    async fn wait_for_completed(self: &Arc<Self>, target: usize) {
+        let completed = Arc::clone(&self.completed);
+        let completed_in_time = tokio::task::spawn_blocking(move || {
+            completed.wait_for_entries(target, atm_core::test_support::HANG_GUARD)
+        })
+        .await
+        .expect("worker completion waiter joins");
+        assert!(
+            completed_in_time,
+            "diagnostics workers finish within the failure-only wall-clock bound"
+        );
     }
 }
 
@@ -253,7 +245,6 @@ fn diagnostics_error(status: StatusCode, message: impl Into<String>) -> Response
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use atm_core::error::AtmError;
@@ -271,6 +262,7 @@ mod tests {
 
     use super::{WorkerCompletion, diagnostics_router, diagnostics_router_with_worker_completion};
     use crate::herdr_queue_wake_test_gates::{BlockingGate, BlockingGateReleaseGuard};
+    use atm_core::test_support::HANG_GUARD;
 
     const NON_TIMEOUT_QUERY_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -285,8 +277,6 @@ mod tests {
     /// not stall the
     /// test's executor.
     struct QueryGate {
-        entered: tokio::sync::Notify,
-        entered_count: AtomicUsize,
         blocking_gate: Arc<BlockingGate>,
     }
 
@@ -299,8 +289,6 @@ mod tests {
     impl QueryGate {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                entered: tokio::sync::Notify::new(),
-                entered_count: AtomicUsize::new(0),
                 blocking_gate: Arc::new(BlockingGate::default()),
             })
         }
@@ -309,27 +297,23 @@ mod tests {
         /// test that the store call has genuinely started, then parks this
         /// thread (never the async executor) until the test releases it.
         fn enter_and_wait(&self) {
-            self.entered_count.fetch_add(1, Ordering::SeqCst);
-            self.entered.notify_waiters();
             self.blocking_gate.enter_and_wait();
         }
 
         async fn wait_for_entered(&self, target: usize, step: &str) {
-            while self.entered_count.load(Ordering::SeqCst) < target {
-                let notified = self.entered.notified();
-                tokio::pin!(notified);
-                // Register before checking: `notify_waiters` does not keep a permit.
-                notified.as_mut().enable();
-                if self.entered_count.load(Ordering::SeqCst) >= target {
-                    return;
-                }
-                notified.await;
-            }
-            let _ = step;
+            let gate = Arc::clone(&self.blocking_gate);
+            let entered_in_time =
+                tokio::task::spawn_blocking(move || gate.wait_for_entries(target, HANG_GUARD))
+                    .await
+                    .expect("query entry waiter joins");
+            assert!(
+                entered_in_time,
+                "{step}: fixture query enters within the failure-only wall-clock bound"
+            );
         }
 
         fn entered_count(&self) -> usize {
-            self.entered_count.load(Ordering::SeqCst)
+            self.blocking_gate.entered_count()
         }
     }
 

@@ -22,7 +22,7 @@ from daemon_lifecycle import (
     terminate_process,
     wait_for_process_exit,
 )
-from fixtures import create_shared_host_fixture_pair, repo_root, smoke_env
+from fixtures import SmokeFixture, create_shared_host_fixture_pair, repo_root, smoke_env
 
 DaemonProcess = subprocess.Popen[str]
 
@@ -295,6 +295,33 @@ def maybe_inject_leaked_child() -> subprocess.Popen[str] | None:
     )
 
 
+def seed_shared_host_rosters(root: Path, fixture_env_pairs: tuple[tuple[SmokeFixture, dict[str, str]], ...]) -> None:
+    """Give each smoke team a real lead before asking doctor for health."""
+    for fixture_item, env_item in fixture_env_pairs:
+        for member, agent_type in (
+            (fixture_item.operator, "lead"),
+            (fixture_item.recipient, "general-purpose"),
+        ):
+            completed = run_atm_result(
+                root,
+                env_item,
+                fixture_item.workspace_dir,
+                "teams",
+                "add-member",
+                fixture_item.team_name,
+                member,
+                "--agent-type",
+                agent_type,
+                "--json",
+            )
+            if completed["exit_code"] == 0:
+                continue
+            stderr = str(completed.get("stderr", ""))
+            if "already exists in team" in stderr:
+                continue
+            raise RuntimeError(json.dumps(completed, indent=2))
+
+
 def main() -> int:
     root = repo_root()
     verify_af1_preflight_contract()
@@ -330,6 +357,8 @@ def main() -> int:
         require_clean_host_daemon_state(smoke_label="shared-host smoke")
         daemon = start_shared_host_smoke_daemon(daemon_binary, shared_env_a)
         shared_daemon_pid = daemon.pid
+        seed_shared_host_rosters(root, ((shared_a, shared_env_a), (shared_b, shared_env_b)))
+
         shared_doctor_a = parse_json_output(
             run_atm(root, shared_env_a, shared_a.workspace_dir, "doctor", "--json")
         )
@@ -339,32 +368,7 @@ def main() -> int:
         shared_pid_a = assert_replacement_runtime_status(shared_doctor_a, label="workspace A")
         shared_pid_b = assert_replacement_runtime_status(shared_doctor_b, label="workspace B")
         shared_daemon_pid = shared_pid_a
-        def ensure_member(
-            fixture_item: object,
-            env_item: dict[str, str],
-            member: str,
-        ) -> None:
-            completed = run_atm_result(
-                root,
-                env_item,
-                fixture_item.workspace_dir,  # type: ignore[attr-defined]
-                "teams",
-                "add-member",
-                fixture_item.team_name,  # type: ignore[attr-defined]
-                member,
-                "--json",
-            )
-            if completed["exit_code"] == 0:
-                return
-            stderr = str(completed.get("stderr", ""))
-            if "already exists in team" in stderr:
-                return
-            raise RuntimeError(json.dumps(completed, indent=2))
         daemon_pids_during = count_atm_daemon_processes()
-
-        for fixture_item, env_item in ((shared_a, shared_env_a), (shared_b, shared_env_b)):
-            ensure_member(fixture_item, env_item, fixture_item.operator)  # type: ignore[attr-defined]
-            ensure_member(fixture_item, env_item, fixture_item.recipient)  # type: ignore[attr-defined]
 
         def run_send(
             fixture_item: object,

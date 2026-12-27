@@ -1,6 +1,7 @@
 //! Test-only synchronization seams for Herdr queue wake cancellation tests.
 
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use tokio::sync::Notify;
 
@@ -10,7 +11,7 @@ pub(crate) type Gate = (Arc<Notify>, Arc<Notify>);
 
 #[derive(Default)]
 struct BlockingGateState {
-    entered: bool,
+    entered: usize,
     released: bool,
     failed_before_entry: bool,
 }
@@ -28,7 +29,7 @@ impl BlockingGate {
         if state.failed_before_entry {
             return;
         }
-        state.entered = true;
+        state.entered += 1;
         self.changed.notify_all();
         let state = self
             .changed
@@ -41,14 +42,47 @@ impl BlockingGate {
         let state = self.state.lock().expect("blocking gate lock");
         let state = self
             .changed
-            .wait_while(state, |state| !state.entered && !state.failed_before_entry)
+            .wait_while(state, |state| {
+                state.entered == 0 && !state.failed_before_entry
+            })
             .expect("blocking gate state is not poisoned");
-        state.entered
+        state.entered > 0
+    }
+
+    pub(crate) fn wait_for_entries(&self, target: usize, timeout: std::time::Duration) -> bool {
+        let state = self.state.lock().expect("blocking gate lock");
+        let (state, wait_result) = self
+            .changed
+            .wait_timeout_while(state, timeout, |state| {
+                state.entered < target && !state.failed_before_entry
+            })
+            .expect("blocking gate state is not poisoned");
+        match (
+            state.entered >= target,
+            state.failed_before_entry,
+            wait_result.timed_out(),
+        ) {
+            (true, _, _) => true,
+            (false, true, _) | (false, false, true) => false,
+            (false, false, false) => {
+                unreachable!("blocking gate wait ended before entry, failure, or timeout")
+            }
+        }
+    }
+
+    pub(crate) fn entered_count(&self) -> usize {
+        self.state.lock().expect("blocking gate lock").entered
+    }
+
+    pub(crate) fn signal_entry(&self) {
+        let mut state = self.state.lock().expect("blocking gate lock");
+        state.entered += 1;
+        self.changed.notify_all();
     }
 
     pub(crate) fn fail_before_entry(&self) {
         let mut state = self.state.lock().expect("blocking gate lock");
-        if !state.entered {
+        if state.entered == 0 {
             state.failed_before_entry = true;
             self.changed.notify_all();
         }
@@ -76,6 +110,13 @@ impl Drop for BlockingGateReleaseGuard {
     fn drop(&mut self) {
         self.0.release();
     }
+}
+
+#[test]
+fn blocking_gate_entry_wait_times_out_when_work_does_not_enter() {
+    let gate = BlockingGate::default();
+
+    assert!(!gate.wait_for_entries(1, Duration::ZERO));
 }
 
 impl HerdrQueueWakePump {

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 from unittest.mock import patch
@@ -52,6 +53,31 @@ class ReplacementRuntimePreflightTests(unittest.TestCase):
                         "import sys; print('fixture daemon failure', file=sys.stderr); sys.exit(1)",
                     ),
                 )
+
+    def test_shared_host_rosters_have_a_lead_per_team(self):
+        first = SimpleNamespace(workspace_dir=Path("a"), team_name="team-a", operator="operator-a", recipient="recipient-a")
+        second = SimpleNamespace(workspace_dir=Path("b"), team_name="team-b", operator="operator-b", recipient="recipient-b")
+        rosters = {}
+
+        def add_member(root, env, cwd, *args):
+            self.assertEqual(args[:2], ("teams", "add-member"))
+            team, member = args[2:4]
+            self.assertEqual(args[4], "--agent-type")
+            rosters.setdefault(team, {})[member] = args[5]
+            return {"exit_code": 0}
+
+        with patch.object(RUNNER, "run_atm_result", side_effect=add_member):
+            RUNNER.seed_shared_host_rosters(Path("root"), ((first, {}), (second, {})))
+        self.assertEqual(rosters, {
+            "team-a": {"operator-a": "lead", "recipient-a": "general-purpose"},
+            "team-b": {"operator-b": "lead", "recipient-b": "general-purpose"},
+        })
+
+    def test_shared_host_roster_creation_failure_is_reported(self):
+        fixture = SimpleNamespace(workspace_dir=Path("a"), team_name="team-a", operator="operator-a", recipient="recipient-a")
+        with patch.object(RUNNER, "run_atm_result", return_value={"exit_code": 1, "stderr": "cannot create lead"}):
+            with self.assertRaisesRegex(RuntimeError, "cannot create lead"):
+                RUNNER.seed_shared_host_rosters(Path("root"), ((fixture, {}),))
 
     def test_accepts_ready_replacement_runtime_with_owner(self):
         self.assertEqual(
