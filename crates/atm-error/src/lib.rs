@@ -163,6 +163,25 @@ pub fn json_error(source: impl std::fmt::Display) -> sc_error::Error {
 pub fn toml_error(source: impl std::fmt::Display) -> sc_error::Error {
     atm_config_parse_failed(format!("toml error: {source}"))
 }
+/// Report a template verification failure while retaining its source.
+pub fn template_render_verification_failed_with_cause(
+    cause: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> sc_error::Error {
+    template_render_verification_failed("template verification render failed").with_source(cause)
+}
+/// Report an include outside its allowed root while retaining its source.
+pub fn template_include_unresolved_with_cause(
+    cause: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> sc_error::Error {
+    template_include_unresolved("template include could not be resolved within its declared root")
+        .with_source(cause)
+}
+/// Report checked JSON requiring template migration, retaining the parser source.
+pub fn template_json_escape_migration_required(
+    cause: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> sc_error::Error {
+    template_render_verification_failed("JSON template rendered invalid output after checked composition. If it manually quotes a placeholder such as `\"{{ value }}\"`, migrate it to `{{ value }}` for sc-compose automatic JSON escaping, or declare `json_escape_mode: legacy` in the template frontmatter.").with_source(cause)
+}
 /// Attach one recovery hint matched to the observability bootstrap failure.
 pub fn observability_bootstrap(detail: impl std::fmt::Display) -> sc_error::Error {
     let detail = detail.to_string();

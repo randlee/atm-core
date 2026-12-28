@@ -379,3 +379,33 @@ fn serde_json_maps_serialize_in_sorted_key_order() {
         r#"{"apple":2,"middle":3,"zebra":1}"#
     );
 }
+
+#[test]
+fn template_cause_constructors_keep_messages_recovery_and_sources() {
+    let hint = "Correct the template source or its supplied variables before retrying.";
+    let source = atm_config_parse_failed("underlying failure");
+    for (error, code, detail, cause) in [
+        (
+            template_render_verification_failed_with_cause("bad output".to_owned()),
+            TEMPLATE_RENDER_VERIFICATION_FAILED,
+            "template verification render failed",
+            "bad output",
+        ),
+        (
+            template_include_unresolved_with_cause(source),
+            TEMPLATE_INCLUDE_UNRESOLVED,
+            "template include could not be resolved within its declared root",
+            "underlying failure",
+        ),
+        (
+            template_json_escape_migration_required("invalid json".to_owned()),
+            TEMPLATE_RENDER_VERIFICATION_FAILED,
+            "JSON template rendered invalid output after checked composition. If it manually quotes a placeholder such as `\"{{ value }}\"`, migrate it to `{{ value }}` for sc-compose automatic JSON escaping, or declare `json_escape_mode: legacy` in the template frontmatter.",
+            "invalid json",
+        ),
+    ] {
+        assert!(error.is(code));
+        assert_eq!(render(&error), format!("{detail}\n  Recovery: {hint}"));
+        assert_eq!(ErrorWire::of(&error).cause.as_deref(), Some(cause));
+    }
+}
