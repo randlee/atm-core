@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use atm_core::error::AtmError;
 #[cfg(unix)]
-use fs4::fs_std::FileExt;
+use fs4::{FileExt, TryLockError};
 #[cfg(unix)]
 use tokio::net::UnixListener;
 
@@ -125,16 +125,20 @@ impl UnixSocketStartupLock {
             AtmError::daemon_unavailable("failed to protect Unix HTTP socket startup lock")
                 .with_cause(source)
         })?;
-        if !file.try_lock_exclusive().map_err(|source| {
-            AtmError::daemon_serving_state_rejected(format!(
-                "failed to acquire Unix HTTP socket startup lock `{}`: {source}",
-                socket.path.display()
-            ))
-        })? {
-            return Err(AtmError::daemon_serving_state_rejected(format!(
-                "another daemon is starting the Unix HTTP socket `{}`",
-                socket.path.display()
-            )));
+        match FileExt::try_lock(&file) {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(AtmError::daemon_serving_state_rejected(format!(
+                    "another daemon is starting the Unix HTTP socket `{}`",
+                    socket.path.display()
+                )));
+            }
+            Err(TryLockError::Error(source)) => {
+                return Err(AtmError::daemon_serving_state_rejected(format!(
+                    "failed to acquire Unix HTTP socket startup lock `{}`: {source}",
+                    socket.path.display()
+                )));
+            }
         }
         Ok(Self { file })
     }
@@ -143,7 +147,7 @@ impl UnixSocketStartupLock {
 #[cfg(unix)]
 impl Drop for UnixSocketStartupLock {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        let _ = FileExt::unlock(&self.file);
     }
 }
 

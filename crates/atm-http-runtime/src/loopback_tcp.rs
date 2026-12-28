@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn endpoint_record_preserves_its_loopback_address_family() {
         let capability = LocalCapability::generate().expect("capability");
-        let daemon_instance_id = Ulid::new();
+        let daemon_instance_id = Ulid::generate();
         let ipv4 = active_endpoint_record(
             daemon_instance_id,
             SocketAddr::from((Ipv4Addr::LOCALHOST, 43101)),

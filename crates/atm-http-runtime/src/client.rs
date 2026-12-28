@@ -1353,7 +1353,7 @@ mod tests {
             endpoint_record_path: PathBuf::from("unused-test-endpoint-record"),
             transport: RwLock::new(None),
         });
-        let generation = TransportGeneration::Loopback(Ulid::new());
+        let generation = TransportGeneration::Loopback(Ulid::generate());
         let transports = std::thread::scope(|scope| {
             (0..8)
                 .map(|_| {

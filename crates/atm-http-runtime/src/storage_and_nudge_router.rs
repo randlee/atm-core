@@ -2286,7 +2286,7 @@ pub(crate) mod tests {
             ._temporary_root
             .path()
             .join("task-lifecycle-http.json");
-        let daemon_instance_id = ulid::Ulid::new();
+        let daemon_instance_id = ulid::Ulid::generate();
         std::fs::write(
             fixture
                 ._temporary_root
@@ -2520,7 +2520,7 @@ pub(crate) mod tests {
             LoopbackTcpConfig::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 fixture._temporary_root.path().join("local-http.json"),
-                ulid::Ulid::new(),
+                ulid::Ulid::generate(),
             ),
             #[cfg(unix)]
             None,
@@ -5684,7 +5684,7 @@ pub(crate) mod tests {
                     // TOCTOU window before the runtime binds.
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     fixture._temporary_root.path().join("local-http.json"),
-                    ulid::Ulid::new(),
+                    ulid::Ulid::generate(),
                 ),
                 #[cfg(unix)]
                 Some(UnixSocketConfig::new(
@@ -5776,7 +5776,7 @@ pub(crate) mod tests {
             ._temporary_root
             .path()
             .join("search-local-http.json");
-        let instance_id = ulid::Ulid::new();
+        let instance_id = ulid::Ulid::generate();
         std::fs::write(
             fixture._temporary_root.path().join("owner.lock"),
             format!("1:test-owner:{instance_id}\n"),
@@ -5884,7 +5884,7 @@ pub(crate) mod tests {
                         ._temporary_root
                         .path()
                         .join("template-local-http.json"),
-                    ulid::Ulid::new(),
+                    ulid::Ulid::generate(),
                 ),
                 #[cfg(unix)]
                 Some(UnixSocketConfig::new(

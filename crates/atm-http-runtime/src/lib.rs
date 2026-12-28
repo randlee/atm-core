@@ -1244,7 +1244,7 @@ mod tests {
         bind_address: SocketAddr,
         endpoint_record_path: std::path::PathBuf,
     ) -> LoopbackTcpConfig {
-        LoopbackTcpConfig::new(bind_address, endpoint_record_path, Ulid::new())
+        LoopbackTcpConfig::new(bind_address, endpoint_record_path, Ulid::generate())
     }
 
     fn loopback_tcp_with_instance(
@@ -1542,7 +1542,7 @@ mod tests {
     {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let health = RuntimeHealth::with_owner(99);
         let configured = HttpRuntimeBuilder::new(
@@ -2145,7 +2145,7 @@ mod tests {
     async fn os_selected_loopback_port_is_published_from_the_bound_listener() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let running = HttpRuntimeBuilder::new(
             loopback_runtime_config(
@@ -2225,7 +2225,7 @@ mod tests {
     async fn loopback_connection_admission_stops_before_router_work() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let handler = Arc::new(CountingLoopbackRouter::new());
         let running = HttpRuntimeBuilder::new(
@@ -2288,7 +2288,7 @@ mod tests {
             });
             let temporary_directory = tempfile::tempdir().expect("temporary directory");
             let record_path = temporary_directory.path().join("local-http.json");
-            let instance_id = Ulid::new();
+            let instance_id = Ulid::generate();
             write_owner_record(&record_path, instance_id);
             let configured = HttpRuntimeBuilder::new(
                 loopback_runtime_config(
@@ -2359,7 +2359,7 @@ mod tests {
             let temporary_directory = tempfile::tempdir().expect("temporary directory");
             let record_path = temporary_directory.path().join("local-http.json");
 
-            let first_instance_id = Ulid::new();
+            let first_instance_id = Ulid::generate();
             write_owner_record(&record_path, first_instance_id);
             let first_handler = Arc::new(ImmediateCountingLoopbackRouter::new());
             let first_runtime = HttpRuntimeBuilder::new(
@@ -2399,7 +2399,7 @@ mod tests {
                 .await
                 .expect("first loopback runtime drains");
 
-            let second_instance_id = Ulid::new();
+            let second_instance_id = Ulid::generate();
             write_owner_record(&record_path, second_instance_id);
             let second_handler = Arc::new(ImmediateCountingLoopbackRouter::new());
             let second_runtime = HttpRuntimeBuilder::new(
@@ -2461,7 +2461,7 @@ mod tests {
     async fn loopback_rejects_missing_and_mismatched_capability_before_handler() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let handler = Arc::new(CountingLoopbackRouter::new());
         let running = HttpRuntimeBuilder::new(
@@ -2584,8 +2584,8 @@ mod tests {
     async fn loopback_client_rejects_a_stale_owner_record_before_connecting() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let record_instance = Ulid::new();
-        write_owner_record(&record_path, Ulid::new());
+        let record_instance = Ulid::generate();
+        write_owner_record(&record_path, Ulid::generate());
         let capability = LocalCapability::generate().expect("capability");
         let stale_record = LocalHttpEndpointRecord::active(
             record_instance,
@@ -2612,7 +2612,7 @@ mod tests {
     async fn loopback_client_rejects_non_loopback_endpoint_records_before_connecting() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let capability = LocalCapability::generate().expect("capability");
         let invalid_record = LocalHttpEndpointRecord::active(
@@ -2660,7 +2660,7 @@ mod tests {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let socket_path = temporary_directory.path().join("atm-http-runtime.sock");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let configured = HttpRuntimeBuilder::new(
             loopback_runtime_config(
@@ -2708,7 +2708,7 @@ mod tests {
     async fn loopback_body_limit_rejects_before_handler() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let handler = Arc::new(CountingLoopbackRouter::new());
         let running = HttpRuntimeBuilder::new(
@@ -2763,7 +2763,7 @@ mod tests {
     async fn loopback_shutdown_drains_an_in_flight_canonical_request_before_record_cleanup() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let handler = Arc::new(CountingLoopbackRouter::new());
         let configured = HttpRuntimeBuilder::new(
@@ -2824,7 +2824,7 @@ mod tests {
     async fn loopback_shutdown_deadline_aborts_an_in_flight_request_and_cleans_up() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let handler = Arc::new(CountingLoopbackRouter::new());
         let configured = HttpRuntimeBuilder::new(
@@ -2876,7 +2876,7 @@ mod tests {
     async fn windows_loopback_fixture_uses_the_same_capability_authenticated_route() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
         let record_path = temporary_directory.path().join("local-http.json");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(&record_path, instance_id);
         let running = HttpRuntimeBuilder::new(
             loopback_runtime_config(
@@ -3114,7 +3114,7 @@ mod tests {
         Arc<AtomicBool>,
         Arc<AtomicBool>,
     ) {
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         write_owner_record(record_path, instance_id);
         let ended = Arc::new(AtomicBool::new(false));
         let aborted = Arc::new(AtomicBool::new(false));

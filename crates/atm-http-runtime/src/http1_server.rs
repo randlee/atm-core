@@ -386,7 +386,7 @@ mod tests {
         async fn accept_connection(&self) -> io::Result<(Self::Stream, Self::Peer)> {
             let fail_now = self
                 .pending_failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |pending| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |pending| {
                     pending.checked_sub(1)
                 })
                 .is_ok();
