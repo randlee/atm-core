@@ -13,7 +13,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-use fs4::fs_std::FileExt;
+use fs4::{FileExt, TryLockError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
@@ -560,19 +560,19 @@ impl ReceiverOwnershipGuard {
                     source,
                 )
             })?;
-        match lock_file.try_lock_exclusive() {
-            Ok(true) => {
+        match FileExt::try_lock(&lock_file) {
+            Ok(()) => {
                 tracing::info!(team = %team, agent = %agent, action = "receiver_ownership", outcome = "acquired", "graft receiver ownership acquired");
                 Ok(Self { lock_file })
             }
-            Ok(false) => {
+            Err(TryLockError::WouldBlock) => {
                 tracing::warn!(team = %team, agent = %agent, action = "receiver_ownership", outcome = "conflict", "graft receiver ownership already active");
                 Err(AtmError::new(
                     AtmErrorCode::GraftReceiverAlreadyActive,
                     format!("receiver already active for {agent}@{team}"),
                 ))
             }
-            Err(source) => Err(AtmError::daemon_unavailable_with_cause(
+            Err(TryLockError::Error(source)) => Err(AtmError::daemon_unavailable_with_cause(
                 format!(
                     "failed to acquire graft receiver ownership lock at {}",
                     lock_path.display()
@@ -585,7 +585,7 @@ impl ReceiverOwnershipGuard {
 
 impl Drop for ReceiverOwnershipGuard {
     fn drop(&mut self) {
-        let _ = self.lock_file.unlock();
+        let _ = FileExt::unlock(&self.lock_file);
     }
 }
 
@@ -618,7 +618,7 @@ impl GraftReceiverListener {
         // the already-validated newtype here (RBP-F002) means every later
         // read of this listener's generation is a cheap clone instead of a
         // re-parse of a raw string on every ~1s refresh tick.
-        let owner_generation = OwnerGeneration::new(Ulid::new().to_string())
+        let owner_generation = OwnerGeneration::new(Ulid::generate().to_string())
             .expect("a freshly minted ULID is always a valid owner generation");
         Ok(Self {
             listener,

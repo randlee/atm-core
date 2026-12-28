@@ -429,7 +429,7 @@ fn build_task_ledger_outcome(
     mut task_event_rows: Vec<TaskEventRow>,
     handoffs: Vec<PromptHandoff>,
 ) -> ListOutcome {
-    task_rows.sort_by(|left, right| right.assigned_at.cmp(&left.assigned_at));
+    task_rows.sort_by_key(|row| std::cmp::Reverse(row.assigned_at));
     task_event_rows.sort_by_key(|row| row.seq);
     ListOutcome {
         action: CommandAction::List,

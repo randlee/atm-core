@@ -457,7 +457,7 @@ mod tests {
     fn send_to_staging_dir_uses_the_shared_convention() {
         let dir = tempfile::tempdir().expect("tempdir");
         let atm_temp = AtmTemp(dir.path().to_path_buf());
-        let transfer_id = ulid::Ulid::new();
+        let transfer_id = ulid::Ulid::generate();
         let staged = send_to_staging_dir(&atm_temp, &transfer_id);
         assert_eq!(
             staged,

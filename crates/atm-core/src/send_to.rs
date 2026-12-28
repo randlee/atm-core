@@ -757,7 +757,7 @@ mod tests {
         let source_dir = tempfile::tempdir().expect("source tempdir");
         let source_file = source_dir.path().join("report.pdf");
         std::fs::write(&source_file, b"pdf-bytes").expect("write source file");
-        let transfer_id = Ulid::new();
+        let transfer_id = Ulid::generate();
 
         let landed_dir = stage_same_host_attachments(
             &atm_temp,
@@ -782,7 +782,7 @@ mod tests {
         let present = source_dir.path().join("present.txt");
         std::fs::write(&present, b"ok").expect("write present file");
         let missing = source_dir.path().join("missing.txt");
-        let transfer_id = Ulid::new();
+        let transfer_id = Ulid::generate();
 
         let error = stage_same_host_attachments(&atm_temp, &transfer_id, &[present, missing])
             .expect_err("missing source must hard-error before any staging");

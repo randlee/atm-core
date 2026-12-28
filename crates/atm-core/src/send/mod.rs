@@ -562,10 +562,7 @@ pub(crate) fn looks_like_path_only_body(
     };
     // Whitespace is valid in an existing filename, but an unresolvable path
     // containing prose must never become a false positive.
-    if body.chars().any(char::is_whitespace) && !resolved.is_file() {
-        return false;
-    }
-    true
+    !body.chars().any(char::is_whitespace) || resolved.is_file()
 }
 
 pub(crate) fn annotate_path_only_body(

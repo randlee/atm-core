@@ -185,7 +185,7 @@ mod tests {
     fn record_rejects_non_loopback_endpoint() {
         let capability = LocalCapability::generate().expect("capability");
         let record = LocalHttpEndpointRecord::active(
-            Ulid::new(),
+            Ulid::generate(),
             Some("192.168.1.4:43101".parse::<SocketAddr>().expect("address")),
             None,
             &capability,
@@ -200,7 +200,7 @@ mod tests {
     fn revoked_record_rejects_its_capability() {
         let capability = LocalCapability::generate().expect("capability");
         let mut record = LocalHttpEndpointRecord::active(
-            Ulid::new(),
+            Ulid::generate(),
             Some("127.0.0.1:43101".parse::<SocketAddr>().expect("address")),
             None,
             &capability,
@@ -227,14 +227,14 @@ mod tests {
         );
 
         let capability = LocalCapability::generate().expect("capability");
-        let mut record = LocalHttpEndpointRecord::active(Ulid::new(), None, None, &capability);
+        let mut record = LocalHttpEndpointRecord::active(Ulid::generate(), None, None, &capability);
         record.schema_version = 2;
         assert_eq!(
             record.capability().expect_err("reject schema").code(),
             AtmErrorCode::LocalHttpEndpointSchemaUnsupported
         );
 
-        let record = LocalHttpEndpointRecord::active(Ulid::new(), None, None, &capability);
+        let record = LocalHttpEndpointRecord::active(Ulid::generate(), None, None, &capability);
         assert_eq!(
             record.capability().expect_err("require endpoint").code(),
             AtmErrorCode::LocalHttpEndpointMissing
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn owner_instance_id_is_read_from_the_runtime_owner_record() {
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         std::fs::write(
             tempdir.path().join("owner.lock"),
             format!("123:owner-token:{instance_id}\n"),

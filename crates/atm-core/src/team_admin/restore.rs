@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use fs4::fs_std::FileExt;
+use fs4::{FileExt, TryLockError};
 use tracing::warn;
 
 use crate::error::{AtmError, AtmErrorCode};
@@ -52,15 +52,15 @@ pub(super) fn restore_team_with_roster_store(
                 lock_path.display()
             ))
         })?;
-    match lock.try_lock_exclusive() {
-        Ok(true) => {}
-        Ok(false) => {
+    match FileExt::try_lock(&lock) {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
             return Err(AtmError::file_policy(format!(
                 "restore already active for {}; retry after it finishes",
                 request.team
             )));
         }
-        Err(error) => {
+        Err(TryLockError::Error(error)) => {
             return Err(AtmError::file_policy(format!(
                 "cannot acquire restore ownership lock {}: {error}; check filesystem locking",
                 lock_path.display()
@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn concurrent_restore_preserves_staging_and_recovers_after_release() {
-        use fs4::fs_std::FileExt;
+        use fs4::FileExt;
         let root = tempdir().expect("tempdir");
         let store = RecordingRosterStore::default();
         store.seed_team(
@@ -946,7 +946,7 @@ mod tests {
             .truncate(false)
             .open(team_dir.join(".restore.lock"))
             .unwrap();
-        assert!(lock.try_lock_exclusive().unwrap());
+        FileExt::try_lock(&lock).unwrap();
         let request = || RestoreRequest {
             home_dir: root.path().to_path_buf(),
             team: TEST_TEAM.parse().unwrap(),
@@ -979,7 +979,7 @@ mod tests {
             .expect_err("active restore is rejected");
         assert!(error.message().contains("restore already active"));
         assert_eq!(std::fs::read(staging.join("sentinel")).unwrap(), b"owned");
-        lock.unlock().unwrap();
+        FileExt::unlock(&lock).unwrap();
         assert!(matches!(
             restore_team_with_roster_store(&store, request()).unwrap(),
             RestoreResult::Applied(_)

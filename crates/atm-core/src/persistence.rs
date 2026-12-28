@@ -82,7 +82,7 @@ fn temp_path_for_atomic_write(path: &Path, label: &str) -> PathBuf {
             .and_then(|name| name.to_str())
             .unwrap_or(label),
         std::process::id(),
-        Ulid::new()
+        Ulid::generate()
     ))
 }
 

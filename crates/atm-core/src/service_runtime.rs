@@ -1538,7 +1538,7 @@ mod tests {
                 0,
             ),
             capability: atm_storage::LocalCapability::generate().expect("capability"),
-            owner_generation: atm_storage::OwnerGeneration::new(ulid::Ulid::new().to_string())
+            owner_generation: atm_storage::OwnerGeneration::new(ulid::Ulid::generate().to_string())
                 .expect("owner generation"),
             registered_at: Utc::now(),
             last_seen_at: Utc::now(),
