@@ -10,6 +10,8 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 atm-core.workspace = true
 atm-runtime.workspace = true
 opentelemetry.workspace = true
