@@ -52,6 +52,10 @@ struct CachedGraftReceiverLease {
 struct GraftReceiverLeaseEntry {
     state: std::sync::Mutex<GraftReceiverLeaseState>,
     changed: std::sync::Condvar,
+    #[cfg(test)]
+    load_wait_observer: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    #[cfg(test)]
+    invalidate_wait_observer: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 #[derive(Default)]
@@ -65,6 +69,8 @@ enum GraftReceiverLeaseState {
 struct GraftReceiverLeaseCache {
     entries: RwLock<BTreeMap<(TeamName, AgentName), Arc<GraftReceiverLeaseEntry>>>,
     ttl: Duration,
+    #[cfg(test)]
+    test_clock: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Default for GraftReceiverLeaseCache {
@@ -72,6 +78,8 @@ impl Default for GraftReceiverLeaseCache {
         Self {
             entries: RwLock::new(BTreeMap::new()),
             ttl: GRAFT_RECEIVER_LEASE_CACHE_TTL,
+            #[cfg(test)]
+            test_clock: std::sync::Mutex::new(None),
         }
     }
 }
@@ -83,6 +91,15 @@ impl GraftReceiverLeaseCache {
         expires_at: Instant,
     ) -> Result<MutexGuard<'entry, GraftReceiverLeaseState>, Error> {
         while matches!(*state, GraftReceiverLeaseState::Loading) {
+            #[cfg(test)]
+            if let Some(observer) = entry
+                .load_wait_observer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = observer.send(());
+            }
             let remaining = expires_at.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(atm_error::atm_daemon_unavailable_default(
@@ -144,6 +161,15 @@ impl GraftReceiverLeaseCache {
         // receiver lifecycle mutation returns, it cannot be overwritten by
         // an older lookup that began before the mutation.
         while matches!(*state, GraftReceiverLeaseState::Loading) {
+            #[cfg(test)]
+            if let Some(observer) = entry
+                .invalidate_wait_observer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = observer.send(());
+            }
             state = entry
                 .changed
                 .wait(state)
@@ -172,7 +198,18 @@ impl GraftReceiverLeaseCache {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match &*state {
-                GraftReceiverLeaseState::Cached(cached) if cached.expires_at > Instant::now() => {
+                GraftReceiverLeaseState::Cached(cached)
+                    if cached.expires_at > {
+                        #[cfg(test)]
+                        {
+                            self.snapshot_now()
+                        }
+                        #[cfg(not(test))]
+                        {
+                            Instant::now()
+                        }
+                    } =>
+                {
                     return Ok(cached.lease.clone());
                 }
                 GraftReceiverLeaseState::Loading => {
@@ -204,7 +241,16 @@ impl GraftReceiverLeaseCache {
                         Ok(lease) => {
                             *state = GraftReceiverLeaseState::Cached(CachedGraftReceiverLease {
                                 lease: lease.clone(),
-                                expires_at: Instant::now() + self.ttl,
+                                expires_at: {
+                                    #[cfg(test)]
+                                    {
+                                        self.snapshot_now()
+                                    }
+                                    #[cfg(not(test))]
+                                    {
+                                        Instant::now()
+                                    }
+                                } + self.ttl,
                             });
                         }
                         Err(_) => *state = GraftReceiverLeaseState::Empty,
@@ -217,11 +263,25 @@ impl GraftReceiverLeaseCache {
     }
 
     #[cfg(test)]
-    fn with_ttl(ttl: Duration) -> Self {
+    fn with_test_clock(ttl: Duration, now: Instant) -> Self {
         Self {
             entries: RwLock::new(BTreeMap::new()),
             ttl,
+            test_clock: std::sync::Mutex::new(Some(now)),
         }
+    }
+
+    #[cfg(test)]
+    fn snapshot_now(&self) -> Instant {
+        self.test_clock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(Instant::now)
+    }
+
+    #[cfg(test)]
+    fn set_test_clock(&self, now: Instant) {
+        *self.test_clock.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
     }
 }
 
@@ -1140,16 +1200,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// Failure ceiling for the gated concurrency tests below. Every wait is
-    /// released by an observed event; this bound only turns a regression that
-    /// would hang into a reported failure.
-    const WAIT_CEILING: Duration = Duration::from_secs(30);
-
-    /// Repetitions of the invalidate-versus-load race. Which contender wins
-    /// the entry lock is scheduler-chosen, so a single attempt can miss the
-    /// interleaving a regression corrupts; repeating costs microseconds and
-    /// makes detection reliable without any timing assumption.
-    const RACE_ATTEMPTS: usize = 64;
+    use crate::test_support::HANG_GUARD as WAIT_CEILING;
     use tempfile::tempdir;
 
     struct UnusedRuntimeStore;
@@ -1411,7 +1462,8 @@ mod tests {
 
     #[test]
     fn graft_lease_cache_avoids_a_control_path_lookup_per_local_admission() {
-        let cache = GraftReceiverLeaseCache::default();
+        let now = std::time::Instant::now();
+        let cache = GraftReceiverLeaseCache::with_test_clock(Duration::from_secs(1), now);
         let team = TeamName::from_validated("test-team");
         let agent = AgentName::from_validated("recipient");
         let durable_lookups = AtomicUsize::new(0);
@@ -1419,7 +1471,7 @@ mod tests {
         for _ in 0..64 {
             assert_eq!(
                 cache
-                    .load(&team, &agent, Duration::from_secs(1), |_| {
+                    .load(&team, &agent, WAIT_CEILING, |_| {
                         durable_lookups.fetch_add(1, Ordering::Relaxed);
                         Ok(None)
                     })
@@ -1435,7 +1487,7 @@ mod tests {
 
         cache.invalidate(&team, &agent);
         cache
-            .load(&team, &agent, Duration::from_secs(1), |_| {
+            .load(&team, &agent, WAIT_CEILING, |_| {
                 durable_lookups.fetch_add(1, Ordering::Relaxed);
                 Ok(None)
             })
@@ -1446,10 +1498,11 @@ mod tests {
             "registration, refresh, unregistration, and unreachable updates must invalidate the lease snapshot"
         );
 
-        let expiry_cache = GraftReceiverLeaseCache::with_ttl(Duration::ZERO);
-        for _ in 0..2 {
+        let expiry_cache = GraftReceiverLeaseCache::with_test_clock(Duration::from_secs(1), now);
+        for offset in [Duration::ZERO, Duration::from_secs(1)] {
+            expiry_cache.set_test_clock(now + offset);
             expiry_cache
-                .load(&team, &agent, Duration::from_secs(1), |_| {
+                .load(&team, &agent, WAIT_CEILING, |_| {
                     durable_lookups.fetch_add(1, Ordering::Relaxed);
                     Ok(None)
                 })
@@ -1469,7 +1522,7 @@ mod tests {
         let second_team = TeamName::from_validated("second-team");
         let agent = AgentName::from_validated("recipient");
         let (first_started_tx, first_started_rx) = mpsc::sync_channel(1);
-        let (release_first_tx, release_first_rx) = mpsc::sync_channel(0);
+        let (release_first_tx, release_first_rx) = mpsc::channel();
         let (second_done_tx, second_done_rx) = mpsc::sync_channel(1);
 
         std::thread::scope(|scope| {
@@ -1478,26 +1531,28 @@ mod tests {
             let first_agent = agent.clone();
             let first = scope.spawn(move || {
                 first_cache
-                    .load(&first_team, &first_agent, Duration::from_secs(1), |_| {
+                    .load(&first_team, &first_agent, WAIT_CEILING, |_| {
                         first_started_tx.send(()).expect("announce first lookup");
-                        release_first_rx.recv().expect("release first lookup");
+                        release_first_rx
+                            .recv_timeout(WAIT_CEILING)
+                            .expect("release first lookup");
                         Ok(None)
                     })
                     .expect("first cache lookup");
             });
-            first_started_rx.recv().expect("first lookup started");
+            first_started_rx
+                .recv_timeout(WAIT_CEILING)
+                .expect("first lookup started");
 
             let second_cache = Arc::clone(&cache);
             let second_agent = agent.clone();
             scope.spawn(move || {
                 let result =
-                    second_cache.load(&second_team, &second_agent, Duration::from_secs(1), |_| {
-                        Ok(None)
-                    });
+                    second_cache.load(&second_team, &second_agent, WAIT_CEILING, |_| Ok(None));
                 second_done_tx.send(result).expect("report second lookup");
             });
 
-            let second_result = second_done_rx.recv_timeout(Duration::from_secs(1));
+            let second_result = second_done_rx.recv_timeout(WAIT_CEILING);
             release_first_tx.send(()).expect("release first lookup");
             second_result
                 .expect("an unrelated cache miss must not wait behind the first durable lookup")
@@ -1532,14 +1587,11 @@ mod tests {
     /// Every wait is released by an observed event, never by elapsed time:
     /// the durable lookup blocks on a channel until this test releases it, so
     /// the invalidation is issued while the lookup is provably in flight.
-    /// Which of the two contenders reaches the entry lock first is the
-    /// operating system's choice, so the race is repeated; the invariants
-    /// below must hold under either interleaving.
+    /// Both waiters signal once they reach the in-flight entry; every
+    /// permitted completion order must satisfy the same invariants.
     #[test]
     fn graft_lease_cache_invalidation_racing_a_same_key_load_never_serves_a_stale_lease() {
-        for _ in 0..RACE_ATTEMPTS {
-            invalidate_a_lease_lookup_in_flight();
-        }
+        invalidate_a_lease_lookup_in_flight();
     }
 
     /// The shared state one `invalidate`-versus-`load` race is run against: a
@@ -1558,7 +1610,10 @@ mod tests {
         fn new() -> Self {
             let lease = registered_lease();
             Self {
-                cache: Arc::new(GraftReceiverLeaseCache::default()),
+                cache: Arc::new(GraftReceiverLeaseCache::with_test_clock(
+                    Duration::from_secs(1),
+                    std::time::Instant::now(),
+                )),
                 team: TeamName::from_validated("test-team"),
                 agent: AgentName::from_validated("recipient"),
                 durable_lease: Arc::new(std::sync::Mutex::new(Some(lease.clone()))),
@@ -1601,8 +1656,17 @@ mod tests {
     fn race_invalidate_against_an_in_flight_lookup(fixture: &LeaseRaceFixture) {
         let lookup_returned = std::sync::atomic::AtomicBool::new(false);
         let (lookup_started_tx, lookup_started_rx) = mpsc::sync_channel(1);
-        let (release_lookup_tx, release_lookup_rx) = mpsc::sync_channel(0);
-        let (invalidating_tx, invalidating_rx) = mpsc::sync_channel(1);
+        let (release_lookup_tx, release_lookup_rx) = mpsc::channel();
+        let (load_wait_tx, load_wait_rx) = mpsc::channel();
+        let (invalidate_wait_tx, invalidate_wait_rx) = mpsc::channel();
+        let entry = fixture
+            .cache
+            .entry(&(fixture.team.clone(), fixture.agent.clone()));
+        *entry.load_wait_observer.lock().expect("load observer") = Some(load_wait_tx);
+        *entry
+            .invalidate_wait_observer
+            .lock()
+            .expect("invalidate observer") = Some(invalidate_wait_tx);
         let (waiter_done_tx, waiter_done_rx) = mpsc::sync_channel(1);
         let (invalidated_tx, invalidated_rx) = mpsc::sync_channel(1);
 
@@ -1611,21 +1675,18 @@ mod tests {
             let loader = scope.spawn(move || {
                 fixture
                     .cache
-                    .load(
-                        &fixture.team,
-                        &fixture.agent,
-                        Duration::from_secs(1),
-                        |_| {
-                            // Reads durable state before the unregistration below
-                            // and returns after it: exactly the ordering that
-                            // would let a stale lease outlive the mutation.
-                            let lease = fixture.durable_read();
-                            lookup_started_tx.send(()).expect("announce durable lookup");
-                            release_lookup_rx.recv().expect("release durable lookup");
-                            returned.store(true, Ordering::SeqCst);
-                            Ok(lease)
-                        },
-                    )
+                    .load(&fixture.team, &fixture.agent, WAIT_CEILING, |_| {
+                        // Reads durable state before the unregistration below
+                        // and returns after it: exactly the ordering that
+                        // would let a stale lease outlive the mutation.
+                        let lease = fixture.durable_read();
+                        lookup_started_tx.send(()).expect("announce durable lookup");
+                        release_lookup_rx
+                            .recv_timeout(WAIT_CEILING)
+                            .expect("release durable lookup");
+                        returned.store(true, Ordering::SeqCst);
+                        Ok(lease)
+                    })
                     .expect("in-flight lease lookup")
             });
             lookup_started_rx
@@ -1635,20 +1696,22 @@ mod tests {
             // A second admission for the same receiver coalesces onto the
             // in-flight lookup instead of starting its own.
             scope.spawn(move || {
-                let result = fixture.cache.load(
-                    &fixture.team,
-                    &fixture.agent,
-                    Duration::from_secs(1),
-                    |_| Ok(fixture.durable_read()),
-                );
+                let result =
+                    fixture
+                        .cache
+                        .load(&fixture.team, &fixture.agent, WAIT_CEILING, |_| {
+                            Ok(fixture.durable_read())
+                        });
                 waiter_done_tx
                     .send(result)
                     .expect("report coalesced waiter");
             });
 
+            load_wait_rx
+                .recv_timeout(WAIT_CEILING)
+                .expect("coalesced waiter is blocked on the in-flight lookup");
             fixture.unregister();
             scope.spawn(move || {
-                invalidating_tx.send(()).expect("announce invalidation");
                 fixture.cache.invalidate(&fixture.team, &fixture.agent);
                 // Observed inside the racing thread: returning here while the
                 // raced lookup is still running would let its older value be
@@ -1656,9 +1719,9 @@ mod tests {
                 let observed = returned.load(Ordering::SeqCst);
                 invalidated_tx.send(observed).expect("report invalidation");
             });
-            invalidating_rx
+            invalidate_wait_rx
                 .recv_timeout(WAIT_CEILING)
-                .expect("the invalidation thread reached the cache");
+                .expect("invalidation is blocked on the in-flight lookup");
 
             release_lookup_tx.send(()).expect("release durable lookup");
             assert_race_participants_agree(fixture, loader, &invalidated_rx, &waiter_done_rx);
@@ -1703,12 +1766,9 @@ mod tests {
     fn assert_no_stale_lease_survives_the_invalidation(fixture: &LeaseRaceFixture) {
         let after_invalidation = fixture
             .cache
-            .load(
-                &fixture.team,
-                &fixture.agent,
-                Duration::from_secs(1),
-                |_| Ok(fixture.durable_read()),
-            )
+            .load(&fixture.team, &fixture.agent, WAIT_CEILING, |_| {
+                Ok(fixture.durable_read())
+            })
             .expect("lookup after invalidation");
         assert_eq!(
             after_invalidation, None,
