@@ -1228,10 +1228,7 @@ mod tests {
 
     impl HostNudgeInjector for FailingInjector {
         fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
-            Err(sc_error::Error::from_code(
-                atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
-                atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE.hint(),
-            ))
+            Err(atm_error::atm_post_send_graft_unavailable_default())
         }
     }
 
