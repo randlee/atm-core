@@ -328,6 +328,21 @@ time. This check does not prove every possible clock rollback.
   receives 400 where it received 503 stops retrying a request that cannot
   succeed, and the body it reads is unchanged. Finding `atm-phase-bx.2`.
 
+## Alternatives Considered
+
+- **No interface versioning; rely on releasing hosts in lockstep.** Rejected:
+  Rand ruled lockstep upgrades unacceptable, and Herdr releases on its own
+  schedule, so lockstep is not possible for the Herdr IPC.
+- **A major version (2.0) for each breaking change.** Rejected: Rand ruled
+  there is no 2.0. A new major forces every host to upgrade at once, which is
+  the lockstep failure again.
+- **A separate rule set per interface.** Rejected: Rand ruled "all should be
+  managed by the same gates/rules". Separate rules let one interface drift
+  unchecked while the others are gated.
+- **Treat breaking changes as minor bumps when the plan lists them.**
+  Rejected: a plan entry is not approval. Without recorded owner approval,
+  nothing stops an unapproved break from shipping.
+
 ## Consequences
 
 - `HTTP_API_VERSION` first moved to `1.1.0` as the current wire, AY.15 moved it
@@ -348,6 +363,13 @@ time. This check does not prove every possible clock rollback.
   against the previous release binary.
 - Plan documents must list their intended interface changes so phase-end
   drift review has something to diff against.
+- Cost: every governed-interface change carries a version bump and its
+  record; a breaking change waits for Rand's recorded approval, which can
+  hold a phase.
+- Cost: supporting every Herdr release at or above `HERDR_MINIMUM_VERSION`
+  means keeping compatibility code and fixtures for old releases.
+- Cost: the phase bx status and exit changes break scripts that branch on the
+  old 503 or exit 1; they ship only with the approval recorded above.
 
 ### 2026-10-23 — Phase BK.9 tool/cron contract records
 
