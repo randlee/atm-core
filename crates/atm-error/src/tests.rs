@@ -334,3 +334,41 @@ fn defaults_preserve_existing_text_and_rendered_converts_both_ways() {
         assert_eq!(render(&restored), expected);
     }
 }
+
+#[test]
+fn error_serde_preserves_wire_and_rejects_unknown_codes() {
+    #[derive(Serialize, Deserialize)]
+    struct Envelope {
+        #[serde(with = "crate::error_serde")]
+        error: sc_error::Error,
+    }
+    let error = atm_config_parse_failed("bad config").with_source("file missing");
+    let expected = ErrorWire::of(&error);
+    let json = serde_json::to_string(&Envelope { error }).unwrap();
+    assert_eq!(
+        json,
+        r#"{"error":{"code":"ATM_CONFIG_PARSE_FAILED","message":"bad config\n  Recovery: Repair the active ATM configuration and retry.","cause":"file missing"}}"#
+    );
+    let decoded: Envelope = serde_json::from_str(&json).unwrap();
+    assert_eq!(ErrorWire::of(&decoded.error), expected);
+    let no_cause = Envelope {
+        error: atm_hook_refused("no"),
+    };
+    let json = serde_json::to_string(&no_cause).unwrap();
+    assert_eq!(
+        json,
+        r#"{"error":{"code":"ATM_HOOK_REFUSED","message":"no"}}"#
+    );
+    let decoded: Envelope = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        ErrorWire::of(&decoded.error),
+        ErrorWire::of(&no_cause.error)
+    );
+    let err = match serde_json::from_str::<Envelope>(
+        r#"{"error":{"code":"UNKNOWN_CODE","message":"x"}}"#,
+    ) {
+        Ok(_) => panic!("unknown code must fail"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("UNKNOWN_CODE"));
+}

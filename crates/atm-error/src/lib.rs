@@ -6,6 +6,27 @@ mod wire;
 pub use codes::*;
 pub use wire::{ErrorWire, UnknownAtmErrorCode};
 
+/// Serde adapter for the established ATM error wire object.
+pub mod error_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    /// Serialize an error as an ATM wire object.
+    pub fn serialize<S: Serializer>(
+        error: &sc_error::Error,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        crate::ErrorWire::of(error).serialize(serializer)
+    }
+    /// Deserialize an ATM wire object, rejecting unknown codes.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<sc_error::Error, D::Error> {
+        crate::ErrorWire::deserialize(deserializer)?
+            .into_error()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// CLI exit codes by error class; unlisted classes use exit code 1.
 pub const ATM_EXIT: &sc_error_cli::ExitTable = &[
     (ARGUMENT, 3),
