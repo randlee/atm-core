@@ -47,3 +47,6 @@ Everything here came from ATM messages with pyr@run (sc-runtime / sc-error archi
 ## Pre-publish review (pyr 01MAWYERSZ8DW88VHXCXN0TR1Q)
 - When the D80 APIs land on sc-error wave/phase-m-2, pyr asks fenix for a quick review against atm-core needs before 0.2.2 publishes.
 - Reviewed f491c54 (fenix): no blocking gaps. atm-core uses sc_error_cli::exit_code + ExitCode::from (report_exit renders to stderr). Serialize byte order differs from to_json without serde_json preserve_order; reported to pyr.
+
+## Standard classes in atm-core's table (pyr, sc-error @ 16cdb8f)
+- atm-core's `error_codes!` redeclares ARGUMENT and INTERNAL in its `classes { }` block (an undeclared class is rejected). Class identity is the wire name, so `class_is`, the exit and status tables and the JSON `class` field treat them as sc-error's standard classes. Names spelled exactly.

@@ -13,9 +13,12 @@ Delivers every code, class, table and domain constructor the other beads consume
 ```rust
 // codes.rs: 154 rows, wire string verbatim. The constant is named by its wire string
 // (ATM_CONFIG_HOME_UNAVAILABLE, REMOTE_DELIVERY_UNCONFIRMED, TEMPLATE_CONTENT_NOT_UTF8 ...);
-// no code enum. ARGUMENT and INTERNAL are sc-error standard classes: re-use them.
+// no code enum. ARGUMENT and INTERNAL are sc-error standard classes. error_codes! rejects an
+// undeclared class, so they are redeclared here, spelled exactly; class identity is the wire
+// name, so class_is, ATM_EXIT/ATM_STATUS and the JSON class field treat them as sc-error's
+// standard classes, not second classes (pyr, sc-error @ 16cdb8f).
 sc_error::error_codes! {
-    classes { NOT_FOUND, CONFLICT, PERMISSION, CONFIG, RUNTIME, STORE, FILE_REFERENCE,
+    classes { ARGUMENT, INTERNAL, NOT_FOUND, CONFLICT, PERMISSION, CONFIG, RUNTIME, STORE, FILE_REFERENCE,
               OBSERVABILITY, SERIALIZATION, TIMEOUT, OUTCOME_UNKNOWN, DEPENDENCY, ADVISORY }
     // Rows with domain values take them as macro params, so the generated constructor
     // is the domain constructor (message and hint use {param}); other rows take `detail`.
