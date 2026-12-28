@@ -195,7 +195,7 @@ impl PreparedWrite {
                     action = "queue_marker_set",
                     outcome = "failed",
                     message_id = %message_id,
-                    error = %atm_error::render(&error),
+                    error = %atm_error::render(error),
                     "deferred write receiver-hook planning failed before queue marker resolution"
                 );
                 return Err(error.clone());
@@ -223,17 +223,16 @@ impl PreparedWrite {
         store
             .mark_pending(&member, &message_id, self.persisted_timestamp)
             .map(|_| ())
-            .map_err(|error| {
+            .inspect_err(|error| {
                 tracing::warn!(
                     subsystem = "atm_core.queue",
                     action = "queue_marker_set",
                     outcome = "failed",
                     message_id = %message_id,
                     member = %member,
-                    error = %atm_error::render(&error),
+                    error = %atm_error::render(error),
                     "failed to set the deferred-nudge queue marker"
                 );
-                error
             })
     }
 
