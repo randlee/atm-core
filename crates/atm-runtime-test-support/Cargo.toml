@@ -13,12 +13,14 @@ homepage.workspace = true
 name = "atm_runtime_test_support"
 
 [dependencies]
+atm-error.workspace = true
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-observability.workspace = true
 atm-runtime.workspace = true
 atm-storage = { workspace = true, features = ["test-utils"] }
 atm-storage-rusqlite = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
+sc-error.workspace = true
 
 tokio.workspace = true
 

@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use atm_core::ack::{AckRequest, ack_mail};
 use atm_core::clear::{ClearQuery, clear_mail};
-use atm_core::error_codes::AtmErrorCode;
 use atm_core::list::{ListQuery, list_mail};
 use atm_core::observability::NullObservability;
 use atm_core::read::{PeekQuery, ReadQuery, peek_mail, read_mail};
@@ -666,7 +665,7 @@ fn send_times_out_under_bounded_lock_contention() {
         .expect_err("timeout");
     join.join().expect("join send thread");
 
-    assert_eq!(error.code(), AtmErrorCode::MailboxLockTimeout);
+    assert!(error.is(atm_error::ATM_MAILBOX_LOCK_TIMEOUT));
 }
 
 #[test]
@@ -985,7 +984,7 @@ fn ack_self_addressed_empty_host_target_rejects_without_mutating_source() {
         &observability,
     )
     .expect_err("empty-host self acknowledgement must be rejected");
-    assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
+    assert!(error.is(atm_error::ATM_SELF_ADDRESSED_SEND_INVALID));
 
     let inbox = fixture.inbox_contents(PRIMARY_AGENT);
     assert_eq!(inbox.len(), 1);
