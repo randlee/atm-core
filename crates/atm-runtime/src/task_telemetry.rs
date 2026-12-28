@@ -72,7 +72,7 @@ impl TaskTelemetryDiagnostics {
     fn resolve(&self, counter: &AtomicU64) {
         if self
             .pending
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
                 pending.checked_sub(1)
             })
             .is_ok()
