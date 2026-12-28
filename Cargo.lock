@@ -221,11 +221,13 @@ version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
  "async-trait",
+ "atm-error",
  "atm-runtime-test-support",
  "atm-storage",
  "chrono",
  "cron",
  "getrandom 0.4.4",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "serde_json",
  "syn 3.0.12",

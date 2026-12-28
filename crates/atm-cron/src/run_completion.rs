@@ -5,10 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use atm_core::{
-    boundary::{CronGeneration, CronSchedule, CronScheduleId},
-    error::AtmError,
-};
+use atm_core::boundary::{CronGeneration, CronSchedule, CronScheduleId};
 use tokio::sync::oneshot;
 
 type Key = (CronScheduleId, CronGeneration);
@@ -113,11 +110,11 @@ pub struct CronRunCompletionWaiter {
 }
 
 impl CronRunCompletionWaiter {
-    pub async fn wait(self) -> Result<(), AtmError> {
+    pub async fn wait(self) -> Result<(), sc_error::Error> {
         match self.receiver.await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(reason)) => Err(AtmError::daemon_unavailable(&reason)),
-            Err(_) => Err(AtmError::daemon_unavailable(
+            Ok(Err(reason)) => Err(atm_error::atm_daemon_unavailable(&reason)),
+            Err(_) => Err(atm_error::atm_daemon_unavailable(
                 "cron run completion notification was dropped",
             )),
         }

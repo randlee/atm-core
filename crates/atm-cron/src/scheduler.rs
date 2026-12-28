@@ -8,10 +8,7 @@ use atm_core::boundary::{
     CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, CronTriggerResult,
     HookActionDispatcher, NewCronSchedule, PhaseId, TriggerDelay,
 };
-use atm_core::{
-    error::{AtmError, AtmErrorCode},
-    types::{HostName, TeamName},
-};
+use atm_core::types::{HostName, TeamName};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
@@ -57,24 +54,24 @@ impl AtmCron {
         }
     }
 
-    fn check_running(&self) -> Result<(), AtmError> {
+    fn check_running(&self) -> Result<(), sc_error::Error> {
         if self.stopped.load(Ordering::SeqCst) {
             // The worker is part of daemon serving state; after it exits only
             // daemon recovery can recreate it, so preserve the daemon code.
-            Err(AtmError::daemon_unavailable("cron worker stopped"))
+            Err(atm_error::atm_daemon_unavailable("cron worker stopped"))
         } else {
             Ok(())
         }
     }
 
-    pub async fn start_worker(self: &Arc<Self>) -> Result<CronWorkerHandle, AtmError> {
+    pub async fn start_worker(self: &Arc<Self>) -> Result<CronWorkerHandle, sc_error::Error> {
         let _lock = self.start_lock.lock().await;
         self.check_running()?;
         if self.reload.receiver_count() != 0 {
             // This method is daemon wiring and must run once. A duplicate
             // bootstrap is a daemon lifecycle invariant failure, not a
             // duplicate `atm cron start` request.
-            return Err(AtmError::daemon_lifecycle_wedge(
+            return Err(atm_error::atm_daemon_lifecycle_wedge(
                 "cron worker already started",
             ));
         }
@@ -85,7 +82,7 @@ impl AtmCron {
             .lock()
             .await
             .take()
-            .ok_or_else(|| AtmError::daemon_unavailable("cron worker already started"))?;
+            .ok_or_else(|| atm_error::atm_daemon_unavailable("cron worker already started"))?;
         let (shutdown, receiver) = oneshot::channel();
         let (running, settled) = watch::channel(0);
         let cron = self.clone();
@@ -115,7 +112,7 @@ impl AtmCron {
 pub trait AtmCronTestAccess {
     fn action_dispatcher(&self) -> &Arc<dyn HookActionDispatcher>;
     fn register_run_completion(&self, schedule: &CronSchedule) -> CronRunCompletionWaiter;
-    fn original_runner_failure(&self, schedule: &CronSchedule) -> Option<AtmError>;
+    fn original_runner_failure(&self, schedule: &CronSchedule) -> Option<sc_error::Error>;
 }
 
 #[cfg(feature = "test-utils")]
@@ -128,7 +125,7 @@ impl AtmCronTestAccess for AtmCron {
         self.run_completions.register_next(schedule)
     }
 
-    fn original_runner_failure(&self, schedule: &CronSchedule) -> Option<AtmError> {
+    fn original_runner_failure(&self, schedule: &CronSchedule) -> Option<sc_error::Error> {
         self.typed_engine.runner_failure(schedule)
     }
 }
@@ -149,12 +146,12 @@ impl Drop for Stopped {
 
 pub(crate) async fn store_call<T: Send + 'static>(
     store: Arc<dyn CronScheduleStore>,
-    operation: impl FnOnce(&dyn CronScheduleStore) -> Result<T, AtmError> + Send + 'static,
-) -> Result<T, AtmError> {
+    operation: impl FnOnce(&dyn CronScheduleStore) -> Result<T, sc_error::Error> + Send + 'static,
+) -> Result<T, sc_error::Error> {
     tokio::task::spawn_blocking(move || operation(store.as_ref()))
         .await
         .map_err(|source| {
-            AtmError::new(AtmErrorCode::InternalError, "cron store task failed").with_cause(source)
+            atm_error::atm_internal_error("cron store task failed").with_source(source)
         })?
 }
 
@@ -167,10 +164,12 @@ impl CronScheduler for AtmCron {
         team: &TeamName,
         phase: &PhaseId,
         delay: TriggerDelay,
-    ) -> Result<Vec<CronTriggerResult>, AtmError> {
+    ) -> Result<Vec<CronTriggerResult>, sc_error::Error> {
         self.check_running()?;
         if self.reload.receiver_count() == 0 {
-            return Err(AtmError::daemon_unavailable("cron worker has not started"));
+            return Err(atm_error::atm_daemon_unavailable(
+                "cron worker has not started",
+            ));
         }
         let (reply, receiver) = oneshot::channel();
         self.triggers
@@ -181,20 +180,22 @@ impl CronScheduler for AtmCron {
                 reply,
             })
             .await
-            .map_err(|_| AtmError::daemon_unavailable("cron worker unavailable"))?;
+            .map_err(|_| atm_error::atm_daemon_unavailable("cron worker unavailable"))?;
         receiver
             .await
-            .map_err(|_| AtmError::daemon_unavailable("cron worker unavailable"))
+            .map_err(|_| atm_error::atm_daemon_unavailable("cron worker unavailable"))
     }
 
-    async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError> {
+    async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, sc_error::Error> {
         self.check_running()?;
         let _lock = self.start_lock.lock().await;
         self.check_running()?;
         let now = self.deps.clock.now();
         let parsed = expr::parse(&spec.cron_expr, now)?;
         if tick::stop_due(&spec.stop, now) {
-            return Err(AtmError::cron_expr_invalid("until is not in the future"));
+            return Err(atm_error::atm_cron_expr_invalid(
+                "until is not in the future",
+            ));
         }
         let rows = store_call(self.deps.store.clone(), |store| store.active_all()).await?;
         let held: Vec<_> = rows
@@ -233,7 +234,7 @@ impl CronScheduler for AtmCron {
         team: &TeamName,
         phase: &PhaseId,
         name: Option<&CronName>,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, sc_error::Error> {
         self.check_running()?;
         let (team, phase, name, now) = (
             team.clone(),
@@ -258,7 +259,7 @@ impl CronScheduler for AtmCron {
         &self,
         team: Option<&TeamName>,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, sc_error::Error> {
         self.check_running()?;
         let (team, phase) = (team.cloned(), phase.cloned());
         store_call(self.deps.store.clone(), move |store| {
@@ -358,10 +359,7 @@ mod tests {
         time::Duration,
     };
 
-    use atm_core::{
-        boundary::CronScheduleStore,
-        error::{AtmError, AtmErrorCode},
-    };
+    use atm_core::boundary::CronScheduleStore;
     use atm_runtime_test_support::InMemoryCronScheduleStore;
     use tokio::sync::watch;
 
@@ -391,17 +389,17 @@ mod tests {
     #[tokio::test]
     async fn store_task_join_error_keeps_its_source_and_specific_code() {
         let store: Arc<dyn CronScheduleStore> = Arc::new(InMemoryCronScheduleStore::new());
-        let error = store_call(store, |_store| -> Result<(), AtmError> {
+        let error = store_call(store, |_store| -> Result<(), sc_error::Error> {
             panic!("injected cron store task panic")
         })
         .await
         .expect_err("panicking store task must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::InternalError);
+        assert_eq!(error.code(), atm_error::ATM_INTERNAL_ERROR);
         assert!(
-            error
-                .cause()
+            std::error::Error::source(&error)
                 .expect("JoinError source is retained")
+                .to_string()
                 .contains("injected cron store task panic")
         );
     }
