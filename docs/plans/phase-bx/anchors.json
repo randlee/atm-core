@@ -1,0 +1,291 @@
+{
+  "schema": "plan-anchoring/anchors/1",
+  "plan": "phase-bx",
+  "intent_ref": "docs/plans/phase-bx/intent.md",
+  "anchors": [
+    {
+      "id": "ANC-001",
+      "source_type": "ANC",
+      "source_ref": "ANC-BX-001",
+      "statement": "Every atm-core crate must use sc_error::Error directly, with all ATM error codes declared once in one sc_error::error_codes! table with wire strings verbatim; the AtmError name is removed, not aliased.",
+      "quote": "\"we are pursuing a clean maintainable architecture ... what should we do today that is not a redesign of the daemon/database/http routes that move us closer to the sc-runtime design and use of sc-error?\"; \"we can make minor changes as appropriate.\"",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2026-12-27",
+      "context": "phase-bx intake with fenix",
+      "summary": "All atm-core crates move to sc-error: AtmErrorCode becomes one sc_error::error_c",
+      "scope": "phase-bx",
+      "deterministic_check": "rg -w AtmError crates | wc -l == 0; cargo test -p atm-error (154 rows, wire strings equal error-classification.json)",
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 2,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2026-12-28T00:08:44+00:00",
+          "event": "updated",
+          "fields": [
+            "statement",
+            "deterministic_check"
+          ],
+          "previous_statement": "All atm-core crates move to sc-error: AtmErrorCode becomes one sc_error::error_codes! table (wire strings verbatim) and AtmError becomes the sc-error value."
+        }
+      ],
+      "screen": {
+        "date": "2026-12-27",
+        "by": "hexide-bd-planner",
+        "lint": "jev_judge.py lint --anchors: clean (0 warnings)",
+        "single": "one obligation: the error type and its single code table; AtmError name removal follows decision atm-phase-bx.decision-atmerror-shape",
+        "testable": "rg -w AtmError crates is empty; atm-error tests assert 154 rows and wire strings",
+        "verbatim": "quote is Rand's own words from the 2026-12-27 intake",
+        "verdict": "pass",
+        "jev_rubric": "not run: DECIDR.CONFIG (no project/phase configured in this worktree)"
+      }
+    },
+    {
+      "id": "ANC-002",
+      "source_type": "ANC",
+      "source_ref": "ANC-BX-002",
+      "statement": "CLI exit codes and HTTP statuses must come from atm-core's class tables via sc_error_cli::exit_code and sc_error_http::status_or (default 503), with the 70 value changes in error-classification.md approved as an ADR-061 interface change.",
+      "quote": "\"is option 1 recommended? is so option 1.\"",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2026-12-27",
+      "context": "phase-bx intake with fenix",
+      "summary": "Error classes name what a failure means",
+      "scope": "phase-bx",
+      "deterministic_check": "cargo test -p atm-error (every class covered by ATM_EXIT and ATM_STATUS); pinned exit and status tests in crates/atm and crates/atm-http-runtime match error-classification.json; ADR-061 lists the 70 changes",
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 2,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2026-12-28T00:08:45+00:00",
+          "event": "updated",
+          "fields": [
+            "statement",
+            "deterministic_check"
+          ],
+          "previous_statement": "Error classes name what a failure means; CLI exit codes and HTTP statuses come from atm-core's class->exit and class->status tables (sc_error_cli::report_exit, sc_error_http::status_for_class_or with default 503). The 70 value changes in error-classification.md are approved as an ADR-061 interface change."
+        }
+      ],
+      "screen": {
+        "date": "2026-12-27",
+        "by": "hexide-bd-planner",
+        "lint": "jev_judge.py lint --anchors: clean (0 warnings)",
+        "single": "one obligation: outputs come from the class tables; the 70-value approval is the table's accepted content (Rand: option 1)",
+        "testable": "atm-error table-coverage test; pinned exit/status tests",
+        "verbatim": "quote is Rand's own words from the 2026-12-27 intake",
+        "verdict": "pass",
+        "jev_rubric": "not run: DECIDR.CONFIG (no project/phase configured in this worktree)"
+      }
+    },
+    {
+      "id": "ANC-003",
+      "source_type": "ANC",
+      "source_ref": "ANC-BX-003",
+      "statement": "No redesign of the daemon, database or HTTP routes; HTTP error body stays {code,message}; sc-error-http body, sc-error-cli rendering beyond exit codes, sc-runtime daemon/cron/sqlite replacement are out of scope.",
+      "quote": "\"I expect we will replace daemon, cron and sqlite w/ sc-runtime in the future, not today, not in this phase.\"",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2026-12-27",
+      "context": "phase-bx intake with fenix",
+      "summary": "No redesign of the daemon, database or HTTP routes",
+      "scope": "phase-bx",
+      "deterministic_check": "cargo test -p agent-team-mail-http-runtime openapi_surface unchanged; HttpErrorBody serialises exactly {code,message}; git diff shows no route, schema or daemon lifecycle change",
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 2,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2026-12-28T00:08:45+00:00",
+          "event": "updated",
+          "fields": [
+            "deterministic_check"
+          ]
+        }
+      ],
+      "screen": {
+        "date": "2026-12-27",
+        "by": "hexide-bd-planner",
+        "lint": "jev_judge.py lint --anchors: clean (0 warnings)",
+        "single": "one prohibition (no redesign); the listed items are what 'redesign' excludes",
+        "testable": "openapi_surface and HttpErrorBody tests unchanged; diff shows no route/schema change",
+        "verbatim": "quote is Rand's own words from the 2026-12-27 intake",
+        "verdict": "pass",
+        "jev_rubric": "not run: DECIDR.CONFIG (no project/phase configured in this worktree)"
+      }
+    },
+    {
+      "id": "ANC-004",
+      "source_type": "ANC",
+      "source_ref": "ANC-BX-004",
+      "statement": "The manifests must declare pyo3 \"0.30.1\" in both wheels, sc-composer >= 1.11.0 and sc-error >= 0.2.2.",
+      "quote": "\"we should upgrade to latest py03\"; \"yes, we should bump the versions listed.\"",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2026-12-27",
+      "context": "phase-bx intake with fenix",
+      "summary": "Bump the versions listed: pyo3 \"0.30.1\" in both wheels, sc-composer >= 1.11.0, s",
+      "scope": "phase-bx",
+      "deterministic_check": "rg 'pyo3|sc-composer|sc-error' Cargo.toml crates/*/Cargo.toml shows exactly these floors; cargo metadata resolves",
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 2,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2026-12-28T00:08:45+00:00",
+          "event": "updated",
+          "fields": [
+            "statement",
+            "deterministic_check"
+          ],
+          "previous_statement": "Bump the versions listed: pyo3 \"0.30.1\" in both wheels, sc-composer >= 1.11.0, sc-error >= 0.2.2."
+        }
+      ],
+      "screen": {
+        "date": "2026-12-27",
+        "by": "hexide-bd-planner",
+        "lint": "jev_judge.py lint --anchors: clean (0 warnings)",
+        "single": "one obligation: three version floors in the manifests",
+        "testable": "manifest grep and cargo metadata",
+        "verbatim": "quote is Rand's own words from the 2026-12-27 intake",
+        "verdict": "pass",
+        "jev_rubric": "not run: DECIDR.CONFIG (no project/phase configured in this worktree)"
+      }
+    },
+    {
+      "id": "ANC-005",
+      "source_type": "ANC",
+      "source_ref": "ANC-BX-005",
+      "statement": "Every crates.io dependency bumps to latest unless there is a reason not to; toolchain and rust-version to 1.101.0. Floors only. Done as its own wave, with a ulid stored-ID compatibility test and a schema-reviewer pass on rusqlite.",
+      "quote": "\"we should also review all dependencies from crates.io and bump them as well unless there is a reason not to. cargo up to 1.101+\"; \"2. yes\".",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2026-12-27",
+      "context": "phase-bx intake with fenix",
+      "summary": "Every crates.io dependency bumps to latest unless there is a reason not to",
+      "scope": "phase-bx",
+      "deterministic_check": "cargo update --dry-run and cargo outdated report no unexplained newer crates.io version (exceptions listed in dependency-bumps.md); rust-toolchain.toml and rust-version are 1.101.0; ulid_v3_round_trips_v1_stored_ids passes",
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 2,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2026-12-28T00:08:45+00:00",
+          "event": "updated",
+          "fields": [
+            "deterministic_check"
+          ]
+        }
+      ],
+      "screen": {
+        "date": "2026-12-27",
+        "by": "hexide-bd-planner",
+        "lint": "jev_judge.py lint --anchors: clean (0 warnings)",
+        "single": "one obligation: every dependency and the toolchain current",
+        "testable": "cargo outdated, rust-version, ulid test",
+        "verbatim": "quote is Rand's own words from the 2026-12-27 intake",
+        "verdict": "pass",
+        "jev_rubric": "not run: DECIDR.CONFIG (no project/phase configured in this worktree)"
+      }
+    },
+    {
+      "id": "ANC-006",
+      "source_type": "ANC",
+      "source_ref": "ANC-BX-006",
+      "statement": "Python wheels must return ScError values through sc-error-py and define no local conversion; atm-core must contribute IntoPyReturn and assert_sc_error upstream under REQ-SEP-0005 (pyr D67).",
+      "quote": "\"I expect you will want to use/contribute to sc-error-py\"; \"I would expect that we have macros and/or helper functions defined that support py03 interop with sc-error\"; \"if there are any gaps you need for atm-core that make sense in the shared library please identify and request.\"",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2026-12-27",
+      "context": "phase-bx intake with fenix",
+      "summary": "Python wheels return ScError values via sc-error-py",
+      "scope": "phase-bx",
+      "deterministic_check": "rg 'PyErr|create_exception' crates/atm-query-python crates/atm-graft-python finds no local error conversion; wheel tests call assert_sc_error",
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 2,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2026-12-28T00:08:45+00:00",
+          "event": "updated",
+          "fields": [
+            "statement",
+            "deterministic_check"
+          ],
+          "previous_statement": "Python wheels return ScError values via sc-error-py; atm-core contributes IntoPyReturn and assert_sc_error upstream (REQ-SEP-0005, pyr D67) and defines no local conversion."
+        }
+      ],
+      "screen": {
+        "date": "2026-12-27",
+        "by": "hexide-bd-planner",
+        "lint": "jev_judge.py lint --anchors: clean (0 warnings)",
+        "single": "one obligation: Python errors cross as ScError via sc-error-py",
+        "testable": "no local PyErr conversion; assert_sc_error in wheel tests",
+        "verbatim": "quote is Rand's own words from the 2026-12-27 intake",
+        "verdict": "pass",
+        "jev_rubric": "not run: DECIDR.CONFIG (no project/phase configured in this worktree)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,308 @@
+# Phase bx plan. Evidence (authoritative, not restated here):
+#   anchors.md / anchors.json      ANC-001..006 (Rand's words)
+#   upstream-and-scope.md           pyr rulings, sc-error 0.2.2 API, REQ-SEP-0005 shape, wave order, out of scope
+#   error-classification.md/.json   154 codes, 15 classes, ATM_EXIT / ATM_STATUS, 70 approved value changes
+#   dependency-bumps.md/.json       57 deps, breaking set, toolchain 1.101.0 warnings
+#   sc-runtime-map.md/.json         candidates and "Not now"
+phase = "bx"
+epic = "atm-phase-bx"
+phase-lead = "team-lead"
+architect = "fenix"
+integration_branch = "integrate/phase-bx"
+base = "develop"
+base_commit = "dc42cc5a5643e720f74edc008b601753aab95418"
+release = "atm 1.9.0"
+profile = "hexide-bd-lite"
+hexide_root = "/Users/randlee/github/hexide"
+records_root = "docs"
+
+[review]
+ceiling = "aggressive"
+# Rand (15 Dec): "conservative is used on last round or two to allow phase to close.  aggressive on first round (possibly 2 when 3+ are planned)."
+modes = { "1" = "aggressive", "2" = "normal", "3" = "conservative" }
+
+[reduce]
+crates = ["atm-error", "atm-storage", "atm", "atm-http-runtime", "atm-query-python", "atm-graft-python"]
+targets = ["atm-storage:src/error_catalog.rs", "atm-error:src/error_codes.rs"]
+
+[decisions]
+# Rand, verbatim: "wave 1" -- pyo3 0.30.1 lands with the other dependency bumps (bead atm-phase-bx.decision-pyo3-wave).
+pyo3_wave = "1"
+
+# Common to every bead: base_commit above; commands always include the crate's
+# cargo clippy --all-targets -- -D warnings and cargo test; floors only, never '=' pins.
+
+[[wave]]
+n = 1
+slug = "dependency-bumps"
+branch = "wave/phase-bx-1"
+mode = "aggressive"
+anchors = ["ANC-004", "ANC-005"]
+records = ["ADR-061"]
+evidence = "dependency-bumps.md"
+blocked_on = []
+design = "wave-1.md"
+
+[[wave.sprint]]
+bead = "w1_arch"
+design = "wave-1.md#w1_arch"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_bootstrap"
+design = "wave-1.md#w1_bootstrap"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_cli"
+design = "wave-1.md#w1_cli"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_core"
+design = "wave-1.md#w1_core"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_cron"
+design = "wave-1.md#w1_cron"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_graft"
+design = "wave-1.md#w1_graft"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_graft_py"
+design = "wave-1.md#w1_graft_py"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_http"
+design = "wave-1.md#w1_http"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_manifests"
+design = "wave-1.md#w1_manifests"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_obs"
+design = "wave-1.md#w1_obs"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_peertls"
+design = "wave-1.md#w1_peertls"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_query_py"
+design = "wave-1.md#w1_query_py"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_rts"
+design = "wave-1.md#w1_rts"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_runtime"
+design = "wave-1.md#w1_runtime"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_rusqlite"
+design = "wave-1.md#w1_rusqlite"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_storage"
+design = "wave-1.md#w1_storage"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_template"
+design = "wave-1.md#w1_template"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w1_tlsinterop"
+design = "wave-1.md#w1_tlsinterop"
+records = ["ADR-061"]
+
+[[wave]]
+n = 2
+slug = "sc-error-migration"
+branch = "wave/phase-bx-2"
+mode = "normal"
+anchors = ["ANC-001", "ANC-002", "ANC-003", "ANC-004"]
+records = ["ADR-061"]
+evidence = "error-classification.md; upstream-and-scope.md 'Accepted for sc-error 0.2.2'"
+blocked_on = ["sc-error >= 0.2.2 (with sc-error-cli, sc-error-http) published on crates.io"]
+design = "wave-2.md"
+
+[[wave.sprint]]
+bead = "w2_arch"
+design = "wave-2.md#w2_arch"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_bootstrap"
+design = "wave-2.md#w2_bootstrap"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_cli"
+design = "wave-2.md#w2_cli"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_client"
+design = "wave-2.md#w2_client"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_codes"
+design = "wave-2.md#w2_codes"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_core"
+design = "wave-2.md#w2_core"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_cron"
+design = "wave-2.md#w2_cron"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_daemon"
+design = "wave-2.md#w2_daemon"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_graft_py"
+design = "wave-2.md#w2_graft_py"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_herdr"
+design = "wave-2.md#w2_herdr"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_http"
+design = "wave-2.md#w2_http"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_minor"
+design = "wave-2.md#w2_minor"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_obs"
+design = "wave-2.md#w2_obs"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_peertls"
+design = "wave-2.md#w2_peertls"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_query_py"
+design = "wave-2.md#w2_query_py"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_rts"
+design = "wave-2.md#w2_rts"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_runtime"
+design = "wave-2.md#w2_runtime"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_rusqlite"
+design = "wave-2.md#w2_rusqlite"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_sqlserver"
+design = "wave-2.md#w2_sqlserver"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_storage"
+design = "wave-2.md#w2_storage"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_template"
+design = "wave-2.md#w2_template"
+records = ["ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_tlsinterop"
+design = "wave-2.md#w2_tlsinterop"
+records = ["ADR-061"]
+
+[[wave]]
+n = 3
+slug = "python-sc-error-py"
+branch = "wave/phase-bx-3"
+mode = "conservative"
+anchors = ["ANC-004", "ANC-006"]
+records = ["REQ-SEP-0005"]
+evidence = "upstream-and-scope.md 'sc-error-py', 'Python helpers'"
+blocked_on = ["sc-runtime run-phase-m.6 landed"]
+# w3_query_py and w3_graft_py additionally wait on gate-sc-error-py-helpers: the sc-error release that publishes
+# w3_sep_code's helpers (cut by sc-error's owners). w3_sep_record/w3_sep_code run in randlee/sc-error, not this stack.
+design = "wave-3.md"
+
+[[wave.sprint]]
+bead = "w3_graft_py"
+design = "wave-3.md#w3_graft_py"
+records = ["REQ-SEP-0005"]
+
+[[wave.sprint]]
+bead = "w3_query_py"
+design = "wave-3.md#w3_query_py"
+records = ["REQ-SEP-0005"]
+
+[[wave.sprint]]
+bead = "w3_sep_code"
+design = "wave-3.md#w3_sep_code"
+records = ["REQ-SEP-0005"]
+
+[[wave.sprint]]
+bead = "w3_sep_record"
+design = "wave-3.md#w3_sep_record"
+records = ["REQ-SEP-0005"]
+
+# Records plan.toml associates with waves. ADR-061 exists (docs/adr). REQ-SEP-0005 is written upstream by
+# bead wave-w3_sep_record in randlee/sc-error; it does not exist in atm-core's records until that bead closes.
+[records]
+existing = ["ADR-061"]
+pending = ["REQ-SEP-0005"]
+
+# Known gaps recorded, not fixed by this phase.
+[[known_gap]]
+check = "C4"
+what = "docs/<module> record folders and boundary files are missing for most crates (docs/ holds only atm, atm-core, atm-daemon, atm-daemon-client, atm-graft, atm-herdr, atm-http-runtime, atm-runtime, atm-rusqlite, atm-storage)."
+why = "Predates phase bx; the phase writes no new layer records (decision atm-phase-bx.decision-error-record amends ADR-061 only). Empty folders are not created to silence the check."
+[[known_gap]]
+check = "C3"
+what = "Live Jev rubric for the anchor screen did not run (DECIDR.CONFIG: no project/phase configured). Lint-based screen recorded in anchors.json and anchors.md."
+why = "Run `jev_judge.py rubric --anchors docs/plans/phase-bx/anchors.json --all` once decidr is configured."
+[[known_gap]]
+check = "context"
+what = ".sc/hexide/context.md does not exist in atm-core (hexide-bd-planning Step 1)."
+why = "Predates phase bx."
