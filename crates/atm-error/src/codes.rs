@@ -125,12 +125,12 @@ sc_error::error_codes! {
     ATM_MEMBER_BLOCKED(detail) => ADVISORY, Error, "{detail}", "<member> is waiting for interactive input; attach to its Herdr agent and answer the prompt";
     ATM_ROSTER_MIXED_LOCAL_BACKEND(detail) => ADVISORY, Error, "{detail}", "Use `atm teams update-member` to select the intended local backend for each member.";
     ATM_HERDR_AGENT_NOT_VISIBLE(detail) => ADVISORY, Error, "{detail}", "Start or rename the Herdr agent to the roster member name and verify its configured session.";
-    ATM_POST_SEND_PANE_MISSING(detail) => DEPENDENCY, Error, "{detail}", "Repair the configured post-send target and retry if delivery is required.";
-    ATM_POST_SEND_TMUX_SEND_FAILED(detail) => DEPENDENCY, Error, "{detail}", "Repair the configured post-send target and retry if delivery is required.";
+    ATM_POST_SEND_PANE_MISSING(detail) => DEPENDENCY, Error, "{detail}", "";
+    ATM_POST_SEND_TMUX_SEND_FAILED(detail) => DEPENDENCY, Error, "{detail}", "";
     ATM_POST_SEND_HERDR_PROMPT_FAILED(detail) => DEPENDENCY, Error, "{detail}", "Verify the Herdr target is not blocked, then retry the post-send wake.";
     ATM_HERDR_PROMPT_FAILED(detail) => DEPENDENCY, Error, "{detail}", "Inspect the Herdr command diagnostics and verify the Herdr server and session before retrying.";
     ATM_HERDR_UNAVAILABLE(detail) => DEPENDENCY, Error, "{detail}", "Start the Herdr server and verify its socket and session configuration before retrying.";
-    ATM_POST_SEND_GRAFT_UNAVAILABLE(detail) => DEPENDENCY, Error, "{detail}", "Repair the configured post-send target and retry if delivery is required.";
+    ATM_POST_SEND_GRAFT_UNAVAILABLE(detail) => DEPENDENCY, Error, "{detail}", "";
     ATM_GRAFT_RECEIVER_ALREADY_ACTIVE(detail) => CONFLICT, Error, "{detail}", "Repair the configured post-send target and retry if delivery is required.";
     ATM_GRAFT_RECEIVER_NOT_OWNER(detail) => CONFLICT, Error, "{detail}", "Another generation now owns this graft receiver lease; rebind to obtain a fresh generation.";
     ATM_GRAFT_RECEIVER_NOT_REGISTERED(detail) => NOT_FOUND, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";

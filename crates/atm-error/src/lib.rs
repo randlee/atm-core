@@ -118,6 +118,21 @@ pub fn atm_daemon_connection_saturated_default(detail: impl std::fmt::Display) -
 pub fn atm_message_validation_failed_default(detail: impl std::fmt::Display) -> sc_error::Error {
     atm_message_validation_failed(detail).with_hint(DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT)
 }
+const POST_SEND_DEFAULT: &str =
+    "Repair the configured post-send target and retry if delivery is required.";
+
+/// Construct the original pane-missing message without a recovery line.
+pub fn atm_post_send_pane_missing_default() -> sc_error::Error {
+    atm_post_send_pane_missing(POST_SEND_DEFAULT)
+}
+/// Construct the original tmux-send failure message without a recovery line.
+pub fn atm_post_send_tmux_send_failed_default() -> sc_error::Error {
+    atm_post_send_tmux_send_failed(POST_SEND_DEFAULT)
+}
+/// Construct the original graft-unavailable message without a recovery line.
+pub fn atm_post_send_graft_unavailable_default() -> sc_error::Error {
+    atm_post_send_graft_unavailable(POST_SEND_DEFAULT)
+}
 /// Display an error in ATM's established message and recovery format.
 #[derive(Debug, Clone)]
 pub struct Rendered(pub sc_error::Error);

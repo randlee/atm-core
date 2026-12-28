@@ -65,6 +65,9 @@ fn every_classification_has_its_wire_class_exit_and_status() {
             "ATM_MESSAGE_VALIDATION_FAILED",
             "TEMPLATE_CONTENT_NOT_UTF8",
             "ATM_OBSERVABILITY_BOOTSTRAP_FAILED",
+            "ATM_POST_SEND_PANE_MISSING",
+            "ATM_POST_SEND_TMUX_SEND_FAILED",
+            "ATM_POST_SEND_GRAFT_UNAVAILABLE",
             "ATM_HOOK_REFUSED"
         ]
     );
@@ -257,6 +260,37 @@ fn hook_and_cron_rows_preserve_existing_rendered_text() {
         assert_eq!(render(&error), expected);
         let wire = ErrorWire::of(&error);
         assert_eq!(ErrorWire::of(&wire.clone().into_error().unwrap()), wire);
+    }
+}
+
+#[test]
+fn post_send_defaults_preserve_the_original_message_without_a_hint() {
+    for (error, code) in [
+        (
+            atm_post_send_pane_missing_default(),
+            ATM_POST_SEND_PANE_MISSING,
+        ),
+        (
+            atm_post_send_tmux_send_failed_default(),
+            ATM_POST_SEND_TMUX_SEND_FAILED,
+        ),
+        (
+            atm_post_send_graft_unavailable_default(),
+            ATM_POST_SEND_GRAFT_UNAVAILABLE,
+        ),
+    ] {
+        assert_eq!(error.code(), code);
+        assert!(error.fields().hints.is_empty());
+        assert_eq!(
+            render(&error),
+            "Repair the configured post-send target and retry if delivery is required."
+        );
+        let wire = ErrorWire::of(&error);
+        assert_eq!(ErrorWire::of(&wire.clone().into_error().unwrap()), wire);
+        assert_eq!(
+            render(&sc_error::Error::from_code(code, "custom detail")),
+            "custom detail"
+        );
     }
 }
 
