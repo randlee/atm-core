@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>phase-bx wave 2 hexide-review report</title>
+  <style type="text/css">
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; padding: 24px; color: #1f2937; background: #ffffff; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e5e7eb; } .section { background: #111827; border-color: #1f2937; } th, td { border-color: #1f2937 !important; } thead th, code { background: #1f2937; } a { color: #93c5fd; } }
+    header { border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .subtitle, .fragment-source { color: #6b7280; }
+    .status { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.8em; border: 1px solid transparent; }
+    .status-info { color: #1e40af; background: #dbeafe; border-color: #3b82f6; }
+    .status-fail { color: #991b1b; background: #fee2e2; border-color: #ef4444; }
+    .section { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .section-head { display: flex; justify-content: space-between; gap: 12px; }
+    .section-head h2 { margin: 0; font-size: 1.15rem; }
+    .section-summary { font-style: italic; }
+    .icon-button { width: 30px; height: 30px; border-radius: 999px; border: 1px solid #cbd5e1; background: transparent; color: inherit; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; display: block; overflow-x: auto; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; vertical-align: top; font-size: 0.9rem; }
+    code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    .finding { border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; min-width: 180px; color: #6b7280; font-size: 0.85rem; }
+    .big { font-size: 1.6rem; font-weight: 700; color: inherit; }
+    td.over { color: #991b1b; font-weight: 700; }
+    .bar-dev { fill: #3b82f6; background: #3b82f6; } .bar-fix { fill: #f59e0b; background: #f59e0b; } .bar-review { fill: #8b5cf6; background: #8b5cf6; }
+    .bar-qa { fill: #10b981; background: #10b981; } .bar-triage { fill: #ef4444; background: #ef4444; } .bar-land { fill: #6b7280; background: #6b7280; } .bar-decision { fill: #ec4899; background: #ec4899; }
+    .legend span { color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; margin-right: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>phase-bx wave 2 hexide-review report</h1>
+  </header>
+  <table>
+    <thead><tr><th scope="col">Panel</th><th scope="col">Findings / rulings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decision</th><th scope="col">Open</th><th scope="col">Fix beads</th><th scope="col">Net line delta</th><th scope="col">Crates over limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="#panel-001">wave-2 hexide-bd-reviewer</a></th><td>4</td><td>0</td><td>0</td><td>0</td><td>0</td><td>4</td><td></td><td>-268</td><td>atm-error, atm-storage</td></tr>
+      <tr><th scope="row"><a href="#panel-002">wave-2 quality-mgr</a></th><td>2</td><td>1</td><td>0</td><td>0</td><td>0</td><td>1</td><td></td><td>25</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-003">wave-2 fenix (hexide-bd-architect)</a></th><td>6</td><td>1</td><td>0</td><td>0</td><td>0</td><td>5</td><td>2</td><td>-15</td><td>atm, atm-core, atm-cron, atm-daemon, atm-daemon-bootstrap, atm-daemon-client, atm-error, atm-graft, atm-graft-python, atm-herdr, atm-http-runtime, atm-observability, atm-peer-tls-interop, atm-query-python, atm-runtime, atm-runtime-test-support, atm-storage, atm-storage-rusqlite, atm-template-sc-compose, peer-tls</td></tr>
+    </tbody>
+  </table>
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-001">
+  <div class="section-head">
+    <h2>hexide-bd-reviewer <span class="status status-info">normal</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-reviewer&quot;,&quot;mode&quot;:&quot;normal&quot;,&quot;scope&quot;:[&quot;crates/atm-error&quot;,&quot;crates/atm-storage&quot;],&quot;frozen_head&quot;:&quot;3eea07a0ff416a49296b8b553726d11bb79cf08b&quot;,&quot;crates&quot;:[{&quot;crate&quot;:&quot;atm-error&quot;,&quot;lines&quot;:924,&quot;limit&quot;:0},{&quot;crate&quot;:&quot;atm-storage&quot;,&quot;lines&quot;:10937,&quot;limit&quot;:0}],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-bx.56&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;crates/atm-storage/src/error_contract_tests.rs:1&quot;,&quot;summary&quot;:&quot;Storage error-contract tests mostly duplicate atm-error tests&quot;,&quot;net_line_delta&quot;:-165,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.57&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-storage/src/hook_error.rs:46&quot;,&quot;summary&quot;:&quot;Hook error test re-asserts atm-error registry text&quot;,&quot;net_line_delta&quot;:-55,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.58&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-error/src/lib.rs:121&quot;,&quot;summary&quot;:&quot;POST_SEND _default wrappers are data written as code&quot;,&quot;net_line_delta&quot;:-42,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.59&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-error/src/codes.rs:173&quot;,&quot;summary&quot;:&quot;Duplicate template UTF-8 hint constant&quot;,&quot;net_line_delta&quot;:-6,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-268}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>3eea07a0ff416a49296b8b553726d11bb79cf08b</code> · scope crates/atm-error, crates/atm-storage · net line delta -268</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-error</th><td>924</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-storage</th><td>10937</td><td><span class="status status-fail">0</span></td></tr>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.56</th><td>important</td><td><code>crates/atm-storage/src/error_contract_tests.rs:1</code></td><td>Storage error-contract tests mostly duplicate atm-error tests</td><td>-165</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.57</th><td>minor</td><td><code>crates/atm-storage/src/hook_error.rs:46</code></td><td>Hook error test re-asserts atm-error registry text</td><td>-55</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.58</th><td>minor</td><td><code>crates/atm-error/src/lib.rs:121</code></td><td>POST_SEND _default wrappers are data written as code</td><td>-42</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.59</th><td>minor</td><td><code>crates/atm-error/src/codes.rs:173</code></td><td>Duplicate template UTF-8 hint constant</td><td>-6</td><td>open</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-002">
+  <div class="section-head">
+    <h2>quality-mgr <span class="status status-info">quality</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;quality-mgr&quot;,&quot;mode&quot;:&quot;quality&quot;,&quot;scope&quot;:[&quot;wave 2 development completion and workspace validation&quot;,&quot;base 5d0e51f132ca725090eb61529edd7aaaec46bac2&quot;,&quot;atm: 10383 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-core: 24407 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-cron: 2837 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-daemon: 33 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-daemon-bootstrap: 6023 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-daemon-client: 436 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-error: 855 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-graft: 1752 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-graft-python: 1943 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-herdr: 2292 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-http-runtime: 12835 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-observability: 2121 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-peer-tls-interop: 110 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-query-python: 129 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-runtime: 1793 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-storage: 8767 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-storage-rusqlite: 16560 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-storage-sqlserver-proof: 60 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;atm-template-sc-compose: 344 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;,&quot;peer-tls: 380 sc-lint production lines; crate limit not configured (per-file limit 1000)&quot;],&quot;frozen_head&quot;:&quot;3eea07a0ff416a49296b8b553726d11bb79cf08b&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-bx.54&quot;,&quot;severity&quot;:&quot;blocking&quot;,&quot;location&quot;:&quot;Cargo.lock:1&quot;,&quot;summary&quot;:&quot;Committed lockfile out of sync; cargo metadata --locked fails. Cargo regenerated a 25-line addition.&quot;,&quot;net_line_delta&quot;:25,&quot;outcome&quot;:&quot;fixed dc5dd8ca3&quot;},{&quot;id&quot;:&quot;atm-phase-bx.55&quot;,&quot;severity&quot;:&quot;blocking&quot;,&quot;location&quot;:&quot;crates/atm-core/src/service_runtime.rs:1159&quot;,&quot;summary&quot;:&quot;Workspace test targets fail to compile or lint after error API migration; smallest fix ports existing tests, line delta not estimated.&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:25,&quot;summary&quot;:&quot;All 15 listed development beads closed; no reviewers selected. cargo metadata --locked failed on clean frozen checkout; Cargo regenerated lockfile before clippy and test, and both commands failed. Two real blocking findings retained, no ceremony drops; blast-radius remedies are update the committed lockfile and port affected test code without weakening assertions. Sc-lint has a 1000-line per-file limit, no crate limits; crate array omitted rather than invent limits. Existing cron engine and HTTP unix_socket file overages persist. Formal schema validator unavailable; required fields checked.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>3eea07a0ff416a49296b8b553726d11bb79cf08b</code> · scope wave 2 development completion and workspace validation, base 5d0e51f132ca725090eb61529edd7aaaec46bac2, atm: 10383 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-core: 24407 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-cron: 2837 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-daemon: 33 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-daemon-bootstrap: 6023 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-daemon-client: 436 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-error: 855 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-graft: 1752 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-graft-python: 1943 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-herdr: 2292 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-http-runtime: 12835 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-observability: 2121 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-peer-tls-interop: 110 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-query-python: 129 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-runtime: 1793 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-storage: 8767 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-storage-rusqlite: 16560 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-storage-sqlserver-proof: 60 sc-lint production lines; crate limit not configured (per-file limit 1000), atm-template-sc-compose: 344 sc-lint production lines; crate limit not configured (per-file limit 1000), peer-tls: 380 sc-lint production lines; crate limit not configured (per-file limit 1000) · net line delta 25</p>
+  <p class="section-summary">All 15 listed development beads closed; no reviewers selected. cargo metadata --locked failed on clean frozen checkout; Cargo regenerated lockfile before clippy and test, and both commands failed. Two real blocking findings retained, no ceremony drops; blast-radius remedies are update the committed lockfile and port affected test code without weakening assertions. Sc-lint has a 1000-line per-file limit, no crate limits; crate array omitted rather than invent limits. Existing cron engine and HTTP unix_socket file overages persist. Formal schema validator unavailable; required fields checked.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.54</th><td>blocking</td><td><code>Cargo.lock:1</code></td><td>Committed lockfile out of sync; cargo metadata --locked fails. Cargo regenerated a 25-line addition.</td><td>25</td><td>fixed dc5dd8ca3</td></tr>
+      <tr><th scope="row">atm-phase-bx.55</th><td>blocking</td><td><code>crates/atm-core/src/service_runtime.rs:1159</code></td><td>Workspace test targets fail to compile or lint after error API migration; smallest fix ports existing tests, line delta not estimated.</td><td>0</td><td>open</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-003">
+  <div class="section-head">
+    <h2>fenix (hexide-bd-architect) <span class="status status-info">triage</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;fenix (hexide-bd-architect)&quot;,&quot;mode&quot;:&quot;triage&quot;,&quot;scope&quot;:[&quot;workspace&quot;,&quot;atm-error&quot;,&quot;atm-storage&quot;],&quot;frozen_head&quot;:&quot;dc5dd8ca37e989914cca23e6d0f068fcbfc2fc08&quot;,&quot;crates&quot;:[{&quot;crate&quot;:&quot;atm&quot;,&quot;lines&quot;:9999,&quot;limit&quot;:0,&quot;wave_delta&quot;:-78},{&quot;crate&quot;:&quot;atm-core&quot;,&quot;lines&quot;:23355,&quot;limit&quot;:0,&quot;wave_delta&quot;:110},{&quot;crate&quot;:&quot;atm-cron&quot;,&quot;lines&quot;:1894,&quot;limit&quot;:0,&quot;wave_delta&quot;:-6},{&quot;crate&quot;:&quot;atm-daemon&quot;,&quot;lines&quot;:33,&quot;limit&quot;:0,&quot;wave_delta&quot;:-5},{&quot;crate&quot;:&quot;atm-daemon-bootstrap&quot;,&quot;lines&quot;:6001,&quot;limit&quot;:0,&quot;wave_delta&quot;:65},{&quot;crate&quot;:&quot;atm-daemon-client&quot;,&quot;lines&quot;:436,&quot;limit&quot;:0,&quot;wave_delta&quot;:-4},{&quot;crate&quot;:&quot;atm-error&quot;,&quot;lines&quot;:855,&quot;limit&quot;:0,&quot;wave_delta&quot;:274},{&quot;crate&quot;:&quot;atm-graft&quot;,&quot;lines&quot;:1749,&quot;limit&quot;:0,&quot;wave_delta&quot;:14},{&quot;crate&quot;:&quot;atm-graft-python&quot;,&quot;lines&quot;:1943,&quot;limit&quot;:0,&quot;wave_delta&quot;:-2},{&quot;crate&quot;:&quot;atm-herdr&quot;,&quot;lines&quot;:2283,&quot;limit&quot;:0,&quot;wave_delta&quot;:-15},{&quot;crate&quot;:&quot;atm-http-runtime&quot;,&quot;lines&quot;:12469,&quot;limit&quot;:0,&quot;wave_delta&quot;:60},{&quot;crate&quot;:&quot;atm-observability&quot;,&quot;lines&quot;:2121,&quot;limit&quot;:0,&quot;wave_delta&quot;:5},{&quot;crate&quot;:&quot;atm-peer-tls-interop&quot;,&quot;lines&quot;:110,&quot;limit&quot;:0,&quot;wave_delta&quot;:4},{&quot;crate&quot;:&quot;atm-query-python&quot;,&quot;lines&quot;:129,&quot;limit&quot;:0,&quot;wave_delta&quot;:6},{&quot;crate&quot;:&quot;atm-runtime&quot;,&quot;lines&quot;:1793,&quot;limit&quot;:0,&quot;wave_delta&quot;:-14},{&quot;crate&quot;:&quot;atm-runtime-test-support&quot;,&quot;lines&quot;:746,&quot;limit&quot;:0,&quot;wave_delta&quot;:9},{&quot;crate&quot;:&quot;atm-storage&quot;,&quot;lines&quot;:7782,&quot;limit&quot;:0,&quot;wave_delta&quot;:-509},{&quot;crate&quot;:&quot;atm-storage-rusqlite&quot;,&quot;lines&quot;:16410,&quot;limit&quot;:0,&quot;wave_delta&quot;:37},{&quot;crate&quot;:&quot;atm-template-sc-compose&quot;,&quot;lines&quot;:344,&quot;limit&quot;:0,&quot;wave_delta&quot;:-14},{&quot;crate&quot;:&quot;peer-tls&quot;,&quot;lines&quot;:380,&quot;limit&quot;:0,&quot;wave_delta&quot;:-2}],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-bx.54&quot;,&quot;severity&quot;:&quot;blocking&quot;,&quot;location&quot;:&quot;Cargo.lock:1&quot;,&quot;summary&quot;:&quot;Frozen wave 2 Cargo.lock is out of sync with workspace manifests&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;fixed dc5dd8ca3&quot;},{&quot;id&quot;:&quot;atm-phase-bx.55&quot;,&quot;severity&quot;:&quot;blocking&quot;,&quot;location&quot;:&quot;crates/atm-core/src/service_runtime.rs:1159&quot;,&quot;summary&quot;:&quot;Wave 2 workspace test targets do not compile after error migration&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.56&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;crates/atm-storage/src/error_contract_tests.rs:1&quot;,&quot;summary&quot;:&quot;atm-storage error_contract_tests.rs duplicates atm-error tests&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.57&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-storage/src/hook_error.rs:46&quot;,&quot;summary&quot;:&quot;hook_error.rs test re-asserts atm-error registry text&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.58&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-error/src/lib.rs:121&quot;,&quot;summary&quot;:&quot;POST_SEND _default wrappers are data written as code&quot;,&quot;net_line_delta&quot;:-12,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.59&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-error/src/codes.rs:173&quot;,&quot;summary&quot;:&quot;Duplicate DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT constant&quot;,&quot;net_line_delta&quot;:-3,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-15,&quot;triage&quot;:[{&quot;finding&quot;:&quot;atm-phase-bx.54&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves-wave_3.w2fix-fix_w2_build&quot;,&quot;reason&quot;:&quot;Landing blocker: Cargo.lock at frozen 3eea07a0f lacks the atm-error/sc-error entries the w2 manifests added; cargo metadata --locked exits 101.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.55&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves-wave_3.w2fix-fix_w2_build&quot;,&quot;reason&quot;:&quot;Landing blocker: 37 all-targets errors from the w2 migration (atm-core service_runtime.rs:1159, hook/request.rs:311, runtime mailbox_runtime.rs:1070, cron engine.rs:843, http hook_actions.rs:1147).&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.56&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup&quot;,&quot;reason&quot;:&quot;Phase-bx duplicate: atm-storage/src/error_contract_tests.rs:1 restates atm-error/src/tests.rs; only 2 tests touch storage types.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.57&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup&quot;,&quot;reason&quot;:&quot;Phase-bx duplicate: hook_error.rs:46-153 re-asserts rows atm-error hook_and_cron_rows_preserve_existing_rendered_text pins.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.58&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup&quot;,&quot;reason&quot;:&quot;atm-error/src/lib.rs:121 wrappers have one caller (internal_nudge.rs) and pass a fixed string; the caller holds the constant. Supersedes my .11 approval.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.59&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup&quot;,&quot;reason&quot;:&quot;atm-error/src/codes.rs:173 duplicates DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT text.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage&quot;}],&quot;overages&quot;:[{&quot;crate&quot;:&quot;atm-error&quot;,&quot;plan_followed&quot;:&quot;yes&quot;,&quot;over_designed&quot;:&quot;no&quot;,&quot;wrong_layer&quot;:&quot;no&quot;,&quot;missed_in_plan&quot;:&quot;yes&quot;,&quot;action&quot;:&quot;+274: the code table moved here from atm-storage (-509); w2_codes budget -50 missed the move. fix_w2_error_dedup removes duplicates.&quot;},{&quot;crate&quot;:&quot;atm-core&quot;,&quot;plan_followed&quot;:&quot;yes&quot;,&quot;over_designed&quot;:&quot;no&quot;,&quot;wrong_layer&quot;:&quot;no&quot;,&quot;missed_in_plan&quot;:&quot;yes&quot;,&quot;action&quot;:&quot;+110: w2_core +106 approved (rename and wrapping).&quot;},{&quot;crate&quot;:&quot;atm-daemon-bootstrap&quot;,&quot;plan_followed&quot;:&quot;yes&quot;,&quot;over_designed&quot;:&quot;no&quot;,&quot;wrong_layer&quot;:&quot;no&quot;,&quot;missed_in_plan&quot;:&quot;yes&quot;,&quot;action&quot;:&quot;+65: w2_bootstrap +6 production; the rest is cfg(test) deterministic seams sc-lint counts as production. Approved.&quot;},{&quot;crate&quot;:&quot;atm-http-runtime&quot;,&quot;plan_followed&quot;:&quot;yes&quot;,&quot;over_designed&quot;:&quot;no&quot;,&quot;wrong_layer&quot;:&quot;no&quot;,&quot;missed_in_plan&quot;:&quot;yes&quot;,&quot;action&quot;:&quot;+60: w2_http +60 vs -15 approved.&quot;},{&quot;crate&quot;:&quot;atm-storage-rusqlite&quot;,&quot;plan_followed&quot;:&quot;yes&quot;,&quot;over_designed&quot;:&quot;no&quot;,&quot;wrong_layer&quot;:&quot;no&quot;,&quot;missed_in_plan&quot;:&quot;yes&quot;,&quot;action&quot;:&quot;+37: w2_rusqlite approved.&quot;}],&quot;limit_changes&quot;:[],&quot;wave&quot;:{&quot;net_production_delta&quot;:-65,&quot;budget_sum&quot;:-943,&quot;dev_design_questions&quot;:6},&quot;removal_accounting&quot;:&quot;| Crate | Estimated | Landed | Kept | Obsolete | Pending |\n|---|---:|---:|---:|---:|---:|\n| atm-error | 48 | 0 | 0 | 0 | 48 |\n| atm-http-runtime | 190 | 0 | 0 | 0 | 190 |\n| atm-storage | 220 | 0 | 0 | 0 | 220 |\n| atm-storage-rusqlite | 321 | 0 | 0 | 0 | 321 |\n| workspace | 10 | 0 | 0 | 0 | 5 |\n&quot;,&quot;summary&quot;:&quot;Wave-2 triage at frozen head dc5dd8ca37e989914cca23e6d0f068fcbfc2fc08. Decider/triage bead for every finding: atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-bx.54 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_build | Landing blocker: Cargo.lock at frozen 3eea07a0f lacks the atm-error/sc-error entries the w2 manifests added; cargo metadata --locked exits 101. |\n| atm-phase-bx.55 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_build | Landing blocker: 37 all-targets errors from the w2 migration (atm-core service_runtime.rs:1159, hook/request.rs:311, runtime mailbox_runtime.rs:1070, cron engine.rs:843, http hook_actions.rs:1147). |\n| atm-phase-bx.56 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | Phase-bx duplicate: atm-storage/src/error_contract_tests.rs:1 restates atm-error/src/tests.rs; only 2 tests touch storage types. |\n| atm-phase-bx.57 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | Phase-bx duplicate: hook_error.rs:46-153 re-asserts rows atm-error hook_and_cron_rows_preserve_existing_rendered_text pins. |\n| atm-phase-bx.58 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | atm-error/src/lib.rs:121 wrappers have one caller (internal_nudge.rs) and pass a fixed string; the caller holds the constant. Supersedes my .11 approval. |\n| atm-phase-bx.59 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | atm-error/src/codes.rs:173 duplicates DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT text. |\n\nCounts, wave 2: 6 findings triaged, 6 fix calls, 2 distinct fix beads (fix_w2_build 2 findings; fix_w2_error_dedup 4). Phase so far: 41 findings triaged (wave 1: 35 deferred as phase-by-carry, 5 fixed, 1 duplicate), 11 fix calls, 4 fix beads. .2 and .3 are plan-review findings closed during planning, not wave findings.\n\nCritical evaluation: wave 2 missed its removal budget badly. Planned net production -943 (dev -1015, fix +72); measured -65 (sc-lint line-counts, 93555a80e to dc5dd8ca). Cause: the plan put -900 on atm-storage on the assumption that deleting AtmError removes code. The code table moved to atm-error instead (+274), and renamed call sites plus rustfmt wrapping grew atm-core (+110), atm-daemon-bootstrap (+65) and atm-http-runtime (+60). atm-storage landed -509, not -900. This is a planning miss (missed_in_plan), not over-building: every overrun was ruled at the time, and the code moved where the record puts it. The wave also froze with a stale Cargo.lock and 37 broken test targets (.54, .55). Devs ran per-crate checks, but nobody ran workspace all-targets before freeze; fix_w2_build makes that its command. The four removal findings show wave 2 restated atm-error text in its consumers; fix_w2_error_dedup returns about 14 production lines plus about 220 duplicate test lines, and it reverses my .11 approval. No finding was declined or treated as ceremony. Discrepancies: none, since no fix bead covers a single finding when more than two exist.\n\nRemoval accounting, phase-wide (estimates; landed = measured):\n| Crate | Estimated | Landed | Kept | Obsolete | Pending |\n|---|---:|---:|---:|---:|---:|\n| atm-error | 48 | 0 | 0 | 0 | 48 |\n| atm-http-runtime | 190 | 0 | 0 | 0 | 190 |\n| atm-storage | 220 | 0 | 0 | 0 | 220 |\n| atm-storage-rusqlite | 321 | 0 | 0 | 0 | 321 |\n| workspace | 10 | 0 | 0 | 0 | 5 |\n&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>dc5dd8ca37e989914cca23e6d0f068fcbfc2fc08</code> · scope workspace, atm-error, atm-storage · net line delta -15</p>
+  <p class="section-summary">Wave-2 triage at frozen head dc5dd8ca37e989914cca23e6d0f068fcbfc2fc08. Decider/triage bead for every finding: atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage.
+
+| finding | call | fix bead | reason |
+|---|---|---|---|
+| atm-phase-bx.54 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_build | Landing blocker: Cargo.lock at frozen 3eea07a0f lacks the atm-error/sc-error entries the w2 manifests added; cargo metadata --locked exits 101. |
+| atm-phase-bx.55 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_build | Landing blocker: 37 all-targets errors from the w2 migration (atm-core service_runtime.rs:1159, hook/request.rs:311, runtime mailbox_runtime.rs:1070, cron engine.rs:843, http hook_actions.rs:1147). |
+| atm-phase-bx.56 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | Phase-bx duplicate: atm-storage/src/error_contract_tests.rs:1 restates atm-error/src/tests.rs; only 2 tests touch storage types. |
+| atm-phase-bx.57 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | Phase-bx duplicate: hook_error.rs:46-153 re-asserts rows atm-error hook_and_cron_rows_preserve_existing_rendered_text pins. |
+| atm-phase-bx.58 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | atm-error/src/lib.rs:121 wrappers have one caller (internal_nudge.rs) and pass a fixed string; the caller holds the constant. Supersedes my .11 approval. |
+| atm-phase-bx.59 | fix | atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup | atm-error/src/codes.rs:173 duplicates DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT text. |
+
+Counts, wave 2: 6 findings triaged, 6 fix calls, 2 distinct fix beads (fix_w2_build 2 findings; fix_w2_error_dedup 4). Phase so far: 41 findings triaged (wave 1: 35 deferred as phase-by-carry, 5 fixed, 1 duplicate), 11 fix calls, 4 fix beads. .2 and .3 are plan-review findings closed during planning, not wave findings.
+
+Critical evaluation: wave 2 missed its removal budget badly. Planned net production -943 (dev -1015, fix +72); measured -65 (sc-lint line-counts, 93555a80e to dc5dd8ca). Cause: the plan put -900 on atm-storage on the assumption that deleting AtmError removes code. The code table moved to atm-error instead (+274), and renamed call sites plus rustfmt wrapping grew atm-core (+110), atm-daemon-bootstrap (+65) and atm-http-runtime (+60). atm-storage landed -509, not -900. This is a planning miss (missed_in_plan), not over-building: every overrun was ruled at the time, and the code moved where the record puts it. The wave also froze with a stale Cargo.lock and 37 broken test targets (.54, .55). Devs ran per-crate checks, but nobody ran workspace all-targets before freeze; fix_w2_build makes that its command. The four removal findings show wave 2 restated atm-error text in its consumers; fix_w2_error_dedup returns about 14 production lines plus about 220 duplicate test lines, and it reverses my .11 approval. No finding was declined or treated as ceremony. Discrepancies: none, since no fix bead covers a single finding when more than two exist.
+
+Removal accounting, phase-wide (estimates; landed = measured):
+| Crate | Estimated | Landed | Kept | Obsolete | Pending |
+|---|---:|---:|---:|---:|---:|
+| atm-error | 48 | 0 | 0 | 0 | 48 |
+| atm-http-runtime | 190 | 0 | 0 | 0 | 190 |
+| atm-storage | 220 | 0 | 0 | 0 | 220 |
+| atm-storage-rusqlite | 321 | 0 | 0 | 0 | 321 |
+| workspace | 10 | 0 | 0 | 0 | 5 |
+</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm</th><td>9999</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-core</th><td>23355</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-cron</th><td>1894</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-daemon</th><td>33</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-daemon-bootstrap</th><td>6001</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-daemon-client</th><td>436</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-error</th><td>855</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-graft</th><td>1749</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-graft-python</th><td>1943</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-herdr</th><td>2283</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-http-runtime</th><td>12469</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-observability</th><td>2121</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-peer-tls-interop</th><td>110</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-query-python</th><td>129</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-runtime</th><td>1793</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-runtime-test-support</th><td>746</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-storage</th><td>7782</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-storage-rusqlite</th><td>16410</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-template-sc-compose</th><td>344</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">peer-tls</th><td>380</td><td><span class="status status-fail">0</span></td></tr>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.54</th><td>blocking</td><td><code>Cargo.lock:1</code></td><td>Frozen wave 2 Cargo.lock is out of sync with workspace manifests</td><td>0</td><td>fixed dc5dd8ca3</td></tr>
+      <tr><th scope="row">atm-phase-bx.55</th><td>blocking</td><td><code>crates/atm-core/src/service_runtime.rs:1159</code></td><td>Wave 2 workspace test targets do not compile after error migration</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.56</th><td>important</td><td><code>crates/atm-storage/src/error_contract_tests.rs:1</code></td><td>atm-storage error_contract_tests.rs duplicates atm-error tests</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.57</th><td>minor</td><td><code>crates/atm-storage/src/hook_error.rs:46</code></td><td>hook_error.rs test re-asserts atm-error registry text</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.58</th><td>minor</td><td><code>crates/atm-error/src/lib.rs:121</code></td><td>POST_SEND _default wrappers are data written as code</td><td>-12</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.59</th><td>minor</td><td><code>crates/atm-error/src/codes.rs:173</code></td><td>Duplicate DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT constant</td><td>-3</td><td>open</td></tr>
+    </tbody>
+  </table>
+  <h3>Triage</h3>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Call</th><th scope="col">Fix bead</th><th scope="col">Reason</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.54</th><td>fix</td><td>atm-phase-bx.waves-wave_3.w2fix-fix_w2_build</td><td>Landing blocker: Cargo.lock at frozen 3eea07a0f lacks the atm-error/sc-error entries the w2 manifests added; cargo metadata --locked exits 101.</td></tr>
+      <tr><th scope="row">atm-phase-bx.55</th><td>fix</td><td>atm-phase-bx.waves-wave_3.w2fix-fix_w2_build</td><td>Landing blocker: 37 all-targets errors from the w2 migration (atm-core service_runtime.rs:1159, hook/request.rs:311, runtime mailbox_runtime.rs:1070, cron engine.rs:843, http hook_actions.rs:1147).</td></tr>
+      <tr><th scope="row">atm-phase-bx.56</th><td>fix</td><td>atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup</td><td>Phase-bx duplicate: atm-storage/src/error_contract_tests.rs:1 restates atm-error/src/tests.rs; only 2 tests touch storage types.</td></tr>
+      <tr><th scope="row">atm-phase-bx.57</th><td>fix</td><td>atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup</td><td>Phase-bx duplicate: hook_error.rs:46-153 re-asserts rows atm-error hook_and_cron_rows_preserve_existing_rendered_text pins.</td></tr>
+      <tr><th scope="row">atm-phase-bx.58</th><td>fix</td><td>atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup</td><td>atm-error/src/lib.rs:121 wrappers have one caller (internal_nudge.rs) and pass a fixed string; the caller holds the constant. Supersedes my .11 approval.</td></tr>
+      <tr><th scope="row">atm-phase-bx.59</th><td>fix</td><td>atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup</td><td>atm-error/src/codes.rs:173 duplicates DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT text.</td></tr>
+    </tbody>
+  </table>
+  <article class="finding">
+    <h4>Limit overage: atm-error</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes</dd>
+      <dt>Over-designed</dt><dd>no</dd>
+      <dt>Wrong layer</dt><dd>no</dd>
+      <dt>Missed in plan</dt><dd>yes</dd>
+      <dt>Action</dt><dd>+274: the code table moved here from atm-storage (-509); w2_codes budget -50 missed the move. fix_w2_error_dedup removes duplicates.</dd>
+    </dl>
+  </article>
+  <article class="finding">
+    <h4>Limit overage: atm-core</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes</dd>
+      <dt>Over-designed</dt><dd>no</dd>
+      <dt>Wrong layer</dt><dd>no</dd>
+      <dt>Missed in plan</dt><dd>yes</dd>
+      <dt>Action</dt><dd>+110: w2_core +106 approved (rename and wrapping).</dd>
+    </dl>
+  </article>
+  <article class="finding">
+    <h4>Limit overage: atm-daemon-bootstrap</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes</dd>
+      <dt>Over-designed</dt><dd>no</dd>
+      <dt>Wrong layer</dt><dd>no</dd>
+      <dt>Missed in plan</dt><dd>yes</dd>
+      <dt>Action</dt><dd>+65: w2_bootstrap +6 production; the rest is cfg(test) deterministic seams sc-lint counts as production. Approved.</dd>
+    </dl>
+  </article>
+  <article class="finding">
+    <h4>Limit overage: atm-http-runtime</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes</dd>
+      <dt>Over-designed</dt><dd>no</dd>
+      <dt>Wrong layer</dt><dd>no</dd>
+      <dt>Missed in plan</dt><dd>yes</dd>
+      <dt>Action</dt><dd>+60: w2_http +60 vs -15 approved.</dd>
+    </dl>
+  </article>
+  <article class="finding">
+    <h4>Limit overage: atm-storage-rusqlite</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes</dd>
+      <dt>Over-designed</dt><dd>no</dd>
+      <dt>Wrong layer</dt><dd>no</dd>
+      <dt>Missed in plan</dt><dd>yes</dd>
+      <dt>Action</dt><dd>+37: w2_rusqlite approved.</dd>
+    </dl>
+  </article>
+</section>
+
+  <script>
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-copy-text]");
+      if (!button) return;
+      try { await navigator.clipboard.writeText(button.getAttribute("data-copy-text") || ""); button.setAttribute("title", "Copied"); }
+      catch (err) { button.setAttribute("title", "Copy failed"); }
+    });
+  </script>
+</body>
+</html>

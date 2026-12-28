@@ -1,0 +1,56 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "normal",
+  "scope": [
+    "crates/atm-error",
+    "crates/atm-storage"
+  ],
+  "frozen_head": "3eea07a0ff416a49296b8b553726d11bb79cf08b",
+  "crates": [
+    {
+      "crate": "atm-error",
+      "lines": 924,
+      "limit": 0
+    },
+    {
+      "crate": "atm-storage",
+      "lines": 10937,
+      "limit": 0
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-bx.56",
+      "severity": "important",
+      "location": "crates/atm-storage/src/error_contract_tests.rs:1",
+      "summary": "Storage error-contract tests mostly duplicate atm-error tests",
+      "net_line_delta": -165,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.57",
+      "severity": "minor",
+      "location": "crates/atm-storage/src/hook_error.rs:46",
+      "summary": "Hook error test re-asserts atm-error registry text",
+      "net_line_delta": -55,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.58",
+      "severity": "minor",
+      "location": "crates/atm-error/src/lib.rs:121",
+      "summary": "POST_SEND _default wrappers are data written as code",
+      "net_line_delta": -42,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.59",
+      "severity": "minor",
+      "location": "crates/atm-error/src/codes.rs:173",
+      "summary": "Duplicate template UTF-8 hint constant",
+      "net_line_delta": -6,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": -268
+}
