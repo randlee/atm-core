@@ -1,0 +1,170 @@
+{
+  "reviewer": "hexide-bd-reviewer-aggressive (review_2, run by team-lead)",
+  "mode": "aggressive",
+  "scope": [
+    "atm-http-runtime"
+  ],
+  "frozen_head": "93555a80e9b3b1fc06f1bea2e127975bf7e2f033",
+  "crates": [
+    {
+      "crate": "atm-http-runtime",
+      "lines": 11072,
+      "limit": 0
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-bx.30",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:403",
+      "summary": "Three decode helpers return Option<Result> and the caller unwraps each with expect() on the request path",
+      "net_line_delta": -45,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.31",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:543",
+      "summary": "This closure is a byte-for-byte second copy of invalid_framework_body (message_handler.rs:375-380): same message format and same recovery text.",
+      "net_line_delta": -6,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.32",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/client_tail.rs:237",
+      "summary": "The header split, HeaderName/HeaderValue construction and the three error messages are written again in build_opaque_peer_request (client.rs:611-626).",
+      "net_line_delta": -18,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.33",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/client_tail.rs:98",
+      "summary": "transport_for_generation, the RwLock cache of one reqwest client per TransportGeneration, is implemented here and again at client.rs:721.",
+      "net_line_delta": -17,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.34",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/client.rs:285",
+      "summary": "selected_write_transport ignores its request argument and returns a clone of its input wrapped in Ok",
+      "net_line_delta": -6,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.35",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/src/runtime_listener.rs:5",
+      "summary": "The _health parameter is unused, so a direct-peer bind failure is the listener failure that does not mark the runtime not ready",
+      "net_line_delta": -22,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.36",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:768",
+      "summary": "The adapter recognises a reader-lane failure by the prefix of the error's prose",
+      "net_line_delta": 3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.37",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_registry_routes.rs:222",
+      "summary": "The timeout-with-scheduler-budget block with a 'request deadline expired during cron schedule X' mapping is repeated for four cron routes",
+      "net_line_delta": -25,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.38",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_registry_routes.rs:221",
+      "summary": "A numeric delay is formatted to a string so atm-core can parse it back, because TriggerDelay has only a text constructor.",
+      "net_line_delta": 5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.39",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:48",
+      "summary": "The wire header name is declared here and again at client.rs:53",
+      "net_line_delta": -1,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.40",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_escalation.rs:27",
+      "summary": "This is a second name for atm-core's MAX_ESCALATION_RECIPIENTS",
+      "net_line_delta": -2,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.41",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_actions.rs:161",
+      "summary": "The run_as roster check and its error text are written twice, at hook_actions.rs:110-117 and here.",
+      "net_line_delta": -7,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.42",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs:484",
+      "summary": "record_task_reminder has this single caller, which discards its Result<TaskRow, AtmError>",
+      "net_line_delta": -10,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.43",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs:408",
+      "summary": "The only path to this function, apply_task_disposition (task_pass.rs:294), already requires stats.prompted < HERDR_MAX_PROMPTS_PER_TICK, and no await that changes stats lies between the two checks.",
+      "net_line_delta": -3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.44",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:487",
+      "summary": "The value is moved into an Option and immediately unwrapped with expect to read it back.",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.45",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:87",
+      "summary": "local(), peer() and peer_socket() only construct public enum variants that callers can name directly",
+      "net_line_delta": -12,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.46",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:251",
+      "summary": "This is a third way to build a peer write client, used when no shared client is set",
+      "net_line_delta": -3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.47",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_filter.rs:59",
+      "summary": "ActiveHookSnapshot::load is public but every caller found is test code in this crate",
+      "net_line_delta": -8,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.48",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/peer_connection_pool.rs:591",
+      "summary": "The idle-eviction task sleeps and re-checks the pool's own in-process state",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    }
+  ],
+  "net_line_delta": -182
+}

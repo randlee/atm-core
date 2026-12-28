@@ -1,0 +1,675 @@
+{
+  "reviewer": "fenix (hexide-bd-architect)",
+  "mode": "triage",
+  "scope": [
+    "atm-storage-rusqlite",
+    "atm-http-runtime",
+    "workspace"
+  ],
+  "frozen_head": "93555a80e9b3b1fc06f1bea2e127975bf7e2f033",
+  "crates": [
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 15650,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-http-runtime",
+      "lines": 11072,
+      "limit": 0
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-bx.8",
+      "severity": "blocking",
+      "location": "crates/atm-core/src/api.rs:691",
+      "summary": "Rust 1.101 workspace all-targets clippy fails in test targets",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.27",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:35",
+      "summary": "workspace: fs4 dependency redundant with std File locking (MSRV 1.101)",
+      "net_line_delta": -4,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.28",
+      "severity": "minor",
+      "location": "Cargo.toml:35",
+      "summary": "workspace: unused [workspace.package].homepage",
+      "net_line_delta": -1,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.23",
+      "severity": "blocking",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:1356",
+      "summary": "hexide-w1 F13: The test's outcome depends on an 80 ms hold outlasting 10 ms and 50 ms deadlines under loa",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.24",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/search_reader.rs:54",
+      "summary": "hexide-w1 F14: The helper returns a hard-coded error without touching the reader lane",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.9",
+      "severity": "important",
+      "location": "Cargo.toml:57",
+      "summary": "workspace: tokio test-util feature compiled into every production crate",
+      "net_line_delta": 6,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.10",
+      "severity": "minor",
+      "location": "crates/atm-cron/Cargo.toml:30",
+      "summary": "workspace: redundant dev-dependency entries duplicating normal deps",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.29",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:29",
+      "summary": "workspace: same dependency floors repeated across crate manifests",
+      "net_line_delta": 12,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.26",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/Cargo.toml:22",
+      "summary": "hexide-w1 F16: The chrono floor is repeated in 7 manifests, and the tempfile floor (line 37) in most crat",
+      "net_line_delta": 0,
+      "outcome": "duplicate"
+    },
+    {
+      "id": "atm-phase-bx.11",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/stmt_cache.rs:4",
+      "summary": "hexide-w1 F1: The type holds no state",
+      "net_line_delta": -45,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.12",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/shared_db_support.rs:83",
+      "summary": "hexide-w1 F2: ensure_column repeats schema_support::table_column_names (schema_support",
+      "net_line_delta": -22,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.13",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs:47",
+      "summary": "hexide-w1 F3: Additive column migrations are a (table, column, DDL) list written as repeated calls: 6 he",
+      "net_line_delta": -85,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.14",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/ops.rs:972",
+      "summary": "hexide-w1 F4: Optional-timestamp parsing is written four times in production: writer/ops",
+      "net_line_delta": -22,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.15",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/shared_db.rs:582",
+      "summary": "hexide-w1 F5: This is a byte-for-byte copy of the pub(crate) function at mailbox_reader",
+      "net_line_delta": -10,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.16",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/search_store.rs:560",
+      "summary": "hexide-w1 F6: The stored tag provenance integrity rule (decode, recompute with expected_tag_provenance_f",
+      "net_line_delta": -25,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.17",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/search_reader.rs:11",
+      "summary": "hexide-w1 F7: A pass-through layer",
+      "net_line_delta": -38,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.18",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/search_store.rs:262",
+      "summary": "hexide-w1 F8: ReaderPool::submit_tool already bounds permit acquisition, enqueue and reply by the same d",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.19",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:93",
+      "summary": "hexide-w1 F9: There is one lane, \"shared\": shared_db_diagnostics",
+      "net_line_delta": -27,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.20",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/ops.rs:989",
+      "summary": "hexide-w1 F10: A constructor that only copies four arguments into the same-named fields, with one caller ",
+      "net_line_delta": -12,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.21",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/writer/mod.rs:406",
+      "summary": "hexide-w1 F11: submit_committed loops on try_send and parks 5 ms between checks",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.22",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:576",
+      "summary": "hexide-w1 F12: submit_tool_blocking polls try_acquire_owned every 2 ms, and enqueue_request (line 691) po",
+      "net_line_delta": -30,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.25",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/lib.rs:42",
+      "summary": "hexide-w1 F15: This module and mailbox_metadata_types are cfg(test) only",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.30",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:403",
+      "summary": "hexide review_2 F1 (important): crates/atm-http-runtime/src/message_handler.rs:403",
+      "net_line_delta": -45,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.31",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:543",
+      "summary": "hexide review_2 F2 (minor): crates/atm-http-runtime/src/message_handler.rs:543",
+      "net_line_delta": -6,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.32",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/client_tail.rs:237",
+      "summary": "hexide review_2 F3 (minor): crates/atm-http-runtime/src/client_tail.rs:237",
+      "net_line_delta": -18,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.33",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/client_tail.rs:98",
+      "summary": "hexide review_2 F4 (minor): crates/atm-http-runtime/src/client_tail.rs:98",
+      "net_line_delta": -17,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.34",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/client.rs:285",
+      "summary": "hexide review_2 F5 (minor): crates/atm-http-runtime/src/client.rs:285",
+      "net_line_delta": -6,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.35",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/src/runtime_listener.rs:5",
+      "summary": "hexide review_2 F6 (important): crates/atm-http-runtime/src/runtime_listener.rs:5",
+      "net_line_delta": -22,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.36",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:768",
+      "summary": "hexide review_2 F7 (important): crates/atm-http-runtime/src/message_handler.rs:768",
+      "net_line_delta": 3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.37",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_registry_routes.rs:222",
+      "summary": "hexide review_2 F8 (minor): crates/atm-http-runtime/src/hook_registry_routes.rs:222",
+      "net_line_delta": -25,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.38",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_registry_routes.rs:221",
+      "summary": "hexide review_2 F9 (minor): crates/atm-http-runtime/src/hook_registry_routes.rs:221",
+      "net_line_delta": 5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.39",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:48",
+      "summary": "hexide review_2 F10 (minor): crates/atm-http-runtime/src/message_handler.rs:48",
+      "net_line_delta": -1,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.40",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_escalation.rs:27",
+      "summary": "hexide review_2 F11 (minor): crates/atm-http-runtime/src/herdr_escalation.rs:27",
+      "net_line_delta": -2,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.41",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_actions.rs:161",
+      "summary": "hexide review_2 F12 (minor): crates/atm-http-runtime/src/hook_actions.rs:161",
+      "net_line_delta": -7,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.42",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs:484",
+      "summary": "hexide review_2 F13 (minor): crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs:484",
+      "net_line_delta": -10,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.43",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs:408",
+      "summary": "hexide review_2 F14 (minor): crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs:408",
+      "net_line_delta": -3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.44",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:487",
+      "summary": "hexide review_2 F15 (minor): crates/atm-http-runtime/src/storage_and_nudge_router.rs:487",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.45",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/message_handler.rs:87",
+      "summary": "hexide review_2 F16 (minor): crates/atm-http-runtime/src/message_handler.rs:87",
+      "net_line_delta": -12,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.46",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:251",
+      "summary": "hexide review_2 F17 (minor): crates/atm-http-runtime/src/storage_and_nudge_router.rs:251",
+      "net_line_delta": -3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.47",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/hook_filter.rs:59",
+      "summary": "hexide review_2 F18 (minor): crates/atm-http-runtime/src/hook_filter.rs:59",
+      "net_line_delta": -8,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.48",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/peer_connection_pool.rs:591",
+      "summary": "hexide review_2 F19 (minor): crates/atm-http-runtime/src/peer_connection_pool.rs:591",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    }
+  ],
+  "net_line_delta": -495,
+  "triage": [
+    {
+      "finding": "atm-phase-bx.8",
+      "call": "fix",
+      "fix_bead": "atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain",
+      "reason": "landing blocker: all-targets clippy -D warnings fails on 1.101 in test code this wave's toolchain move exposed (mailbox_runtime.rs:1001, api.rs:691, worker.rs:703)",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.27",
+      "call": "fix",
+      "fix_bead": "atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain",
+      "reason": "this wave bumped fs4 to 1 while the 1.101 MSRV makes std File::lock/try_lock replace it (graft.rs:16, unix_socket.rs:10, owner_gate.rs:13)",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.28",
+      "call": "fix",
+      "fix_bead": "atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain",
+      "reason": "this wave removed homepage.workspace from every crate, leaving Cargo.toml:35 homepage unused",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.23",
+      "call": "fix",
+      "fix_bead": "atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests",
+      "reason": "timing-dependent test (reader_pool.rs:1356,:1394 80ms park vs 10/50ms deadlines); repo rule requires deterministic redesign of any flaky test found",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.24",
+      "call": "fix",
+      "fix_bead": "atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests",
+      "reason": "faked test: search_reader.rs:54 returns a hard-coded error that lib.rs:2025 asserts, so it proves nothing; faked tests are prohibited",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.9",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "real defect (test-util in shipped tokio, Cargo.toml:57) but pre-existing at dc42cc5a5; wave 1 did not change that feature line; carry to next phase",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.10",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change: redundant dev-dep lines (atm-cron/Cargo.toml:30 etc.) have no effect; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.29",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change: repeated floors (atm-core/Cargo.toml:29 chrono) predate this phase; workspace.dependencies move is a refactor; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.26",
+      "call": "duplicate",
+      "fix_bead": "",
+      "reason": "duplicate of atm-phase-bx.29 (chrono/tempfile floors repeated, atm-storage-rusqlite/Cargo.toml:22)",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.11",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change stmt_cache.rs:4 (only reader_pool.rs:1091 try_update changed in crate src); carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.12",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change shared_db_support.rs:83; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.13",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change graft_receiver_endpoint_schema.rs:47 / shared_db.rs:748; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.14",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change writer/ops.rs:723,:972; also overlaps the wave-2 error migration of these sites; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.15",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change shared_db.rs:582; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.16",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change search_store.rs:560; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.17",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change search_reader.rs:11; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.18",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change search_store.rs:262; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.19",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change reader_pool.rs:93; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.20",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change writer/ops.rs:989; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.21",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change writer/mod.rs:406 production poll loop; redesign of the writer submit path is beyond a dependency phase; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.22",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change reader_pool.rs:576,:691 production poll loops; carry with .21 (same root cause)",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.25",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change lib.rs:42 cfg(test) modules; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.30",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:403 (wave-1 http src edits are test-module lines only); carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.31",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:543; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.32",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change client_tail.rs:237; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.33",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change client_tail.rs:98 / client.rs:721; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.34",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change client.rs:285; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.35",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change runtime_listener.rs:5; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.36",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:768; wave 2 sc-error migration replaces error prose matching with class_is, so revisit there or carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.37",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change hook_registry_routes.rs:222; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.38",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change hook_registry_routes.rs:221; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.39",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:48; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.40",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change herdr_escalation.rs:27; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.41",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change hook_actions.rs:161; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.42",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change task_pass.rs:484; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.43",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change task_pass.rs:408; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.44",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change storage_and_nudge_router.rs:487 (wave-1 edits there are test lines only); carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.45",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:87; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.46",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change storage_and_nudge_router.rs:251; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.47",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change hook_filter.rs:59; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-bx.48",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "pre-existing at dc42cc5a5; wave 1 did not change peer_connection_pool.rs:591; carry",
+      "triage_bead": "atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [
+    {
+      "crate": "atm-storage-rusqlite",
+      "plan_followed": "yes",
+      "over_designed": "no",
+      "wrong_layer": "no",
+      "missed_in_plan": "no",
+      "action": "none this phase: 15650 vs limit 1000 is pre-existing size; dependency phase adds no growth; removal estimates carried as pending"
+    },
+    {
+      "crate": "atm-http-runtime",
+      "plan_followed": "yes",
+      "over_designed": "no",
+      "wrong_layer": "no",
+      "missed_in_plan": "no",
+      "action": "none this phase: limit 0 reported by reviewer is unset; pre-existing size; carried as pending"
+    },
+    {
+      "crate": "atm-template-sc-compose",
+      "plan_followed": "yes",
+      "over_designed": "no",
+      "wrong_layer": "no",
+      "missed_in_plan": "yes",
+      "action": "w1_template +13 vs 10 approved (atm-phase-bx.7)"
+    }
+  ],
+  "limit_changes": [],
+  "wave": {
+    "net_production_delta_approx": 86,
+    "budget_sum": 586,
+    "dev_design_questions": 0
+  },
+  "summary": "Wave 1 triage by fenix (hexide-bd-architect), triage bead atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage, frozen head 93555a80e9b3b1fc06f1bea2e127975bf7e2f033.\n\nfinding|call|fix bead|reason\n---|---|---|---\natm-phase-bx.8|fix|atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain|landing blocker: all-targets clippy -D warnings fails on 1.101 in test code this wave's toolchain move exposed (mailbox_runtime.rs:1001, api.rs:691, worker.rs:703)\natm-phase-bx.27|fix|atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain|this wave bumped fs4 to 1 while the 1.101 MSRV makes std File::lock/try_lock replace it (graft.rs:16, unix_socket.rs:10, owner_gate.rs:13)\natm-phase-bx.28|fix|atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain|this wave removed homepage.workspace from every crate, leaving Cargo.toml:35 homepage unused\natm-phase-bx.23|fix|atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests|timing-dependent test (reader_pool.rs:1356,:1394 80ms park vs 10/50ms deadlines); repo rule requires deterministic redesign of any flaky test found\natm-phase-bx.24|fix|atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests|faked test: search_reader.rs:54 returns a hard-coded error that lib.rs:2025 asserts, so it proves nothing; faked tests are prohibited\natm-phase-bx.9|decision|-|real defect (test-util in shipped tokio, Cargo.toml:57) but pre-existing at dc42cc5a5; wave 1 did not change that feature line; carry to next phase\natm-phase-bx.10|decision|-|pre-existing at dc42cc5a5; wave 1 did not change: redundant dev-dep lines (atm-cron/Cargo.toml:30 etc.) have no effect; carry\natm-phase-bx.29|decision|-|pre-existing at dc42cc5a5; wave 1 did not change: repeated floors (atm-core/Cargo.toml:29 chrono) predate this phase; workspace.dependencies move is a refactor; carry\natm-phase-bx.26|duplicate|-|duplicate of atm-phase-bx.29 (chrono/tempfile floors repeated, atm-storage-rusqlite/Cargo.toml:22)\natm-phase-bx.11|decision|-|pre-existing at dc42cc5a5; wave 1 did not change stmt_cache.rs:4 (only reader_pool.rs:1091 try_update changed in crate src); carry\natm-phase-bx.12|decision|-|pre-existing at dc42cc5a5; wave 1 did not change shared_db_support.rs:83; carry\natm-phase-bx.13|decision|-|pre-existing at dc42cc5a5; wave 1 did not change graft_receiver_endpoint_schema.rs:47 / shared_db.rs:748; carry\natm-phase-bx.14|decision|-|pre-existing at dc42cc5a5; wave 1 did not change writer/ops.rs:723,:972; also overlaps the wave-2 error migration of these sites; carry\natm-phase-bx.15|decision|-|pre-existing at dc42cc5a5; wave 1 did not change shared_db.rs:582; carry\natm-phase-bx.16|decision|-|pre-existing at dc42cc5a5; wave 1 did not change search_store.rs:560; carry\natm-phase-bx.17|decision|-|pre-existing at dc42cc5a5; wave 1 did not change search_reader.rs:11; carry\natm-phase-bx.18|decision|-|pre-existing at dc42cc5a5; wave 1 did not change search_store.rs:262; carry\natm-phase-bx.19|decision|-|pre-existing at dc42cc5a5; wave 1 did not change reader_pool.rs:93; carry\natm-phase-bx.20|decision|-|pre-existing at dc42cc5a5; wave 1 did not change writer/ops.rs:989; carry\natm-phase-bx.21|decision|-|pre-existing at dc42cc5a5; wave 1 did not change writer/mod.rs:406 production poll loop; redesign of the writer submit path is beyond a dependency phase; carry\natm-phase-bx.22|decision|-|pre-existing at dc42cc5a5; wave 1 did not change reader_pool.rs:576,:691 production poll loops; carry with .21 (same root cause)\natm-phase-bx.25|decision|-|pre-existing at dc42cc5a5; wave 1 did not change lib.rs:42 cfg(test) modules; carry\natm-phase-bx.30|decision|-|pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:403 (wave-1 http src edits are test-module lines only); carry\natm-phase-bx.31|decision|-|pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:543; carry\natm-phase-bx.32|decision|-|pre-existing at dc42cc5a5; wave 1 did not change client_tail.rs:237; carry\natm-phase-bx.33|decision|-|pre-existing at dc42cc5a5; wave 1 did not change client_tail.rs:98 / client.rs:721; carry\natm-phase-bx.34|decision|-|pre-existing at dc42cc5a5; wave 1 did not change client.rs:285; carry\natm-phase-bx.35|decision|-|pre-existing at dc42cc5a5; wave 1 did not change runtime_listener.rs:5; carry\natm-phase-bx.36|decision|-|pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:768; wave 2 sc-error migration replaces error prose matching with class_is, so revisit there or carry\natm-phase-bx.37|decision|-|pre-existing at dc42cc5a5; wave 1 did not change hook_registry_routes.rs:222; carry\natm-phase-bx.38|decision|-|pre-existing at dc42cc5a5; wave 1 did not change hook_registry_routes.rs:221; carry\natm-phase-bx.39|decision|-|pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:48; carry\natm-phase-bx.40|decision|-|pre-existing at dc42cc5a5; wave 1 did not change herdr_escalation.rs:27; carry\natm-phase-bx.41|decision|-|pre-existing at dc42cc5a5; wave 1 did not change hook_actions.rs:161; carry\natm-phase-bx.42|decision|-|pre-existing at dc42cc5a5; wave 1 did not change task_pass.rs:484; carry\natm-phase-bx.43|decision|-|pre-existing at dc42cc5a5; wave 1 did not change task_pass.rs:408; carry\natm-phase-bx.44|decision|-|pre-existing at dc42cc5a5; wave 1 did not change storage_and_nudge_router.rs:487 (wave-1 edits there are test lines only); carry\natm-phase-bx.45|decision|-|pre-existing at dc42cc5a5; wave 1 did not change message_handler.rs:87; carry\natm-phase-bx.46|decision|-|pre-existing at dc42cc5a5; wave 1 did not change storage_and_nudge_router.rs:251; carry\natm-phase-bx.47|decision|-|pre-existing at dc42cc5a5; wave 1 did not change hook_filter.rs:59; carry\natm-phase-bx.48|decision|-|pre-existing at dc42cc5a5; wave 1 did not change peer_connection_pool.rs:591; carry\n\nCounts (wave = phase so far): findings triaged 41; fix calls 5; distinct fix beads 2 (fix_w1_toolchain: 3 findings, fix_w1_rusqlite_tests: 2); decision (defer, label phase-by-carry) 35; duplicate 1; declined 0; ceremony 0.\n\nRemoval accounting (estimated lines; landed is measured only): atm-storage-rusqlite estimated 321, landed 0, kept 0, obsolete 0, pending 321 | atm-http-runtime estimated 192, landed 0, kept 0, obsolete 0, pending 192 | workspace estimated 15, landed 0, kept 0, obsolete 5 (bx.26 has no estimate; obsolete 0 lines), pending 10 | total estimated 523, pending 523.\n\nWave rows: net production delta about +86 lines (git numstat dc42cc5a5..93555a80e excluding tests/ and *_tests.rs, inline cfg(test) blocks NOT excluded, so this is an upper bound, not an sc-lint measurement) against a dev budget sum of 586. Dev design questions this wave: 0 dev-question beads; 1 design ruling raised by the lead (atm-phase-bx.7, sc-composer newline).\n\nCritical evaluation: the three reviewers reviewed whole crates, not this wave's diff. Wave 1 changed only dependency call sites, and every http and rusqlite finding sits in code the wave did not touch (verified with git diff -U0 dc42cc5a5..93555a80e). The findings are mostly real and Hexide-aligned (duplicated helpers, poll loops, a pass-through layer), but they are not defects of a dependency phase, so they are deferred whole, with their estimates kept, to the next phase. The exceptions: two test defects that repo rules forbid keeping (flaky timing test, faked expiry test), and the toolchain fallout that blocks landing (clippy) or that this wave created (unused homepage, fs4 made redundant by the MSRV). No overage beyond the plan wave is needed; both fixes go into planned wave 2. Overage: w1_template +3 over budget, triaged as missed in planning (sc-composer 1.11 behaviour change), approved.\n\nDiscrepancies: none 1:1 with more than two findings; no closed finding missing triage_reason. Line counts per crate are the reviewers' figures; I did not re-measure them with sc-lint."
+}

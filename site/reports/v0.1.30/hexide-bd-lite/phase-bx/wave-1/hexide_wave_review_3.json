@@ -1,0 +1,52 @@
+{
+  "reviewer": "hexide-bd-reviewer team-lead (hexide_wave_review_3)",
+  "mode": "aggressive",
+  "scope": [
+    "workspace"
+  ],
+  "frozen_head": "93555a80e9b3b1fc06f1bea2e127975bf7e2f033",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-bx.9",
+      "severity": "important",
+      "location": "Cargo.toml:57",
+      "summary": "Workspace tokio enables test-util, so every shipped crate builds tokio with test-util though only #[tokio::test] code uses paused time; move it to dev-dependencies.",
+      "net_line_delta": 6,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.10",
+      "severity": "minor",
+      "location": "crates/atm-cron/Cargo.toml:30",
+      "summary": "Five dev-dependency lines repeat identical normal dependencies (atm-cron:30, atm-daemon-client:22, atm-storage-rusqlite:35-36, atm-daemon-bootstrap:67); delete them.",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.27",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:35",
+      "summary": "fs4 is used only for file locking that std provides at MSRV 1.101; switch to std and drop fs4 from four manifests.",
+      "net_line_delta": -4,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.28",
+      "severity": "minor",
+      "location": "Cargo.toml:35",
+      "summary": "[workspace.package].homepage is no longer inherited by any crate.",
+      "net_line_delta": -1,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.29",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:29",
+      "summary": "Same dependency floors (chrono, tempfile, serial_test, toml, ...) repeated across manifests instead of [workspace.dependencies].",
+      "net_line_delta": 12,
+      "outcome": "decision"
+    }
+  ],
+  "net_line_delta": 8
+}
