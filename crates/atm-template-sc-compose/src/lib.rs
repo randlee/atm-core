@@ -18,12 +18,12 @@ use atm_core::boundary::{
     RenderedBody, SourceSpan, TemplateComposer, TemplateInspection, TemplateOutputFormat,
     TemplateReference, TemplateReferenceKind, TemplateRoot, TemplateSource,
 };
-use atm_core::error::AtmError;
 use sc_composer::{
     ComposeError, ComposePolicy, ConfiningRoot, ExpandedTemplate, NoopObserver, OutputFormat,
     RenderCheckMeta, ResolveResult, TemplateDirectiveKind, UnknownVariablePolicy,
     check_rendered_output_with_meta, inspect_template_directives, parse_template_document,
 };
+use sc_error::Error;
 use sc_sha::{HashInput, calculate_hash};
 use serde_json::{Map, Value};
 
@@ -66,21 +66,17 @@ const fn from_sc_output_format(format: OutputFormat) -> TemplateOutputFormat {
     }
 }
 
-fn source_text(source: &TemplateSource) -> Result<&str, AtmError> {
-    std::str::from_utf8(&source.raw_file_bytes).map_err(|_| AtmError::template_content_not_utf8())
+fn source_text(source: &TemplateSource) -> Result<&str, Error> {
+    std::str::from_utf8(&source.raw_file_bytes).map_err(|_| atm_error::template_content_not_utf8())
 }
 
-fn template_load_error(cause: impl std::fmt::Display) -> AtmError {
-    AtmError::new(
-        atm_storage::AtmErrorCode::TemplateLoadFailed,
-        "template source could not be read",
-    )
-    .with_cause(cause)
+fn template_load_error(cause: impl std::error::Error + Send + Sync + 'static) -> Error {
+    atm_error::template_load_failed("template source could not be read").with_source(cause)
 }
 
 /// Names each failed variable without exposing the upstream absolute path.
 /// ATM's public send and read boundaries add the durable template context.
-fn validation_error(error: &ComposeError) -> AtmError {
+fn validation_error(error: &ComposeError) -> Error {
     let diagnostics = error.detail::<sc_composer::ValidationDiagnostics>();
     let diagnostics = diagnostics.map_or(&[][..], |diagnostics| diagnostics.0.as_slice());
     let missing_required = diagnostics
@@ -95,63 +91,59 @@ fn validation_error(error: &ComposeError) -> AtmError {
     }
     let diagnostics = diagnostics.join("; ");
     if missing_required {
-        AtmError::template_required_variable_missing(&diagnostics)
+        atm_error::template_required_variable_missing(&diagnostics)
     } else {
-        AtmError::template_variable_resolution_failed(diagnostics)
+        atm_error::template_variable_resolution_failed(diagnostics)
     }
 }
 
-fn validation_error_without_diagnostics() -> AtmError {
-    AtmError::template_variable_resolution_failed(
+fn validation_error_without_diagnostics() -> Error {
+    atm_error::template_variable_resolution_failed(
         "sc-compose returned a validation failure without structured diagnostics",
     )
 }
 
-fn composition_error(error: ComposeError) -> AtmError {
+fn composition_error(error: ComposeError) -> Error {
     let class = error.class();
     if class == sc_composer::codes::INCLUDE || class == sc_composer::codes::RESOLVE {
-        AtmError::template_include_unresolved(error)
+        atm_error::template_include_unresolved_with_cause(error)
     } else if class == sc_composer::codes::VALIDATION {
         validation_error(&error)
     } else if class == sc_composer::codes::CONFIG {
         inspection_parse_error(error)
     } else {
-        AtmError::template_render_verification_failed(error)
+        atm_error::template_render_verification_failed_with_cause(error)
     }
 }
 
-fn inspection_parse_error(cause: impl std::fmt::Display) -> AtmError {
-    AtmError::new(
-        atm_storage::AtmErrorCode::TemplateInspectionParseFailed,
+fn inspection_parse_error(cause: impl std::error::Error + Send + Sync + 'static) -> Error {
+    atm_error::template_inspection_parse_failed(
         "template inspection parser rejected frontmatter or body/directive syntax",
     )
-    .with_cause(cause)
+    .with_source(cause)
 }
 
-fn inspection_error(error: ComposeError) -> AtmError {
+fn inspection_error(error: ComposeError) -> Error {
     let class = error.class();
     if class == sc_composer::codes::INCLUDE || class == sc_composer::codes::RESOLVE {
-        AtmError::template_include_unresolved(error)
+        atm_error::template_include_unresolved_with_cause(error)
     } else if class == sc_composer::codes::CONFIG {
         inspection_parse_error(error)
     } else {
-        AtmError::template_render_verification_failed(error)
+        atm_error::template_render_verification_failed_with_cause(error)
     }
 }
 
-fn hash_api_error(cause: impl std::fmt::Display) -> AtmError {
-    AtmError::new(
-        atm_storage::AtmErrorCode::TemplateHashApiFailed,
+fn hash_api_error(cause: impl std::error::Error + Send + Sync + 'static) -> Error {
+    atm_error::template_hash_api_failed(
         "template SHA/hash identity API failed to produce a valid identity",
     )
-    .with_cause(cause)
+    .with_source(cause)
 }
 
-fn upstream_frontmatter(
-    raw_file_bytes: &[u8],
-) -> Result<atm_storage::TemplateFrontmatter, AtmError> {
+fn upstream_frontmatter(raw_file_bytes: &[u8]) -> Result<atm_storage::TemplateFrontmatter, Error> {
     let source =
-        std::str::from_utf8(raw_file_bytes).map_err(|_| AtmError::template_content_not_utf8())?;
+        std::str::from_utf8(raw_file_bytes).map_err(|_| atm_error::template_content_not_utf8())?;
     let document = parse_template_document(source).map_err(inspection_error)?;
     let Some(frontmatter) = document.frontmatter() else {
         return Ok(atm_storage::TemplateFrontmatter::default());
@@ -183,7 +175,7 @@ fn upstream_frontmatter(
     })
 }
 
-fn upstream_references(raw_file_bytes: &[u8]) -> Result<Vec<TemplateReference>, AtmError> {
+fn upstream_references(raw_file_bytes: &[u8]) -> Result<Vec<TemplateReference>, Error> {
     let references = inspect_template_directives(raw_file_bytes).map_err(inspection_error)?;
     Ok(references
         .into_iter()
@@ -207,11 +199,11 @@ fn upstream_references(raw_file_bytes: &[u8]) -> Result<Vec<TemplateReference>, 
 fn inspect_raw_file(
     raw_file_bytes: &[u8],
     output_format: TemplateOutputFormat,
-) -> Result<TemplateInspection, AtmError> {
+) -> Result<TemplateInspection, Error> {
     let sha = calculate_hash(HashInput::TextFileBytes {
         utf8_file_bytes: raw_file_bytes,
     })
-    .map_err(|_| AtmError::template_content_not_utf8())?
+    .map_err(|_| atm_error::template_content_not_utf8())?
     .template()
     .to_hex();
     Ok(TemplateInspection {
@@ -224,15 +216,17 @@ fn inspect_raw_file(
 
 /// Reject a source file that changed after ATM captured its immutable
 /// admission bytes. Both confined render entry points share this check.
-fn verify_unchanged(source_path: &Path, expected: &[u8]) -> Result<(), AtmError> {
+fn verify_unchanged(source_path: &Path, expected: &[u8]) -> Result<(), Error> {
     let actual = std::fs::read(source_path).map_err(template_load_error)?;
     if actual == expected {
         return Ok(());
     }
-    Err(AtmError::template_render_verification_failed(format!(
-        "template source changed after it was loaded: '{}' no longer matches the verified raw bytes",
-        source_path.display()
-    )))
+    Err(atm_error::template_render_verification_failed_with_cause(
+        format!(
+            "template source changed after it was loaded: '{}' no longer matches the verified raw bytes",
+            source_path.display()
+        ),
+    ))
 }
 
 /// The one render policy every ATM render path uses: a referenced variable
@@ -256,18 +250,18 @@ fn compose_request(
     template_path: &Path,
     vars: &Map<String, Value>,
     root: &TemplateRoot,
-) -> Result<sc_composer::ComposeRequest, AtmError> {
+) -> Result<sc_composer::ComposeRequest, Error> {
     let vars_input = vars
         .iter()
         .map(|(name, value)| {
             let name = sc_composer::VariableName::new(name.clone()).map_err(|error| {
-                AtmError::template_variable_resolution_failed(format!(
+                atm_error::template_variable_resolution_failed(format!(
                     "invalid template variable '{name}': {error}"
                 ))
             })?;
             Ok((name, value.clone()))
         })
-        .collect::<Result<std::collections::BTreeMap<_, _>, AtmError>>()?;
+        .collect::<Result<std::collections::BTreeMap<_, _>, Error>>()?;
     Ok(sc_composer::ComposeRequest {
         runtime: None,
         mode: sc_composer::ComposeMode::File {
@@ -294,7 +288,7 @@ fn checked_body(
     format: TemplateOutputFormat,
     template_path: &Path,
     failing_pass: Option<u8>,
-) -> Result<RenderedBody, AtmError> {
+) -> Result<RenderedBody, Error> {
     let format = to_sc_output_format(format);
     let meta = RenderCheckMeta::for_template_with_format(template_path, format);
     check_rendered_output_with_meta(meta, text)
@@ -308,8 +302,10 @@ fn checked_body(
                 |pass| format!("{error}; final output rejected after render pass {pass}"),
             );
             match format {
-                OutputFormat::Json => AtmError::template_json_escape_migration_required(cause),
-                OutputFormat::Text => AtmError::template_render_verification_failed(cause),
+                OutputFormat::Json => atm_error::template_json_escape_migration_required(cause),
+                OutputFormat::Text => {
+                    atm_error::template_render_verification_failed_with_cause(cause)
+                }
             }
         })
 }
@@ -317,10 +313,9 @@ fn checked_body(
 impl sealed::Sealed for ScComposeTemplateComposer {}
 
 impl TemplateComposer for ScComposeTemplateComposer {
-    fn inspect(&self, source: &TemplateSource) -> Result<TemplateInspection, AtmError> {
+    fn inspect(&self, source: &TemplateSource) -> Result<TemplateInspection, Error> {
         let canonical_path = source.canonical_file_path.as_deref().ok_or_else(|| {
-            AtmError::new(
-                atm_storage::AtmErrorCode::TemplateClassificationInvalid,
+            atm_error::template_classification_invalid(
                 "template inspection requires a canonical source-file path; stored templates retain their admission classification",
             )
         })?;
@@ -337,11 +332,10 @@ impl TemplateComposer for ScComposeTemplateComposer {
         template: &TemplateSource,
         vars: &Map<String, Value>,
         root: &TemplateRoot,
-    ) -> Result<RenderedBody, AtmError> {
+    ) -> Result<RenderedBody, Error> {
         self.root_render_calls.fetch_add(1, Ordering::Relaxed);
         let source_path = template.canonical_file_path.as_deref().ok_or_else(|| {
-            AtmError::new(
-                atm_storage::AtmErrorCode::TemplateClassificationInvalid,
+            atm_error::template_classification_invalid(
                 "root-constrained rendering requires a canonical source-file path; stored templates must render without includes",
             )
         })?;
@@ -360,14 +354,14 @@ impl TemplateComposer for ScComposeTemplateComposer {
         &self,
         source: &TemplateSource,
         vars: &Map<String, Value>,
-    ) -> Result<RenderedBody, AtmError> {
+    ) -> Result<RenderedBody, Error> {
         let output_format = source.output_format.ok_or_else(|| {
-            AtmError::mailbox_read(
+            atm_error::atm_mailbox_read_failed(
                 "stored template has legacy/unverified output_format; re-register the source through the current adapter before claiming checked-render compatibility",
             )
         })?;
         if !upstream_references(&source.raw_file_bytes)?.is_empty() {
-            return Err(AtmError::decomposed_template_include_forbidden());
+            return Err(atm_error::decomposed_template_include_forbidden());
         }
         let source_text = source_text(source)?;
         let parsed = parse_template_document(source_text).map_err(inspection_error)?;
@@ -456,6 +450,37 @@ mod tests {
     }
 
     #[test]
+    fn upstream_error_classes_map_to_atm_codes() {
+        let cases = [
+            (
+                sc_composer::codes::ERR_INCLUDE_NOT_FOUND,
+                atm_error::TEMPLATE_INCLUDE_UNRESOLVED,
+            ),
+            (
+                sc_composer::codes::ERR_RESOLVE_NOT_FOUND,
+                atm_error::TEMPLATE_INCLUDE_UNRESOLVED,
+            ),
+            (
+                sc_composer::codes::ERR_VAL_EMPTY,
+                atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED,
+            ),
+            (
+                sc_composer::codes::ERR_CONFIG_PARSE,
+                atm_error::TEMPLATE_INSPECTION_PARSE_FAILED,
+            ),
+            (
+                sc_composer::codes::ERR_RENDER_JSON_MALFORMED,
+                atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED,
+            ),
+        ];
+        for (upstream, expected) in cases {
+            let actual =
+                super::composition_error(sc_error::Error::from_code(upstream, "upstream detail"));
+            assert_eq!(actual.code(), expected, "upstream code {upstream}");
+        }
+    }
+
+    #[test]
     fn invalid_variable_names_use_the_variable_resolution_code() {
         let vars = Map::from_iter([("bad name".to_owned(), Value::Null)]);
         let error = super::compose_request(
@@ -467,24 +492,18 @@ mod tests {
         )
         .expect_err("invalid variable names must fail");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateVariableResolutionFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED);
         assert!(error.message().contains("bad name"));
-        assert!(error.cause().is_none());
-        assert!(error.remediation().contains("provide values"));
+        assert!(atm_error::ErrorWire::of(&error).cause.is_none());
+        assert!(error.fields().hints.join("; ").contains("provide values"));
     }
 
     #[test]
     fn empty_validation_diagnostics_use_a_path_safe_fallback() {
         let error = super::validation_error_without_diagnostics();
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateVariableResolutionFailed
-        );
-        assert!(error.cause().is_none());
+        assert_eq!(error.code(), atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED);
+        assert!(atm_error::ErrorWire::of(&error).cause.is_none());
         assert!(error.message().contains("without structured diagnostics"));
         assert!(
             !error
@@ -505,11 +524,8 @@ mod tests {
 
     /// Every render path fails closed on a referenced variable with no value
     /// without exposing an upstream template path.
-    fn assert_rejects_missing(error: &atm_core::error::AtmError) {
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRequiredVariableMissing
-        );
+    fn assert_rejects_missing(error: &sc_error::Error) {
+        assert_eq!(error.code(), atm_error::TEMPLATE_REQUIRED_VARIABLE_MISSING);
         assert!(
             error.message().contains("missing"),
             "diagnostic must name the variable: {}",
@@ -551,10 +567,7 @@ mod tests {
         let error = composer
             .render_within_root(&source, &strict_vars(false), &template_root)
             .expect_err("file render must reject an unbound variable");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRequiredVariableMissing
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_REQUIRED_VARIABLE_MISSING);
         let error = composer
             .render_within_root(&source, &strict_vars(false), &template_root)
             .expect_err("render_within_root must reject an unbound variable");
@@ -597,10 +610,7 @@ mod tests {
             .render_without_includes(&source, &Map::new())
             .expect_err("stored rows with undeclared variables must fail closed");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateVariableResolutionFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED);
     }
 
     #[test]
@@ -620,10 +630,7 @@ mod tests {
         let error = composer
             .render_within_root(&source, &strict_vars(true), &template_root)
             .expect_err("a template that declares nothing must be rejected");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateVariableResolutionFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED);
         assert!(
             error.message().contains("name"),
             "diagnostic must name the undeclared variable: {}",
@@ -685,7 +692,7 @@ mod tests {
 
         assert_eq!(
             error.code(),
-            atm_storage::AtmErrorCode::DecomposedTemplateIncludeForbidden
+            atm_error::DECOMPOSED_TEMPLATE_INCLUDE_FORBIDDEN
         );
         assert_eq!(composer.root_render_calls(), 0);
     }
@@ -719,11 +726,12 @@ mod tests {
         let error = composer
             .render_without_includes(&source, &Map::new())
             .expect_err("malformed JSON must not leave the adapter");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRenderVerificationFailed
+        assert_eq!(error.code(), atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED);
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| !cause.contains("secret"))
         );
-        assert!(error.cause().is_some_and(|cause| !cause.contains("secret")));
     }
 
     #[test]
@@ -746,11 +754,12 @@ mod tests {
             )
             .expect_err("malformed JSON must not be emitted");
         fs::remove_dir_all(&root).expect("remove isolated template root");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRenderVerificationFailed
+        assert_eq!(error.code(), atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED);
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| !cause.contains("secret"))
         );
-        assert!(error.cause().is_some_and(|cause| !cause.contains("secret")));
     }
 
     #[test]
@@ -773,11 +782,12 @@ mod tests {
             )
             .expect_err("malformed JSON must not be emitted by compose");
         fs::remove_dir_all(&root).expect("remove isolated template root");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRenderVerificationFailed
+        assert_eq!(error.code(), atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED);
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| !cause.contains("secret"))
         );
-        assert!(error.cause().is_some_and(|cause| !cause.contains("secret")));
     }
 
     #[test]
@@ -808,7 +818,11 @@ mod tests {
             .expect_err("template send must reject malformed JSON before persistence");
         assert_eq!(source, source_before, "send source must remain immutable");
         assert_eq!(vars, vars_before, "send variables must remain immutable");
-        assert!(error.cause().is_some_and(|cause| !cause.contains("secret")));
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| !cause.contains("secret"))
+        );
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
         // Render-on-read receives a stored source and captured variables. The
@@ -831,7 +845,11 @@ mod tests {
             merged_vars, merged_vars_before,
             "captured render variables must remain immutable"
         );
-        assert!(error.cause().is_some_and(|cause| !cause.contains("secret")));
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| !cause.contains("secret"))
+        );
     }
 
     #[test]
@@ -904,10 +922,7 @@ mod tests {
             .expect_err("pre-1.4.x manually quoted template must fail closed");
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRenderVerificationFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED);
         assert!(
             error
                 .message()
@@ -915,7 +930,9 @@ mod tests {
         );
         assert!(error.message().contains("json_escape_mode: legacy"));
         assert!(
-            error.cause().is_some_and(|cause| !cause.contains(injected)),
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| !cause.contains(injected)),
             "raw rendered values must not leak through the preserved cause"
         );
         eprintln!(
@@ -1113,13 +1130,10 @@ mod tests {
             .expect_err("the checked final body must reject malformed second-pass JSON");
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRenderVerificationFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED);
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
                 .is_some_and(|cause| cause.contains("after render pass 2")),
             "the adapter must retain upstream pass provenance: {error}"
         );
@@ -1264,10 +1278,7 @@ mod tests {
             ))
             .expect_err("sc-sha input must remain strict UTF-8");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateContentNotUtf8
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_CONTENT_NOT_UTF8);
     }
 
     #[test]
@@ -1279,13 +1290,10 @@ mod tests {
             ))
             .expect_err("upstream frontmatter parse failure must reject admission");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateInspectionParseFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INSPECTION_PARSE_FAILED);
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
                 .is_some_and(|cause| !cause.contains("confidential body")),
             "inspection failures must not expose template bodies"
         );
@@ -1300,10 +1308,7 @@ mod tests {
             ))
             .expect_err("parser-backed directive inspection must reject malformed Jinja");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateInspectionParseFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INSPECTION_PARSE_FAILED);
     }
 
     #[test]
@@ -1315,10 +1320,7 @@ mod tests {
             ))
             .expect_err("parser-backed body syntax inspection must reject malformed Jinja");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateInspectionParseFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INSPECTION_PARSE_FAILED);
         assert!(error.message().contains("inspection parser"));
     }
 
@@ -1336,12 +1338,9 @@ mod tests {
 
         assert_eq!(
             parse_error.code(),
-            atm_storage::AtmErrorCode::TemplateInspectionParseFailed
+            atm_error::TEMPLATE_INSPECTION_PARSE_FAILED
         );
-        assert_eq!(
-            hash_error.code(),
-            atm_storage::AtmErrorCode::TemplateHashApiFailed
-        );
+        assert_eq!(hash_error.code(), atm_error::TEMPLATE_HASH_API_FAILED);
         assert_ne!(parse_error.code(), hash_error.code());
         assert_ne!(parse_error.message(), hash_error.message());
     }
@@ -1355,10 +1354,7 @@ mod tests {
             ))
             .expect_err("ATM workflow identifiers remain more constrained than upstream variables");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateWorkflowInvalid
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_WORKFLOW_INVALID);
     }
 
     #[test]
@@ -1370,10 +1366,7 @@ mod tests {
             ))
             .expect_err("stored templates retain their approved classification");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateClassificationInvalid
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_CLASSIFICATION_INVALID);
     }
 
     #[test]
@@ -1445,7 +1438,7 @@ mod tests {
             .expect_err("rendering must not fall back when the captured file disappears");
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(error.code(), atm_storage::AtmErrorCode::TemplateLoadFailed);
+        assert_eq!(error.code(), atm_error::TEMPLATE_LOAD_FAILED);
     }
 
     #[test]
@@ -1466,11 +1459,11 @@ mod tests {
 
         assert_eq!(
             render_error.code(),
-            atm_storage::AtmErrorCode::TemplateClassificationInvalid
+            atm_error::TEMPLATE_CLASSIFICATION_INVALID
         );
         assert_eq!(
             compose_error.code(),
-            atm_storage::AtmErrorCode::TemplateClassificationInvalid
+            atm_error::TEMPLATE_CLASSIFICATION_INVALID
         );
     }
 
@@ -1480,7 +1473,7 @@ mod tests {
             .render_without_includes(&TemplateSource::stored(b"body".to_vec(), None), &Map::new())
             .expect_err("legacy rows cannot claim checked-render compatibility");
 
-        assert_eq!(error.code(), atm_storage::AtmErrorCode::MailboxReadFailed);
+        assert_eq!(error.code(), atm_error::ATM_MAILBOX_READ_FAILED);
     }
 
     #[test]
@@ -1666,13 +1659,10 @@ mod tests {
         fs::remove_dir_all(&parent).expect("remove isolated template parent");
 
         let error = result.expect_err("escape must be rejected before render");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateIncludeUnresolved
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INCLUDE_UNRESOLVED);
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
                 .is_some_and(|cause| cause.contains("escapes confinement root")),
             "upstream confinement diagnostic must be preserved: {error}"
         );
@@ -1701,10 +1691,7 @@ mod tests {
             .expect_err("native composition must preserve root confinement");
         fs::remove_dir_all(&parent).expect("remove isolated template parent");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateIncludeUnresolved
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INCLUDE_UNRESOLVED);
     }
 
     #[test]
@@ -1727,10 +1714,7 @@ mod tests {
             .expect_err("missing include must not be converted into a generic render failure");
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateIncludeUnresolved
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INCLUDE_UNRESOLVED);
     }
 
     #[test]
@@ -1778,10 +1762,7 @@ mod tests {
                     },
                 )
                 .expect_err("outside include must be rejected");
-            assert_eq!(
-                error.code(),
-                atm_storage::AtmErrorCode::TemplateIncludeUnresolved
-            );
+            assert_eq!(error.code(), atm_error::TEMPLATE_INCLUDE_UNRESOLVED);
         }
         fs::remove_dir_all(&parent).expect("remove isolated template parent");
     }
@@ -1809,13 +1790,10 @@ mod tests {
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
         let error = result.expect_err("changed source must not produce a verification render");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRenderVerificationFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED);
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
                 .is_some_and(|cause| cause.contains("changed after it was loaded"))
         );
     }
@@ -1847,12 +1825,9 @@ mod tests {
             .expect_err("missing required variable must fail composition");
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateRequiredVariableMissing
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_REQUIRED_VARIABLE_MISSING);
         assert!(error.message().contains("required"));
-        assert!(error.cause().is_none());
+        assert!(atm_error::ErrorWire::of(&error).cause.is_none());
     }
 
     #[test]
@@ -1876,14 +1851,11 @@ mod tests {
             .expect_err("config parse failures must fail composition");
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateInspectionParseFailed
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_INSPECTION_PARSE_FAILED);
         assert!(error.message().contains("inspection parser"));
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
                 .is_some_and(|cause| cause.contains("failed to parse YAML frontmatter")),
             "the typed ATM error must retain the upstream config diagnostic"
         );
