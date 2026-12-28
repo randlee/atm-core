@@ -871,7 +871,7 @@ fn serve_registered_receiver(
         let accepted = if TEST_FORCED_EMPTY_POLLS.with(|slot| {
             slot.borrow().as_ref().is_some_and(|remaining| {
                 remaining
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                         count.checked_sub(1)
                     })
                     .is_ok()
