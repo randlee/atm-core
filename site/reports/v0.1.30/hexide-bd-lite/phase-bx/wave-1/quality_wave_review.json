@@ -1,0 +1,39 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "wave 1 validation and development bead completion",
+    "base dc42cc5a5643e720f74edc008b601753aab95418",
+    "atm: 10447 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-core: 24295 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-cron: 2849 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-daemon-bootstrap: 5952 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-graft: 1738 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-graft-python: 1945 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-http-runtime: 12775 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-observability: 2116 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-peer-tls-interop: 106 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-query-python: 123 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-runtime: 1807 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-runtime-test-support: 737 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-storage: 9280 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-storage-rusqlite: 16468 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-template-sc-compose: 358 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "peer-tls: 382 sc-lint production lines; crate limit not configured (file limit 1000)",
+    "atm-architecture: test-only crate, no production total reported by sc-lint; crate limit not configured"
+  ],
+  "frozen_head": "93555a80e9b3b1fc06f1bea2e127975bf7e2f033",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-bx.8",
+      "severity": "blocking",
+      "location": "crates/atm-core/src/api.rs:691",
+      "summary": "Workspace all-targets clippy fails on Rust 1.101 diagnostics across core, cron, runtime and HTTP test code; smallest-fix line delta estimated at zero.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 0,
+  "summary": "All 18 listed development beads closed. No additional reviewers selected. sc-lint provides per-file limit 1000, not a crate-level limit; crate entries omitted rather than inventing limits. Existing per-file overages at base: cron engine 1562 lines and HTTP unix_socket 1012 lines; at frozen head 1562 and 1016 respectively. w1_template budget 13 vs 10 escalated; architect approved as planning gap (atm-phase-bx.7). Finding QM-BX-W1-001: one blocking finding retained, zero ceremony drops; blast-radius: fix the failing test-target diagnostics, retain gate. No reviewer agent runs were selected. cargo test --workspace passed independently on frozen head; cargo clippy --workspace --all-targets -- -D warnings failed as described."
+}

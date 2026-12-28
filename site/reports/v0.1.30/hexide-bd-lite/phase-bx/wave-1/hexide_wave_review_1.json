@@ -1,0 +1,146 @@
+{
+  "reviewer": "hexide-bd-reviewer-aggressive (team-lead launch)",
+  "mode": "aggressive",
+  "scope": [
+    "atm-storage-rusqlite"
+  ],
+  "frozen_head": "93555a80e9b3b1fc06f1bea2e127975bf7e2f033",
+  "crates": [
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 15650,
+      "limit": 1000
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-bx.11",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/stmt_cache.rs:4",
+      "summary": "The type holds no state",
+      "net_line_delta": -45,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.12",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/shared_db_support.rs:83",
+      "summary": "ensure_column repeats schema_support::table_column_names (schema_support.rs:22), including all three error messages.",
+      "net_line_delta": -22,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.13",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs:47",
+      "summary": "Additive column migrations are a (table, column, DDL) list written as repeated calls: 6 here and 16 in shared_db.rs (for example lines 748-838).",
+      "net_line_delta": -85,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.14",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/ops.rs:972",
+      "summary": "Optional-timestamp parsing is written four times in production: writer/ops.rs:723 and :972, message_store.rs:35 and mailbox_reader.rs:623",
+      "net_line_delta": -22,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.15",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/shared_db.rs:582",
+      "summary": "This is a byte-for-byte copy of the pub(crate) function at mailbox_reader.rs:345, and mailbox_reader.rs:353 adds storage_error, an alias of the same function.",
+      "net_line_delta": -10,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.16",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/search_store.rs:560",
+      "summary": "The stored tag provenance integrity rule (decode, recompute with expected_tag_provenance_for, compare) is written here and again at template_catalog_store.rs:121.",
+      "net_line_delta": -25,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.17",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/search_reader.rs:11",
+      "summary": "A pass-through layer",
+      "net_line_delta": -38,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.18",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/search_store.rs:262",
+      "summary": "ReaderPool::submit_tool already bounds permit acquisition, enqueue and reply by the same deadline, and returns a typed DeadlineExpired",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.19",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:93",
+      "summary": "There is one lane, \"shared\": shared_db_diagnostics.rs builds a one-entry map and lib.rs:417 looks it up by name",
+      "net_line_delta": -27,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.20",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/ops.rs:989",
+      "summary": "A constructor that only copies four arguments into the same-named fields, with one caller (line 779).",
+      "net_line_delta": -12,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.21",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/writer/mod.rs:406",
+      "summary": "submit_committed loops on try_send and parks 5 ms between checks",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.22",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:576",
+      "summary": "submit_tool_blocking polls try_acquire_owned every 2 ms, and enqueue_request (line 691) polls try_send the same way",
+      "net_line_delta": -30,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.23",
+      "severity": "blocking",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:1356",
+      "summary": "The test's outcome depends on an 80 ms hold outlasting 10 ms and 50 ms deadlines under load",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.24",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/search_reader.rs:54",
+      "summary": "The helper returns a hard-coded error without touching the reader lane",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-bx.25",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/lib.rs:42",
+      "summary": "This module and mailbox_metadata_types are cfg(test) only",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-bx.26",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/Cargo.toml:22",
+      "summary": "The chrono floor is repeated in 7 manifests, and the tempfile floor (line 37) in most crates, so this wave had to bump each copy.",
+      "net_line_delta": 0,
+      "outcome": "duplicate"
+    }
+  ],
+  "net_line_delta": -321
+}
