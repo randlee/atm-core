@@ -117,11 +117,17 @@ fn value_to_python(py: Python<'_>, value: AnalystQueryValue) -> PyResult<Py<PyAn
     }
 }
 
-fn storage_error(error: atm_storage::AtmError) -> PyErr {
+fn storage_error(error: sc_error::Error) -> PyErr {
     Python::attach(|py| {
-        let code = error.code().as_str();
-        let message = error.message().to_owned();
-        let cause = error.cause().map(str::to_owned);
+        let fields = error.fields();
+        let code = fields.code.wire();
+        let message = atm_error::render(&error);
+        let cause = fields.cause.first().map(|cause| match cause {
+            sc_error::Cause::Error { message, .. }
+            | sc_error::Cause::Io { message, .. }
+            | sc_error::Cause::Other { message } => message.clone(),
+            cause => format!("{cause:?}"),
+        });
         let py_error = AtmQueryError::new_err(message.clone());
         let value = py_error.value(py);
         value
@@ -148,7 +154,6 @@ fn atm_query(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::{AtmQueryError, MAX_ROWS, ReadonlyDatabase, default_database_path, storage_error};
-    use atm_storage::AtmError;
     use atm_storage_rusqlite::{
         create_an8_analyst_query_fixture_for_test, create_an12_workflow_query_fixture_for_test,
         create_analyst_query_fixture_for_test, open_analyst_query_store,
@@ -165,7 +170,8 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let error = storage_error(
-                AtmError::mailbox_read("analyst query failed").with_cause("database is locked"),
+                atm_error::atm_mailbox_read_failed("analyst query failed")
+                    .with_source(std::io::Error::other("database is locked")),
             );
             let value = error.value(py);
             assert!(value.is_instance_of::<AtmQueryError>());
@@ -650,8 +656,8 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let error = storage_error(
-                AtmError::daemon_unavailable("analyst database is unavailable")
-                    .with_cause("permission denied"),
+                atm_error::atm_daemon_unavailable("analyst database is unavailable")
+                    .with_source(std::io::Error::other("permission denied")),
             );
             let value = error.value(py);
             assert!(value.is_instance_of::<AtmQueryError>());
