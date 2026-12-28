@@ -187,7 +187,11 @@ fn server_config(
     trusted_peers: &[TrustedPeer],
 ) -> Result<ServerConfig, AtmError> {
     install_tls_provider();
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|source| {
+            AtmError::validation("default TLS protocol versions are invalid").with_cause(source)
+        })?
         .with_client_cert_verifier(Arc::new(PinnedClientVerifier::new(trusted_peers.to_vec())))
         .with_single_cert(
             identity.certificates().to_vec(),
@@ -299,14 +303,14 @@ mod tests {
         let pem = format!(
             "{}{}",
             generated.cert.pem(),
-            generated.key_pair.serialize_pem()
+            generated.signing_key.serialize_pem()
         );
         let path = dir.path().join(format!("{name}.pem"));
         let certificate_pem = dir.path().join(format!("{name}.cert.pem"));
         let key_pem = dir.path().join(format!("{name}.key.pem"));
         std::fs::write(&path, pem).expect("write test PEM");
         std::fs::write(&certificate_pem, generated.cert.pem()).expect("write test certificate");
-        std::fs::write(&key_pem, generated.key_pair.serialize_pem()).expect("write test key");
+        std::fs::write(&key_pem, generated.signing_key.serialize_pem()).expect("write test key");
         let certificate_der = generated.cert.der();
         let fingerprint = certificate_fingerprint(certificate_der);
         let certificate = LocalCertificate {
@@ -340,7 +344,9 @@ mod tests {
         roots
             .add(server_certificate.clone())
             .expect("add server root");
-        ClientConfig::builder()
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions are valid")
             .with_root_certificates(roots)
             .with_client_auth_cert(
                 identity.certificates().to_vec(),
