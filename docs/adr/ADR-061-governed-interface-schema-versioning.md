@@ -317,6 +317,17 @@ time. This check does not prove every possible clock rollback.
   [`ab44564bc`](https://github.com/randlee/atm-core/commit/ab44564bc), with the
   approval recorded in [PR #1398's R0 comment](https://github.com/randlee/atm-core/pull/1398#issuecomment-5638982996).
 
+- **2026-12-28 — Phase BX (approved):** Rand approved Phase BX's CLI and
+  HTTP MAJOR change: error classes from sc-error decide CLI exit codes and
+  HTTP statuses through atm-core's class tables, changing 53 exit codes and
+  38 statuses (every status change is 503 to 400 for a caller-side
+  rejection), as listed in `docs/plans/phase-bx/error-classification.md`
+  (Rand: "is option 1 recommended? is so option 1."). The HTTP error body
+  `{code,message}` and every code string are unchanged. D3 exception, no
+  co-existence window (Rand: "accept exception"): an older peer that
+  receives 400 where it received 503 stops retrying a request that cannot
+  succeed, and the body it reads is unchanged. Finding `atm-phase-bx.2`.
+
 ## Consequences
 
 - `HTTP_API_VERSION` first moved to `1.1.0` as the current wire, AY.15 moved it
