@@ -20,9 +20,8 @@ use crate::types::HostName;
 
 /// Install ATM's explicit rustls provider selection once for the process.
 pub fn install_tls_provider() {
-    // Other workspace dependencies enable aws-lc as well as ring. ATM selects
-    // ring explicitly once so HTTPS behavior is deterministic in every binary.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Select the workspace provider explicitly so every binary uses it.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Parsed certificate chain and private key retained for a TLS adapter.
@@ -111,7 +110,8 @@ impl PinnedClientVerifier {
     pub fn new(peers: Vec<TrustedPeer>) -> Self {
         Self {
             peers: RwLock::new(peers.into_iter().filter(|peer| peer.enabled).collect()),
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
         }
     }
 

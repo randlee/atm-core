@@ -46,34 +46,6 @@ impl std::fmt::Display for CronName {
     }
 }
 
-#[cfg(test)]
-mod cron_name_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn cron_name_parse_bounds() {
-        assert_eq!(
-            CronName::parse("").unwrap_err().code(),
-            crate::error::AtmErrorCode::HookModuleInvalid
-        );
-        assert_eq!(
-            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES))
-                .unwrap()
-                .as_str()
-                .len(),
-            CRON_NAME_MAX_BYTES
-        );
-        assert_eq!(
-            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES + 1))
-                .unwrap_err()
-                .code(),
-            crate::error::AtmErrorCode::HookModuleInvalid
-        );
-        assert!(serde_json::from_value::<CronName>(json!("")).is_err());
-    }
-}
-
 /// A hook name the hook surface accepts: the six task hooks and the two cron
 /// hooks (ADR-068 D3, design §2.1).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -243,5 +215,33 @@ impl From<PhaseId> for String {
 impl std::fmt::Display for PhaseId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod cron_name_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cron_name_parse_bounds() {
+        assert_eq!(
+            CronName::parse("").unwrap_err().code(),
+            crate::error::AtmErrorCode::HookModuleInvalid
+        );
+        assert_eq!(
+            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES))
+                .unwrap()
+                .as_str()
+                .len(),
+            CRON_NAME_MAX_BYTES
+        );
+        assert_eq!(
+            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES + 1))
+                .unwrap_err()
+                .code(),
+            crate::error::AtmErrorCode::HookModuleInvalid
+        );
+        assert!(serde_json::from_value::<CronName>(json!("")).is_err());
     }
 }

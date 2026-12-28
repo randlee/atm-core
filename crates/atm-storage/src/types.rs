@@ -751,157 +751,6 @@ impl fmt::Display for TeamName {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        AgentId, AgentIdentity, AgentName, ChatId, HostName, IsoTimestamp, LocalCapability,
-        OwnerGeneration, TemplateSha,
-    };
-    use std::str::FromStr;
-
-    #[test]
-    fn local_capability_debug_never_prints_the_token() {
-        let capability = LocalCapability::generate().expect("capability");
-        let rendered = format!("{capability:?}");
-        assert_eq!(rendered, "LocalCapability([REDACTED])");
-        assert!(
-            !rendered.contains(&capability.to_base64url()),
-            "debug output must never leak the encoded capability token"
-        );
-    }
-
-    #[test]
-    fn owner_generation_accepts_valid_ulid_and_rejects_garbage() {
-        let generation =
-            OwnerGeneration::new("01J00000000000000000000001").expect("valid ULID generation");
-        assert_eq!(generation.as_str(), "01J00000000000000000000001");
-        assert_eq!(generation.to_string(), "01J00000000000000000000001");
-
-        for invalid in [
-            "",
-            "generation-1",
-            "not-a-ulid",
-            "01J0000000000000000000000",
-        ] {
-            assert!(
-                OwnerGeneration::new(invalid).is_err(),
-                "{invalid} must not parse as a valid owner generation"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_identity_owns_chat_id_parsing_and_rendering() {
-        let base = AgentIdentity::from_str("omega-prime").expect("base identity");
-        assert_eq!(base.agent, AgentName::from_validated("omega-prime"));
-        assert_eq!(base.chat_id, None);
-
-        let qualified = AgentIdentity::from_str("omega-prime:1234").expect("chat identity");
-        assert_eq!(
-            qualified.chat_id,
-            Some(ChatId::from_str("1234").expect("chat id"))
-        );
-        assert_eq!(qualified.to_string(), "omega-prime:1234");
-
-        for invalid in [
-            "",
-            ":1234",
-            "omega-prime:",
-            "omega-prime:one:two",
-            "omega-prime:bad/name",
-        ] {
-            assert!(
-                AgentIdentity::from_str(invalid).is_err(),
-                "{invalid} must fail"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_id_new_matches_agent_name_validation_for_valid_value() {
-        let agent_id = AgentId::new("worker-1").expect("agent id");
-        let agent_name: AgentName = "worker-1".parse().expect("agent name");
-
-        assert_eq!(agent_id.as_str(), agent_name.as_str());
-    }
-
-    #[test]
-    fn agent_id_new_rejects_invalid_path_segments() {
-        for invalid in [
-            "",
-            ".hidden",
-            "two..dots",
-            "bad/name",
-            "bad name",
-            "role@bad.team",
-        ] {
-            assert!(
-                AgentId::new(invalid).is_err(),
-                "expected `{invalid}` to fail"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_id_deserialize_applies_validation() {
-        let parsed: AgentId = serde_json::from_str("\"worker-2\"").expect("deserialize");
-        assert_eq!(parsed.as_str(), "worker-2");
-        let compound: AgentId =
-            serde_json::from_str("\"worker-2@test-team\"").expect("compound deserialize");
-        assert_eq!(compound.as_str(), "worker-2@test-team");
-
-        let error = serde_json::from_str::<AgentId>("\"bad/name\"").expect_err("invalid id");
-        assert!(
-            error
-                .to_string()
-                .contains("must use only ASCII letters, digits, '-' or '_'")
-        );
-    }
-
-    #[test]
-    fn iso_timestamp_from_str_round_trips_rfc3339_input() {
-        let timestamp: IsoTimestamp = "2026-07-11T01:20:17Z".parse().expect("timestamp");
-
-        assert_eq!(timestamp.to_string(), "2026-07-11T01:20:17+00:00");
-    }
-
-    #[test]
-    fn host_name_distinguishes_durable_peer_names_from_attachment_names() {
-        for attachment_name in ["192.168.128.29", "192.168.128.029", "999.1.1.1"] {
-            let host: HostName = attachment_name.parse().expect("generic host syntax");
-            assert!(
-                !host.is_durable_hostname(),
-                "{attachment_name} must not be treated as a durable peer identity"
-            );
-        }
-
-        for durable_name in ["peer.example", "peer.localhost", "peer.local", "PEER.LOCAL"] {
-            let host: HostName = durable_name.parse().expect("host");
-            assert!(
-                host.is_durable_hostname(),
-                "{durable_name} should be accepted as a durable peer identity"
-            );
-        }
-    }
-
-    #[test]
-    fn template_sha_requires_exact_lowercase_sha256_hex() {
-        let sha =
-            TemplateSha::new("d3d06622826ac021d6e65098cc412034df9cdddd7248b46283029e43ca636b72")
-                .expect("valid SHA-256 fixture");
-        assert_eq!(sha.as_str(), sha.to_string());
-
-        for invalid in [
-            "",
-            "D3D06622826AC021D6E65098CC412034DF9CDDDD7248B46283029E43CA636B72",
-            "d3d06622826ac021d6e65098cc412034df9cdddd7248b46283029e43ca636b7",
-            "d3d06622826ac021d6e65098cc412034df9cdddd7248b46283029e43ca636b7zz",
-        ] {
-            assert!(TemplateSha::new(invalid).is_err(), "{invalid} must fail");
-        }
-    }
-}
-
 impl PartialEq<&str> for TeamName {
     fn eq(&self, other: &&str) -> bool {
         self.as_str() == *other
@@ -1157,5 +1006,156 @@ impl MemberKey {
 impl fmt::Display for MemberKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}@{}", self.agent.as_str(), self.team.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AgentId, AgentIdentity, AgentName, ChatId, HostName, IsoTimestamp, LocalCapability,
+        OwnerGeneration, TemplateSha,
+    };
+    use std::str::FromStr;
+
+    #[test]
+    fn local_capability_debug_never_prints_the_token() {
+        let capability = LocalCapability::generate().expect("capability");
+        let rendered = format!("{capability:?}");
+        assert_eq!(rendered, "LocalCapability([REDACTED])");
+        assert!(
+            !rendered.contains(&capability.to_base64url()),
+            "debug output must never leak the encoded capability token"
+        );
+    }
+
+    #[test]
+    fn owner_generation_accepts_valid_ulid_and_rejects_garbage() {
+        let generation =
+            OwnerGeneration::new("01J00000000000000000000001").expect("valid ULID generation");
+        assert_eq!(generation.as_str(), "01J00000000000000000000001");
+        assert_eq!(generation.to_string(), "01J00000000000000000000001");
+
+        for invalid in [
+            "",
+            "generation-1",
+            "not-a-ulid",
+            "01J0000000000000000000000",
+        ] {
+            assert!(
+                OwnerGeneration::new(invalid).is_err(),
+                "{invalid} must not parse as a valid owner generation"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_identity_owns_chat_id_parsing_and_rendering() {
+        let base = AgentIdentity::from_str("omega-prime").expect("base identity");
+        assert_eq!(base.agent, AgentName::from_validated("omega-prime"));
+        assert_eq!(base.chat_id, None);
+
+        let qualified = AgentIdentity::from_str("omega-prime:1234").expect("chat identity");
+        assert_eq!(
+            qualified.chat_id,
+            Some(ChatId::from_str("1234").expect("chat id"))
+        );
+        assert_eq!(qualified.to_string(), "omega-prime:1234");
+
+        for invalid in [
+            "",
+            ":1234",
+            "omega-prime:",
+            "omega-prime:one:two",
+            "omega-prime:bad/name",
+        ] {
+            assert!(
+                AgentIdentity::from_str(invalid).is_err(),
+                "{invalid} must fail"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_id_new_matches_agent_name_validation_for_valid_value() {
+        let agent_id = AgentId::new("worker-1").expect("agent id");
+        let agent_name: AgentName = "worker-1".parse().expect("agent name");
+
+        assert_eq!(agent_id.as_str(), agent_name.as_str());
+    }
+
+    #[test]
+    fn agent_id_new_rejects_invalid_path_segments() {
+        for invalid in [
+            "",
+            ".hidden",
+            "two..dots",
+            "bad/name",
+            "bad name",
+            "role@bad.team",
+        ] {
+            assert!(
+                AgentId::new(invalid).is_err(),
+                "expected `{invalid}` to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_id_deserialize_applies_validation() {
+        let parsed: AgentId = serde_json::from_str("\"worker-2\"").expect("deserialize");
+        assert_eq!(parsed.as_str(), "worker-2");
+        let compound: AgentId =
+            serde_json::from_str("\"worker-2@test-team\"").expect("compound deserialize");
+        assert_eq!(compound.as_str(), "worker-2@test-team");
+
+        let error = serde_json::from_str::<AgentId>("\"bad/name\"").expect_err("invalid id");
+        assert!(
+            error
+                .to_string()
+                .contains("must use only ASCII letters, digits, '-' or '_'")
+        );
+    }
+
+    #[test]
+    fn iso_timestamp_from_str_round_trips_rfc3339_input() {
+        let timestamp: IsoTimestamp = "2026-07-11T01:20:17Z".parse().expect("timestamp");
+
+        assert_eq!(timestamp.to_string(), "2026-07-11T01:20:17+00:00");
+    }
+
+    #[test]
+    fn host_name_distinguishes_durable_peer_names_from_attachment_names() {
+        for attachment_name in ["192.168.128.29", "192.168.128.029", "999.1.1.1"] {
+            let host: HostName = attachment_name.parse().expect("generic host syntax");
+            assert!(
+                !host.is_durable_hostname(),
+                "{attachment_name} must not be treated as a durable peer identity"
+            );
+        }
+
+        for durable_name in ["peer.example", "peer.localhost", "peer.local", "PEER.LOCAL"] {
+            let host: HostName = durable_name.parse().expect("host");
+            assert!(
+                host.is_durable_hostname(),
+                "{durable_name} should be accepted as a durable peer identity"
+            );
+        }
+    }
+
+    #[test]
+    fn template_sha_requires_exact_lowercase_sha256_hex() {
+        let sha =
+            TemplateSha::new("d3d06622826ac021d6e65098cc412034df9cdddd7248b46283029e43ca636b72")
+                .expect("valid SHA-256 fixture");
+        assert_eq!(sha.as_str(), sha.to_string());
+
+        for invalid in [
+            "",
+            "D3D06622826AC021D6E65098CC412034DF9CDDDD7248B46283029E43CA636B72",
+            "d3d06622826ac021d6e65098cc412034df9cdddd7248b46283029e43ca636b7",
+            "d3d06622826ac021d6e65098cc412034df9cdddd7248b46283029e43ca636b7zz",
+        ] {
+            assert!(TemplateSha::new(invalid).is_err(), "{invalid} must fail");
+        }
     }
 }
