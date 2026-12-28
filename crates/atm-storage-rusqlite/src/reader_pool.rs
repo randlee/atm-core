@@ -1348,12 +1348,13 @@ mod tests {
     async fn tool_reads_are_capped_below_shared_pool_capacity() {
         let pool = Arc::new(test_pool(test_config(2, 2, Duration::from_millis(50), 2)));
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
         let tool_task = {
             let pool = Arc::clone(&pool);
             tokio::spawn(async move {
-                pool.submit_tool(Duration::from_secs(1), move |_, _| {
+                pool.submit_tool(HANG_GUARD, move |_, _| {
                     let _ = started_tx.send(());
-                    std::thread::park_timeout(Duration::from_millis(80));
+                    release_rx.recv().expect("test releases tool read");
                     Ok::<_, atm_storage::ReadLaneError>(())
                 })
                 .await
@@ -1361,7 +1362,7 @@ mod tests {
         };
         started_rx.await.expect("tool read started");
         let capped = pool
-            .submit_tool(Duration::from_millis(10), |_, _| {
+            .submit_tool(Duration::ZERO, |_, _| {
                 Ok::<_, atm_storage::ReadLaneError>(())
             })
             .await
@@ -1370,15 +1371,16 @@ mod tests {
             capped,
             atm_storage::ReadLaneError::DeadlineExpired {
                 stage: "waiting for tool read capacity",
-                budget_ms: 10,
-                elapsed_ms: 10,
+                budget_ms: 0,
+                elapsed_ms: 0,
             }
         );
-        pool.submit(Duration::from_millis(50), |_, _| {
+        pool.submit(HANG_GUARD, |_, _| {
             Ok::<_, atm_storage::ReadLaneError>("agent")
         })
         .await
         .expect("agent traffic may use the second shared worker");
+        release_tx.send(()).expect("release tool read");
         tool_task.await.expect("tool join").expect("tool result");
     }
 
@@ -1386,50 +1388,78 @@ mod tests {
     async fn bounded_queue_expires_and_rejects_saturation_without_serializing_reads() {
         let pool = Arc::new(test_pool(test_config(1, 1, Duration::from_millis(20), 1)));
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
         let active_pool = Arc::clone(&pool);
         let active_task = tokio::spawn(async move {
             active_pool
-                .submit(Duration::from_secs(1), move |_, _| {
+                .submit(HANG_GUARD, move |_, _| {
                     let _ = started_tx.send(());
-                    std::thread::park_timeout(Duration::from_millis(80));
+                    release_rx.recv().expect("test releases active read");
                     Ok::<_, atm_storage::ReadLaneError>(())
                 })
                 .await
         });
         started_rx.await.expect("worker started");
-        // The second request waits in the bounded queue and reaches its own
-        // deadline without being mistaken for an active SQLite statement.
-        let queued = pool
-            .submit(Duration::from_millis(10), |_, _| {
-                Ok::<_, atm_storage::ReadLaneError>(())
-            })
+        // Enqueue real search work with an already-expired absolute deadline.
+        let reservation = pool.reserve_worker().expect("queue has capacity");
+        let (reply, response) = tokio::sync::oneshot::channel();
+        let request = Request {
+            id: RequestId::next(&pool.inner.next_request),
+            queued_at: Instant::now(),
+            deadline: Instant::now() - Duration::from_secs(1),
+            _tool_class_slot: None,
+            run: Box::new(move |connection, target, disposition| {
+                let result = super::execute_request(
+                    connection,
+                    target,
+                    disposition,
+                    Duration::ZERO,
+                    |connection, target| {
+                        crate::search_store::execute_search(
+                            &atm_storage::MessageSearchQuery::default(),
+                            connection,
+                            target,
+                        )
+                        .map_err(crate::mailbox_reader::read_lane_storage_error)
+                    },
+                );
+                let _ = reply.send(result);
+            }),
+        };
+        pool.inner
+            .metrics
+            .queue_depth
+            .fetch_add(1, Ordering::Relaxed);
+        reservation
+            .sender
+            .send(WorkerMessage::Request(request))
             .await
-            .expect_err("queued request must expire");
-        assert_eq!(
-            queued,
-            atm_storage::ReadLaneError::DeadlineExpired {
-                stage: "waiting in queue",
-                budget_ms: 10,
-                elapsed_ms: 10,
-            }
-        );
+            .expect("enqueue expired search");
         let saturated = pool
-            .submit(Duration::from_millis(20), |_, _| {
-                Ok::<_, atm_storage::ReadLaneError>(())
-            })
+            .submit(HANG_GUARD, |_, _| Ok::<_, atm_storage::ReadLaneError>(()))
             .await
             .expect_err("full pool plus queue must fail closed");
         assert!(matches!(
             saturated,
             atm_storage::ReadLaneError::Saturated { .. }
         ));
+        release_tx.send(()).expect("release active read");
         active_task
             .await
             .expect("join active")
             .expect("active request");
-        wait_for_metrics(&pool, |metrics| metrics.queue_depth == 0)
+        let queued = response
             .await
-            .expect("worker drains the expired queued request");
+            .expect("worker returns queued search")
+            .expect_err("queued search must expire");
+        assert_eq!(
+            queued,
+            atm_storage::ReadLaneError::DeadlineExpired {
+                stage: "waiting in queue",
+                budget_ms: 0,
+                elapsed_ms: 0,
+            }
+        );
         let metrics = pool.metrics();
         assert!(metrics.expired_in_queue >= 1);
         assert!(metrics.saturated >= 1);

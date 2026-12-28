@@ -2021,20 +2021,6 @@ mod tests {
         assert!(SearchDeadline::new(std::time::Duration::ZERO).is_err());
     }
 
-    #[tokio::test]
-    async fn async_search_reader_rejects_work_that_expired_before_execution() {
-        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
-        let error = backend
-            .shared_db_for_test()
-            .submit_expired_search_for_test(MessageSearchQuery::default())
-            .await
-            .expect_err("expired queued request must not execute");
-        assert!(
-            error.to_string().contains("expired before execution"),
-            "the reader lane must reject a request after its absolute deadline"
-        );
-    }
-
     #[test]
     fn sqlite_template_catalog_round_trips_bytes_and_admits_a_decomposed_row_atomically() {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");

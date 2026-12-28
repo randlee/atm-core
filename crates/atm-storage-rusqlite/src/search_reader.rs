@@ -49,22 +49,12 @@ impl SearchReader {
             .await
             .map_err(AtmError::from)
     }
-
-    #[cfg(test)]
-    pub(crate) async fn submit_expired_for_test(
-        &self,
-        _query: MessageSearchQuery,
-    ) -> Result<MessageSearchPage, AtmError> {
-        Err(AtmError::daemon_unavailable(
-            "SQLite search reader request expired before execution",
-        ))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::SqliteStorageBackend;
-    use atm_storage::{MessageSearchQuery, SearchDeadline};
+    use atm_storage::{AtmErrorCode, MessageSearchQuery, SearchDeadline};
     use std::time::Duration;
 
     #[tokio::test]
@@ -79,5 +69,18 @@ mod tests {
             .await
             .expect("reader lane response");
         assert!(page.matches.is_empty());
+    }
+
+    #[tokio::test]
+    async fn expired_search_uses_the_real_reader_lane() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let db = backend.shared_db_for_test();
+        let error = db
+            .search_reader
+            .submit_async(MessageSearchQuery::default(), Duration::ZERO)
+            .await
+            .expect_err("expired search must not execute");
+        assert_eq!(error.code(), AtmErrorCode::MailboxLockTimeout);
+        assert!(error.message().contains("variant=deadline_expired"));
     }
 }
