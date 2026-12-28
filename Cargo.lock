@@ -493,7 +493,9 @@ dependencies = [
 name = "atm-storage-sqlserver-proof"
 version = "1.7.2"
 dependencies = [
+ "atm-error",
  "atm-storage",
+ "sc-error",
 ]
 
 [[package]]

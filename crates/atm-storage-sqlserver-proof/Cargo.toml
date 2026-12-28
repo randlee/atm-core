@@ -14,4 +14,6 @@ publish = false
 name = "atm_storage_sqlserver_proof"
 
 [dependencies]
+atm-error.workspace = true
 atm-storage.workspace = true
+sc-error.workspace = true
