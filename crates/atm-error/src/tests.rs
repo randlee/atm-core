@@ -35,7 +35,12 @@ fn every_classification_has_its_wire_class_exit_and_status() {
             "{}",
             row.wire
         );
-        assert_eq!(status_for(&error), row.status_new, "{}", row.wire);
+        assert_eq!(
+            sc_error_http::status_or(&error, ATM_STATUS, 503),
+            row.status_new,
+            "{}",
+            row.wire
+        );
     }
     assert_eq!(
         sc_error::uncovered_classes(ATM_EXIT, CLASSES),

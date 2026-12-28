@@ -747,7 +747,7 @@ impl From<&Error> for HttpErrorBody {
 }
 
 pub(crate) fn error_response(error: Error) -> Response {
-    let status = StatusCode::from_u16(atm_error::status_for(&error))
+    let status = StatusCode::from_u16(sc_error_http::status_or(&error, atm_error::ATM_STATUS, 503))
         .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     if [
         atm_error::ATM_MAILBOX_LOCK_TIMEOUT,

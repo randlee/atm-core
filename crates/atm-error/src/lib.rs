@@ -42,20 +42,12 @@ pub const ATM_EXIT: &sc_error_cli::ExitTable = &[
     (TIMEOUT, 9),
 ];
 /// HTTP statuses by rejection class; all other classes use the caller's 503 default.
-pub const ATM_STATUS: &[(sc_error::Class, u16)] = &[
+pub const ATM_STATUS: &sc_error_http::StatusTable = &[
     (ARGUMENT, 400),
     (NOT_FOUND, 400),
     (CONFLICT, 400),
     (PERMISSION, 400),
 ];
-/// Look up an HTTP status by class, defaulting to 503.
-// Remove this fallback and restore sc-error-http when 0.2.3 ships (atm-phase-bx.53).
-pub fn status_for(error: &sc_error::Error) -> u16 {
-    ATM_STATUS
-        .iter()
-        .find(|(class, _)| *class == error.class())
-        .map_or(503, |(_, status)| *status)
-}
 /// Classes representing invalid or refused requests.
 pub const VALIDATION_CLASSES: &[sc_error::Class] = &[ARGUMENT, NOT_FOUND, CONFLICT, PERMISSION];
 /// Codes that retain daemon usage exit status 64.

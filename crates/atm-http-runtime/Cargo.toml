@@ -18,6 +18,7 @@ test-support = []
 [dependencies]
 atm-error.workspace = true
 sc-error.workspace = true
+sc-error-http.workspace = true
 sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-herdr.workspace = true
