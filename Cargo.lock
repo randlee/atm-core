@@ -337,6 +337,8 @@ name = "atm-herdr"
 version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
+ "atm-error",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "serde_json",
  "tokio",

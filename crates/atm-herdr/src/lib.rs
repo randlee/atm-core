@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub use atm_core::HerdrAgentName;
-use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::{HerdrSession, RequestDeadline};
 
 mod doctor_probe;
@@ -121,83 +120,68 @@ pub enum HerdrError {
     },
 }
 
-impl From<HerdrError> for AtmError {
+impl From<HerdrError> for sc_error::Error {
     fn from(error: HerdrError) -> Self {
-        let (code, message) = match error {
-            HerdrError::AgentBlocked => (
-                AtmErrorCode::PostSendHerdrPromptFailed,
-                "Herdr agent is blocked".to_owned(),
-            ),
-            HerdrError::AgentNotFound => (
-                AtmErrorCode::HerdrAgentNotVisible,
-                "Herdr agent was not found".to_owned(),
-            ),
-            HerdrError::AgentNotReady => (
-                AtmErrorCode::HerdrAgentNotVisible,
-                "Herdr agent is not ready".to_owned(),
-            ),
-            HerdrError::AgentTargetAmbiguous => (
-                AtmErrorCode::HerdrAgentNotVisible,
-                "Herdr agent target is ambiguous".to_owned(),
-            ),
-            HerdrError::AgentNotRunning => (
-                AtmErrorCode::HerdrAgentNotVisible,
-                "Herdr agent is not running".to_owned(),
-            ),
-            HerdrError::AgentPromptStalled => (
-                AtmErrorCode::HerdrPromptFailed,
-                "Herdr prompt stalled".to_owned(),
-            ),
-            HerdrError::ServerNotRunning | HerdrError::TimedOut | HerdrError::Timeout => (
-                AtmErrorCode::HerdrUnavailable,
-                "Herdr server is unavailable".to_owned(),
-            ),
-            HerdrError::ProtocolMismatch { message } => (
-                AtmErrorCode::HerdrUnavailable,
-                if message.is_empty() {
+        match error {
+            HerdrError::AgentBlocked => {
+                atm_error::atm_post_send_herdr_prompt_failed("Herdr agent is blocked")
+            }
+            HerdrError::AgentNotFound => {
+                atm_error::atm_herdr_agent_not_visible("Herdr agent was not found")
+            }
+            HerdrError::AgentNotReady => {
+                atm_error::atm_herdr_agent_not_visible("Herdr agent is not ready")
+            }
+            HerdrError::AgentTargetAmbiguous => {
+                atm_error::atm_herdr_agent_not_visible("Herdr agent target is ambiguous")
+            }
+            HerdrError::AgentNotRunning => {
+                atm_error::atm_herdr_agent_not_visible("Herdr agent is not running")
+            }
+            HerdrError::AgentPromptStalled => {
+                atm_error::atm_herdr_prompt_failed("Herdr prompt stalled")
+            }
+            HerdrError::ServerNotRunning | HerdrError::TimedOut | HerdrError::Timeout => {
+                atm_error::atm_herdr_unavailable("Herdr server is unavailable")
+            }
+            HerdrError::ProtocolMismatch { message } => {
+                atm_error::atm_herdr_unavailable(if message.is_empty() {
                     "Herdr server is unavailable".to_owned()
                 } else {
                     format!("Herdr protocol mismatch: {message}")
-                },
-            ),
-            HerdrError::ServerUnavailable { message, .. } => (
-                AtmErrorCode::HerdrUnavailable,
-                if message.is_empty() {
+                })
+            }
+            HerdrError::ServerUnavailable { message, .. } => {
+                atm_error::atm_herdr_unavailable(if message.is_empty() {
                     "Herdr server is unavailable".to_owned()
                 } else {
                     format!("Herdr server is unavailable: {message}")
-                },
-            ),
-            HerdrError::InvalidAgentName => (
-                AtmErrorCode::HerdrPromptFailed,
-                "Herdr agent name is invalid".to_owned(),
-            ),
-            HerdrError::EmptyAgentPrompt => (
-                AtmErrorCode::HerdrPromptFailed,
-                "Herdr prompt is empty".to_owned(),
-            ),
-            HerdrError::InternalError { message } => (
-                AtmErrorCode::HerdrPromptFailed,
-                if message.is_empty() {
+                })
+            }
+            HerdrError::InvalidAgentName => {
+                atm_error::atm_herdr_prompt_failed("Herdr agent name is invalid")
+            }
+            HerdrError::EmptyAgentPrompt => {
+                atm_error::atm_herdr_prompt_failed("Herdr prompt is empty")
+            }
+            HerdrError::InternalError { message } => {
+                atm_error::atm_herdr_prompt_failed(if message.is_empty() {
                     "Herdr returned an internal error".to_owned()
                 } else {
                     format!("Herdr returned an internal error: {message}")
-                },
-            ),
-            HerdrError::Unavailable { retry_after } => (
-                AtmErrorCode::HerdrUnavailable,
-                format!("Herdr process breaker is open; retry after {retry_after:?}"),
-            ),
-            HerdrError::Advisory { code, message } => (
-                AtmErrorCode::HerdrPromptFailed,
-                if message.is_empty() {
+                })
+            }
+            HerdrError::Unavailable { retry_after } => atm_error::atm_herdr_unavailable(format!(
+                "Herdr process breaker is open; retry after {retry_after:?}"
+            )),
+            HerdrError::Advisory { code, message } => {
+                atm_error::atm_herdr_prompt_failed(if message.is_empty() {
                     format!("Herdr command failed with {code}")
                 } else {
                     format!("Herdr command failed with {code}: {message}")
-                },
-            ),
-        };
-        AtmError::new(code, message)
+                })
+            }
+        }
     }
 }
 
@@ -319,7 +303,7 @@ pub enum HerdrBreakerState {
 pub struct HerdrBreakerSnapshot {
     pub state: HerdrBreakerState,
     pub consecutive_failures: u32,
-    pub last_error_code: Option<AtmErrorCode>,
+    pub last_error_code: Option<sc_error::Code>,
     pub last_error_detail: Option<String>,
 }
 
@@ -329,7 +313,7 @@ struct BreakerState {
     opened_at: Option<Instant>,
     half_open_probe: bool,
     retry_after_override: Option<Duration>,
-    last_error_code: Option<AtmErrorCode>,
+    last_error_code: Option<sc_error::Code>,
     last_error_detail: Option<String>,
 }
 
@@ -450,9 +434,13 @@ impl HerdrSpawnBreaker {
             state.opened_at = Some(self.clock.now());
             state.half_open_probe = false;
             state.retry_after_override = retry_after;
-            state.last_error_code = error.map(|error| AtmError::from(error.clone()).code());
-            state.last_error_detail =
-                error.map(|error| AtmError::from(error.clone()).detail().to_owned());
+            state.last_error_code = error.map(|error| sc_error::Error::from(error.clone()).code());
+            state.last_error_detail = error.map(|error| {
+                sc_error::Error::from(error.clone())
+                    .fields()
+                    .message
+                    .into_owned()
+            });
         }
     }
 
@@ -1194,7 +1182,7 @@ mod tests {
         let snapshot = breaker.snapshot();
         assert_eq!(
             snapshot.last_error_code,
-            Some(AtmErrorCode::HerdrUnavailable)
+            Some(atm_error::ATM_HERDR_UNAVAILABLE)
         );
         assert_eq!(
             snapshot.last_error_detail.as_deref(),

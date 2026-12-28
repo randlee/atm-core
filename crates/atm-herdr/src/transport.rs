@@ -7,7 +7,6 @@ use atm_core::HerdrAgentName;
 use atm_core::doctor::{
     HerdrEndpointDisplay, HerdrEndpointDisplayRoot, HerdrTransportKind, HerdrVersion,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::{HerdrSession, RequestDeadline};
 use serde_json::Value;
 
@@ -42,16 +41,16 @@ impl HerdrClientConfig {
         transport: HerdrTransportKind,
         binary_path: Option<PathBuf>,
         socket_path: Option<PathBuf>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         for (key, path) in [
             ("binary_path", binary_path.as_ref()),
             ("socket_path", socket_path.as_ref()),
         ] {
             if let Some(path) = path.filter(|path| !path.is_absolute()) {
-                return Err(AtmError::new(
-                    AtmErrorCode::ConfigParseFailed,
-                    format!("[herdr] {key} must be absolute: {}", path.display()),
-                ));
+                return Err(atm_error::atm_config_parse_failed(format!(
+                    "[herdr] {key} must be absolute: {}",
+                    path.display()
+                )));
             }
         }
         Ok(Self {
