@@ -4,7 +4,6 @@ use atm_core::protocol::{
     CompatibilityPreflight, CompatibilityVerdict, HttpApiVersion, ReleaseVersion, RequestEnvelope,
     ResponseEnvelope,
 };
-use atm_storage::AtmError;
 
 use crate::{DaemonLocalIpcEndpoint, exchange_request};
 
@@ -54,7 +53,7 @@ impl Connection<Unverified> {
         daemon_release: ReleaseVersion,
         daemon_schema_version: u16,
         daemon_http_api_version: HttpApiVersion,
-    ) -> Result<Connection<VersionVerified>, AtmError> {
+    ) -> Result<Connection<VersionVerified>, sc_error::Error> {
         Ok(Connection {
             preflight: self.preflight,
             state: VersionVerified {
@@ -84,7 +83,7 @@ impl Connection<VersionVerified> {
         endpoint: &DaemonLocalIpcEndpoint,
         request: RequestEnvelope,
         request_deadline: Duration,
-    ) -> Result<ResponseEnvelope, AtmError> {
+    ) -> Result<ResponseEnvelope, sc_error::Error> {
         exchange_request(endpoint, &request, request_deadline)
     }
 }
@@ -96,7 +95,7 @@ pub fn verify_connection_compatibility(
     endpoint: &DaemonLocalIpcEndpoint,
     preflight: CompatibilityPreflight,
     request_deadline: Duration,
-) -> Result<Connection<VersionVerified>, AtmError> {
+) -> Result<Connection<VersionVerified>, sc_error::Error> {
     let response = exchange_request(
         endpoint,
         &RequestEnvelope::CompatibilityPreflight(preflight.clone()),
@@ -105,7 +104,7 @@ pub fn verify_connection_compatibility(
     let verdict = match response {
         ResponseEnvelope::CompatibilityVerdict(verdict) => verdict,
         other => {
-            return Err(AtmError::daemon_unavailable(format!(
+            return Err(atm_error::atm_daemon_unavailable(format!(
                 "daemon returned an unexpected response for compatibility preflight: {other:?}"
             )));
         }
@@ -129,7 +128,7 @@ pub fn verify_connection_compatibility(
             client_http_api_version,
             daemon_http_api_version,
             code,
-        } => Err(AtmError::new(
+        } => Err(atm_error::from_code_with_defaults(
             code,
             format!(
                 "ATM compatibility mismatch: client release {client_release}, daemon release {daemon_release}; schema {client_schema_version}/{daemon_schema_version}; HTTP API {client_http_api_version}/{daemon_http_api_version}"
