@@ -58,6 +58,31 @@ struct GraftReceiverLeaseEntry {
     invalidate_wait_observer: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
+#[cfg(test)]
+impl GraftReceiverLeaseEntry {
+    fn signal_load_wait(&self) {
+        if let Some(observer) = self
+            .load_wait_observer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = observer.send(());
+        }
+    }
+
+    fn signal_invalidate_wait(&self) {
+        if let Some(observer) = self
+            .invalidate_wait_observer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = observer.send(());
+        }
+    }
+}
+
 #[derive(Default)]
 enum GraftReceiverLeaseState {
     #[default]
@@ -92,14 +117,7 @@ impl GraftReceiverLeaseCache {
     ) -> Result<MutexGuard<'entry, GraftReceiverLeaseState>, Error> {
         while matches!(*state, GraftReceiverLeaseState::Loading) {
             #[cfg(test)]
-            if let Some(observer) = entry
-                .load_wait_observer
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take()
-            {
-                let _ = observer.send(());
-            }
+            entry.signal_load_wait();
             let remaining = expires_at.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(atm_error::atm_daemon_unavailable_default(
@@ -162,14 +180,7 @@ impl GraftReceiverLeaseCache {
         // an older lookup that began before the mutation.
         while matches!(*state, GraftReceiverLeaseState::Loading) {
             #[cfg(test)]
-            if let Some(observer) = entry
-                .invalidate_wait_observer
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take()
-            {
-                let _ = observer.send(());
-            }
+            entry.signal_invalidate_wait();
             state = entry
                 .changed
                 .wait(state)
@@ -198,18 +209,7 @@ impl GraftReceiverLeaseCache {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match &*state {
-                GraftReceiverLeaseState::Cached(cached)
-                    if cached.expires_at > {
-                        #[cfg(test)]
-                        {
-                            self.snapshot_now()
-                        }
-                        #[cfg(not(test))]
-                        {
-                            Instant::now()
-                        }
-                    } =>
-                {
+                GraftReceiverLeaseState::Cached(cached) if cached.expires_at > self.now() => {
                     return Ok(cached.lease.clone());
                 }
                 GraftReceiverLeaseState::Loading => {
@@ -241,16 +241,7 @@ impl GraftReceiverLeaseCache {
                         Ok(lease) => {
                             *state = GraftReceiverLeaseState::Cached(CachedGraftReceiverLease {
                                 lease: lease.clone(),
-                                expires_at: {
-                                    #[cfg(test)]
-                                    {
-                                        self.snapshot_now()
-                                    }
-                                    #[cfg(not(test))]
-                                    {
-                                        Instant::now()
-                                    }
-                                } + self.ttl,
+                                expires_at: self.now() + self.ttl,
                             });
                         }
                         Err(_) => *state = GraftReceiverLeaseState::Empty,
@@ -271,12 +262,19 @@ impl GraftReceiverLeaseCache {
         }
     }
 
-    #[cfg(test)]
-    fn snapshot_now(&self) -> Instant {
-        self.test_clock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .unwrap_or_else(Instant::now)
+    #[inline(always)]
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            self.test_clock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(Instant::now)
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
     }
 
     #[cfg(test)]
