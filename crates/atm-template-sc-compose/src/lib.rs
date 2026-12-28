@@ -314,16 +314,6 @@ fn checked_body(
         })
 }
 
-// Remove if sc-compose adds a trailing newline policy (randlee/sc-compose#1369).
-fn text_as_in_1_9(result: &sc_composer::ComposeResult) -> &str {
-    let text = result.rendered_text.as_str();
-    match text.strip_suffix("\r\n") {
-        Some(_) if result.resolved_files.len() > 1 => text,
-        Some(body) => body,
-        None => text.strip_suffix('\n').unwrap_or(text),
-    }
-}
-
 impl sealed::Sealed for ScComposeTemplateComposer {}
 
 impl TemplateComposer for ScComposeTemplateComposer {
@@ -359,7 +349,7 @@ impl TemplateComposer for ScComposeTemplateComposer {
         let request = compose_request(source_path, vars, root)?;
         let result = sc_composer::compose(&request).map_err(composition_error)?;
         checked_body(
-            text_as_in_1_9(&result),
+            &result.rendered_text,
             from_sc_output_format(OutputFormat::from_template_path(source_path)),
             source_path,
             result.failing_pass,
@@ -412,7 +402,7 @@ impl TemplateComposer for ScComposeTemplateComposer {
         )
         .map_err(composition_error)?;
         checked_body(
-            text_as_in_1_9(&result),
+            &result.rendered_text,
             output_format,
             &path,
             result.failing_pass,
@@ -1435,7 +1425,8 @@ mod tests {
         );
         fs::remove_dir_all(&root).expect("remove isolated template root");
 
-        assert_eq!(result.expect("in-root render").text, "hello Rand");
+        // sc-compose ADR-0026 D13 preserves the final template newline.
+        assert_eq!(result.expect("in-root render").text, "hello Rand\n");
         assert_eq!(composer.root_render_calls(), 1);
     }
 
@@ -1516,18 +1507,24 @@ mod tests {
             )
             .expect("compose through adapter");
 
-        assert_eq!(rendered.text, "Hello Rand!");
+        assert_eq!(rendered.text, "Hello Rand!\n");
     }
 
     #[test]
-    fn trailing_variable_newlines_match_sc_compose_1_9() {
+    fn trailing_variable_newlines_match_sc_compose_1_11() {
         let root = temporary_root("variable-trailing-newline");
         let path = root.join("template.j2");
         let vars = Map::from_iter([("x".to_owned(), Value::String("Rand\n\n".to_owned()))]);
         let composer = ScComposeTemplateComposer::new();
-        for raw in [
-            "---\nrequired_variables:\n  - x\n---\nHello {{ x }}\n",
-            "---\r\nrequired_variables:\r\n  - x\r\n---\r\nHello {{ x }}\r\n",
+        for (raw, expected) in [
+            (
+                "---\nrequired_variables:\n  - x\n---\nHello {{ x }}\n",
+                "Hello Rand\n",
+            ),
+            (
+                "---\r\nrequired_variables:\r\n  - x\r\n---\r\nHello {{ x }}\r\n",
+                "Hello Rand\r\n",
+            ),
         ] {
             fs::write(&path, raw).expect("write template");
             let file = TemplateSource::file_backed(
@@ -1544,14 +1541,14 @@ mod tests {
                     .render_within_root(&file, &vars, &template_root)
                     .unwrap()
                     .text,
-                "Hello Rand"
+                expected
             );
             assert_eq!(
                 composer
                     .render_without_includes(&stored, &vars)
                     .unwrap()
                     .text,
-                "Hello Rand"
+                expected
             );
         }
         fs::remove_dir_all(&root).expect("remove isolated template root");
