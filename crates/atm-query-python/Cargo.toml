@@ -9,6 +9,7 @@ authors.workspace = true
 license.workspace = true
 description = "Local read-only SQLite analyst interface for ATM's stable query view."
 repository.workspace = true
+homepage.workspace = true
 
 [lib]
 name = "atm_query"

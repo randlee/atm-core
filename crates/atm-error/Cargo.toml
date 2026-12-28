@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "Shared ATM error-code vocabulary used by storage and service layers."
 
 [dependencies]

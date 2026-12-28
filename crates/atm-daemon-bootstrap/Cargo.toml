@@ -7,6 +7,7 @@ authors.workspace = true
 license.workspace = true
 description = "Shared same-host ATM daemon bootstrap helpers."
 repository.workspace = true
+homepage.workspace = true
 
 [features]
 benchmark-harness = []

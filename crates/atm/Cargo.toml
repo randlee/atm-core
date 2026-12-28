@@ -8,6 +8,7 @@ authors.workspace = true
 license.workspace = true
 description = "CLI for local agent team mail workflows."
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://docs.rs/agent-team-mail"
 readme = "../../README.md"
 keywords = ["agent", "mail", "cli", "teams", "workflow"]

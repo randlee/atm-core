@@ -13,6 +13,7 @@ authors.workspace = true
 license.workspace = true
 description = "PyO3 bindings for the typed atm-graft client."
 repository.workspace = true
+homepage.workspace = true
 
 [lib]
 name = "atm_graft_python"

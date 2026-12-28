@@ -8,6 +8,7 @@ authors.workspace = true
 license.workspace = true
 description = "ATM daemon runtime crate scaffold."
 repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 tokio.workspace = true
