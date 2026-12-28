@@ -1,210 +1,100 @@
-//! Stable ATM error-code vocabulary shared across crate layers.
-//!
-//! This crate is intentionally dependency-light so lower-layer contracts can
-//! classify failures without depending on the higher-level `atm-core` crate.
+//! Stable ATM error codes and adapters shared across crate layers.
+pub mod code_serde;
+mod codes;
+mod wire;
 
-mod error_codes;
+pub use codes::*;
+pub use wire::{ErrorWire, UnknownAtmErrorCode};
 
-pub use error_codes::{AtmErrorCode, UnknownAtmErrorCode};
+/// CLI exit codes by error class; unlisted classes use exit code 1.
+pub const ATM_EXIT: &sc_error_cli::ExitTable = &[
+    (ARGUMENT, 3),
+    (NOT_FOUND, 3),
+    (CONFLICT, 3),
+    (PERMISSION, 3),
+    (CONFIG, 2),
+    (RUNTIME, 4),
+    (STORE, 5),
+    (FILE_REFERENCE, 6),
+    (OBSERVABILITY, 7),
+    (SERIALIZATION, 8),
+    (TIMEOUT, 9),
+];
+/// HTTP statuses by rejection class; all other classes use the caller's 503 default.
+pub const ATM_STATUS: &sc_error_http::StatusTable = &[
+    (ARGUMENT, 400),
+    (NOT_FOUND, 400),
+    (CONFLICT, 400),
+    (PERMISSION, 400),
+];
+/// Classes representing invalid or refused requests.
+pub const VALIDATION_CLASSES: &[sc_error::Class] = &[ARGUMENT, NOT_FOUND, CONFLICT, PERMISSION];
+/// Codes that retain daemon usage exit status 64.
+pub const DAEMON_USAGE_EXIT_CODES: &[sc_error::Code] = &[
+    ATM_MESSAGE_VALIDATION_FAILED,
+    ATM_TASK_NOT_FOUND,
+    ATM_TASK_ALREADY_ACTIVE,
+    ATM_TASK_ALREADY_CLOSED,
+    ATM_TASK_NOT_COUNTERPARTY,
+    ATM_TASK_STALE_COUNTERPARTY,
+    ATM_TASK_MOVE_INVALID,
+    ATM_TASK_MAX_ACTIVE_REACHED,
+    ATM_PEER_WIRE_MODE_INVALID,
+    ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN,
+    ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED,
+    ATM_HOOK_MODULE_INVALID,
+    ATM_CRON_EXPR_INVALID,
+    ATM_CRON_TRIGGER_DELAY_INVALID,
+    ATM_HOOK_REFUSED,
+    ATM_CONFIG_PARSE_FAILED,
+    ATM_CONFIG_HOME_UNAVAILABLE,
+    ATM_DAEMON_SERVING_STATE_REJECTED,
+];
 
-#[cfg(test)]
-mod tests {
-    use super::AtmErrorCode;
-
-    #[test]
-    fn remote_delivery_unconfirmed_keeps_its_stable_wire_code() {
-        assert_eq!(
-            AtmErrorCode::RemoteDeliveryUnconfirmed.as_str(),
-            "REMOTE_DELIVERY_UNCONFIRMED"
-        );
-        assert_eq!(
-            "REMOTE_DELIVERY_UNCONFIRMED".parse::<AtmErrorCode>(),
-            Ok(AtmErrorCode::RemoteDeliveryUnconfirmed)
-        );
-    }
-
-    #[test]
-    fn peer_wire_policy_error_codes_keep_their_stable_wire_spellings() {
-        for (code, wire) in [
-            (
-                AtmErrorCode::PeerWireModeInvalid,
-                "ATM_PEER_WIRE_MODE_INVALID",
-            ),
-            (
-                AtmErrorCode::PeerWireModeSourceForbidden,
-                "ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN",
-            ),
-            (
-                AtmErrorCode::PeerWirePlaintextAuthenticationRequired,
-                "ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED",
-            ),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
-
-    #[test]
-    fn timeout_and_protocol_error_codes_keep_their_stable_wire_spellings() {
-        for (code, wire) in [
-            (AtmErrorCode::TransportTimeout, "ATM_TRANSPORT_TIMEOUT"),
-            (
-                AtmErrorCode::TransportProtocolFailed,
-                "ATM_TRANSPORT_PROTOCOL_FAILED",
-            ),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
-
-    #[test]
-    fn hook_and_cron_error_codes_keep_their_stable_wire_spellings() {
-        for (code, wire) in [
-            (AtmErrorCode::HookModuleInvalid, "ATM_HOOK_MODULE_INVALID"),
-            (AtmErrorCode::CronExprInvalid, "ATM_CRON_EXPR_INVALID"),
-            (
-                AtmErrorCode::CronTriggerDelayInvalid,
-                "ATM_CRON_TRIGGER_DELAY_INVALID",
-            ),
-            (AtmErrorCode::HookRefused, "ATM_HOOK_REFUSED"),
-            (AtmErrorCode::HookExit, "ATM_HOOK_EXIT"),
-            (AtmErrorCode::HookTimeout, "ATM_HOOK_TIMEOUT"),
-            (AtmErrorCode::HookMalformed, "ATM_HOOK_MALFORMED"),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
-
-    #[test]
-    fn blocking_bridge_deadline_codes_keep_distinct_stable_wire_spellings() {
-        for (code, wire) in [
-            (
-                AtmErrorCode::BlockingBridgeDeadlineBeforeStart,
-                "ATM_BLOCKING_BRIDGE_DEADLINE_BEFORE_START",
-            ),
-            (
-                AtmErrorCode::BlockingBridgeDeadlineAfterStart,
-                "ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START",
-            ),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
-
-    #[test]
-    fn error_codes_round_trip_through_json() {
-        let code = AtmErrorCode::MessageValidationFailed;
-        let encoded = serde_json::to_string(&code).expect("serialize error code");
-        let decoded: AtmErrorCode = serde_json::from_str(&encoded).expect("deserialize error code");
-
-        assert_eq!(decoded, code);
-    }
-
-    #[test]
-    fn task_rejection_codes_keep_distinct_stable_wire_spellings() {
-        for (code, wire) in [
-            (AtmErrorCode::TaskNotFound, "ATM_TASK_NOT_FOUND"),
-            (AtmErrorCode::TaskAlreadyActive, "ATM_TASK_ALREADY_ACTIVE"),
-            (AtmErrorCode::TaskAlreadyClosed, "ATM_TASK_ALREADY_CLOSED"),
-            (
-                AtmErrorCode::TaskNotCounterparty,
-                "ATM_TASK_NOT_COUNTERPARTY",
-            ),
-            (
-                AtmErrorCode::TaskStaleCounterparty,
-                "ATM_TASK_STALE_COUNTERPARTY",
-            ),
-            (AtmErrorCode::TaskMoveInvalid, "ATM_TASK_MOVE_INVALID"),
-            (
-                AtmErrorCode::TaskMaxActiveReached,
-                "ATM_TASK_MAX_ACTIVE_REACHED",
-            ),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
-
-    #[test]
-    fn retained_diagnostics_codes_keep_distinct_stable_wire_spellings() {
-        for (code, wire) in [
-            (
-                AtmErrorCode::RetainedDiagnosticsHealthOk,
-                "ATM_RETAINED_DIAGNOSTICS_HEALTH_OK",
-            ),
-            (
-                AtmErrorCode::WarningRetainedDiagnosticsDegraded,
-                "ATM_WARNING_RETAINED_DIAGNOSTICS_DEGRADED",
-            ),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
-
-    #[test]
-    fn template_send_error_codes_keep_their_stable_wire_spelling() {
-        for (code, wire) in [
-            (AtmErrorCode::TemplateLoadFailed, "TEMPLATE_LOAD_FAILED"),
-            (
-                AtmErrorCode::TemplateHashApiFailed,
-                "TEMPLATE_HASH_API_FAILED",
-            ),
-            (
-                AtmErrorCode::TemplateInspectionParseFailed,
-                "TEMPLATE_INSPECTION_PARSE_FAILED",
-            ),
-            (
-                AtmErrorCode::TemplateRequiredVariableMissing,
-                "TEMPLATE_REQUIRED_VARIABLE_MISSING",
-            ),
-            (
-                AtmErrorCode::TemplateVariableResolutionFailed,
-                "TEMPLATE_VARIABLE_RESOLUTION_FAILED",
-            ),
-            (
-                AtmErrorCode::TemplateRenderVerificationFailed,
-                "TEMPLATE_RENDER_VERIFICATION_FAILED",
-            ),
-            (
-                AtmErrorCode::TemplateIncludeUnresolved,
-                "TEMPLATE_INCLUDE_UNRESOLVED",
-            ),
-            (
-                AtmErrorCode::TemplateClassificationInvalid,
-                "TEMPLATE_CLASSIFICATION_INVALID",
-            ),
-            (
-                AtmErrorCode::TemplateWorkflowInvalid,
-                "TEMPLATE_WORKFLOW_INVALID",
-            ),
-            (
-                AtmErrorCode::TemplateWorkflowValueInvalid,
-                "TEMPLATE_WORKFLOW_VALUE_INVALID",
-            ),
-            (AtmErrorCode::TemplateTagReserved, "TEMPLATE_TAG_RESERVED"),
-            (
-                AtmErrorCode::WorkflowQueryInvalid,
-                "ATM_WORKFLOW_QUERY_INVALID",
-            ),
-            (
-                AtmErrorCode::WorkflowTelemetryConfigInvalid,
-                "ATM_WORKFLOW_TELEMETRY_CONFIG_INVALID",
-            ),
-            (
-                AtmErrorCode::TelemetryExportConfigInvalid,
-                "ATM_TELEMETRY_EXPORT_CONFIG_INVALID",
-            ),
-            (
-                AtmErrorCode::WorkflowTelemetryDropped,
-                "ATM_WORKFLOW_TELEMETRY_DROPPED",
-            ),
-        ] {
-            assert_eq!(code.as_str(), wire);
-            assert_eq!(wire.parse::<AtmErrorCode>(), Ok(code));
-        }
-    }
+/// Resolve a known ATM wire code.
+pub fn code_from_wire(wire: &str) -> Option<sc_error::Code> {
+    ALL.iter().copied().find(|code| code.wire() == wire)
 }
+/// Render the existing ATM message and recovery-line format.
+pub fn render(error: &sc_error::Error) -> String {
+    let fields = error.fields();
+    let mut message = fields.message.into_owned();
+    for hint in fields.hints {
+        message.push_str("\n  Recovery: ");
+        message.push_str(&hint);
+    }
+    message
+}
+/// Classify codes whose delivery may have taken effect.
+pub fn is_delivery_uncertain(code: sc_error::Code) -> bool {
+    [
+        ATM_DAEMON_MAY_HAVE_EXECUTED,
+        REMOTE_DELIVERY_UNCONFIRMED,
+        ATM_WAIT_TIMEOUT,
+    ]
+    .contains(&code)
+}
+/// Preserve the established JSON serialization failure text.
+pub fn json_error(source: impl std::fmt::Display) -> sc_error::Error {
+    atm_serialization_failed(format!("json error: {source}"))
+}
+/// Preserve the established TOML parse failure text.
+pub fn toml_error(source: impl std::fmt::Display) -> sc_error::Error {
+    atm_config_parse_failed(format!("toml error: {source}"))
+}
+/// Attach one recovery hint matched to the observability bootstrap failure.
+pub fn observability_bootstrap(detail: impl std::fmt::Display) -> sc_error::Error {
+    let detail = detail.to_string();
+    let hint = if detail.starts_with("failed to create retained log directory") {
+        "Create the retained-log directory or repair its ownership and permissions, then retry."
+    } else if detail.starts_with("failed to open retained log file") {
+        "Make the retained log path a writable regular file, then retry."
+    } else if detail.starts_with("invalid ATM_LOG value") {
+        "Set ATM_LOG to trace, debug, info, warn, error, or off, then retry."
+    } else {
+        "Check the retained-log directory and file permissions, then restart the daemon."
+    };
+    atm_observability_bootstrap_failed(detail).with_hint(hint)
+}
+#[cfg(test)]
+mod tests;
