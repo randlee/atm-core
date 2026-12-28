@@ -80,15 +80,15 @@ fn template_load_error(cause: impl std::fmt::Display) -> AtmError {
 
 /// Names each failed variable without exposing the upstream absolute path.
 /// ATM's public send and read boundaries add the durable template context.
-fn validation_error(error: &sc_composer::ValidationError) -> AtmError {
-    let missing_required = error
-        .diagnostics()
+fn validation_error(error: &ComposeError) -> AtmError {
+    let diagnostics = error.detail::<sc_composer::ValidationDiagnostics>();
+    let diagnostics = diagnostics.map_or(&[][..], |diagnostics| diagnostics.0.as_slice());
+    let missing_required = diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.code.as_str() == "ERR_VAL_MISSING_REQUIRED");
-    let diagnostics = error
-        .diagnostics()
+        .any(|diagnostic| diagnostic.code == sc_composer::codes::ERR_VAL_MISSING_REQUIRED);
+    let diagnostics = diagnostics
         .iter()
-        .map(|diagnostic| format!("{}: {}", diagnostic.code.as_str(), diagnostic.message))
+        .map(|diagnostic| format!("{}: {}", diagnostic.code.wire(), diagnostic.message))
         .collect::<Vec<_>>();
     if diagnostics.is_empty() {
         return validation_error_without_diagnostics();
@@ -108,12 +108,15 @@ fn validation_error_without_diagnostics() -> AtmError {
 }
 
 fn composition_error(error: ComposeError) -> AtmError {
-    match error {
-        ComposeError::Include(error) => AtmError::template_include_unresolved(error),
-        ComposeError::Resolve(error) => AtmError::template_include_unresolved(error),
-        ComposeError::Validation(error) => validation_error(&error),
-        ComposeError::Render(error) => AtmError::template_render_verification_failed(error),
-        ComposeError::Config(error) => inspection_parse_error(error),
+    let class = error.class();
+    if class == sc_composer::codes::INCLUDE || class == sc_composer::codes::RESOLVE {
+        AtmError::template_include_unresolved(error)
+    } else if class == sc_composer::codes::VALIDATION {
+        validation_error(&error)
+    } else if class == sc_composer::codes::CONFIG {
+        inspection_parse_error(error)
+    } else {
+        AtmError::template_render_verification_failed(error)
     }
 }
 
@@ -126,12 +129,13 @@ fn inspection_parse_error(cause: impl std::fmt::Display) -> AtmError {
 }
 
 fn inspection_error(error: ComposeError) -> AtmError {
-    match error {
-        ComposeError::Include(error) => AtmError::template_include_unresolved(error),
-        ComposeError::Resolve(error) => AtmError::template_include_unresolved(error),
-        ComposeError::Validation(error) => AtmError::template_render_verification_failed(error),
-        ComposeError::Render(error) => AtmError::template_render_verification_failed(error),
-        ComposeError::Config(error) => inspection_parse_error(error),
+    let class = error.class();
+    if class == sc_composer::codes::INCLUDE || class == sc_composer::codes::RESOLVE {
+        AtmError::template_include_unresolved(error)
+    } else if class == sc_composer::codes::CONFIG {
+        inspection_parse_error(error)
+    } else {
+        AtmError::template_render_verification_failed(error)
     }
 }
 
@@ -166,8 +170,7 @@ fn upstream_frontmatter(
         .metadata()
         .iter()
         .map(|(name, value)| {
-            value
-                .to_json_value()
+            serde_json::to_value(value)
                 .map(|value| (name.clone(), value))
                 .map_err(inspection_parse_error)
         })
@@ -311,6 +314,16 @@ fn checked_body(
         })
 }
 
+// Remove if sc-compose adds a trailing newline policy (randlee/sc-compose#1369).
+fn text_as_in_1_9(result: &sc_composer::ComposeResult) -> &str {
+    let text = result.rendered_text.as_str();
+    match text.strip_suffix("\r\n") {
+        Some(_) if result.resolved_files.len() > 1 => text,
+        Some(body) => body,
+        None => text.strip_suffix('\n').unwrap_or(text),
+    }
+}
+
 impl sealed::Sealed for ScComposeTemplateComposer {}
 
 impl TemplateComposer for ScComposeTemplateComposer {
@@ -346,7 +359,7 @@ impl TemplateComposer for ScComposeTemplateComposer {
         let request = compose_request(source_path, vars, root)?;
         let result = sc_composer::compose(&request).map_err(composition_error)?;
         checked_body(
-            &result.rendered_text,
+            text_as_in_1_9(&result),
             from_sc_output_format(OutputFormat::from_template_path(source_path)),
             source_path,
             result.failing_pass,
@@ -399,7 +412,7 @@ impl TemplateComposer for ScComposeTemplateComposer {
         )
         .map_err(composition_error)?;
         checked_body(
-            &result.rendered_text,
+            text_as_in_1_9(&result),
             output_format,
             &path,
             result.failing_pass,
@@ -1403,7 +1416,8 @@ mod tests {
 
         let canonical_root = ConfiningRoot::new(&root)
             .expect("canonical root")
-            .into_inner();
+            .as_path()
+            .to_path_buf();
         let source = TemplateSource::file_backed(
             fs::read(&template_path).expect("read template"),
             template_path,
@@ -1506,6 +1520,44 @@ mod tests {
     }
 
     #[test]
+    fn trailing_variable_newlines_match_sc_compose_1_9() {
+        let root = temporary_root("variable-trailing-newline");
+        let path = root.join("template.j2");
+        let vars = Map::from_iter([("x".to_owned(), Value::String("Rand\n\n".to_owned()))]);
+        let composer = ScComposeTemplateComposer::new();
+        for raw in [
+            "---\nrequired_variables:\n  - x\n---\nHello {{ x }}\n",
+            "---\r\nrequired_variables:\r\n  - x\r\n---\r\nHello {{ x }}\r\n",
+        ] {
+            fs::write(&path, raw).expect("write template");
+            let file = TemplateSource::file_backed(
+                raw.as_bytes().to_vec(),
+                fs::canonicalize(&path).unwrap(),
+            );
+            let stored =
+                TemplateSource::stored(raw.as_bytes().to_vec(), Some(TemplateOutputFormat::Text));
+            let template_root = TemplateRoot {
+                canonical_path: fs::canonicalize(&root).unwrap(),
+            };
+            assert_eq!(
+                composer
+                    .render_within_root(&file, &vars, &template_root)
+                    .unwrap()
+                    .text,
+                "Hello Rand"
+            );
+            assert_eq!(
+                composer
+                    .render_without_includes(&stored, &vars)
+                    .unwrap()
+                    .text,
+                "Hello Rand"
+            );
+        }
+        fs::remove_dir_all(&root).expect("remove isolated template root");
+    }
+
+    #[test]
     fn production_adapter_renders_json_booleans_with_sc_compose_parity() {
         let root = temporary_root("compose-boolean-parity");
         let template_path = root.join("boolean-parity.md.j2");
@@ -1601,7 +1653,8 @@ mod tests {
 
         let canonical_root = ConfiningRoot::new(&root)
             .expect("canonical root")
-            .into_inner();
+            .as_path()
+            .to_path_buf();
         let source = TemplateSource::file_backed(
             fs::read(&template_path).expect("read template"),
             template_path,
@@ -1690,7 +1743,8 @@ mod tests {
         fs::create_dir_all(&root).expect("create root");
         let canonical_root = ConfiningRoot::new(&root)
             .expect("canonical root")
-            .into_inner();
+            .as_path()
+            .to_path_buf();
 
         for case_index in 0..100 {
             let (include, shape) = match case_index % 5 {
