@@ -5,10 +5,12 @@
 //! remain owned by the ordered writer transaction in `task_store`.
 
 use atm_storage::{
-    AgentName, AsyncTaskLedgerReader, AtmError, PromptHandoff, ReadDeadline, ReadLaneError,
-    RefusalRun, TaskEventRow, TaskId, TaskRow, TeamName,
+    AgentName, AsyncTaskLedgerReader, PromptHandoff, ReadDeadline, ReadLaneError, RefusalRun,
+    TaskEventRow, TaskId, TaskRow, TeamName,
 };
+
 use rusqlite::{Connection, params, params_from_iter, types::Value};
+use sc_error::Error;
 use std::sync::Arc;
 
 use crate::SqliteTaskStore;
@@ -172,7 +174,7 @@ fn list_tasks(
     target: &SharedDbTarget,
     team: &TeamName,
     member: Option<&AgentName>,
-) -> Result<Vec<TaskRow>, AtmError> {
+) -> Result<Vec<TaskRow>, Error> {
     let mut statement = connection
         .prepare(&task_sql::select_tasks_for_team_sql())
         .map_err(|error| sqlite_error(target, "failed to prepare async task list", error))?;
@@ -194,7 +196,7 @@ fn list_task_history(
     team: &TeamName,
     member: Option<&AgentName>,
     limit: usize,
-) -> Result<Vec<TaskRow>, AtmError> {
+) -> Result<Vec<TaskRow>, Error> {
     let mut statement = connection
         .prepare(&task_sql::select_task_history_sql())
         .map_err(|error| sqlite_error(target, "failed to prepare async task history", error))?;
@@ -219,7 +221,7 @@ fn list_task_events(
     team: &TeamName,
     task_id: &TaskId,
     member: Option<&AgentName>,
-) -> Result<Vec<TaskEventRow>, AtmError> {
+) -> Result<Vec<TaskEventRow>, Error> {
     let mut statement = connection
         .prepare(&task_sql::select_task_events_sql())
         .map_err(|error| sqlite_error(target, "failed to prepare async task event list", error))?;
@@ -247,7 +249,7 @@ fn list_task_events_for_tasks(
     target: &SharedDbTarget,
     team: &TeamName,
     task_ids: &[TaskId],
-) -> Result<Vec<TaskEventRow>, AtmError> {
+) -> Result<Vec<TaskEventRow>, Error> {
     let sql = task_sql::select_task_events_for_tasks_sql(task_ids.len());
     let mut statement = connection.prepare(&sql).map_err(|error| {
         sqlite_error(target, "failed to prepare batched task event list", error)
@@ -276,7 +278,7 @@ fn list_prompt_handoffs(
     target: &SharedDbTarget,
     team: &TeamName,
     task_id: &TaskId,
-) -> Result<Vec<PromptHandoff>, AtmError> {
+) -> Result<Vec<PromptHandoff>, Error> {
     let mut statement = connection
         .prepare(&format!(
             "SELECT {} FROM prompt_handoffs WHERE team = ?1 AND task_id = ?2

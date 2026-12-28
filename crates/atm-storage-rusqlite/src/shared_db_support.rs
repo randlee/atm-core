@@ -1,5 +1,5 @@
-use atm_storage::error::AtmError;
 use rusqlite::{Connection, Error as RusqliteError};
+use sc_error::Error;
 use std::path::PathBuf;
 
 pub(crate) type SqliteConnection = Connection;
@@ -23,7 +23,7 @@ impl SharedDbTarget {
     }
 }
 
-pub(crate) fn sqlite_open_error(target: &SharedDbTarget, source: RusqliteError) -> AtmError {
+pub(crate) fn sqlite_open_error(target: &SharedDbTarget, source: RusqliteError) -> Error {
     sqlite_error(
         target,
         format!("failed to open sqlite database {}", target.display()),
@@ -35,41 +35,46 @@ pub(crate) fn sqlite_error(
     target: &SharedDbTarget,
     message: impl Into<String>,
     source: RusqliteError,
-) -> AtmError {
+) -> Error {
     let message = message.into();
-    let error =
-        match &source {
-            RusqliteError::SqliteFailure(error, _) => match error.code {
-                rusqlite::ffi::ErrorCode::ConstraintViolation => AtmError::validation(message),
-                rusqlite::ffi::ErrorCode::DatabaseBusy
-                | rusqlite::ffi::ErrorCode::DatabaseLocked => match target {
-                    SharedDbTarget::Path(path) => AtmError::mailbox_lock_timeout(path),
+    let error = match &source {
+        RusqliteError::SqliteFailure(error, _) => match error.code {
+            rusqlite::ffi::ErrorCode::ConstraintViolation => {
+                atm_error::atm_message_validation_failed_default(message)
+            }
+            rusqlite::ffi::ErrorCode::DatabaseBusy | rusqlite::ffi::ErrorCode::DatabaseLocked => {
+                match target {
+                    SharedDbTarget::Path(path) => {
+                        atm_error::atm_mailbox_lock_timeout((path).display())
+                    }
                     #[cfg(test)]
-                    SharedDbTarget::InMemory { .. } => AtmError::mailbox_lock(format!(
+                    SharedDbTarget::InMemory { .. } => atm_error::atm_mailbox_lock_failed(format!(
                         "timed out waiting for sqlite database lock on {}",
                         target.display()
                     )),
-                },
-                rusqlite::ffi::ErrorCode::OperationInterrupted => match target {
-                    SharedDbTarget::Path(path) => AtmError::mailbox_lock_timeout(path),
-                    #[cfg(test)]
-                    SharedDbTarget::InMemory { .. } => AtmError::mailbox_lock(
-                        "sqlite query exceeded its caller-provided execution budget",
-                    ),
-                },
-                rusqlite::ffi::ErrorCode::CannotOpen | rusqlite::ffi::ErrorCode::ReadOnly => {
-                    AtmError::mailbox_write(message)
                 }
-                rusqlite::ffi::ErrorCode::DatabaseCorrupt
-                | rusqlite::ffi::ErrorCode::NotADatabase => AtmError::mailbox_read(message),
-                rusqlite::ffi::ErrorCode::SystemIoFailure | rusqlite::ffi::ErrorCode::DiskFull => {
-                    AtmError::mailbox_write(message)
-                }
-                _ => AtmError::mailbox_write(message),
+            }
+            rusqlite::ffi::ErrorCode::OperationInterrupted => match target {
+                SharedDbTarget::Path(path) => atm_error::atm_mailbox_lock_timeout((path).display()),
+                #[cfg(test)]
+                SharedDbTarget::InMemory { .. } => atm_error::atm_mailbox_lock_failed(
+                    "sqlite query exceeded its caller-provided execution budget",
+                ),
             },
-            _ => AtmError::mailbox_write(message),
-        };
-    error.with_cause(source)
+            rusqlite::ffi::ErrorCode::CannotOpen | rusqlite::ffi::ErrorCode::ReadOnly => {
+                atm_error::atm_mailbox_write_failed(message)
+            }
+            rusqlite::ffi::ErrorCode::DatabaseCorrupt | rusqlite::ffi::ErrorCode::NotADatabase => {
+                atm_error::atm_mailbox_read_failed(message)
+            }
+            rusqlite::ffi::ErrorCode::SystemIoFailure | rusqlite::ffi::ErrorCode::DiskFull => {
+                atm_error::atm_mailbox_write_failed(message)
+            }
+            _ => atm_error::atm_mailbox_write_failed(message),
+        },
+        _ => atm_error::atm_mailbox_write_failed(message),
+    };
+    error.with_source(source)
 }
 
 pub(crate) fn ensure_column(
@@ -78,7 +83,7 @@ pub(crate) fn ensure_column(
     table: &str,
     column: &str,
     ddl: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let mut statement = connection
         .prepare(&format!("PRAGMA table_info({table});"))
         .map_err(|error| {

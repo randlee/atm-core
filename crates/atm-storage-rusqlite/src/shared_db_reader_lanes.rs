@@ -14,8 +14,9 @@ use crate::shared_db::record_opened_connection;
 use crate::shared_db::{SharedDbTarget, configure_connection, sqlite_error, sqlite_open_error};
 use crate::task_ledger_reader::start_task_ledger_reader_from_pool;
 use crate::writer::{SerialWriterQueue, SqliteWriter};
-use atm_storage::{AsyncMailboxReader, AsyncTaskLedgerReader, AtmError};
+use atm_storage::{AsyncMailboxReader, AsyncTaskLedgerReader};
 use rusqlite::{Connection, OpenFlags};
+use sc_error::Error;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(test)]
@@ -41,14 +42,14 @@ impl SharedDb {
     }
 
     #[cfg(test)]
-    pub(crate) fn open_in_memory_for_test() -> Result<Self, AtmError> {
+    pub(crate) fn open_in_memory_for_test() -> Result<Self, Error> {
         Self::open_in_memory_with_observability(Arc::new(NullSqliteObservability))
     }
 
     #[cfg(test)]
     pub(crate) fn open_in_memory_with_observability(
         observability: Arc<dyn SqliteObservability>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Self::open_in_memory_with_reader_lanes(observability, SharedReadPoolConfig::default())
     }
 
@@ -56,7 +57,7 @@ impl SharedDb {
     pub(crate) fn open_in_memory_with_reader_lanes(
         observability: Arc<dyn SqliteObservability>,
         reader_lanes: SharedReadPoolConfig,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         reader_lanes.validate()?;
         let target = Arc::new(SharedDbTarget::InMemory {
             uri: format!(
@@ -71,7 +72,7 @@ impl SharedDb {
     pub(crate) fn open_with_observability(
         path: impl AsRef<Path>,
         observability: Arc<dyn SqliteObservability>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Self::new(path, observability, SharedReadPoolConfig::default())
     }
 
@@ -79,12 +80,12 @@ impl SharedDb {
         path: impl AsRef<Path>,
         observability: Arc<dyn SqliteObservability>,
         reader_lanes: SharedReadPoolConfig,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         reader_lanes.validate()?;
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                AtmError::mailbox_write(format!(
+                atm_error::atm_mailbox_write_failed(format!(
                     "failed to create sqlite parent directory {}: {error}",
                     parent.display()
                 ))
@@ -101,7 +102,7 @@ impl SharedDb {
         target: Arc<SharedDbTarget>,
         observability: Arc<dyn SqliteObservability>,
         reader_lanes: SharedReadPoolConfig,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let writer_queue = Arc::new(SerialWriterQueue::open(target.as_ref())?);
         let writer = Arc::new(SqliteWriter::start_with_queue(
             Arc::clone(&target),
@@ -133,7 +134,7 @@ impl SharedDb {
 /// configured defensively for the bounded reader lanes.
 pub(crate) fn open_read_connection_for_target(
     target: &SharedDbTarget,
-) -> Result<Connection, AtmError> {
+) -> Result<Connection, Error> {
     let mut connection = match target {
         SharedDbTarget::Path(path) => Connection::open_with_flags(
             path,

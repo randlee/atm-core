@@ -1,5 +1,4 @@
 use super::{SharedDb, deserialize_json};
-use atm_storage::AtmError;
 use atm_storage::contract::{
     AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, AsyncMessageStore,
     MailboxBucketCounts, MailboxScope, Message, MessageKey, MessageQuery, MessageStore,
@@ -7,6 +6,7 @@ use atm_storage::contract::{
 use atm_storage::schema::MessageEnvelope;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use rusqlite::{Connection, OptionalExtension, params};
+use sc_error::Error;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -35,11 +35,11 @@ impl SqliteMessageStore {
     fn parse_optional_timestamp(
         raw: Option<String>,
         field_name: &str,
-    ) -> Result<Option<IsoTimestamp>, AtmError> {
+    ) -> Result<Option<IsoTimestamp>, Error> {
         raw.map(|value| value.parse::<IsoTimestamp>())
             .transpose()
             .map_err(|error| {
-                AtmError::validation(format!(
+                atm_error::atm_message_validation_failed_default(format!(
                     "failed to parse mail-store {field_name} timestamp: {error}"
                 ))
             })
@@ -51,7 +51,7 @@ impl SqliteMessageStore {
         team: &TeamName,
         agent: &AgentName,
         message_key: &MessageKey,
-    ) -> Result<Option<StoredMailMessageState>, AtmError> {
+    ) -> Result<Option<StoredMailMessageState>, Error> {
         connection
             .query_row(
                 "SELECT read, pending_ack_at, acknowledged_at, expires_at
@@ -103,16 +103,16 @@ impl SqliteMessageStore {
 impl atm_storage::contract::sealed::Sealed for SqliteMessageStore {}
 
 impl MessageStore for SqliteMessageStore {
-    fn save_message(&self, message: &Message) -> Result<(), AtmError> {
+    fn save_message(&self, message: &Message) -> Result<(), Error> {
         self.db.submit_upsert_message(message.clone()).map(|_| ())
     }
 
-    fn save_message_if_absent(&self, message: &Message) -> Result<Option<Message>, AtmError> {
+    fn save_message_if_absent(&self, message: &Message) -> Result<Option<Message>, Error> {
         if self.db.submit_upsert_message(message.clone())? {
             return Ok(None);
         }
         self.load_message(&message.message_key)?.ok_or_else(|| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "sqlite writer reported an existing message key but the retained record could not be loaded",
             )
         }).map(Some)
@@ -122,13 +122,12 @@ impl MessageStore for SqliteMessageStore {
         &self,
         message: &Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         self.db
             .submit_message_admission(message.clone(), provenance)
     }
 
-    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), AtmError> {
+    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), Error> {
         self.db.submit_upsert_messages_atomically(messages.to_vec())
     }
 
@@ -136,11 +135,11 @@ impl MessageStore for SqliteMessageStore {
         &self,
         source: &AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
+    ) -> Result<AcknowledgementCommit, Error> {
         self.db.submit_acknowledgement(source.clone(), builder)
     }
 
-    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, AtmError> {
+    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, Error> {
         let key = key.clone();
         let query_key = key.clone();
         let db = Arc::clone(&self.db);
@@ -164,13 +163,15 @@ impl MessageStore for SqliteMessageStore {
 
             if let Some((team, agent, envelope_json)) = loaded {
                 let team: TeamName = team.parse().map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse sqlite team for message {query_key}: {error}"
+                    atm_error::atm_message_validation_failed_default(format!(
+                        "failed to parse sqlite team for message {query_key}: {}",
+                        atm_error::render(&error)
                     ))
                 })?;
                 let agent: AgentName = agent.parse().map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse sqlite agent for message {query_key}: {error}"
+                    atm_error::atm_message_validation_failed_default(format!(
+                        "failed to parse sqlite agent for message {query_key}: {}",
+                        atm_error::render(&error)
                     ))
                 })?;
                 let state =
@@ -195,7 +196,7 @@ impl MessageStore for SqliteMessageStore {
         }
     }
 
-    fn list_messages(&self, query: &MessageQuery) -> Result<Vec<Message>, AtmError> {
+    fn list_messages(&self, query: &MessageQuery) -> Result<Vec<Message>, Error> {
         let query = query.clone();
         let db = Arc::clone(&self.db);
         self.db.read(move |connection| {
@@ -245,8 +246,8 @@ impl MessageStore for SqliteMessageStore {
                 let (message_key, envelope_json) =
                     row.map_err(|error| db.error("failed to decode sqlite message row", error))?;
                 let message_key = MessageKey::new(message_key).map_err(|error| {
-                    AtmError::validation(format!(
-                        "failed to parse sqlite message key during list: {error}"
+                    atm_error::atm_message_validation_failed_default(format!(
+                        "failed to parse sqlite message key during list: {}", atm_error::render(&error)
                     ))
 
                 })?;
@@ -276,7 +277,7 @@ impl MessageStore for SqliteMessageStore {
         &self,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<Option<MailboxBucketCounts>, AtmError> {
+    ) -> Result<Option<MailboxBucketCounts>, Error> {
         let team = team.clone();
         let agent = agent.clone();
         let db = Arc::clone(&self.db);
@@ -338,19 +339,19 @@ impl MessageStore for SqliteMessageStore {
                 })?;
             Ok(Some(MailboxBucketCounts {
                 unread: usize::try_from(unread).map_err(|_| {
-                    AtmError::validation("sqlite unread mailbox count exceeds usize range")
+                    atm_error::atm_message_validation_failed_default("sqlite unread mailbox count exceeds usize range")
                 })?,
                 pending_ack: usize::try_from(pending_ack).map_err(|_| {
-                    AtmError::validation("sqlite pending-ack mailbox count exceeds usize range")
+                    atm_error::atm_message_validation_failed_default("sqlite pending-ack mailbox count exceeds usize range")
                 })?,
                 history: usize::try_from(history).map_err(|_| {
-                    AtmError::validation("sqlite history mailbox count exceeds usize range")
+                    atm_error::atm_message_validation_failed_default("sqlite history mailbox count exceeds usize range")
                 })?,
             }))
         })
     }
 
-    fn delete_message(&self, key: &MessageKey) -> Result<(), AtmError> {
+    fn delete_message(&self, key: &MessageKey) -> Result<(), Error> {
         self.delete_message_with_origin(key, atm_storage::MessageWriteOrigin::Local)
     }
 
@@ -358,9 +359,9 @@ impl MessageStore for SqliteMessageStore {
         &self,
         key: &MessageKey,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if matches!(origin, atm_storage::MessageWriteOrigin::Peer) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "peer provenance cannot delete local messages",
             ));
         }
@@ -375,7 +376,7 @@ impl AsyncMessageStore for SqliteMessageStore {
         scope: MailboxScope,
         message_ids: Vec<MessageKey>,
         seen_watermark: Option<IsoTimestamp>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         self.apply_read_display_state_with_origin_async(
             scope,
             message_ids,
@@ -391,9 +392,9 @@ impl AsyncMessageStore for SqliteMessageStore {
         message_ids: Vec<MessageKey>,
         seen_watermark: Option<IsoTimestamp>,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if matches!(origin, atm_storage::MessageWriteOrigin::Peer) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "peer provenance cannot update local mailbox display state",
             ));
         }
@@ -405,7 +406,7 @@ impl AsyncMessageStore for SqliteMessageStore {
     async fn save_message_if_absent_async(
         &self,
         message: Message,
-    ) -> Result<Option<Message>, AtmError> {
+    ) -> Result<Option<Message>, Error> {
         self.db.submit_upsert_message_async(message).await
     }
 
@@ -413,8 +414,7 @@ impl AsyncMessageStore for SqliteMessageStore {
         &self,
         message: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         self.db
             .submit_message_admission_async(message, provenance)
             .await
@@ -423,8 +423,7 @@ impl AsyncMessageStore for SqliteMessageStore {
     async fn admit_template_message_async(
         &self,
         admission: atm_storage::TemplateMessageAdmission,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         self.db
             .submit_template_message_admission_async(admission)
             .await
@@ -434,7 +433,7 @@ impl AsyncMessageStore for SqliteMessageStore {
         &self,
         source: AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, Error> {
         self.db
             .submit_acknowledgement_async(source, builder, atm_storage::MessageWriteOrigin::Local)
             .await
@@ -445,9 +444,9 @@ impl AsyncMessageStore for SqliteMessageStore {
         source: AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, Error> {
         if matches!(origin, atm_storage::MessageWriteOrigin::Peer) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "peer provenance cannot acknowledge local messages",
             ));
         }

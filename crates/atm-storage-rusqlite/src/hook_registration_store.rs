@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use atm_storage::contract::sealed;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
-use atm_storage::{AtmError, HookName, HookRegistration, HookRegistrationStore, PhaseId};
+use atm_storage::{HookName, HookRegistration, HookRegistrationStore, PhaseId};
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
+use sc_error::Error;
 
 use crate::shared_db::SharedDb;
 use crate::store_support::{
@@ -77,12 +78,14 @@ fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawHook> {
     })
 }
 
-fn decode(raw: RawHook) -> Result<HookRegistration, AtmError> {
+fn decode(raw: RawHook) -> Result<HookRegistration, Error> {
     let key = format!("{TABLE} {}/{}/{}", raw.team, raw.phase, raw.hook);
     Ok(HookRegistration {
         team: TeamName::from_validated(raw.team),
-        phase: PhaseId::parse(&raw.phase).map_err(|error| internal(&key, error.message()))?,
-        hook: HookName::parse(&raw.hook).map_err(|error| internal(&key, error.message()))?,
+        phase: PhaseId::parse(&raw.phase)
+            .map_err(|error| internal(&key, atm_error::render(&error)))?,
+        hook: HookName::parse(&raw.hook)
+            .map_err(|error| internal(&key, atm_error::render(&error)))?,
         module_path: PathBuf::from(raw.module_path),
         cwd: PathBuf::from(raw.cwd),
         timeout_ms: u32::try_from(raw.timeout_ms)
@@ -100,13 +103,13 @@ fn read_rows(
     connection: &Connection,
     sql: &str,
     values: &[Value],
-) -> Result<Vec<HookRegistration>, AtmError> {
+) -> Result<Vec<HookRegistration>, Error> {
     let raws = query_rows(db, connection, TABLE, sql, values, read_raw)?;
     raws.into_iter().map(decode).collect()
 }
 
 impl HookRegistrationStore for SqliteHookRegistrationStore {
-    fn register(&self, registration: HookRegistration) -> Result<HookRegistration, AtmError> {
+    fn register(&self, registration: HookRegistration) -> Result<HookRegistration, Error> {
         let team = registration.team.as_str().to_owned();
         let phase = registration.phase.as_str().to_owned();
         let hook = registration.hook.as_str().to_owned();
@@ -173,7 +176,7 @@ impl HookRegistrationStore for SqliteHookRegistrationStore {
         phase: &PhaseId,
         hook: Option<&HookName>,
         at: IsoTimestamp,
-    ) -> Result<Vec<HookRegistration>, AtmError> {
+    ) -> Result<Vec<HookRegistration>, Error> {
         let hook_filter = hook.map(|hook| hook.as_str().to_owned());
         let filter_values = [
             text(team.as_str()),
@@ -212,7 +215,7 @@ impl HookRegistrationStore for SqliteHookRegistrationStore {
         })
     }
 
-    fn active(&self, team: &TeamName, hook: &HookName) -> Result<Vec<HookRegistration>, AtmError> {
+    fn active(&self, team: &TeamName, hook: &HookName) -> Result<Vec<HookRegistration>, Error> {
         let values = [text(team.as_str()), text(hook.as_str())];
         let db = Arc::clone(&self.db);
         self.db.read(move |connection| {
@@ -233,7 +236,7 @@ impl HookRegistrationStore for SqliteHookRegistrationStore {
         &self,
         team: &TeamName,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<HookRegistration>, AtmError> {
+    ) -> Result<Vec<HookRegistration>, Error> {
         let values = [
             text(team.as_str()),
             phase.map_or(Value::Null, |phase| text(phase.as_str())),
@@ -253,7 +256,7 @@ impl HookRegistrationStore for SqliteHookRegistrationStore {
         })
     }
 
-    fn active_all(&self) -> Result<Vec<HookRegistration>, AtmError> {
+    fn active_all(&self) -> Result<Vec<HookRegistration>, Error> {
         let db = Arc::clone(&self.db);
         self.db.read_startup(move |connection| {
             read_rows(

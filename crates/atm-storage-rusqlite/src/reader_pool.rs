@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use atm_storage::{AtmError, ReadLaneError};
+use atm_storage::ReadLaneError;
+
 use rusqlite::{Connection, InterruptHandle};
+use sc_error::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::shared_db::SharedDbTarget;
@@ -228,7 +230,7 @@ impl Default for SharedReadPoolConfig {
 }
 
 impl SharedReadPoolConfig {
-    pub(crate) fn validate(self) -> Result<(), AtmError> {
+    pub(crate) fn validate(self) -> Result<(), Error> {
         validate_connection_budget(self.pool, self.max_connections)
     }
 }
@@ -236,7 +238,7 @@ impl SharedReadPoolConfig {
 pub(crate) fn validate_connection_budget(
     pool: ReaderPoolConfig,
     max_connections: NonZeroUsize,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let worst_case = 1usize
         .saturating_add(pool.pool_size.get())
         .saturating_add(pool.max_quarantined.get())
@@ -245,7 +247,7 @@ pub(crate) fn validate_connection_budget(
         || pool.tool_class_max_in_flight >= pool.pool_size.get()
         || worst_case > max_connections.get()
     {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "SQLite shared reader connection budget is invalid: writer=1, read_pool={}, read_max_quarantined={}, tool_class_max_in_flight={}, analyst=1, total={worst_case}, max_connections={max_connections}",
             pool.pool_size.get(),
             pool.max_quarantined.get(),
@@ -367,11 +369,11 @@ impl ReaderPool {
         lane: &'static str,
         target: Arc<SharedDbTarget>,
         config: ReaderPoolConfig,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         if config.max_quarantined > config.pool_size
             || config.tool_class_max_in_flight >= config.pool_size.get()
         {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "SQLite {lane} reader pool requires max_quarantined <= pool_size and tool_class_max_in_flight < pool_size"
             )));
         }
@@ -778,12 +780,12 @@ impl PoolInner {
         self.workers.lock().expect("reader pool lock").active.len()
     }
 
-    fn spawn_worker(self: &Arc<Self>, id: usize) -> Result<(), AtmError> {
+    fn spawn_worker(self: &Arc<Self>, id: usize) -> Result<(), Error> {
         // Hold the registry lock through registration so shutdown either sees
         // this worker's handle or prevents it from being created at all.
         let mut workers = self.workers.lock().expect("reader pool lock");
         if self.shutting_down.load(Ordering::Acquire) {
-            return Err(AtmError::daemon_unavailable(format!(
+            return Err(atm_error::atm_daemon_unavailable_default(format!(
                 "SQLite {} reader pool is shutting down",
                 self.lane
             )));
@@ -822,7 +824,7 @@ impl PoolInner {
                 worker_exit_count.fetch_add(1, Ordering::Relaxed);
             })
             .map_err(|error| {
-                AtmError::daemon_unavailable(format!(
+                atm_error::atm_daemon_unavailable_default(format!(
                     "failed to start SQLite {lane} reader worker {id}: {error}"
                 ))
             })?;
@@ -1293,7 +1295,7 @@ mod tests {
             NonZeroUsize::new(17).expect("non-zero maximum connections"),
         )
         .expect_err("18 shared-read connections must not fit under a cap of 17");
-        let message = error.message();
+        let message = atm_error::render(&error);
         assert!(message.contains("read_pool=8"));
         assert!(message.contains("tool_class_max_in_flight=6"));
         assert!(message.contains("max_connections=17"));

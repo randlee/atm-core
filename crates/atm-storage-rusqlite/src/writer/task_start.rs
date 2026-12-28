@@ -9,20 +9,20 @@ use super::task_rejection::{
 };
 use crate::shared_db::{SharedDbTarget, sqlite_error};
 use atm_storage::contract::Message;
-use atm_storage::error::AtmError;
 use atm_storage::task_state::{
     MAX_TASKS_METADATA_KEY, MaxTasks, TaskEvent, TaskEventKind, TaskRow, TaskState, Transition,
     transition,
 };
 use atm_storage::types::{AgentName, TaskId};
 use rusqlite::{Connection, OptionalExtension, params};
+use sc_error::Error;
 
 pub(super) fn apply_task_start(
     record: &Message,
     task_id: &TaskId,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(AgentName, atm_storage::TaskEventRow), AtmError> {
+) -> Result<(AgentName, atm_storage::TaskEventRow), Error> {
     let row = load_startable_task(record, task_id, connection, target)?;
     if row.state == TaskState::Active {
         return Err(task_already_active(format!(
@@ -85,7 +85,7 @@ fn load_startable_task(
     task_id: &TaskId,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<TaskRow, AtmError> {
+) -> Result<TaskRow, Error> {
     let Some(row) = load_task_row(connection, target, &record.team, task_id)? else {
         return Err(task_not_found(format!(
             "no open task {task_id} for {}",
@@ -115,7 +115,7 @@ fn reject_over_max_tasks(
     row: &TaskRow,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<u32, AtmError> {
+) -> Result<u32, Error> {
     let count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM tasks
@@ -154,7 +154,7 @@ fn member_max_tasks(
     assignee: &AgentName,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<MaxTasks, AtmError> {
+) -> Result<MaxTasks, Error> {
     let stored: Option<String> = connection
         .query_row(
             "SELECT metadata_json
@@ -175,15 +175,12 @@ fn member_max_tasks(
         .ok_or_else(|| invalid_max_tasks(record, assignee))
 }
 
-fn invalid_max_tasks(record: &Message, assignee: &AgentName) -> AtmError {
-    AtmError::validation_with_recovery(
-        format!(
+fn invalid_max_tasks(record: &Message, assignee: &AgentName) -> Error {
+    atm_error::atm_message_validation_failed(format!(
             "{assignee} in team {} has an invalid {MAX_TASKS_METADATA_KEY}: it must be an integer of at least 1",
             record.team
-        ),
-        format!(
+        )).with_hint(format!(
             "set it with `atm teams update-member {} {assignee} --max-tasks <N>`",
             record.team
-        ),
-    )
+        ))
 }

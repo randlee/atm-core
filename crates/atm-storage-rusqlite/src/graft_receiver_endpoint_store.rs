@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ impl sealed::Sealed for SqliteGraftReceiverEndpointStore {}
 // function it created a same-owner self-reference from each trait-impl
 // method back to the owning type, which sc-boundary flags as an
 // architectural self-loop.
-fn storage_error(error: atm_storage::AtmError) -> GraftEndpointStoreError {
+fn storage_error(error: Error) -> GraftEndpointStoreError {
     GraftEndpointStoreError::storage(&error)
 }
 
@@ -57,7 +58,7 @@ macro_rules! lookup_lease {
                             rusqlite::Error::FromSqlConversionFailure(
                                 1,
                                 rusqlite::types::Type::Text,
-                                Box::new(std::io::Error::other(error.to_string())),
+                                Box::new(std::io::Error::other(atm_error::render(&error))),
                             )
                         })?;
                     Ok(GraftReceiverLease {
@@ -68,7 +69,7 @@ macro_rules! lookup_lease {
                                 rusqlite::Error::FromSqlConversionFailure(
                                     2,
                                     rusqlite::types::Type::Text,
-                                    Box::new(std::io::Error::other(error.to_string())),
+                                    Box::new(std::io::Error::other(atm_error::render(&error))),
                                 )
                             },
                         )?,
@@ -256,7 +257,9 @@ impl GraftReceiverEndpointStore for SqliteGraftReceiverEndpointStore {
                                         rusqlite::Error::FromSqlConversionFailure(
                                             1,
                                             rusqlite::types::Type::Text,
-                                            Box::new(std::io::Error::other(error.to_string())),
+                                            Box::new(std::io::Error::other(atm_error::render(
+                                                &error,
+                                            ))),
                                         )
                                     })?;
                             Ok(GraftReceiverLease {
@@ -267,7 +270,9 @@ impl GraftReceiverEndpointStore for SqliteGraftReceiverEndpointStore {
                                         rusqlite::Error::FromSqlConversionFailure(
                                             2,
                                             rusqlite::types::Type::Text,
-                                            Box::new(std::io::Error::other(error.to_string())),
+                                            Box::new(std::io::Error::other(atm_error::render(
+                                                &error,
+                                            ))),
                                         )
                                     })?,
                                 registered_at: parse_timestamp(row.get::<_, String>(3)?)?,

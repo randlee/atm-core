@@ -164,7 +164,7 @@ pub(crate) fn process_diagnostic_batch(
         diagnostic_stats
             .persist_error_total
             .fetch_add(batch_len as u64, Ordering::Relaxed);
-        tracing::warn!(origin = "timeline", code = "ATM_DIAGNOSTIC_PERSIST_FAILED", error = %error, "diagnostic timeline batch dropped");
+        tracing::warn!(origin = "timeline", code = "ATM_DIAGNOSTIC_PERSIST_FAILED", error = %atm_error::render(&error), "diagnostic timeline batch dropped");
     } else if should_prune {
         diagnostic_stats
             .written_total
@@ -183,7 +183,7 @@ fn process_diagnostic_prune(
     connection: &mut SqliteConnection,
     cache: &mut stmt_cache::WriterStatementCache,
     now_unix_ms: i64,
-) -> Result<u64, AtmError> {
+) -> Result<u64, Error> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| {
@@ -200,7 +200,7 @@ fn process_diagnostic_prune(
         .map_err(|error| sqlite_error(target, "failed to commit diagnostic prune", error))?;
     match result {
         WriteOpResult::DiagnosticsPruned(deleted) => Ok(deleted),
-        other => Err(AtmError::daemon_unavailable(format!(
+        other => Err(atm_error::atm_daemon_unavailable_default(format!(
             "sqlite writer returned the wrong result for diagnostic prune: {other:?}"
         ))),
     }
@@ -262,7 +262,7 @@ pub(crate) fn process_batch(
 
     let mut replies: Vec<(
         ReplyTx,
-        Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+        Result<atm_storage::CommittedTaskWrite<WriteOpResult>, Error>,
     )> = Vec::with_capacity(batch_len);
     let mut queued_writes = batch.into_iter().peekable();
     while let Some(queued) = queued_writes.next() {
@@ -322,9 +322,9 @@ pub(crate) fn process_batch(
 
 fn finalize_committed_reply(
     target: &SharedDbTarget,
-    result: Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
-    commit_error: Option<&AtmError>,
-) -> Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError> {
+    result: Result<atm_storage::CommittedTaskWrite<WriteOpResult>, Error>,
+    commit_error: Option<&Error>,
+) -> Result<atm_storage::CommittedTaskWrite<WriteOpResult>, Error> {
     let Some(error) = commit_error else {
         return result;
     };
@@ -355,7 +355,7 @@ pub(crate) fn process_message_admission_group(
     admissions: Vec<QueuedWrite>,
 ) -> Vec<(
     ReplyTx,
-    Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+    Result<atm_storage::CommittedTaskWrite<WriteOpResult>, Error>,
 )> {
     let savepoint = match transaction.savepoint() {
         Ok(savepoint) => savepoint,
@@ -442,7 +442,7 @@ pub(crate) fn process_queued_write(
     queued: QueuedWrite,
 ) -> (
     ReplyTx,
-    Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError>,
+    Result<atm_storage::CommittedTaskWrite<WriteOpResult>, Error>,
 ) {
     let savepoint = match transaction.savepoint() {
         Ok(savepoint) => savepoint,
@@ -486,8 +486,8 @@ pub(crate) fn process_queued_write(
 fn finalize_queued_write(
     target: &SharedDbTarget,
     savepoint: rusqlite::Savepoint<'_>,
-    result: std::thread::Result<Result<WriteOpResult, AtmError>>,
-) -> Result<WriteOpResult, AtmError> {
+    result: std::thread::Result<Result<WriteOpResult, Error>>,
+) -> Result<WriteOpResult, Error> {
     match result {
         Ok(Ok(op_result)) => commit_savepoint(target, savepoint, op_result),
         Ok(Err(error)) => {
@@ -496,7 +496,7 @@ fn finalize_queued_write(
         }
         Err(_) => {
             drop(savepoint);
-            Err(AtmError::daemon_unavailable(
+            Err(atm_error::atm_daemon_unavailable_default(
                 "sqlite writer operation panicked",
             ))
         }
@@ -507,14 +507,14 @@ fn commit_savepoint(
     target: &SharedDbTarget,
     savepoint: rusqlite::Savepoint<'_>,
     op_result: WriteOpResult,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     savepoint
         .commit()
         .map_err(|error| sqlite_error(target, "failed to commit sqlite writer savepoint", error))?;
     Ok(op_result)
 }
 
-fn copy_error(target: &SharedDbTarget, error: &AtmError) -> AtmError {
+fn copy_error(target: &SharedDbTarget, error: &Error) -> Error {
     let _ = target;
     error.clone()
 }

@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use atm_storage::contract::sealed;
 use atm_storage::{
-    AgentName, AtmError, AtmErrorCode, AtmMessageId, CronCommitResult, CronCommittedNoticeRecord,
-    CronDeliveryIntent, CronDeliveryKey, CronDiagnosticDetail, CronFailure, CronFailureKind,
-    CronGeneration, CronLifecycleEvent, CronModuleMailIntent, CronModuleOutput, CronName,
-    CronNoticeIntent, CronNoticeKey, CronRunTransition, CronScheduleId, CronSuccess,
-    CronTransitionStore, CronTransitionWrite, DeliveryReceipt, DeliveryRetryCause,
-    PendingCronDelivery, TeamName,
+    AgentName, AtmMessageId, CronCommitResult, CronCommittedNoticeRecord, CronDeliveryIntent,
+    CronDeliveryKey, CronDiagnosticDetail, CronFailure, CronFailureKind, CronGeneration,
+    CronLifecycleEvent, CronModuleMailIntent, CronModuleOutput, CronName, CronNoticeIntent,
+    CronNoticeKey, CronRunTransition, CronScheduleId, CronSuccess, CronTransitionStore,
+    CronTransitionWrite, DeliveryReceipt, DeliveryRetryCause, PendingCronDelivery, TeamName,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::shared_db::SharedDb;
@@ -124,7 +124,7 @@ fn outcome(transition: &CronRunTransition) -> Option<String> {
     }
 }
 
-fn encode(intent: &CronDeliveryIntent) -> Result<String, AtmError> {
+fn encode(intent: &CronDeliveryIntent) -> Result<String, Error> {
     let stored = match intent {
         CronDeliveryIntent::Lifecycle(intent) => StoredIntent::Lifecycle {
             team: intent.team().as_str().to_owned(),
@@ -152,7 +152,7 @@ fn encode(intent: &CronDeliveryIntent) -> Result<String, AtmError> {
     serde_json::to_string(&stored).map_err(|error| internal(INTENTS, error))
 }
 
-fn decode(key: CronDeliveryKey, payload: &str) -> Result<CronDeliveryIntent, AtmError> {
+fn decode(key: CronDeliveryKey, payload: &str) -> Result<CronDeliveryIntent, Error> {
     let stored: StoredIntent =
         serde_json::from_str(payload).map_err(|error| internal(INTENTS, error))?;
     match (key, stored) {
@@ -175,26 +175,28 @@ fn decode(key: CronDeliveryKey, payload: &str) -> Result<CronDeliveryIntent, Atm
                         kind: failure_kind,
                         code: code
                             .map(|value| {
-                                AtmErrorCode::from_str(&value)
+                                atm_error::code_from_wire(&value)
+                                    .ok_or_else(|| atm_error::UnknownAtmErrorCode(value.clone()))
                                     .map_err(|error| internal(INTENTS, error))
                             })
                             .transpose()?,
                         detail: CronDiagnosticDetail::parse(detail)
-                            .map_err(|error| internal(INTENTS, error.message()))?,
+                            .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
                     },
                 },
                 StoredEvent::Stopped { message } => CronLifecycleEvent::Stopped {
                     message: CronDiagnosticDetail::parse(message)
-                        .map_err(|error| internal(INTENTS, error.message()))?,
+                        .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
                 },
             };
             let record = SqliteCommittedCronNoticeRecord {
                 key,
                 team: TeamName::from_str(&team)
-                    .map_err(|error| internal(INTENTS, error.message()))?,
+                    .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
                 recipient: AgentName::from_str(&recipient)
-                    .map_err(|error| internal(INTENTS, error.message()))?,
-                name: CronName::parse(&name).map_err(|error| internal(INTENTS, error.message()))?,
+                    .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
+                name: CronName::parse(&name)
+                    .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
                 event,
             };
             Ok(CronDeliveryIntent::Lifecycle(
@@ -214,10 +216,12 @@ fn decode(key: CronDeliveryKey, payload: &str) -> Result<CronDeliveryIntent, Atm
             key,
             message_id: AtmMessageId::from_str(&message_id)
                 .map_err(|error| internal(INTENTS, error))?,
-            team: TeamName::from_str(&team).map_err(|error| internal(INTENTS, error.message()))?,
+            team: TeamName::from_str(&team)
+                .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
             recipient: AgentName::from_str(&recipient)
-                .map_err(|error| internal(INTENTS, error.message()))?,
-            name: CronName::parse(&name).map_err(|error| internal(INTENTS, error.message()))?,
+                .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
+            name: CronName::parse(&name)
+                .map_err(|error| internal(INTENTS, atm_error::render(&error)))?,
             output,
         })),
         _ => Err(internal(
@@ -231,7 +235,7 @@ impl SqliteCronTransitionStore {
     fn persist_intent(
         transaction: &Transaction<'_>,
         intent: &CronDeliveryIntent,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         let (id, generation, sequence, output_index, kind) = match intent {
             CronDeliveryIntent::Lifecycle(intent) => (
                 intent.key().schedule_id,
@@ -256,28 +260,28 @@ impl SqliteCronTransitionStore {
                 _ => unreachable!("module mail has module key"),
             },
         };
-        transaction.execute("INSERT INTO cron_delivery_intent (schedule_id, generation, transition_seq, output_index, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![crate::sqlite_integer(id.get(), "cron schedule id")?, i64::from(generation.get()), crate::sqlite_integer(sequence, "cron transition sequence")?, output_index, kind, encode(intent)?]).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to persist cron delivery intent: {error}")))?;
+        transaction.execute("INSERT INTO cron_delivery_intent (schedule_id, generation, transition_seq, output_index, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![crate::sqlite_integer(id.get(), "cron schedule id")?, i64::from(generation.get()), crate::sqlite_integer(sequence, "cron transition sequence")?, output_index, kind, encode(intent)?]).map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to persist cron delivery intent: {error}")))?;
         Ok(())
     }
 }
 
 impl CronTransitionStore for SqliteCronTransitionStore {
-    fn commit(&self, write: CronTransitionWrite) -> Result<CronCommitResult, AtmError> {
+    fn commit(&self, write: CronTransitionWrite) -> Result<CronCommitResult, Error> {
         if matches!(write.transition, CronRunTransition::SkippedInFlight) {
             return Ok(CronCommitResult::Applied { intents: vec![] });
         }
         self.db.with_transaction(|transaction| {
             let id = crate::sqlite_integer(write.id.get(), "cron schedule id")?;
-            let schedule: Option<(String, String, String)> = transaction.query_row("SELECT team, name, created_by FROM cron_schedule WHERE id = ?1 AND generation = ?2 AND active = 1", params![id, i64::from(write.generation.get())], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to load cron schedule: {error}")))?;
+            let schedule: Option<(String, String, String)> = transaction.query_row("SELECT team, name, created_by FROM cron_schedule WHERE id = ?1 AND generation = ?2 AND active = 1", params![id, i64::from(write.generation.get())], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to load cron schedule: {error}")))?;
             let Some((team, name, creator)) = schedule else { return Ok(CronCommitResult::StaleGeneration); };
             let (kind, failure) = failure_columns(&write.transition);
             let prior_failure: Option<(String, Option<String>, String)> = if kind == "failure" {
-                transaction.query_row("SELECT failure_kind, failure_code, failure_detail FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| { let code: Option<String> = row.get(1)?; Ok(row.get::<_, Option<String>>(0)?.zip(row.get::<_, Option<String>>(2)?).map(|(kind, detail)| (kind, code, detail))) }).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to read prior cron failure: {error}")))?.flatten()
+                transaction.query_row("SELECT failure_kind, failure_code, failure_detail FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| { let code: Option<String> = row.get(1)?; Ok(row.get::<_, Option<String>>(0)?.zip(row.get::<_, Option<String>>(2)?).map(|(kind, detail)| (kind, code, detail))) }).optional().map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to read prior cron failure: {error}")))?.flatten()
             } else { None };
-            let next: i64 = transaction.query_row("SELECT COALESCE(MAX(transition_seq), 0) + 1 FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2", params![id, i64::from(write.generation.get())], |row| row.get(0)).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to select cron transition sequence: {error}")))?;
+            let next: i64 = transaction.query_row("SELECT COALESCE(MAX(transition_seq), 0) + 1 FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2", params![id, i64::from(write.generation.get())], |row| row.get(0)).map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to select cron transition sequence: {error}")))?;
             // A stop check and its tick can complete at the same clock instant.
             // Preserve the durable sequence without violating the timestamp key.
-            let previous: Option<String> = transaction.query_row("SELECT transition_at FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| row.get(0)).optional().map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to read prior cron transition time: {error}")))?;
+            let previous: Option<String> = transaction.query_row("SELECT transition_at FROM cron_transition_event WHERE schedule_id = ?1 AND generation = ?2 ORDER BY transition_seq DESC LIMIT 1", params![id, i64::from(write.generation.get())], |row| row.get(0)).optional().map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to read prior cron transition time: {error}")))?;
             let mut transition_at = write.at.into_inner();
             if let Some(previous) = previous {
                 let prior = chrono::DateTime::parse_from_rfc3339(&previous).map_err(|error| internal(EVENTS, format!("invalid transition timestamp: {error}")))?.with_timezone(&chrono::Utc);
@@ -291,18 +295,18 @@ impl CronTransitionStore for SqliteCronTransitionStore {
             let notice_key = CronNoticeKey { schedule_id: write.id, generation: write.generation, transition_seq: sequence };
             let mut intents = Vec::new();
             let repeated_failure = failure.is_some_and(|current| prior_failure.as_ref().is_some_and(|prior| prior.0 == format!("{:?}", current.kind) && prior.1.as_deref() == current.code.map(|code| code.to_string()).as_deref() && prior.2 == current.detail.as_str()));
-            if let Some(event) = lifecycle_event(&write.transition).filter(|_| !repeated_failure) { let record = SqliteCommittedCronNoticeRecord { key: notice_key, team: TeamName::from_str(&team).map_err(|error| internal(EVENTS, error.message()))?, recipient: AgentName::from_str(&creator).map_err(|error| internal(EVENTS, error.message()))?, name: CronName::parse(&name).map_err(|error| internal(EVENTS, error.message()))?, event }; intents.push(CronDeliveryIntent::Lifecycle(CronNoticeIntent::from_committed(&record))); }
-            for (index, output) in write.outputs.into_iter().enumerate() { let output_index = u16::try_from(index).map_err(|_| AtmError::validation("cron transition has too many outputs"))?; intents.push(CronDeliveryIntent::ModuleMail(CronModuleMailIntent { key: CronDeliveryKey::ModuleMail { schedule_id: write.id, generation: write.generation, transition_seq: sequence, output_index }, message_id: AtmMessageId::new(), team: TeamName::from_str(&team).map_err(|error| internal(EVENTS, error.message()))?, recipient: AgentName::from_str(&creator).map_err(|error| internal(EVENTS, error.message()))?, name: CronName::parse(&name).map_err(|error| internal(EVENTS, error.message()))?, output })); }
+            if let Some(event) = lifecycle_event(&write.transition).filter(|_| !repeated_failure) { let record = SqliteCommittedCronNoticeRecord { key: notice_key, team: TeamName::from_str(&team).map_err(|error| internal(EVENTS, atm_error::render(&error)))?, recipient: AgentName::from_str(&creator).map_err(|error| internal(EVENTS, atm_error::render(&error)))?, name: CronName::parse(&name).map_err(|error| internal(EVENTS, atm_error::render(&error)))?, event }; intents.push(CronDeliveryIntent::Lifecycle(CronNoticeIntent::from_committed(&record))); }
+            for (index, output) in write.outputs.into_iter().enumerate() { let output_index = u16::try_from(index).map_err(|_| atm_error::atm_message_validation_failed_default("cron transition has too many outputs"))?; intents.push(CronDeliveryIntent::ModuleMail(CronModuleMailIntent { key: CronDeliveryKey::ModuleMail { schedule_id: write.id, generation: write.generation, transition_seq: sequence, output_index }, message_id: AtmMessageId::new(), team: TeamName::from_str(&team).map_err(|error| internal(EVENTS, atm_error::render(&error)))?, recipient: AgentName::from_str(&creator).map_err(|error| internal(EVENTS, atm_error::render(&error)))?, name: CronName::parse(&name).map_err(|error| internal(EVENTS, atm_error::render(&error)))?, output })); }
             for intent in &intents { Self::persist_intent(transaction, intent)?; }
             Ok(CronCommitResult::Applied { intents })
         })
     }
 
-    fn pending(&self, limit: usize) -> Result<Vec<PendingCronDelivery>, AtmError> {
+    fn pending(&self, limit: usize) -> Result<Vec<PendingCronDelivery>, Error> {
         self.db.read(move |connection| {
-            let mut statement = connection.prepare("SELECT schedule_id, generation, transition_seq, output_index, kind, payload, state, retry_cause FROM cron_delivery_intent WHERE state IN ('pending', 'unknown') ORDER BY schedule_id, generation, transition_seq, COALESCE(output_index, -1) LIMIT ?1").map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to prepare cron pending query: {error}")))?;
-            let rows = statement.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?, row.get::<_, Option<String>>(7)?))).map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to query cron pending intents: {error}")))?;
-            rows.map(|row| { let (id, generation, sequence, output_index, kind, payload, state, retry_cause) = row.map_err(|error| AtmError::new(AtmErrorCode::StoreQueryFailed, format!("failed to decode cron pending row: {error}")))?; let schedule_id = CronScheduleId::new(u64::try_from(id).map_err(|_| internal(INTENTS, "negative schedule id"))?); let generation = CronGeneration::new(u32::try_from(generation).map_err(|_| internal(INTENTS, "invalid generation"))?).map_err(|_| internal(INTENTS, "zero generation"))?; let transition_seq = u64::try_from(sequence).map_err(|_| internal(INTENTS, "negative sequence"))?; let key = if kind == "lifecycle" { CronDeliveryKey::Lifecycle(CronNoticeKey { schedule_id, generation, transition_seq }) } else { CronDeliveryKey::ModuleMail { schedule_id, generation, transition_seq, output_index: u16::try_from(output_index.ok_or_else(|| internal(INTENTS, "module output missing index"))?).map_err(|_| internal(INTENTS, "invalid output index"))? } }; let intent = decode(key, &payload)?; if state == "unknown" { Ok(PendingCronDelivery::ReconciliationRequired { intent, retry_cause: DeliveryRetryCause::parse(retry_cause.ok_or_else(|| internal(INTENTS, "unknown delivery missing retry cause"))?).map_err(|error| internal(INTENTS, error.message()))? }) } else { Ok(PendingCronDelivery::ReadyToSend(intent)) } }).collect()
+            let mut statement = connection.prepare("SELECT schedule_id, generation, transition_seq, output_index, kind, payload, state, retry_cause FROM cron_delivery_intent WHERE state IN ('pending', 'unknown') ORDER BY schedule_id, generation, transition_seq, COALESCE(output_index, -1) LIMIT ?1").map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to prepare cron pending query: {error}")))?;
+            let rows = statement.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?, row.get::<_, Option<String>>(7)?))).map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to query cron pending intents: {error}")))?;
+            rows.map(|row| { let (id, generation, sequence, output_index, kind, payload, state, retry_cause) = row.map_err(|error| atm_error::from_code_with_defaults(atm_error::ATM_STORE_QUERY_FAILED, format!("failed to decode cron pending row: {error}")))?; let schedule_id = CronScheduleId::new(u64::try_from(id).map_err(|_| internal(INTENTS, "negative schedule id"))?); let generation = CronGeneration::new(u32::try_from(generation).map_err(|_| internal(INTENTS, "invalid generation"))?).map_err(|_| internal(INTENTS, "zero generation"))?; let transition_seq = u64::try_from(sequence).map_err(|_| internal(INTENTS, "negative sequence"))?; let key = if kind == "lifecycle" { CronDeliveryKey::Lifecycle(CronNoticeKey { schedule_id, generation, transition_seq }) } else { CronDeliveryKey::ModuleMail { schedule_id, generation, transition_seq, output_index: u16::try_from(output_index.ok_or_else(|| internal(INTENTS, "module output missing index"))?).map_err(|_| internal(INTENTS, "invalid output index"))? } }; let intent = decode(key, &payload)?; if state == "unknown" { Ok(PendingCronDelivery::ReconciliationRequired { intent, retry_cause: DeliveryRetryCause::parse(retry_cause.ok_or_else(|| internal(INTENTS, "unknown delivery missing retry cause"))?).map_err(|error| internal(INTENTS, atm_error::render(&error)))? }) } else { Ok(PendingCronDelivery::ReadyToSend(intent)) } }).collect()
         })
     }
 
@@ -310,7 +314,7 @@ impl CronTransitionStore for SqliteCronTransitionStore {
         &self,
         key: CronDeliveryKey,
         receipt: DeliveryReceipt,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         self.db.with_transaction(|transaction| {
             let (id, generation, sequence, output_index) = match key { CronDeliveryKey::Lifecycle(key) => (key.schedule_id, key.generation, key.transition_seq, None), CronDeliveryKey::ModuleMail { schedule_id, generation, transition_seq, output_index } => (schedule_id, generation, transition_seq, Some(i64::from(output_index))) };
             let (state, receipt_text, retry_cause) = match receipt { DeliveryReceipt::Accepted { receipt_id } => ("delivered", Some(receipt_id), None), DeliveryReceipt::Suppressed => ("suppressed", None, None), DeliveryReceipt::RecipientUnavailable => ("recipient_unavailable", None, None), DeliveryReceipt::Unknown { retry_cause } => ("unknown", None, Some(retry_cause.as_str().to_owned())) };
@@ -467,7 +471,7 @@ mod tests {
         let store = backend.cron_transition_store();
         let failure = CronFailure {
             kind: CronFailureKind::Timeout,
-            code: Some(AtmErrorCode::HookTimeout),
+            code: Some(atm_error::ATM_HOOK_TIMEOUT),
             detail: CronDiagnosticDetail::parse("fixed timeout".into()).expect("detail"),
         };
         let write = |day| CronTransitionWrite {

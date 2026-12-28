@@ -1,6 +1,8 @@
 //! Canonical message admission and governed task metadata propagation.
 
-use atm_storage::{AtmError, Message, MessageWriteOrigin};
+use atm_storage::{Message, MessageWriteOrigin};
+
+use sc_error::Error;
 
 use super::ops::{
     MAX_ENVELOPE_JSON_BYTES, WriteOpResult, insert_message_canonical, load_existing_message,
@@ -11,13 +13,13 @@ use super::task_ops::{TaskMessageResult, apply_task_message};
 use crate::shared_db::{SharedDbTarget, SqliteConnection, serialize_json};
 use rusqlite::OptionalExtension;
 
-pub(crate) fn validate_upsert_message_request(record: &Message) -> Result<(), AtmError> {
+pub(crate) fn validate_upsert_message_request(record: &Message) -> Result<(), Error> {
     let envelope_json = serialize_json(
         &StorageEnvelope::new(&record.envelope),
         "mail-store envelope",
     )?;
     if envelope_json.len() > MAX_ENVELOPE_JSON_BYTES {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "mail-store envelope JSON exceeded the writer lane limit of {MAX_ENVELOPE_JSON_BYTES} bytes"
         )));
     }
@@ -30,7 +32,7 @@ pub(super) fn execute_upsert_message(
     connection: &SqliteConnection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     validate_cron_generation_fence(provenance, connection)?;
     let inserted = insert_message_canonical(record, connection, cache, target)?;
     let existing = if inserted {
@@ -83,7 +85,7 @@ pub(super) fn execute_upsert_message(
 pub(super) fn validate_cron_generation_fence(
     provenance: MessageWriteOrigin,
     connection: &SqliteConnection,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let MessageWriteOrigin::CronRun {
         schedule_id,
         generation,
@@ -101,16 +103,18 @@ pub(super) fn validate_cron_generation_fence(
         )
         .optional()
         .map_err(|error| {
-            AtmError::new(
-                atm_storage::AtmErrorCode::StoreQueryFailed,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_STORE_QUERY_FAILED,
                 format!("failed to verify cron message generation fence: {error}"),
             )
         })?;
     if actual == Some((expected_generation, 1)) {
         Ok(())
     } else {
-        Err(AtmError::validation_with_recovery(
+        Err(atm_error::atm_message_validation_failed(
             "cron action permit is stale or its schedule is no longer active",
+        )
+        .with_hint(
             "allow the current cron run to stop and let the scheduler start a fresh generation",
         ))
     }

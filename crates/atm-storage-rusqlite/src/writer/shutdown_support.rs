@@ -6,34 +6,34 @@ use crate::observability::{
     SqliteObservability, SqliteObservabilityEvent, SqliteObservabilityOutcome,
 };
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
-use atm_storage::AtmError;
+use sc_error::Error;
 
 use super::{WriterMessage, WriterMessage::Submit};
 
-pub(super) fn writer_channel_closed_error() -> AtmError {
-    AtmError::daemon_unavailable("sqlite writer submission channel closed")
+pub(super) fn writer_channel_closed_error() -> Error {
+    atm_error::atm_daemon_unavailable_default("sqlite writer submission channel closed")
 }
 
-pub(super) fn writer_queue_timeout_error(deadline: Duration) -> AtmError {
-    AtmError::daemon_unavailable(format!(
+pub(super) fn writer_queue_timeout_error(deadline: Duration) -> Error {
+    atm_error::atm_daemon_unavailable_default(format!(
         "sqlite writer submission queue did not accept a write within {:?}",
         deadline
     ))
 }
 
-pub(super) fn writer_reply_timeout_error(deadline: Duration) -> AtmError {
-    AtmError::daemon_unavailable(format!(
+pub(super) fn writer_reply_timeout_error(deadline: Duration) -> Error {
+    atm_error::atm_daemon_unavailable_default(format!(
         "sqlite writer reply did not arrive within {:?}",
         deadline
     ))
 }
 
-pub(super) fn writer_reply_channel_closed_error() -> AtmError {
-    AtmError::daemon_unavailable("sqlite writer reply channel closed")
+pub(super) fn writer_reply_channel_closed_error() -> Error {
+    atm_error::atm_daemon_unavailable_default("sqlite writer reply channel closed")
 }
 
-pub(super) fn writer_unavailable_reply_error() -> AtmError {
-    AtmError::daemon_unavailable("sqlite writer is unavailable during shutdown")
+pub(super) fn writer_unavailable_reply_error() -> Error {
+    atm_error::atm_daemon_unavailable_default("sqlite writer is unavailable during shutdown")
 }
 
 pub(super) fn drain_submit_replies(receiver: &mut tokio::sync::mpsc::Receiver<WriterMessage>) {
@@ -67,13 +67,13 @@ pub(super) fn checkpoint_writer_connection(
         );
         tracing::warn!(
             path = %target.display(),
-            %error,
+            error = %atm_error::render(&error),
             "sqlite writer final wal checkpoint failed after draining the write lane"
         );
         observability.emit_or_warn(SqliteObservabilityEvent::new(
             "writer_shutdown_checkpoint",
             SqliteObservabilityOutcome::Failed,
-            error.message().to_owned(),
+            atm_error::render(&error).to_owned(),
             Some(error.code()),
         ));
     }

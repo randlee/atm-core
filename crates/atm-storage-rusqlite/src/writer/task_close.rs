@@ -9,12 +9,12 @@ use super::task_rejection::{task_not_found, task_stale_counterparty};
 use super::task_report::drop_task_link_from_mail;
 use crate::shared_db::{SharedDbTarget, sqlite_error};
 use atm_storage::contract::Message;
-use atm_storage::error::AtmError;
 use atm_storage::task_state::{
     TaskCloseOutcome, TaskEvent, TaskEventKind, TaskRow, TaskState, Transition, admit, transition,
 };
 use atm_storage::types::{IsoTimestamp, TaskId};
 use rusqlite::{Connection, params};
+use sc_error::Error;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_task_close(
@@ -25,7 +25,7 @@ pub(super) fn apply_task_close(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<TaskMessageResult, AtmError> {
+) -> Result<TaskMessageResult, Error> {
     let Some(row) = load_task_row(connection, target, &record.team, task_id)? else {
         return Err(task_not_found(format!(
             "no open task {task_id} for {}",
@@ -89,12 +89,12 @@ fn deliver_rejected_close_report(
     record: &Message,
     task_id: &TaskId,
     row: &TaskRow,
-    error: AtmError,
+    error: Error,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<TaskMessageResult, AtmError> {
+) -> Result<TaskMessageResult, Error> {
     drop_task_link_from_mail(record, connection, target)?;
-    let detail = format!("{}: {}", error.code(), error.message());
+    let detail = format!("{}: {}", error.code(), atm_error::render(&error));
     let event = append_task_event(
         connection,
         target,
@@ -115,9 +115,9 @@ fn deliver_rejected_close_report(
         },
     )?;
     Ok(TaskMessageResult::RejectedReportDelivered {
-        error: AtmError::new(
+        error: atm_error::from_code_with_defaults(
             error.code(),
-            format!("{}; report delivered", error.detail()),
+            format!("{}; report delivered", error.fields().message),
         ),
         event,
     })
@@ -134,7 +134,7 @@ fn persist_task_close(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<atm_storage::TaskEventRow, AtmError> {
+) -> Result<atm_storage::TaskEventRow, Error> {
     acknowledge_assignment(connection, cache, target, record, row)?;
     connection
         .execute(

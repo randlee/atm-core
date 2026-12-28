@@ -1,4 +1,5 @@
 use super::*;
+use sc_error::Error;
 
 #[test]
 fn bd2_live_transition_rows_equal_persisted_rows_in_every_field() {
@@ -101,7 +102,7 @@ fn bd2_direct_audit_rows_equal_persisted_rows_in_every_field() {
 fn bd2_plain_mail_and_acknowledgement_create_no_task_events() {
     struct Reply;
     impl atm_storage::AcknowledgementReplyBuilder for Reply {
-        fn build_reply(&self, source: &Message) -> Result<Message, atm_storage::AtmError> {
+        fn build_reply(&self, source: &Message) -> Result<Message, Error> {
             let mut reply = source.clone();
             let id = AtmMessageId::new();
             reply.message_key = id.into();

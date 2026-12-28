@@ -12,11 +12,12 @@ use std::sync::Arc;
 use atm_storage::contract::sealed;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
-    AtmError, CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule,
-    PhaseId, StopCondition,
+    CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule, PhaseId,
+    StopCondition,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
+use sc_error::Error;
 
 use crate::shared_db::SharedDb;
 use crate::store_support::{
@@ -128,7 +129,7 @@ fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawCron> {
     })
 }
 
-fn decode(raw: RawCron) -> Result<CronSchedule, AtmError> {
+fn decode(raw: RawCron) -> Result<CronSchedule, Error> {
     let key = format!("{TABLE} id {}", raw.id);
     let stop = match (raw.stop_hook, raw.until_at.as_deref()) {
         (true, None) => StopCondition::Hook,
@@ -149,7 +150,8 @@ fn decode(raw: RawCron) -> Result<CronSchedule, AtmError> {
         )
         .map_err(|_| internal(&key, "generation is zero"))?,
         team: TeamName::from_validated(raw.team),
-        phase: PhaseId::parse(&raw.phase).map_err(|error| internal(&key, error.message()))?,
+        phase: PhaseId::parse(&raw.phase)
+            .map_err(|error| internal(&key, atm_error::render(&error)))?,
         name: raw.name,
         cron_expr: raw.cron_expr,
         module_path: PathBuf::from(raw.module_path),
@@ -175,7 +177,7 @@ fn read_rows(
     connection: &Connection,
     sql: &str,
     values: &[Value],
-) -> Result<Vec<CronSchedule>, AtmError> {
+) -> Result<Vec<CronSchedule>, Error> {
     let raws = query_rows(db, connection, TABLE, sql, values, read_raw)?;
     raws.into_iter().map(decode).collect()
 }
@@ -228,7 +230,7 @@ struct ScheduleColumns {
 }
 
 impl ScheduleColumns {
-    fn new(schedule: NewCronSchedule) -> Result<Self, AtmError> {
+    fn new(schedule: NewCronSchedule) -> Result<Self, Error> {
         let (until_at, stop_hook) = stop_columns(&schedule.stop);
         Ok(Self {
             team: schedule.team.as_str().to_owned(),
@@ -258,7 +260,7 @@ impl ScheduleColumns {
     }
 
     /// Inserts a new row at generation 1 and returns its id.
-    fn insert(&self, transaction: &Transaction<'_>, db: &SharedDb) -> Result<i64, AtmError> {
+    fn insert(&self, transaction: &Transaction<'_>, db: &SharedDb) -> Result<i64, Error> {
         let columns = SCHEDULE_COLUMNS
             .iter()
             .map(|(column, _)| *column)
@@ -277,12 +279,7 @@ impl ScheduleColumns {
     }
 
     /// Restarts an ended row in place: id kept, generation + 1, run state cleared.
-    fn restart(
-        &self,
-        transaction: &Transaction<'_>,
-        db: &SharedDb,
-        id: i64,
-    ) -> Result<(), AtmError> {
+    fn restart(&self, transaction: &Transaction<'_>, db: &SharedDb, id: i64) -> Result<(), Error> {
         let assignments = SCHEDULE_COLUMNS
             .iter()
             .enumerate()
@@ -308,7 +305,7 @@ impl ScheduleColumns {
 }
 
 impl CronScheduleStore for SqliteCronScheduleStore {
-    fn start(&self, schedule: NewCronSchedule) -> Result<CronSchedule, AtmError> {
+    fn start(&self, schedule: NewCronSchedule) -> Result<CronSchedule, Error> {
         let columns = ScheduleColumns::new(schedule)?;
         self.db.with_transaction(|transaction| {
             let existing = transaction
@@ -323,10 +320,10 @@ impl CronScheduleStore for SqliteCronScheduleStore {
             let id = match existing {
                 Some((_, true)) => {
                     let (name, phase) = (&columns.name, &columns.phase);
-                    return Err(AtmError::validation_with_recovery(
-                        format!("cron schedule {name} already active for phase {phase}"),
-                        format!("run atm cron end --phase {phase} {name} first"),
-                    ));
+                    return Err(atm_error::atm_message_validation_failed(format!(
+                        "cron schedule {name} already active for phase {phase}"
+                    ))
+                    .with_hint(format!("run atm cron end --phase {phase} {name} first")));
                 }
                 Some((id, false)) => {
                     columns.restart(transaction, &self.db, id)?;
@@ -351,7 +348,7 @@ impl CronScheduleStore for SqliteCronScheduleStore {
         phase: &PhaseId,
         name: Option<&str>,
         at: IsoTimestamp,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, Error> {
         let name_filter = name.map(str::to_owned);
         let filter_values = [
             text(team.as_str()),
@@ -394,14 +391,14 @@ impl CronScheduleStore for SqliteCronScheduleStore {
         &self,
         team: Option<&TeamName>,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, Error> {
         let (sql, values) = list_query(team, phase, false);
         let db = Arc::clone(&self.db);
         self.db
             .read(move |connection| read_rows(&db, connection, &sql, &values))
     }
 
-    fn active_all(&self) -> Result<Vec<CronSchedule>, AtmError> {
+    fn active_all(&self) -> Result<Vec<CronSchedule>, Error> {
         let (sql, values) = list_query(None, None, true);
         let db = Arc::clone(&self.db);
         self.db

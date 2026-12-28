@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
-use atm_storage::{AtmErrorCode, HookName, HookRegistration, HookRegistrationStore, PhaseId};
+use atm_storage::{HookName, HookRegistration, HookRegistrationStore, PhaseId};
 use atm_storage_rusqlite::SqliteStorageBackend;
 use chrono::{TimeZone, Utc};
 use rusqlite::{Connection, params};
@@ -542,9 +542,9 @@ fn zero_timeout_fails_the_check() {
         .store()
         .register(zero)
         .expect_err("zero timeout is refused");
-    assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-    assert!(error.message().contains("hook_registration"));
-    assert!(error.message().contains("timeout_ms"));
+    assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+    assert!(atm_error::render(&error).contains("hook_registration"));
+    assert!(atm_error::render(&error).contains("timeout_ms"));
 }
 
 #[test]
@@ -593,8 +593,8 @@ fn malformed_stored_custom_is_an_internal_error_naming_the_row() {
         .store()
         .list(&team(), None)
         .expect_err("corrupt custom is refused");
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
-    assert!(error.message().contains("test-team/bk/task.close"));
+    assert!(error.is(atm_error::ATM_INTERNAL_ERROR));
+    assert!(atm_error::render(&error).contains("test-team/bk/task.close"));
 }
 
 #[test]
@@ -612,12 +612,8 @@ fn malformed_stored_phase_is_an_internal_error_naming_the_row_in_active_all() {
         .store()
         .active_all()
         .expect_err("corrupt phase is refused");
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
-    assert!(
-        error
-            .message()
-            .contains("hook_registration test-team/BK/task.close")
-    );
+    assert!(error.is(atm_error::ATM_INTERNAL_ERROR));
+    assert!(atm_error::render(&error).contains("hook_registration test-team/BK/task.close"));
 }
 
 #[test]
@@ -635,10 +631,6 @@ fn malformed_stored_hook_is_an_internal_error_naming_the_row() {
         .store()
         .list(&team(), None)
         .expect_err("corrupt hook is refused");
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
-    assert!(
-        error
-            .message()
-            .contains("hook_registration test-team/bk/Task.close")
-    );
+    assert!(error.is(atm_error::ATM_INTERNAL_ERROR));
+    assert!(atm_error::render(&error).contains("hook_registration test-team/bk/Task.close"));
 }

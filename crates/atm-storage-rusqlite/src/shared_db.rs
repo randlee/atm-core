@@ -6,12 +6,12 @@ use atm_storage::contract::{
     AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, Message,
     MessageAdmissionOutcome,
 };
-use atm_storage::error::AtmError;
 use atm_storage::schema::ThreadMode;
 use atm_storage::{AsyncMailboxReader, ReadLaneError};
 #[cfg(test)]
 use rusqlite::OpenFlags;
 use rusqlite::{Connection, Error as RusqliteError, TransactionBehavior};
+use sc_error::Error;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::LazyLock;
@@ -199,8 +199,8 @@ impl SharedDb {
     /// bounded reader worker rather than the one serial writer connection.
     pub(crate) fn read<T>(
         &self,
-        operation: impl FnOnce(&Connection) -> Result<T, AtmError> + Send + 'static,
-    ) -> Result<T, AtmError>
+        operation: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error>
     where
         T: Send + 'static,
     {
@@ -215,8 +215,8 @@ impl SharedDb {
     /// independent of reader-worker scheduling.
     pub(crate) fn read_startup<T>(
         &self,
-        operation: impl FnOnce(&Connection) -> Result<T, AtmError>,
-    ) -> Result<T, AtmError> {
+        operation: impl FnOnce(&Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let connection =
             crate::shared_db_reader_lanes::open_read_connection_for_target(self.target.as_ref())?;
         operation(&connection)
@@ -226,8 +226,8 @@ impl SharedDb {
     pub(crate) fn read_with_deadline<T>(
         &self,
         deadline: std::time::Duration,
-        operation: impl FnOnce(&Connection) -> Result<T, AtmError> + Send + 'static,
-    ) -> Result<T, AtmError>
+        operation: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error>
     where
         T: Send + 'static,
     {
@@ -235,7 +235,7 @@ impl SharedDb {
             .submit_blocking(deadline, move |connection, _target| {
                 Ok(operation(connection))
             })
-            .map_err(AtmError::from)?
+            .map_err(Error::from)?
     }
 
     /// Awaits one pure read on the shared reader pool with the caller's
@@ -244,8 +244,8 @@ impl SharedDb {
     pub(crate) async fn read_with_deadline_async<T>(
         &self,
         deadline: std::time::Duration,
-        operation: impl FnOnce(&Connection) -> Result<T, AtmError> + Send + 'static,
-    ) -> Result<T, AtmError>
+        operation: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error>
     where
         T: Send + 'static,
     {
@@ -254,15 +254,15 @@ impl SharedDb {
                 operation(connection).map_err(read_lane_storage_error)
             })
             .await
-            .map_err(AtmError::from)
+            .map_err(Error::from)
     }
 
     /// Runs a pure inspection read under the shared pool's tool-class cap.
     /// Its fixed pool deadline is likewise intentional for the synchronous compatibility port.
     pub(crate) fn read_tool<T>(
         &self,
-        operation: impl FnOnce(&Connection) -> Result<T, AtmError> + Send + 'static,
-    ) -> Result<T, AtmError>
+        operation: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error>
     where
         T: Send + 'static,
     {
@@ -271,7 +271,7 @@ impl SharedDb {
                 self.read_pool.request_deadline(),
                 move |connection, _target| Ok(operation(connection)),
             )
-            .map_err(AtmError::from)?
+            .map_err(Error::from)?
     }
 
     /// Call only from backend-owned blocking code paths.
@@ -281,8 +281,8 @@ impl SharedDb {
     /// blocking code paths inside `atm-storage-rusqlite`.
     pub(crate) fn with_connection<T>(
         &self,
-        operation: impl FnOnce(&mut Connection) -> Result<T, AtmError>,
-    ) -> Result<T, AtmError> {
+        operation: impl FnOnce(&mut Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         debug_assert_blocking_only("SharedDb::with_connection");
         self.writer_queue.with_connection(operation)
     }
@@ -294,8 +294,8 @@ impl SharedDb {
     /// blocking code paths inside `atm-storage-rusqlite`.
     pub(crate) fn with_transaction<T>(
         &self,
-        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AtmError>,
-    ) -> Result<T, AtmError> {
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         debug_assert_blocking_only("SharedDb::with_transaction");
         self.writer_queue.with_connection(|connection| {
             // Acquire the SQLite writer lock up front so concurrent write paths
@@ -322,7 +322,7 @@ impl SharedDb {
         })
     }
 
-    pub(crate) fn submit_upsert_message(&self, record: Message) -> Result<bool, AtmError> {
+    pub(crate) fn submit_upsert_message(&self, record: Message) -> Result<bool, Error> {
         self.submit_upsert_message_with_provenance(record, atm_storage::MessageWriteOrigin::Local)
     }
 
@@ -330,7 +330,7 @@ impl SharedDb {
         &self,
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let outcome = self
             .submit_message_admission(record, provenance)?
             .operation?;
@@ -344,7 +344,7 @@ impl SharedDb {
         &self,
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, Error> {
         validate_upsert_message_request(&record)?;
         let committed = self.writer.submit_committed(WriteOp::UpsertMessage {
             record: Box::new(record),
@@ -355,21 +355,21 @@ impl SharedDb {
 
     /// Submits a feature-owned writer operation without exposing the writer
     /// handle or its transaction lifecycle outside this state root.
-    pub(crate) fn submit_writer_op(&self, operation: WriteOp) -> Result<WriteOpResult, AtmError> {
+    pub(crate) fn submit_writer_op(&self, operation: WriteOp) -> Result<WriteOpResult, Error> {
         self.writer.submit(operation)
     }
 
     pub(crate) fn submit_committed_writer_op(
         &self,
         operation: WriteOp,
-    ) -> Result<atm_storage::CommittedTaskWrite<WriteOpResult>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<WriteOpResult>, Error> {
         self.writer.submit_committed(operation)
     }
 
     pub(crate) fn submit_search(
         &self,
         query: atm_storage::MessageSearchQuery,
-    ) -> Result<atm_storage::MessageSearchPage, AtmError> {
+    ) -> Result<atm_storage::MessageSearchPage, Error> {
         self.search_reader.submit(query)
     }
 
@@ -377,14 +377,14 @@ impl SharedDb {
         &self,
         query: atm_storage::MessageSearchQuery,
         deadline: std::time::Duration,
-    ) -> Result<atm_storage::MessageSearchPage, AtmError> {
+    ) -> Result<atm_storage::MessageSearchPage, Error> {
         self.search_reader.submit_async(query, deadline).await
     }
 
     pub(crate) async fn submit_upsert_message_async(
         &self,
         record: Message,
-    ) -> Result<Option<Message>, AtmError> {
+    ) -> Result<Option<Message>, Error> {
         self.submit_upsert_message_with_provenance_async(
             record,
             atm_storage::MessageWriteOrigin::Local,
@@ -396,7 +396,7 @@ impl SharedDb {
         &self,
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<Option<Message>, AtmError> {
+    ) -> Result<Option<Message>, Error> {
         self.submit_message_admission_async(record, provenance)
             .await?
             .operation
@@ -407,7 +407,7 @@ impl SharedDb {
         &self,
         record: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, Error> {
         validate_upsert_message_request(&record)?;
         let committed = self
             .writer
@@ -425,7 +425,7 @@ impl SharedDb {
         message_ids: Vec<atm_storage::MessageKey>,
         seen_watermark: Option<atm_storage::IsoTimestamp>,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         match self
             .writer
             .submit_async(WriteOp::ApplyReadDisplayState {
@@ -437,7 +437,7 @@ impl SharedDb {
             .await?
         {
             WriteOpResult::ReadDisplayStateApplied => Ok(()),
-            other => Err(AtmError::daemon_unavailable(format!(
+            other => Err(atm_error::atm_daemon_unavailable_default(format!(
                 "sqlite writer returned the wrong result for async read display state: {other:?}"
             ))),
         }
@@ -447,13 +447,13 @@ impl SharedDb {
         &self,
         key: atm_storage::MessageKey,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         match self
             .writer
             .submit(WriteOp::DeleteMessage { key, provenance })?
         {
             WriteOpResult::MessageDeleted => Ok(()),
-            other => Err(AtmError::daemon_unavailable(format!(
+            other => Err(atm_error::atm_daemon_unavailable_default(format!(
                 "sqlite writer returned the wrong result for message deletion: {other:?}"
             ))),
         }
@@ -462,7 +462,7 @@ impl SharedDb {
     pub(crate) async fn submit_template_message_admission_async(
         &self,
         admission: TemplateMessageAdmission,
-    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<MessageAdmissionOutcome>, Error> {
         admission.validate()?;
         let committed = self
             .writer
@@ -474,7 +474,7 @@ impl SharedDb {
     pub(crate) fn submit_upsert_messages_atomically(
         &self,
         records: Vec<Message>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if records.is_empty() {
             return Ok(());
         }
@@ -493,9 +493,11 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
-            | WriteOpResult::DiagnosticsPruned(_) => Err(AtmError::daemon_unavailable(
-                "sqlite writer returned the wrong result for atomic message commit",
-            )),
+            | WriteOpResult::DiagnosticsPruned(_) => {
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "sqlite writer returned the wrong result for atomic message commit",
+                ))
+            }
         }
     }
 
@@ -503,7 +505,7 @@ impl SharedDb {
         &self,
         source: AcknowledgementSource,
         builder: std::sync::Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
+    ) -> Result<AcknowledgementCommit, Error> {
         match self.writer.submit(WriteOp::Acknowledge {
             source,
             builder,
@@ -519,9 +521,11 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
-            | WriteOpResult::DiagnosticsPruned(_) => Err(AtmError::daemon_unavailable(
-                "sqlite writer returned the wrong result for acknowledgement admission",
-            )),
+            | WriteOpResult::DiagnosticsPruned(_) => {
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "sqlite writer returned the wrong result for acknowledgement admission",
+                ))
+            }
         }
     }
 
@@ -530,7 +534,7 @@ impl SharedDb {
         source: AcknowledgementSource,
         builder: std::sync::Arc<dyn AcknowledgementReplyBuilder>,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<AcknowledgementCommit>, Error> {
         let committed = self
             .writer
             .submit_committed_async(WriteOp::Acknowledge {
@@ -550,9 +554,11 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
-            | WriteOpResult::DiagnosticsPruned(_) => Err(AtmError::daemon_unavailable(
-                "sqlite writer returned the wrong result for async acknowledgement admission",
-            )),
+            | WriteOpResult::DiagnosticsPruned(_) => {
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "sqlite writer returned the wrong result for async acknowledgement admission",
+                ))
+            }
         }))
     }
 
@@ -566,16 +572,17 @@ impl SharedDb {
         Arc::clone(&self.task_ledger_reader)
     }
 
-    pub(crate) fn error(&self, message: impl Into<String>, source: RusqliteError) -> AtmError {
+    pub(crate) fn error(&self, message: impl Into<String>, source: RusqliteError) -> Error {
         sqlite_error(self.target.as_ref(), message, source)
     }
 }
 
-fn read_lane_storage_error(error: AtmError) -> ReadLaneError {
+fn read_lane_storage_error(error: Error) -> ReadLaneError {
+    let wire = atm_error::ErrorWire::of(&error);
     ReadLaneError::Storage {
         code: error.code(),
-        message: error.message().to_owned(),
-        cause: error.cause().map(str::to_owned),
+        message: wire.message,
+        cause: wire.cause,
     }
 }
 
@@ -604,7 +611,7 @@ fn debug_assert_blocking_only(method: &str) {
 pub(crate) fn configure_connection(
     connection: &mut Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     // Bound SQLite lock waits so contention returns an actionable ATM timeout
     // instead of hanging an adapter thread indefinitely. This is derived
     // from the neutral `atm_storage::request_budget::SERVER_REQUEST_BUDGET` so a
@@ -627,7 +634,7 @@ pub(crate) fn configure_connection(
 fn enable_write_ahead_log(
     connection: &mut Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     #[cfg(test)]
     let enable_wal = !matches!(target, SharedDbTarget::InMemory { .. });
     #[cfg(not(test))]
@@ -644,7 +651,7 @@ fn enable_write_ahead_log(
                 sqlite_error(target, "failed to enable sqlite wal journal mode", error)
             })?;
         if !journal_mode.eq_ignore_ascii_case("wal") {
-            return Err(AtmError::mailbox_write(format!(
+            return Err(atm_error::atm_mailbox_write_failed(format!(
                 "SQLite declined WAL journal mode for {} (reported {journal_mode:?})",
                 target.display()
             )));
@@ -653,7 +660,7 @@ fn enable_write_ahead_log(
     Ok(())
 }
 
-pub(crate) fn open_connection_for_target(target: &SharedDbTarget) -> Result<Connection, AtmError> {
+pub(crate) fn open_connection_for_target(target: &SharedDbTarget) -> Result<Connection, Error> {
     let mut connection = match target {
         SharedDbTarget::Path(path) => {
             // Accepted risk: sqlite connection open is a process-init boundary
@@ -678,7 +685,7 @@ pub(crate) fn open_connection_for_target(target: &SharedDbTarget) -> Result<Conn
 /// configured defensively for the bounded reader lanes.
 pub(crate) fn open_writer_connection_for_target(
     target: &SharedDbTarget,
-) -> Result<Connection, AtmError> {
+) -> Result<Connection, Error> {
     let mut connection = open_connection_for_target(target)?;
     enable_write_ahead_log(&mut connection, target)?;
     connection
@@ -690,7 +697,7 @@ pub(crate) fn open_writer_connection_for_target(
 pub(crate) fn ensure_schema(
     connection: &mut Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     ensure_mail_messages_message_id_compat(connection, target)?;
     connection
         .execute_batch(DB_MIGRATIONS)
@@ -736,7 +743,7 @@ pub(crate) fn ensure_schema(
 fn ensure_mail_message_columns(
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     ensure_column(
         connection,
         target,
@@ -791,7 +798,7 @@ fn ensure_mail_message_columns(
 fn ensure_team_roster_columns(
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     ensure_column(
         connection,
         target,
@@ -832,7 +839,7 @@ fn ensure_team_roster_columns(
 fn ensure_mail_message_states_nudge_columns(
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     ensure_column(
         connection,
         target,
@@ -872,7 +879,7 @@ fn ensure_mail_message_states_nudge_columns(
 fn ensure_mail_messages_message_id_compat(
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if !table_exists(connection, target, "mail_messages")? {
         return Ok(());
     }
@@ -889,7 +896,7 @@ fn table_exists(
     connection: &Connection,
     target: &SharedDbTarget,
     table: &str,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     connection
         .query_row(
             "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?1;",
@@ -906,14 +913,12 @@ fn table_exists(
         })
 }
 
-fn json_error(message: impl Into<String>, source: serde_json::Error) -> AtmError {
-    AtmError::validation(message).with_cause(source)
+fn json_error(message: impl Into<String>, source: serde_json::Error) -> Error {
+    let message: String = message.into();
+    atm_error::atm_message_validation_failed_default(message).with_source(source)
 }
 
-pub(crate) fn serialize_json<T: serde::Serialize>(
-    value: &T,
-    what: &str,
-) -> Result<String, AtmError> {
+pub(crate) fn serialize_json<T: serde::Serialize>(value: &T, what: &str) -> Result<String, Error> {
     serde_json::to_string(value)
         .map_err(|error| json_error(format!("failed to encode {what}"), error))
 }
@@ -921,7 +926,7 @@ pub(crate) fn serialize_json<T: serde::Serialize>(
 pub(crate) fn deserialize_json<T: serde::de::DeserializeOwned>(
     value: &str,
     what: &str,
-) -> Result<T, AtmError> {
+) -> Result<T, Error> {
     serde_json::from_str(value)
         .map_err(|error| json_error(format!("failed to decode {what}"), error))
 }
@@ -936,9 +941,7 @@ pub(crate) fn sqlite_thread_mode(mode: Option<ThreadMode>) -> Option<&'static st
 
 /// Maps the writer's committed `UpsertMessage` result to the admission outcome
 /// shared by the sync and async entry points.
-fn admission_from_upsert_result(
-    result: WriteOpResult,
-) -> Result<MessageAdmissionOutcome, AtmError> {
+fn admission_from_upsert_result(result: WriteOpResult) -> Result<MessageAdmissionOutcome, Error> {
     match result {
         WriteOpResult::UpsertMessage {
             inserted: true,
@@ -967,10 +970,10 @@ fn admission_from_upsert_result(
             inserted: false,
             existing: None,
             ..
-        } => Err(AtmError::daemon_unavailable(
+        } => Err(atm_error::atm_daemon_unavailable_default(
             "sqlite writer reported a duplicate without its retained record",
         )),
-        other => Err(AtmError::daemon_unavailable(format!(
+        other => Err(atm_error::atm_daemon_unavailable_default(format!(
             "sqlite writer returned the wrong result for message upsert: {other:?}"
         ))),
     }
@@ -978,9 +981,7 @@ fn admission_from_upsert_result(
 
 /// Maps the writer's committed template admission result to the admission
 /// outcome.
-fn admission_from_template_result(
-    result: WriteOpResult,
-) -> Result<MessageAdmissionOutcome, AtmError> {
+fn admission_from_template_result(result: WriteOpResult) -> Result<MessageAdmissionOutcome, Error> {
     match result {
         WriteOpResult::TemplateMessageAdmission {
             inserted: true,
@@ -1008,10 +1009,10 @@ fn admission_from_template_result(
             inserted: false,
             existing: None,
             ..
-        } => Err(AtmError::daemon_unavailable(
+        } => Err(atm_error::atm_daemon_unavailable_default(
             "sqlite writer reported a duplicate template admission without its retained record",
         )),
-        other => Err(AtmError::daemon_unavailable(format!(
+        other => Err(atm_error::atm_daemon_unavailable_default(format!(
             "sqlite writer returned the wrong result for template message admission: {other:?}"
         ))),
     }
@@ -1023,7 +1024,6 @@ mod tests {
     use super::*;
     use crate::observability::NullSqliteObservability;
     use crate::shared_db_reader_lanes::open_read_connection_for_target;
-    use atm_storage::AtmErrorCode;
 
     const SERIAL_WRITER_BORROWS: usize = 32;
 
@@ -1109,7 +1109,7 @@ mod tests {
         assert!(wrong_template.operation.is_err());
     }
 
-    fn count_probe_rows(db: &SharedDb) -> Result<i64, AtmError> {
+    fn count_probe_rows(db: &SharedDb) -> Result<i64, Error> {
         db.with_connection(|connection| {
             connection
                 .query_row("SELECT COUNT(*) FROM mail_messages", [], |row| row.get(0))
@@ -1170,9 +1170,9 @@ mod tests {
         reset_opened_connection_count(db.target());
 
         let failure = db
-            .with_connection(|_| Err::<(), _>(AtmError::mailbox_write("probe failure")))
+            .with_connection(|_| Err::<(), _>(atm_error::atm_mailbox_write_failed("probe failure")))
             .expect_err("the probe operation fails");
-        assert!(failure.message().starts_with("probe failure"));
+        assert!(atm_error::render(&failure).starts_with("probe failure"));
         count_probe_rows(&db).expect("control-path read succeeds");
 
         assert_eq!(
@@ -1194,10 +1194,10 @@ mod tests {
             .execute("INSERT INTO probe (value) VALUES (NULL)", [])
             .expect_err("NOT NULL constraint must fail");
         let error = sqlite_error(&target, "failed to persist probe", failure);
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().starts_with("failed to persist probe"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).starts_with("failed to persist probe"));
         assert_eq!(
-            error.cause(),
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
             Some("NOT NULL constraint failed: probe.value"),
             "the raw SQLite failure must survive as the machine-preserved cause"
         );
@@ -1207,8 +1207,12 @@ mod tests {
     fn json_errors_keep_the_serde_cause() {
         let failure = serde_json::from_str::<serde_json::Value>("{").expect_err("invalid json");
         let error = json_error("failed to decode probe", failure);
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.cause().is_some_and(|cause| cause.contains("EOF")));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .is_some_and(|cause| cause.contains("EOF"))
+        );
     }
 
     #[test]

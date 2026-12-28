@@ -10,6 +10,7 @@ use atm_storage::{
     TemplateRegistrationOutcome,
 };
 use rusqlite::{Transaction, TransactionBehavior};
+use sc_error::Error;
 
 const TEMPLATE_CATALOG_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS message_templates (
@@ -60,7 +61,7 @@ WHERE m.template_sha IS NOT NULL;
 pub(crate) fn ensure_schema(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     ensure_catalog_schema(connection, target)?;
     // `execute_batch` runs each statement in autocommit mode unless the
     // caller supplies a transaction. Keeping the drop and create together
@@ -93,7 +94,7 @@ pub(crate) fn ensure_schema(
 pub(crate) fn ensure_schema_in_transaction(
     transaction: &Transaction<'_>,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     ensure_catalog_schema(transaction, target)?;
     create_decomposed_messages_view(transaction, target)
 }
@@ -101,7 +102,7 @@ pub(crate) fn ensure_schema_in_transaction(
 fn ensure_catalog_schema(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     ensure_mail_message_template_columns(connection, target)?;
     connection
         .execute_batch(TEMPLATE_CATALOG_DDL)
@@ -128,7 +129,7 @@ fn ensure_catalog_schema(
 fn create_decomposed_messages_view(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     connection
         .execute_batch(DECOMPOSED_MESSAGES_VIEW_CREATE)
         .map_err(|error| sqlite_error(target, "failed to create decomposed_messages view", error))
@@ -140,7 +141,7 @@ fn create_decomposed_messages_view(
 fn ensure_mail_message_template_columns(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     ensure_column(
         connection,
         target,
@@ -219,10 +220,10 @@ impl SharedDb {
     pub(crate) fn submit_template_registration(
         &self,
         request: TemplateRegistration,
-    ) -> Result<TemplateRegistrationOutcome, atm_storage::AtmError> {
+    ) -> Result<TemplateRegistrationOutcome, Error> {
         match self.submit_writer_op(WriteOp::RegisterTemplate(Box::new(request)))? {
             WriteOpResult::TemplateRegistration(outcome) => Ok(outcome),
-            other => Err(atm_storage::AtmError::daemon_unavailable(format!(
+            other => Err(atm_error::atm_daemon_unavailable_default(format!(
                 "sqlite writer returned the wrong result for template registration: {other:?}"
             ))),
         }
@@ -231,10 +232,10 @@ impl SharedDb {
     pub(crate) fn submit_decomposed_message_admission(
         &self,
         admission: DecomposedMessageAdmission,
-    ) -> Result<DecomposedMessageAdmissionOutcome, atm_storage::AtmError> {
+    ) -> Result<DecomposedMessageAdmissionOutcome, Error> {
         match self.submit_writer_op(WriteOp::AdmitDecomposedMessage(Box::new(admission)))? {
             WriteOpResult::DecomposedMessageAdmission(outcome) => Ok(outcome),
-            other => Err(atm_storage::AtmError::daemon_unavailable(format!(
+            other => Err(atm_error::atm_daemon_unavailable_default(format!(
                 "sqlite writer returned the wrong result for decomposed message admission: {other:?}"
             ))),
         }

@@ -1,6 +1,8 @@
 //! Same-assignee assignment refresh without a task-state event.
 
-use atm_storage::{AtmError, AtmMessageId, Message, QueuePosition, TaskId, TaskRow};
+use atm_storage::{AtmMessageId, Message, QueuePosition, TaskId, TaskRow};
+
+use sc_error::Error;
 
 use super::task_ops::params;
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
@@ -13,7 +15,7 @@ pub(super) fn refresh_same_assignment(
     message_id: AtmMessageId,
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<Option<u32>, AtmError> {
+) -> Result<Option<u32>, Error> {
     let Some(row) = row.filter(|row| row.state.is_open() && row.assignee == record.agent) else {
         return Ok(None);
     };
