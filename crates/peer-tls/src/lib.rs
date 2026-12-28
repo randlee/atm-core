@@ -280,7 +280,11 @@ impl MtlsPeerStreamAdapter {
         identity: &TlsIdentity,
         peer: &TrustedPeer,
     ) -> Result<ClientConfig, AtmError> {
-        ClientConfig::builder()
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|source| {
+                AtmError::certificate_operation("invalid mTLS protocol versions").with_cause(source)
+            })?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(PinnedServerVerifier::new(peer)?))
             .with_client_auth_cert(
@@ -299,7 +303,11 @@ impl MtlsPeerStreamAdapter {
         identity: &TlsIdentity,
         client_verifier: Arc<PinnedClientVerifier>,
     ) -> Result<ServerConfig, AtmError> {
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|source| {
+                AtmError::certificate_operation("invalid mTLS protocol versions").with_cause(source)
+            })?
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(
                 identity.certificates().to_vec(),
@@ -420,7 +428,8 @@ impl PinnedServerVerifier {
         Ok(Self {
             hostname: peer.host.as_str().to_owned(),
             fingerprint: normalize_fingerprint(peer.fingerprint.as_str()),
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
         })
     }
 }
@@ -523,7 +532,7 @@ mod tests {
             format!(
                 "{}{}",
                 generated.cert.pem(),
-                generated.key_pair.serialize_pem()
+                generated.signing_key.serialize_pem()
             ),
         )
         .expect("PEM");
