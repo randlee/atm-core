@@ -204,7 +204,7 @@ impl Daemon {
             crate::replacement_handler::queue_wake_probe::take()
                 .expect("composition installed the test clock on its pump")
         });
-        let instance = ulid::Ulid::new();
+        let instance = ulid::Ulid::generate();
         // The loopback client admits only the recorded owning instance.
         std::fs::write(
             root.path()

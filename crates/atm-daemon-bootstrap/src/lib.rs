@@ -1299,7 +1299,7 @@ mod replacement_runtime_tests {
             LoopbackTcpConfig::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 temporary_root.path().join("local-http.json"),
-                ulid::Ulid::new(),
+                ulid::Ulid::generate(),
             ),
             #[cfg(unix)]
             None,
@@ -1510,7 +1510,7 @@ mod replacement_runtime_tests {
             LoopbackTcpConfig::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 temporary_root.path().join("local-http.json"),
-                ulid::Ulid::new(),
+                ulid::Ulid::generate(),
             ),
             #[cfg(unix)]
             None,

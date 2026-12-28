@@ -10,7 +10,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use atm_core::error::AtmError;
-use fs4::fs_std::FileExt;
+use fs4::{FileExt, TryLockError};
 use ulid::Ulid;
 
 #[derive(Debug)]
@@ -39,19 +39,23 @@ impl DaemonOwnerGuard {
             .map_err(|source| {
                 AtmError::daemon_unavailable("failed to open daemon owner lock").with_cause(source)
             })?;
-        if !lock_file.try_lock_exclusive().map_err(|source| {
-            AtmError::daemon_serving_state_rejected(format!(
-                "failed to acquire ATM daemon owner lock at {}: {source}",
-                lock_path.display()
-            ))
-        })? {
-            return Err(AtmError::daemon_serving_state_rejected(format!(
-                "an ATM daemon already owns {}",
-                lock_path.display()
-            )));
+        match FileExt::try_lock(&lock_file) {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(AtmError::daemon_serving_state_rejected(format!(
+                    "an ATM daemon already owns {}",
+                    lock_path.display()
+                )));
+            }
+            Err(TryLockError::Error(source)) => {
+                return Err(AtmError::daemon_serving_state_rejected(format!(
+                    "failed to acquire ATM daemon owner lock at {}: {source}",
+                    lock_path.display()
+                )));
+            }
         }
-        let instance_id = Ulid::new();
-        let token = Ulid::new();
+        let instance_id = Ulid::generate();
+        let token = Ulid::generate();
         let record = format!("{}:{token}:{instance_id}\n", std::process::id());
         lock_file.set_len(0).map_err(|source| {
             AtmError::daemon_unavailable("failed to reset daemon owner record").with_cause(source)
@@ -144,7 +148,7 @@ impl Drop for DaemonOwnerGuard {
         if let Err(error) = sync_owner_record_shadow(&self.lock_path, "") {
             tracing::error!(%error, path = %self.lock_path.display(), "failed to clear daemon owner shadow record during cleanup");
         }
-        if let Err(error) = self.lock_file.unlock() {
+        if let Err(error) = FileExt::unlock(&self.lock_file) {
             tracing::error!(%error, path = %self.lock_path.display(), "failed to unlock daemon owner record during cleanup");
         }
     }
