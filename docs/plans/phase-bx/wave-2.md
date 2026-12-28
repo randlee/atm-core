@@ -64,7 +64,8 @@ impl ErrorWire {
     pub fn into_error(self) -> Result<sc_error::Error, UnknownAtmErrorCode>;
     // splits message at the first "\n  Recovery: ": the part before becomes the error message, each
     // following Recovery line becomes a hint unless it equals a hint the row already carries, so
-    // render(into_error(w)) and of(into_error(w)) reproduce w byte for byte; cause is restored with
+    // render(into_error(w)) and of(into_error(w)) reproduce w byte for byte (same-version row text; a local row hint that differs is dropped when the
+    // message already carries a Recovery line); cause is restored with
     // with_source(cause string)
 }
 pub struct UnknownAtmErrorCode(pub String);
@@ -112,7 +113,7 @@ Source-text tests in `tests/boundary_enforcement.rs` read files this wave delete
 - the single-literal test (`atm-storage/src/error.rs` as the only module defining an AtmError literal): no crate other than atm-error calls `Error::from_code`/`Error::new` with a code literal; consumers use the generated row constructors.
 - the peer-wire codes test: every peer-wire code string is a row in `codes.rs`.
 - the `AtmErrorKind` forbidden-name entry stays and gains `AtmError` and `AtmErrorCode`.
-The bead's grep check excludes the forbidden-name list itself. Budget `0`.
+These are workspace-wide scans that pass only once every consumer bead has landed, so the bead validates `cargo clippy -p atm-architecture --all-targets` and its grep; `cargo test -p atm-architecture` runs in the wave quality review's `cargo test --workspace`. The grep excludes the forbidden-name list itself. Budget `0`.
 
 ## w2_template (atm-template-sc-compose)
 
