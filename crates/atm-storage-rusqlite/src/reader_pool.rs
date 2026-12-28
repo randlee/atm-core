@@ -1088,7 +1088,7 @@ fn run_worker(
         let now = Instant::now();
         metrics
             .queue_depth
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
                 depth.checked_sub(1)
             })
             .ok();
