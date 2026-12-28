@@ -4,7 +4,9 @@ Wave design for `plan.toml` wave 2 (`plan-wave-design`). Evidence: `error-classi
 
 Every module section below is cited by its bead (`Design: docs/plans/phase-bx/wave-2.md#<bead id>`). Sprint record lists are in `plan.toml` (`[[wave.sprint]]`).
 
-Common to every consumer bead: the `AtmError` to `sc_error::Error` rename is mechanical and compiler-checked. Replace `AtmError` with `sc_error::Error`, `AtmErrorCode::X` with the constant named by its wire string, for example `atm_error::ATM_MEMBER_NOT_FOUND` or `atm_error::REMOTE_DELIVERY_UNCONFIRMED` (rows whose name would collide use a `wire` clause), `e.code() == AtmErrorCode::X` with `e.is(<that constant>)`, `e.remediation()`/recovery text with `e.fields().hints`, `with_cause(c)` with `with_source(..)`. No `PartialEq` on `Error`: compare by `is(code)`. A dependent adds `sc-error` (floor `>= 0.2.2`) and `atm-error` to its own `Cargo.toml`. Net line budgets are production lines only; the rename itself is line-neutral.
+Common to every consumer bead: the `AtmError` to `sc_error::Error` rename is mechanical and compiler-checked. Replace `AtmError` with `sc_error::Error`, `AtmErrorCode::X` with the constant named by its wire string, for example `atm_error::ATM_MEMBER_NOT_FOUND` or `atm_error::REMOTE_DELIVERY_UNCONFIRMED` (rows whose name would collide use a `wire` clause), `e.code() == AtmErrorCode::X` with `e.is(<that constant>)`, `e.remediation()`/recovery text with `e.fields().hints`, `with_cause(c)` with `with_source(..)`. No `PartialEq` on `Error`: compare by `is(code)`. A dependent adds `sc-error` (floor `>= 0.2.2`) and `atm-error` to its own `Cargo.toml`. Net line budgets are production lines only; the rename itself is line-neutral. A dependent adds `sc-error` and `atm-error` to its own crate `Cargo.toml` only; the root `Cargo.toml` belongs to w2_codes.
+
+Order and validation: edges follow the Cargo normal/build dependency graph, because with no alias a crate compiles only after every workspace crate it compiles against returns `sc_error::Error`. Critical path 8 dev beads (codes, storage, core, runtime, obs, rts, bootstrap, cli/daemon), widest level 6. This depth is the cost of the closed no-alias decision. Beads whose crate dev-depends on a later bead's crate (core, runtime, http, cron, graft, cli) validate `cargo clippy -p <crate> --lib -- -D warnings` (`--bins` for atm) at their own head; the wave's quality review runs `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`.
 
 ## w2_codes (atm-error)
 
@@ -56,7 +58,9 @@ Tests: `uncovered_classes(ATM_STATUS, CLASSES)` and `uncovered_classes(ATM_EXIT,
 
 Docs: `docs/atm-error-codes.md` gains a class column and the exit/status per code. `docs/adr/ADR-061-governed-interface-schema-versioning.md` is amended with the 70 approved value changes (quote Rand, ANC-002) and the sentence that exit and status values now derive from class tables; the amendment must pass judge-jev before this bead merges. atm-core has no `.raptor` config: this bead adds the minimal config Raptor needs to load ADR-061 (it rejects the 3-digit id without it) so judge-jev can run; nothing else in `.raptor` is written.
 
-Workspace `Cargo.toml` `[workspace.dependencies]` gains `sc-error`, `sc-error-cli`, `sc-error-http` floors `>= 0.2.2` (this bead is their only owner); `atm-error/Cargo.toml` uses them.
+Closure: the dev bead closes at the pushed head of the `crates/atm-error` code, which is all the dependents wait for. judge-jev on the ADR-061 amendment, `docs/atm-error-codes.md` and `.raptor` runs against that head; its PASS is required before the wave PR merges, not before dependents start.
+
+Workspace `Cargo.toml` (and `Cargo.lock`) `[workspace.dependencies]` gains `sc-error`, `sc-error-cli`, `sc-error-http` floors `>= 0.2.2` (this bead is their only owner); `atm-error/Cargo.toml` uses them.
 
 Budget `-50`: removes ~640 lines (`error_codes.rs`, lib.rs match tables), adds ~590 (154 rows of 3 lines, tables, wire struct, four functions).
 

@@ -124,6 +124,11 @@ design = "wave-1.md#w1_storage"
 records = ["ADR-061"]
 
 [[wave.sprint]]
+bead = "w1_template"
+design = "wave-1.md#w1_template"
+records = ["ADR-061"]
+
+[[wave.sprint]]
 bead = "w1_tlsinterop"
 design = "wave-1.md#w1_tlsinterop"
 records = ["ADR-061"]
