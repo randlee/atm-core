@@ -199,7 +199,7 @@ impl AsyncMessageStore for RecordingWriter {
             || self
                 .inner
                 .failures_remaining
-                .fetch_update(
+                .try_update(
                     std::sync::atomic::Ordering::AcqRel,
                     std::sync::atomic::Ordering::Acquire,
                     |remaining| remaining.checked_sub(1),
@@ -530,54 +530,6 @@ fn release_sqlite_runtime(path: &Path) {
     drop(removed);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{SqliteRuntimeGuard, sqlite_retained_runtime, sqlite_runtime_cache};
-    use atm_core::test_support::EnvGuard;
-
-    #[test]
-    fn sqlite_runtime_cache_evicts_a_path_only_after_its_last_guard_drops() {
-        let root = std::env::temp_dir().join(format!(
-            "atm-runtime-test-support-cache-{}",
-            atm_storage::AtmMessageId::new()
-        ));
-        std::fs::create_dir_all(&root).expect("test runtime root");
-        let env_guard = EnvGuard::set_raw("ATM_HOME", root.to_str().expect("utf-8 test root"));
-        let path = root.join("runtime").join("mail.sqlite3");
-        let outer = SqliteRuntimeGuard::install(path.clone());
-        let inner = SqliteRuntimeGuard::install(path.clone());
-        let runtime = sqlite_retained_runtime().expect("cached sqlite runtime");
-        drop(runtime);
-
-        assert!(
-            sqlite_runtime_cache()
-                .lock()
-                .expect("sqlite runtime cache")
-                .get(&path)
-                .is_some_and(|entry| entry.runtime.is_some()),
-            "the retained runtime is cached while guards own its backing path"
-        );
-        drop(inner);
-        assert!(
-            sqlite_runtime_cache()
-                .lock()
-                .expect("sqlite runtime cache")
-                .contains_key(&path),
-            "an outer guard keeps the cached runtime path alive"
-        );
-        drop(outer);
-        assert!(
-            !sqlite_runtime_cache()
-                .lock()
-                .expect("sqlite runtime cache")
-                .contains_key(&path),
-            "the final guard drop evicts and drops the cached runtime entry"
-        );
-        drop(env_guard);
-        std::fs::remove_dir_all(root).expect("evicted runtime releases the test root");
-    }
-}
-
 /// Scripted deterministic double for the sealed cron-only runner contract.
 #[derive(Default)]
 pub struct ScriptedCronHookRunner {
@@ -822,5 +774,53 @@ pub fn retained_log_policy() -> atm_observability::RetainedLogPolicy {
         maintenance_cadence: std::time::Duration::from_secs(60),
         writer_shutdown_timeout: std::time::Duration::from_secs(1),
         maintenance_max_work_per_pass: Some(2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SqliteRuntimeGuard, sqlite_retained_runtime, sqlite_runtime_cache};
+    use atm_core::test_support::EnvGuard;
+
+    #[test]
+    fn sqlite_runtime_cache_evicts_a_path_only_after_its_last_guard_drops() {
+        let root = std::env::temp_dir().join(format!(
+            "atm-runtime-test-support-cache-{}",
+            atm_storage::AtmMessageId::new()
+        ));
+        std::fs::create_dir_all(&root).expect("test runtime root");
+        let env_guard = EnvGuard::set_raw("ATM_HOME", root.to_str().expect("utf-8 test root"));
+        let path = root.join("runtime").join("mail.sqlite3");
+        let outer = SqliteRuntimeGuard::install(path.clone());
+        let inner = SqliteRuntimeGuard::install(path.clone());
+        let runtime = sqlite_retained_runtime().expect("cached sqlite runtime");
+        drop(runtime);
+
+        assert!(
+            sqlite_runtime_cache()
+                .lock()
+                .expect("sqlite runtime cache")
+                .get(&path)
+                .is_some_and(|entry| entry.runtime.is_some()),
+            "the retained runtime is cached while guards own its backing path"
+        );
+        drop(inner);
+        assert!(
+            sqlite_runtime_cache()
+                .lock()
+                .expect("sqlite runtime cache")
+                .contains_key(&path),
+            "an outer guard keeps the cached runtime path alive"
+        );
+        drop(outer);
+        assert!(
+            !sqlite_runtime_cache()
+                .lock()
+                .expect("sqlite runtime cache")
+                .contains_key(&path),
+            "the final guard drop evicts and drops the cached runtime entry"
+        );
+        drop(env_guard);
+        std::fs::remove_dir_all(root).expect("evicted runtime releases the test root");
     }
 }
