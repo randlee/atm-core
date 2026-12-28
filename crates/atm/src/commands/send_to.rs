@@ -315,7 +315,7 @@ mod tests {
         let result = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -339,7 +339,7 @@ mod tests {
         let error = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -359,7 +359,7 @@ mod tests {
         let error = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_millis(200),
         )
@@ -379,7 +379,7 @@ mod tests {
         let error = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -417,7 +417,7 @@ mod tests {
         let result = invoke_transfer_script(
             &env,
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -472,7 +472,7 @@ mod tests {
         invoke_transfer_script(
             &env,
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -520,7 +520,7 @@ mod tests {
         invoke_transfer_script(
             &env,
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )

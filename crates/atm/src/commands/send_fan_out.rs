@@ -177,7 +177,7 @@ impl SendCommand {
                 None => {
                     let landing = land_attachments(
                         atm_temp,
-                        ulid::Ulid::new(),
+                        ulid::Ulid::generate(),
                         &recipient.locality,
                         &self.attach,
                     )

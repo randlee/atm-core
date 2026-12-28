@@ -585,7 +585,7 @@ mod tests {
             .await
             .expect("timeline fixture listener");
         let capability = LocalCapability::generate().expect("fixture capability");
-        let instance_id = ulid::Ulid::new();
+        let instance_id = ulid::Ulid::generate();
         let endpoint = fixture.path().join("local-http.json");
         std::fs::write(
             fixture

@@ -783,7 +783,7 @@ fn task_list_request(
 }
 
 fn resolve_task_id(task_id: Option<TaskId>) -> Result<TaskId, atm_core::error::AtmError> {
-    task_id.map_or_else(|| TaskId::from_str(&ulid::Ulid::new().to_string()), Ok)
+    task_id.map_or_else(|| TaskId::from_str(&ulid::Ulid::generate().to_string()), Ok)
 }
 
 fn render_task_rows_output(

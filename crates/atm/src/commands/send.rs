@@ -355,7 +355,7 @@ impl SendCommand {
             .map_err(atm_core::error::AtmError::from)?;
         let atm_temp = resolve_atm_temp_for_cli()?;
         let landing =
-            land_attachments(&atm_temp, ulid::Ulid::new(), &locality, &self.attach).await?;
+            land_attachments(&atm_temp, ulid::Ulid::generate(), &locality, &self.attach).await?;
         Ok(Some(atm_core::send_to::format_attachment_note(
             &landing.landed_dir,
             &self.attach,
