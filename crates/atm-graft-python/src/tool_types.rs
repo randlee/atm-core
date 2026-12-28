@@ -1,6 +1,5 @@
 //! Typed Python projections of canonical ATM daemon outcomes.
 
-use atm_core::error::AtmErrorCode;
 use atm_core::list::ListOutcome;
 use atm_core::read::ReadOutcome;
 use atm_core::send::{SendOutcome, WriteOutcome};
@@ -508,7 +507,7 @@ impl AtmToolError {
                 .and_then(|attribute| attribute.extract::<String>().ok())
         };
         let code =
-            attribute("code").unwrap_or_else(|| AtmErrorCode::InternalError.as_str().to_owned());
+            attribute("code").unwrap_or_else(|| atm_error::ATM_INTERNAL_ERROR.wire().to_owned());
         let recovery = if is_delivery_uncertain_code(&code) {
             "the request outcome is uncertain; inspect mailbox or service-side effects before attempting it again"
         } else {
@@ -524,7 +523,7 @@ impl AtmToolError {
     }
 
     pub(crate) fn is_daemon_unavailable(&self) -> bool {
-        self.code == AtmErrorCode::DaemonUnavailable.as_str()
+        self.code == atm_error::ATM_DAEMON_UNAVAILABLE.wire()
     }
 
     pub(crate) fn with_recovery(mut self, recovery: impl Into<String>) -> Self {
@@ -547,25 +546,18 @@ impl AtmToolError {
     }
 }
 
-const DELIVERY_UNCERTAIN_CODES: [AtmErrorCode; 3] = [
-    AtmErrorCode::DaemonMayHaveExecuted,
-    AtmErrorCode::RemoteDeliveryUnconfirmed,
-    AtmErrorCode::WaitTimeout,
-];
-
 fn is_delivery_uncertain_code(code: &str) -> bool {
-    match code.parse::<AtmErrorCode>() {
-        Ok(code) => DELIVERY_UNCERTAIN_CODES.contains(&code),
+    match atm_error::code_from_wire(code) {
+        Some(code) => atm_error::is_delivery_uncertain(code),
         // An unknown future code must not receive recovery text that invites
         // a potentially duplicating retry. Treat it as delivery-uncertain
         // until the canonical registry classifies it explicitly.
-        Err(_) => true,
+        None => true,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use atm_core::error::AtmErrorCode;
     use atm_core::types::IsoTimestamp;
     use pyo3::exceptions::PyException;
     use pyo3::prelude::*;
@@ -638,7 +630,7 @@ mod tests {
             let error = PyErr::new::<PyException, _>("unstructured extension failure");
             let result = AtmToolError::from_native_error(py, &error);
 
-            assert_eq!(result.code, AtmErrorCode::InternalError.as_str());
+            assert_eq!(result.code, atm_error::ATM_INTERNAL_ERROR.wire());
             assert_eq!(result.layer, "native_client");
         });
     }
@@ -648,7 +640,7 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let error = AtmToolError {
-                code: AtmErrorCode::DaemonUnavailable.as_str().to_owned(),
+                code: atm_error::ATM_DAEMON_UNAVAILABLE.wire().to_owned(),
                 message: "daemon unavailable".to_owned(),
                 recovery: "check the configured daemon".to_owned(),
                 layer: "native_client".to_owned(),
@@ -673,17 +665,17 @@ mod tests {
     #[test]
     fn unknown_error_codes_are_treated_as_delivery_uncertain() {
         assert!(is_delivery_uncertain_code(
-            AtmErrorCode::DaemonMayHaveExecuted.as_str()
+            atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED.wire()
         ));
         assert!(is_delivery_uncertain_code(
-            AtmErrorCode::RemoteDeliveryUnconfirmed.as_str()
+            atm_error::REMOTE_DELIVERY_UNCONFIRMED.wire()
         ));
         assert!(is_delivery_uncertain_code(
-            AtmErrorCode::WaitTimeout.as_str()
+            atm_error::ATM_WAIT_TIMEOUT.wire()
         ));
         assert!(is_delivery_uncertain_code("ATM_FUTURE_UNSPECIFIED"));
         assert!(!is_delivery_uncertain_code(
-            AtmErrorCode::DaemonUnavailable.as_str()
+            atm_error::ATM_DAEMON_UNAVAILABLE.wire()
         ));
     }
 
@@ -693,7 +685,7 @@ mod tests {
     #[test]
     fn only_the_daemon_unavailable_code_is_treated_as_a_recoverable_stale_client() {
         let daemon_unavailable = AtmToolError {
-            code: AtmErrorCode::DaemonUnavailable.as_str().to_owned(),
+            code: atm_error::ATM_DAEMON_UNAVAILABLE.wire().to_owned(),
             message: "HTTP client could not connect to the configured daemon endpoint".to_owned(),
             recovery: String::new(),
             layer: "native_client".to_owned(),
@@ -702,7 +694,7 @@ mod tests {
         assert!(daemon_unavailable.is_daemon_unavailable());
 
         let wait_timeout = AtmToolError {
-            code: AtmErrorCode::WaitTimeout.as_str().to_owned(),
+            code: atm_error::ATM_WAIT_TIMEOUT.wire().to_owned(),
             message: "HTTP client request exceeded its absolute request budget".to_owned(),
             recovery: String::new(),
             layer: "native_client".to_owned(),
@@ -715,7 +707,7 @@ mod tests {
         );
 
         let uncertain_write = AtmToolError {
-            code: AtmErrorCode::DaemonMayHaveExecuted.as_str().to_owned(),
+            code: atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED.wire().to_owned(),
             message: "request acceptance is unknown".to_owned(),
             recovery: "inspect mailbox or service-side effects before attempting it again"
                 .to_owned(),
@@ -725,11 +717,11 @@ mod tests {
         assert!(!uncertain_write.is_daemon_unavailable());
 
         for code in [
-            AtmErrorCode::RemoteDeliveryUnconfirmed,
-            AtmErrorCode::WaitTimeout,
+            atm_error::REMOTE_DELIVERY_UNCONFIRMED,
+            atm_error::ATM_WAIT_TIMEOUT,
         ] {
             let error = AtmToolError {
-                code: code.as_str().to_owned(),
+                code: code.wire().to_owned(),
                 message: "request outcome is uncertain".to_owned(),
                 recovery: String::new(),
                 layer: "native_client".to_owned(),

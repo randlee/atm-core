@@ -58,7 +58,7 @@ impl PyGraftSession {
             .map(str::parse::<IsoTimestamp>)
             .transpose()
             .map_err(|error| {
-                atm_error(AtmError::validation(format!(
+                atm_error(atm_error::atm_message_validation_failed_default(format!(
                     "invalid since timestamp: {error}"
                 )))
             })?;
@@ -136,7 +136,7 @@ impl PyGraftSession {
             .map(str::parse::<IsoTimestamp>)
             .transpose()
             .map_err(|error| {
-                atm_error(AtmError::validation(format!(
+                atm_error(atm_error::atm_message_validation_failed_default(format!(
                     "invalid since timestamp: {error}"
                 )))
             })?;

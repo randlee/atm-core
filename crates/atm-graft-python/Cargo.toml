@@ -28,6 +28,8 @@ abi3 = ["pyo3/abi3-py311"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 atm-graft.workspace = true
 atm-core.workspace = true
 pyo3 = "0.30.1"

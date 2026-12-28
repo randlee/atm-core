@@ -13,7 +13,6 @@ use ::atm_graft::{
 use atm_core::address::AgentAddress;
 use atm_core::boundary::{DeliveryReceipt, NudgeKind, PostSendHookEvent};
 use atm_core::caller_context::activity_observation_for_resolved_caller;
-use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::graft::AtmGraftClient;
 use atm_core::home::{atm_home, command_invocation_dir};
 use atm_core::list::ListQuery;
@@ -23,6 +22,7 @@ use atm_core::send::{SendMessageSource, SendRequest};
 use atm_core::types::{AgentName, ChatId, IsoTimestamp, ReadSelection, TeamName};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use sc_error::Error;
 
 mod message;
 mod observability;
@@ -51,11 +51,8 @@ fn python_extension_runtime() -> PyResult<&'static Mutex<tokio::runtime::Runtime
         .map(Mutex::new)
         .map_err(|error| {
             atm_error(
-                AtmError::new(
-                    AtmErrorCode::InternalError,
-                    "failed to create the ATM Python extension runtime",
-                )
-                .with_cause(error),
+                atm_error::atm_internal_error("failed to create the ATM Python extension runtime")
+                    .with_source(error),
             )
         })?;
     Ok(RUNTIME.get_or_init(|| runtime))
@@ -67,11 +64,16 @@ fn python_extension_runtime() -> PyResult<&'static Mutex<tokio::runtime::Runtime
 // optional `cause` directly.
 pyo3::create_exception!(atm_graft, AtmGraftError, PyException);
 
-fn atm_error(error: AtmError) -> PyErr {
+fn atm_error(error: Error) -> PyErr {
+    let code = error.code().wire().to_owned();
+    let message = error.fields().message.into_owned();
+    let cause = error.fields().cause.first().map(|cause| match cause {
+        sc_error::Cause::Error { message, .. }
+        | sc_error::Cause::Io { message, .. }
+        | sc_error::Cause::Other { message } => message.clone(),
+        cause => format!("{cause:?}"),
+    });
     Python::attach(|py| {
-        let code = error.code().as_str();
-        let message = error.message().to_owned();
-        let cause = error.cause().map(str::to_owned);
         let py_error = AtmGraftError::new_err(message.clone());
         let value = py_error.value(py);
 
@@ -92,18 +94,14 @@ fn atm_error(error: AtmError) -> PyErr {
 }
 
 fn poisoned_lock_error(lock_name: &'static str) -> PyErr {
-    atm_error(AtmError::new(
-        AtmErrorCode::InternalError,
-        format!("{lock_name} lock poisoned"),
-    ))
+    atm_error(atm_error::atm_internal_error(format!(
+        "{lock_name} lock poisoned"
+    )))
 }
 
-fn python_callback_error(error: PyErr) -> AtmError {
-    AtmError::new(
-        AtmErrorCode::InternalError,
-        "Python graft nudge callback failed",
-    )
-    .with_cause(error.to_string())
+fn python_callback_error(error: PyErr) -> Error {
+    atm_error::atm_internal_error("Python graft nudge callback failed")
+        .with_source(std::io::Error::other(error.to_string()))
 }
 
 #[pyclass(from_py_object)]
@@ -133,10 +131,11 @@ impl PyAgentAddress {
     }
 
     fn from_typed(address: AgentAddress) -> PyResult<Self> {
-        let team = address
-            .team()
-            .cloned()
-            .ok_or_else(|| atm_error(AtmError::validation("ATM address requires a team")))?;
+        let team = address.team().cloned().ok_or_else(|| {
+            atm_error(atm_error::atm_message_validation_failed_default(
+                "ATM address requires a team",
+            ))
+        })?;
         Ok(Self {
             agent: address.agent().to_string(),
             chat_id: address.chat_id().map(ToString::to_string),
@@ -173,7 +172,7 @@ impl PyGraftSessionOptions {
     #[new]
     fn new(workspace_root: String, agent: String, team: String) -> PyResult<Self> {
         if workspace_root.trim().is_empty() {
-            return Err(atm_error(AtmError::validation(
+            return Err(atm_error(atm_error::atm_message_validation_failed_default(
                 "workspace_root must not be blank",
             )));
         }
@@ -313,17 +312,19 @@ impl PyNudge {
         message_id
             .parse::<atm_core::schema::AtmMessageId>()
             .map_err(|error| {
-                atm_error(AtmError::validation(format!("invalid message id: {error}")))
+                atm_error(atm_error::atm_message_validation_failed_default(format!(
+                    "invalid message id: {error}"
+                )))
             })?;
         if body.trim().is_empty() {
-            return Err(atm_error(AtmError::validation(
+            return Err(atm_error(atm_error::atm_message_validation_failed_default(
                 "nudge body must not be blank",
             )));
         }
         let kind = match kind {
             "steer" | "queue" => kind.to_owned(),
             _ => {
-                return Err(atm_error(AtmError::validation(
+                return Err(atm_error(atm_error::atm_message_validation_failed_default(
                     "nudge kind must be `steer` or `queue`",
                 )));
             }
@@ -394,7 +395,7 @@ struct PythonNudgeInjector {
 }
 
 impl HostNudgeInjector for PythonNudgeInjector {
-    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), AtmError> {
+    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), Error> {
         Python::attach(|py| {
             let nudge = Py::new(
                 py,
@@ -501,7 +502,11 @@ impl PyGraftSession {
             .lock()
             .map_err(|_| poisoned_lock_error("ATM graft session"))?
             .clone()
-            .ok_or_else(|| atm_error(AtmError::daemon_unavailable("ATM graft session is closed")))
+            .ok_or_else(|| {
+                atm_error(atm_error::atm_daemon_unavailable_default(
+                    "ATM graft session is closed",
+                ))
+            })
     }
 
     fn reconnect_client(&self) -> PyResult<()> {
@@ -522,7 +527,7 @@ impl PyGraftSession {
                 .lock()
                 .map_err(|_| poisoned_lock_error("ATM graft session"))?;
             if client.is_none() {
-                return Err(atm_error(AtmError::daemon_unavailable(
+                return Err(atm_error(atm_error::atm_daemon_unavailable_default(
                     "ATM graft session is closed",
                 )));
             }
@@ -553,7 +558,7 @@ impl PyGraftSession {
             .lock()
             .map_err(|_| poisoned_lock_error("ATM graft session"))?;
         if client.is_none() {
-            return Err(atm_error(AtmError::daemon_unavailable(
+            return Err(atm_error(atm_error::atm_daemon_unavailable_default(
                 "ATM graft session is closed",
             )));
         }
@@ -570,7 +575,7 @@ impl PyGraftSession {
 
     fn caller_team(&self) -> PyResult<TeamName> {
         self.caller.team().cloned().ok_or_else(|| {
-            atm_error(AtmError::validation(
+            atm_error(atm_error::atm_message_validation_failed_default(
                 "ATM graft caller identity requires a team",
             ))
         })
@@ -582,7 +587,7 @@ impl PyGraftSession {
             "all" => Ok(ReadSelection::All),
             "unread" => Ok(ReadSelection::Unread),
             "pending_ack" => Ok(ReadSelection::PendingAck),
-            _ => Err(atm_error(AtmError::validation(
+            _ => Err(atm_error(atm_error::atm_message_validation_failed_default(
                 "selection must be actionable, all, unread, or pending_ack",
             ))),
         }
@@ -596,7 +601,7 @@ impl PyGraftSession {
         acknowledges_message_id: Option<String>,
     ) -> PyResult<AtmSendResult> {
         if to.is_none() && acknowledges_message_id.is_none() {
-            return Err(atm_error(AtmError::validation(
+            return Err(atm_error(atm_error::atm_message_validation_failed_default(
                 "ATM send requires either a destination or acknowledges_message_id",
             )));
         }
@@ -607,7 +612,7 @@ impl PyGraftSession {
             .map(str::parse::<AtmMessageId>)
             .transpose()
             .map_err(|error| {
-                atm_error(AtmError::validation(format!(
+                atm_error(atm_error::atm_message_validation_failed_default(format!(
                     "invalid acknowledges_message_id: {error}"
                 )))
             })?;
@@ -890,8 +895,7 @@ impl PyGraftSession {
             .lock()
             .map_err(|_| poisoned_lock_error("ATM graft receiver"))?;
         if receiver.is_some() {
-            return Err(atm_error(AtmError::new(
-                AtmErrorCode::GraftReceiverAlreadyActive,
+            return Err(atm_error(atm_error::atm_graft_receiver_already_active(
                 "ATM graft receiver is already active",
             )));
         }
@@ -915,7 +919,7 @@ impl PyGraftSession {
         receiver
             .as_ref()
             .ok_or_else(|| {
-                atm_error(AtmError::daemon_unavailable(
+                atm_error(atm_error::atm_daemon_unavailable_default(
                     "ATM graft receiver is not active",
                 ))
             })?
@@ -977,7 +981,6 @@ mod tests {
         CronGeneration, CronNoticeKey, CronScheduleId, DeliveryReceipt, NudgeKind,
         PostSendHookEvent, TaskTransition,
     };
-    use atm_core::error::{AtmError, AtmErrorCode};
     use atm_core::list::ListOutcome;
     use atm_core::protocol::{
         CLI_SCHEMA_VERSION, CompatibilityVerdict, HttpApiVersion, ReleaseVersion, RequestEnvelope,
@@ -1185,7 +1188,9 @@ mod tests {
                 let initial = Arc::new(FakeClientTransport::new(Box::new(move |request| {
                     assert!(matches!(request, RequestEnvelope::List(_)));
                     initial_calls.fetch_add(1, Ordering::SeqCst);
-                    Err(AtmError::daemon_unavailable("induced daemon restart"))
+                    Err(atm_error::atm_daemon_unavailable_default(
+                        "induced daemon restart",
+                    ))
                 })));
                 let replacement = Arc::new(FakeClientTransport::new(Box::new(move |request| {
                     assert!(matches!(request, RequestEnvelope::List(_)));
@@ -1726,13 +1731,13 @@ mod tests {
             let error = injector
                 .inject_nudge(&host_nudge(event))
                 .expect_err("callback failure must propagate");
-            assert_eq!(error.code(), atm_core::error::AtmErrorCode::InternalError);
-            assert!(
-                error
-                    .cause()
-                    .expect("Python callback cause must be retained")
-                    .contains("callback failed")
-            );
+            assert_eq!(error.code(), atm_error::ATM_INTERNAL_ERROR);
+            let fields = error.fields();
+            let cause = fields
+                .cause
+                .first()
+                .expect("Python callback cause must be retained");
+            assert!(format!("{cause:?}").contains("callback failed"));
         });
     }
 
@@ -1747,8 +1752,8 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let error = atm_error(
-                AtmError::daemon_unavailable("daemon socket is unavailable")
-                    .with_cause("connection refused"),
+                atm_error::atm_daemon_unavailable_default("daemon socket is unavailable")
+                    .with_source(std::io::Error::other("connection refused")),
             );
             let value = error.value(py);
 
@@ -1841,7 +1846,7 @@ mod tests {
                     panic!("ack must use the canonical write path")
                 };
                 assert_eq!(request.acknowledges_message_id, Some(expected_id));
-                Err(AtmError::validation(
+                Err(atm_error::atm_message_validation_failed_default(
                     "acknowledgement source is not pending acknowledgement",
                 ))
             }))),
@@ -1862,7 +1867,7 @@ mod tests {
                     .expect("error code")
                     .extract::<String>()
                     .expect("string error code"),
-                AtmErrorCode::MessageValidationFailed.as_str()
+                atm_error::ATM_MESSAGE_VALIDATION_FAILED.wire()
             );
             assert!(
                 result
@@ -1887,7 +1892,9 @@ mod tests {
             Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 assert!(matches!(request, RequestEnvelope::Write(_)));
                 initial_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Err(AtmError::daemon_unavailable("test daemon cycle"))
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "test daemon cycle",
+                ))
             }))),
             Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 assert!(matches!(request, RequestEnvelope::Write(_)));
@@ -1916,7 +1923,7 @@ mod tests {
                     .expect("code")
                     .extract::<String>()
                     .unwrap(),
-                AtmErrorCode::DaemonUnavailable.as_str()
+                atm_error::ATM_DAEMON_UNAVAILABLE.wire()
             );
             let recovery = result
                 .getattr("recovery")
@@ -1943,7 +1950,7 @@ mod tests {
             Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 assert!(matches!(request, RequestEnvelope::Write(_)));
                 initial_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Err(AtmError::daemon_may_have_executed(
+                Err(atm_error::atm_daemon_may_have_executed(
                     "request write was interrupted",
                 ))
             }))),
@@ -1974,7 +1981,7 @@ mod tests {
                     .expect("code")
                     .extract::<String>()
                     .expect("string code"),
-                AtmErrorCode::DaemonMayHaveExecuted.as_str()
+                atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED.wire()
             );
             let recovery = result
                 .getattr("recovery")
@@ -1998,10 +2005,7 @@ mod tests {
         let session = test_session(
             Arc::new(FakeClientTransport::new(Box::new(|request| {
                 assert!(matches!(request, RequestEnvelope::Write(_)));
-                Err(AtmError::new(
-                    AtmErrorCode::WaitTimeout,
-                    "request budget elapsed",
-                ))
+                Err(atm_error::atm_wait_timeout("request budget elapsed"))
             }))),
             Arc::new(FakeClientTransport::new(Box::new(move |_| {
                 reconnect_attempts_for_transport.fetch_add(1, Ordering::SeqCst);
@@ -2027,7 +2031,7 @@ mod tests {
                     .expect("code")
                     .extract::<String>()
                     .expect("string code"),
-                AtmErrorCode::WaitTimeout.as_str()
+                atm_error::ATM_WAIT_TIMEOUT.wire()
             );
         });
 
@@ -2046,7 +2050,9 @@ mod tests {
             Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 assert!(matches!(request, RequestEnvelope::Write(_)));
                 initial_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Err(AtmError::daemon_unavailable("test daemon cycle"))
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "test daemon cycle",
+                ))
             }))),
             Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 assert!(matches!(request, RequestEnvelope::Write(_)));
@@ -2066,7 +2072,7 @@ mod tests {
                 .expect_err("plain write reports the potentially ambiguous failure");
             assert_eq!(
                 AtmToolError::from_native_error(py, &error).code,
-                AtmErrorCode::DaemonUnavailable.as_str()
+                atm_error::ATM_DAEMON_UNAVAILABLE.wire()
             );
         });
         assert_eq!(initial_calls.load(Ordering::SeqCst), 1);
@@ -2097,7 +2103,9 @@ mod tests {
                     _ => unreachable!(),
                 }
                 initial_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Err(AtmError::daemon_unavailable("test daemon cycle"))
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "test daemon cycle",
+                ))
             })));
             let replacement = Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 match operation {
@@ -2400,7 +2408,9 @@ mod tests {
                     _ => assert!(matches!(request, RequestEnvelope::Receive(_))),
                 }
                 initial_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Err(AtmError::daemon_unavailable("test daemon cycle"))
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "test daemon cycle",
+                ))
             })));
             let replacement = Arc::new(FakeClientTransport::new(Box::new(move |request| {
                 match operation {
@@ -2488,8 +2498,7 @@ mod tests {
     fn receiver_ownership_conflict_is_a_typed_python_error() {
         Python::initialize();
         Python::attach(|py| {
-            let error = atm_error(AtmError::new(
-                atm_core::error::AtmErrorCode::GraftReceiverAlreadyActive,
+            let error = atm_error(atm_error::atm_graft_receiver_already_active(
                 "receiver already active for qa@test",
             ));
             let value = error.value(py);
