@@ -77,6 +77,40 @@ pub fn from_code_with_defaults(
         None => error,
     }
 }
+/// Construct a daemon-unavailable error with its default recovery.
+pub fn atm_daemon_unavailable_default(detail: impl std::fmt::Display) -> sc_error::Error {
+    atm_daemon_unavailable(detail).with_hint(DEFAULT_ATM_DAEMON_UNAVAILABLE_HINT)
+}
+/// Construct a saturated-daemon error with its default recovery.
+pub fn atm_daemon_connection_saturated_default(detail: impl std::fmt::Display) -> sc_error::Error {
+    atm_daemon_connection_saturated(detail).with_hint(DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT)
+}
+/// Construct a validation error with its default recovery.
+pub fn atm_message_validation_failed_default(detail: impl std::fmt::Display) -> sc_error::Error {
+    atm_message_validation_failed(detail).with_hint(DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT)
+}
+/// Construct the historical UTF-8 diagnostic without an extra recovery line.
+pub fn template_content_not_utf8_default() -> sc_error::Error {
+    template_content_not_utf8()
+}
+/// Display an error in ATM's established message and recovery format.
+#[derive(Debug, Clone)]
+pub struct Rendered(pub sc_error::Error);
+impl std::fmt::Display for Rendered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&render(&self.0))
+    }
+}
+impl From<sc_error::Error> for Rendered {
+    fn from(error: sc_error::Error) -> Self {
+        Self(error)
+    }
+}
+impl From<Rendered> for sc_error::Error {
+    fn from(error: Rendered) -> Self {
+        error.0
+    }
+}
 /// Render the existing ATM message and recovery-line format.
 pub fn render(error: &sc_error::Error) -> String {
     let fields = error.fields();

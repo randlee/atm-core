@@ -305,3 +305,32 @@ fn runtime_code_defaults_and_wire_recovery_are_not_duplicated() {
         "no"
     );
 }
+
+#[test]
+fn defaults_preserve_existing_text_and_rendered_converts_both_ways() {
+    for (error, expected) in [
+        (
+            atm_daemon_unavailable_default("offline"),
+            format!("offline\n  Recovery: {DEFAULT_ATM_DAEMON_UNAVAILABLE_HINT}"),
+        ),
+        (
+            atm_daemon_connection_saturated_default("busy"),
+            format!("busy\n  Recovery: {DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT}"),
+        ),
+        (
+            atm_message_validation_failed_default("invalid"),
+            format!("invalid\n  Recovery: {DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT}"),
+        ),
+        (
+            template_content_not_utf8_default(),
+            "Correct the invalid ATM request or state before retrying.".to_owned(),
+        ),
+    ] {
+        let wire = ErrorWire::of(&error);
+        let wrapped = Rendered::from(error);
+        assert_eq!(wrapped.to_string(), expected);
+        let restored: sc_error::Error = wrapped.into();
+        assert_eq!(ErrorWire::of(&restored), wire);
+        assert_eq!(render(&restored), expected);
+    }
+}
