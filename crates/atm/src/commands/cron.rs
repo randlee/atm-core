@@ -198,7 +198,7 @@ impl CronCommand {
                     (Some(at), false) => StopCondition::Until { at: at.into() },
                     (None, true) => StopCondition::Hook,
                     _ => {
-                        return Err(atm_core::error::AtmError::validation(
+                        return Err(atm_error::atm_message_validation_failed_default(
                             "exactly one stop condition is required",
                         )
                         .into());
@@ -428,11 +428,8 @@ mod tests {
                     .unwrap();
             let error = command.request(caller()).unwrap_err();
             assert_eq!(
-                error
-                    .downcast_ref::<atm_core::error::AtmError>()
-                    .unwrap()
-                    .code(),
-                atm_core::error::AtmErrorCode::CronTriggerDelayInvalid
+                error.downcast_ref::<sc_error::Error>().unwrap().code(),
+                atm_error::ATM_CRON_TRIGGER_DELAY_INVALID
             );
         }
     }
@@ -518,10 +515,10 @@ mod tests {
             assert_eq!(
                 result
                     .unwrap_err()
-                    .downcast_ref::<atm_core::error::AtmError>()
+                    .downcast_ref::<sc_error::Error>()
                     .unwrap()
                     .code(),
-                atm_core::error::AtmErrorCode::HookModuleInvalid
+                atm_error::ATM_HOOK_MODULE_INVALID
             );
             assert!(requests.is_empty());
         }
@@ -542,7 +539,7 @@ mod tests {
 
     #[tokio::test]
     async fn cron_start_over_cap_sends_and_prints_the_daemon_refusal() {
-        let error = atm_core::error::AtmError::hook_module_invalid("cron cap rejected by daemon");
+        let error = atm_error::atm_hook_module_invalid("cron cap rejected by daemon");
         let (result, requests) = execute(
             start("cron_over_cap.py"),
             ResponseEnvelope::Error(error.clone()),
@@ -888,7 +885,7 @@ mod tests {
             .execute(command.request(caller()).expect("five-field cron request"))
             .await
             .expect_err("five-field expression must be refused by the composed daemon");
-        assert_eq!(error.code(), atm_core::error::AtmErrorCode::CronExprInvalid);
+        assert_eq!(error.code(), atm_error::ATM_CRON_EXPR_INVALID);
     }
 
     #[tokio::test]
@@ -956,7 +953,7 @@ mod tests {
             .execute(five_fields.request(caller()).expect("five-field request"))
             .await
             .expect_err("five-field expression must be refused by the composed daemon");
-        assert_eq!(error.code(), atm_core::error::AtmErrorCode::CronExprInvalid);
+        assert_eq!(error.code(), atm_error::ATM_CRON_EXPR_INVALID);
         executed.insert("reject-five-fields".to_owned());
 
         let module = root.join("crates/atm-daemon-bootstrap/tests/hook_fixture/fixture_hook.py");

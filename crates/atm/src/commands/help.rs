@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use atm_core::error::AtmError;
+
 use clap::{Args, CommandFactory};
 
 use super::Cli;
@@ -62,10 +62,10 @@ impl HelpCommand {
             return Ok(HelpResult::command_help(target, body, executable_path));
         }
 
-        Err(
-            AtmError::help_topic_not_found(format!("unknown help topic or subcommand `{target}`"))
-                .into(),
-        )
+        Err(atm_error::atm_help_topic_not_found(format!(
+            "unknown help topic or subcommand `{target}`"
+        ))
+        .into())
     }
 }
 

@@ -85,6 +85,9 @@ path = "examples/gen_cli_docs.rs"
 required-features = ["cli-surface-dump"]
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
+sc-error-cli.workspace = true
 sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-observability.workspace = true

@@ -122,7 +122,7 @@ impl PeekCommand {
         if let Some(timeout_secs) = self.timeout
             && timeout_secs > MAX_TIMEOUT_SECS
         {
-            return Err(atm_core::error::AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "timeout exceeds the {} second maximum",
                 MAX_TIMEOUT_SECS
             ))

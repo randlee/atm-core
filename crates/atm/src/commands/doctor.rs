@@ -109,7 +109,7 @@ impl DoctorCommand {
         }?;
         // Workspace config is read by the client; the daemon may not see it.
         for finding in &local_report.config.findings {
-            if finding.code == atm_core::error::AtmErrorCode::ConfigRetiredLegacyHookKeys
+            if finding.code == atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS
                 && !report
                     .config
                     .findings
@@ -267,7 +267,7 @@ fn pane_alias_mismatches(
 
 #[cfg(test)]
 mod tests {
-    use atm_core::error::AtmError;
+
     use atm_core::test_support::EnvGuard;
     use clap::{Parser, error::ErrorKind};
     use serial_test::serial;
@@ -449,9 +449,9 @@ env = { ATM_TEAM = "other" }
         let error = command
             .build_query(home_dir, current_dir)
             .expect_err("invalid team override should fail");
-        let atm_error = error.downcast_ref::<AtmError>().expect("atm error");
+        let atm_error = error.downcast_ref::<sc_error::Error>().expect("atm error");
 
-        assert!(atm_error.message().contains("Recovery:"));
+        assert!(atm_error::render(atm_error).contains("Recovery:"));
     }
 
     #[test]
@@ -508,25 +508,30 @@ env = { ATM_TEAM = "other" }
     impl atm_core::boundary::sealed::Sealed for ExportHealthObservability {}
 
     impl atm_core::observability::ObservabilityPort for ExportHealthObservability {
-        fn emit(&self, _event: atm_core::observability::CommandEvent) -> Result<(), AtmError> {
+        fn emit(
+            &self,
+            _event: atm_core::observability::CommandEvent,
+        ) -> Result<(), sc_error::Error> {
             Ok(())
         }
 
         fn query(
             &self,
             _req: atm_core::observability::AtmLogQuery,
-        ) -> Result<atm_core::observability::AtmLogSnapshot, AtmError> {
+        ) -> Result<atm_core::observability::AtmLogSnapshot, sc_error::Error> {
             Ok(Default::default())
         }
 
         fn follow(
             &self,
             _req: atm_core::observability::AtmLogQuery,
-        ) -> Result<atm_core::observability::LogTailSession, AtmError> {
+        ) -> Result<atm_core::observability::LogTailSession, sc_error::Error> {
             Ok(atm_core::observability::LogTailSession::empty())
         }
 
-        fn health(&self) -> Result<atm_core::observability::AtmObservabilityHealth, AtmError> {
+        fn health(
+            &self,
+        ) -> Result<atm_core::observability::AtmObservabilityHealth, sc_error::Error> {
             let mut health = atm_core::transport::testing::HealthyObservability.health()?;
             health.export = self.0.clone();
             Ok(health)

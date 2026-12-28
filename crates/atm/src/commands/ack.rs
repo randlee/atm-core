@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use atm_core::ack::AckRequest;
 use atm_core::schema::AtmMessageId;
 use clap::Args;
@@ -58,10 +58,12 @@ impl AckCommand {
     ) -> Result<AckRequest> {
         let caller_context =
             resolve_cli_mutation_caller_context(self.team.as_deref().map(CallerTeamOverride))?;
-        let message_id = self
-            .message_id
-            .parse::<AtmMessageId>()
-            .with_context(|| format!("invalid message id: {}", self.message_id))?;
+        let message_id = self.message_id.parse::<AtmMessageId>().map_err(|_| {
+            atm_error::atm_message_validation_failed_default(format!(
+                "ATM CLI command failed unexpectedly: invalid message id: {}",
+                self.message_id
+            ))
+        })?;
 
         Ok(AckRequest {
             home_dir,

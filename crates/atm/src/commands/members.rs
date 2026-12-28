@@ -43,7 +43,7 @@ impl MembersCommand {
                 tracing::warn!(
                     event = "members_runtime_status_unavailable",
                     team = %team,
-                    error = %error,
+                    error = %error.downcast_ref::<sc_error::Error>().map_or_else(|| error.to_string(), atm_error::render),
                     "runtime status unavailable; emitting roster with explicit unavailable state"
                 );
                 unavailable_runtime_snapshot(&outcome)

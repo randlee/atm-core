@@ -537,11 +537,8 @@ pub(super) mod tests {
             .await;
             let error = result.unwrap_err();
             assert_eq!(
-                error
-                    .downcast_ref::<atm_core::error::AtmError>()
-                    .unwrap()
-                    .code(),
-                atm_core::error::AtmErrorCode::HookModuleInvalid
+                error.downcast_ref::<sc_error::Error>().unwrap().code(),
+                atm_error::ATM_HOOK_MODULE_INVALID
             );
             assert!(requests.is_empty());
         }
@@ -564,7 +561,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn register_over_cap_sends_and_prints_the_daemon_refusal() {
-        let error = atm_core::error::AtmError::hook_module_invalid("daemon cap refusal");
+        let error = atm_error::atm_hook_module_invalid("daemon cap refusal");
         let (result, requests) = execute(
             register("over_cap.py", "task.close"),
             ResponseEnvelope::Error(error.clone()),
@@ -594,10 +591,10 @@ pub(super) mod tests {
             assert_eq!(
                 result
                     .unwrap_err()
-                    .downcast_ref::<atm_core::error::AtmError>()
+                    .downcast_ref::<sc_error::Error>()
                     .unwrap()
                     .code(),
-                atm_core::error::AtmErrorCode::HookModuleInvalid
+                atm_error::ATM_HOOK_MODULE_INVALID
             );
             assert!(requests.is_empty());
         }
@@ -606,7 +603,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn register_sends_any_hook_name_and_prints_the_daemon_message() {
         for name in ["cron.tick", "task.foo"] {
-            let error = atm_core::error::AtmError::hook_module_invalid("daemon hook refusal");
+            let error = atm_error::atm_hook_module_invalid("daemon hook refusal");
             let (result, requests) = execute(
                 register("valid_hook.py", name),
                 ResponseEnvelope::Error(error.clone()),
@@ -690,7 +687,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn json_mutations_preserve_typed_daemon_errors() {
-        let error = atm_core::error::AtmError::hook_module_invalid("daemon refusal");
+        let error = atm_error::atm_hook_module_invalid("daemon refusal");
         let mut register = register("valid_hook.py", "task.close");
         let HookSubcommand::Register(args) = &mut register.command else {
             unreachable!()
@@ -700,11 +697,8 @@ pub(super) mod tests {
         let returned = result.unwrap_err();
         assert_eq!(returned.to_string(), error.to_string());
         assert_eq!(
-            returned
-                .downcast_ref::<atm_core::error::AtmError>()
-                .unwrap()
-                .code(),
-            atm_core::error::AtmErrorCode::HookModuleInvalid
+            returned.downcast_ref::<sc_error::Error>().unwrap().code(),
+            atm_error::ATM_HOOK_MODULE_INVALID
         );
 
         let command =
@@ -714,11 +708,8 @@ pub(super) mod tests {
         let returned = result.unwrap_err();
         assert_eq!(returned.to_string(), error.to_string());
         assert_eq!(
-            returned
-                .downcast_ref::<atm_core::error::AtmError>()
-                .unwrap()
-                .code(),
-            atm_core::error::AtmErrorCode::HookModuleInvalid
+            returned.downcast_ref::<sc_error::Error>().unwrap().code(),
+            atm_error::ATM_HOOK_MODULE_INVALID
         );
     }
 
@@ -732,11 +723,8 @@ pub(super) mod tests {
         let (result, requests) = execute(command, ResponseEnvelope::HookRegistered(row())).await;
         let error = result.unwrap_err();
         assert_eq!(
-            error
-                .downcast_ref::<atm_core::error::AtmError>()
-                .unwrap()
-                .code(),
-            atm_core::error::AtmErrorCode::HookModuleInvalid
+            error.downcast_ref::<sc_error::Error>().unwrap().code(),
+            atm_error::ATM_HOOK_MODULE_INVALID
         );
         assert!(requests.is_empty());
     }

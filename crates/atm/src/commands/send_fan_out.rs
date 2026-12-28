@@ -232,9 +232,7 @@ fn read_picker_output_from_stdin() -> Result<PickerOutput> {
     std::io::stdin()
         .read_to_string(&mut raw)
         .map_err(|error| anyhow::anyhow!("--from-json stdin could not be read: {error}"))?;
-    atm_core::send_to::parse_picker_output(&raw)
-        .map_err(atm_core::error::AtmError::from)
-        .map_err(Into::into)
+    atm_core::send_to::parse_picker_output(&raw).map_err(Into::into)
 }
 
 /// Resolves and classifies every `--from-json` recipient against the roster
@@ -250,10 +248,9 @@ fn resolve_fan_out_recipients(
         // Resolve through the same canonical roster store used by peer routing.
         let address = with_default_peer_address_stores(|roster, _peer| {
             atm_core::send_to::resolve_picker_recipient(member_id, roster)
-                .map_err(atm_core::error::AtmError::from)
+                .map_err(sc_error::Error::from)
         })?;
-        let locality = classify_recipient_locality(address.host(), local_host)
-            .map_err(atm_core::error::AtmError::from)?;
+        let locality = classify_recipient_locality(address.host(), local_host)?;
         recipients.push(FanOutRecipient {
             member_id: member_id.clone(),
             address,

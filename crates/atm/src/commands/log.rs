@@ -550,7 +550,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use atm_core::error::AtmError;
     use atm_core::local_http::{LocalCapability, LocalHttpEndpointRecord};
     use atm_core::observability::{
         AtmLogRecord, AtmLogSnapshot, AtmObservabilityHealth, AtmObservabilityHealthState,
@@ -643,20 +642,23 @@ mod tests {
     #[derive(Debug)]
     struct StubObservability {
         // &self query/follow methods require interior mutability once tests store this behind Arc<dyn ObservabilityPort + Send + Sync>.
-        snapshot: Mutex<Option<Result<AtmLogSnapshot, AtmError>>>,
+        snapshot: Mutex<Option<Result<AtmLogSnapshot, sc_error::Error>>>,
     }
 
     impl atm_core::boundary::sealed::Sealed for StubObservability {}
 
     impl ObservabilityPort for StubObservability {
-        fn emit(&self, _event: atm_core::observability::CommandEvent) -> Result<(), AtmError> {
+        fn emit(
+            &self,
+            _event: atm_core::observability::CommandEvent,
+        ) -> Result<(), sc_error::Error> {
             Ok(())
         }
 
         fn query(
             &self,
             _req: atm_core::observability::AtmLogQuery,
-        ) -> Result<AtmLogSnapshot, AtmError> {
+        ) -> Result<AtmLogSnapshot, sc_error::Error> {
             self.snapshot
                 .lock()
                 .expect("snapshot")
@@ -667,13 +669,13 @@ mod tests {
         fn follow(
             &self,
             _req: atm_core::observability::AtmLogQuery,
-        ) -> Result<LogTailSession, AtmError> {
+        ) -> Result<LogTailSession, sc_error::Error> {
             Ok(LogTailSession::from_poller(
                 || Ok(AtmLogSnapshot::default()),
             ))
         }
 
-        fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+        fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
             Ok(AtmObservabilityHealth {
                 active_log_path: None,
                 logging_state: AtmObservabilityHealthState::Healthy,
@@ -1136,7 +1138,7 @@ mod tests {
             }),
         };
         let observability = CliObservability::from_test_port(StubObservability {
-            snapshot: Mutex::new(Some(Err(AtmError::observability_query(
+            snapshot: Mutex::new(Some(Err(atm_error::atm_observability_query_failed(
                 "synthetic snapshot failure",
             )))),
         });
@@ -1144,8 +1146,10 @@ mod tests {
         let error = command.run(&observability).await.expect_err("query error");
 
         assert_eq!(
-            error.downcast_ref::<AtmError>().map(|atm| atm.code()),
-            Some(atm_core::error_codes::AtmErrorCode::ObservabilityQueryFailed)
+            error
+                .downcast_ref::<sc_error::Error>()
+                .map(|atm| atm.code()),
+            Some(atm_error::ATM_OBSERVABILITY_QUERY_FAILED)
         );
     }
 
@@ -1251,8 +1255,10 @@ mod tests {
             .expect_err("missing identity");
 
         assert_eq!(
-            error.downcast_ref::<AtmError>().map(|atm| atm.code()),
-            Some(atm_core::error_codes::AtmErrorCode::IdentityUnavailable)
+            error
+                .downcast_ref::<sc_error::Error>()
+                .map(|atm| atm.code()),
+            Some(atm_error::ATM_IDENTITY_UNAVAILABLE)
         );
     }
 }

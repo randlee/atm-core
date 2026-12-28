@@ -73,7 +73,10 @@ impl ComposeCommand {
             .unwrap_or("<unnamed-template>");
         let rendered = composer
             .render_within_root(&source.source, &source.vars, &root)
-            .map_err(|error| error.with_context(format!("template {template_name}")))
+            .map_err(|error| {
+                let message = format!("template {template_name}: {}", error.message());
+                error.with_message(message)
+            })
             .map_err(anyhow::Error::from)?;
         let max_bytes = atm_core::load_atm_config(&current_dir)?
             .map(|config| {

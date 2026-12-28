@@ -1,7 +1,7 @@
 use anyhow::Result;
 use atm_daemon_bootstrap::with_default_peer_config_store;
 use atm_storage::{
-    AtmError, CertificateFingerprint, HostName, HttpsInterface, LocalCertificate, PeerConfigStore,
+    CertificateFingerprint, HostName, HttpsInterface, LocalCertificate, PeerConfigStore,
     TrustedPeer,
 };
 use clap::{Args, Subcommand};
@@ -178,7 +178,10 @@ impl PeerCommand {
         }
     }
 
-    fn run_with_store(self, store: &(dyn PeerConfigStore + Send + Sync)) -> Result<(), AtmError> {
+    fn run_with_store(
+        self,
+        store: &(dyn PeerConfigStore + Send + Sync),
+    ) -> Result<(), sc_error::Error> {
         match self.command {
             PeerSubcommand::Interface(command) => command.run_with_store(store),
             PeerSubcommand::Certificate(command) => command.run_with_store(store),
@@ -188,7 +191,10 @@ impl PeerCommand {
 }
 
 impl InterfaceCommand {
-    fn run_with_store(self, store: &(dyn PeerConfigStore + Send + Sync)) -> Result<(), AtmError> {
+    fn run_with_store(
+        self,
+        store: &(dyn PeerConfigStore + Send + Sync),
+    ) -> Result<(), sc_error::Error> {
         match self.command {
             InterfaceSubcommand::List { json } => {
                 let interfaces = store.list_interfaces()?;
@@ -201,10 +207,12 @@ impl InterfaceCommand {
             } => {
                 let interface = HttpsInterface {
                     bind_addr: bind.parse().map_err(|_source| {
-                        AtmError::peer_config_validation("invalid --bind socket address")
+                        atm_error::atm_peer_config_validation_failed(
+                            "invalid --bind socket address",
+                        )
                     })?,
                     advertise_host: advertise_host.parse().map_err(|_source| {
-                        AtmError::peer_config_validation("invalid --advertise-host")
+                        atm_error::atm_peer_config_validation_failed("invalid --advertise-host")
                     })?,
                     enabled,
                 };
@@ -214,7 +222,7 @@ impl InterfaceCommand {
             }
             InterfaceSubcommand::Remove { bind } => {
                 let bind = bind.parse().map_err(|_source| {
-                    AtmError::peer_config_validation("invalid --bind socket address")
+                    atm_error::atm_peer_config_validation_failed("invalid --bind socket address")
                 })?;
                 let removed = store.remove_interface(bind)?;
                 println!(
@@ -229,7 +237,10 @@ impl InterfaceCommand {
 }
 
 impl CertificateCommand {
-    fn run_with_store(self, store: &(dyn PeerConfigStore + Send + Sync)) -> Result<(), AtmError> {
+    fn run_with_store(
+        self,
+        store: &(dyn PeerConfigStore + Send + Sync),
+    ) -> Result<(), sc_error::Error> {
         match self.command {
             CertificateSubcommand::Show { json } => {
                 // The record has only a key reference, never key material.
@@ -255,7 +266,10 @@ impl CertificateCommand {
 }
 
 impl TrustCommand {
-    fn run_with_store(self, store: &(dyn PeerConfigStore + Send + Sync)) -> Result<bool, AtmError> {
+    fn run_with_store(
+        self,
+        store: &(dyn PeerConfigStore + Send + Sync),
+    ) -> Result<bool, sc_error::Error> {
         match self.command {
             TrustSubcommand::List { json } => {
                 let peers = store.list_trusted_peers()?;
@@ -271,7 +285,7 @@ impl TrustCommand {
                 require_confirmation(yes, "adding a trusted peer")?;
                 let peer = peer(host, fingerprint, https_port)?;
                 if store.trusted_peer(&peer.host)?.is_some() {
-                    return Err(atm_storage::AtmError::validation(
+                    return Err(atm_error::atm_message_validation_failed_default(
                         "trusted peer already exists; use `atm peer trust replace --yes`",
                     ));
                 }
@@ -288,7 +302,7 @@ impl TrustCommand {
                 require_confirmation(yes, "replacing a trusted-peer fingerprint")?;
                 let peer = peer(host, fingerprint, https_port)?;
                 if store.trusted_peer(&peer.host)?.is_none() {
-                    return Err(atm_storage::AtmError::validation(
+                    return Err(atm_error::atm_message_validation_failed_default(
                         "trusted peer does not exist; use `atm peer trust add --yes`",
                     ));
                 }
@@ -298,9 +312,9 @@ impl TrustCommand {
             }
             TrustSubcommand::Revoke { host, yes } => {
                 require_confirmation(yes, "revoking a trusted peer")?;
-                let host: HostName = host
-                    .parse()
-                    .map_err(|_source| AtmError::peer_config_validation("invalid --host"))?;
+                let host: HostName = host.parse().map_err(|_source| {
+                    atm_error::atm_peer_config_validation_failed("invalid --host")
+                })?;
                 let removed = store.remove_trusted_peer(&host)?;
                 println!(
                     "{} trusted peer {}",
@@ -324,15 +338,19 @@ impl TrustCommand {
 
 /// Parses repeated `--map IP=HOSTNAME` arguments. `HOSTNAME` must pass the
 /// same durable-hostname validation as `atm peer trust add`.
-fn parse_migration_map(map: &[String]) -> std::result::Result<Vec<(HostName, HostName)>, AtmError> {
+fn parse_migration_map(
+    map: &[String],
+) -> std::result::Result<Vec<(HostName, HostName)>, sc_error::Error> {
     map.iter()
         .map(|entry| {
             let (source, target) = entry.split_once('=').ok_or_else(|| {
-                AtmError::peer_config_validation("--map must be formatted as IP=HOSTNAME")
+                atm_error::atm_peer_config_validation_failed(
+                    "--map must be formatted as IP=HOSTNAME",
+                )
             })?;
-            let source: HostName = source
-                .parse()
-                .map_err(|_source| AtmError::peer_config_validation("invalid --map source IP"))?;
+            let source: HostName = source.parse().map_err(|_source| {
+                atm_error::atm_peer_config_validation_failed("invalid --map source IP")
+            })?;
             Ok((source, trusted_peer_host(target)?))
         })
         .collect()
@@ -344,7 +362,7 @@ fn parse_migration_map(map: &[String]) -> std::result::Result<Vec<(HostName, Hos
 fn build_migration_plan(
     store: &(dyn PeerConfigStore + Send + Sync),
     map: &[(HostName, HostName)],
-) -> std::result::Result<Vec<MigrationPlanEntry>, AtmError> {
+) -> std::result::Result<Vec<MigrationPlanEntry>, sc_error::Error> {
     let legacy_peers: Vec<TrustedPeer> = store
         .list_trusted_peers()?
         .into_iter()
@@ -352,7 +370,7 @@ fn build_migration_plan(
         .collect();
     for (source, _) in map {
         if !legacy_peers.iter().any(|peer| &peer.host == source) {
-            return Err(AtmError::peer_config_validation(format!(
+            return Err(atm_error::atm_peer_config_validation_failed(format!(
                 "--map source '{source}' is not a legacy literal-IP trusted peer entry"
             )));
         }
@@ -406,7 +424,7 @@ fn print_migration_plan(plan: &[MigrationPlanEntry]) {
 fn apply_migration_plan(
     store: &(dyn PeerConfigStore + Send + Sync),
     plan: Vec<MigrationPlanEntry>,
-) -> std::result::Result<bool, AtmError> {
+) -> std::result::Result<bool, sc_error::Error> {
     let mut changed = false;
     for entry in plan {
         match entry.action {
@@ -431,10 +449,10 @@ fn apply_migration_convert(
     store: &(dyn PeerConfigStore + Send + Sync),
     literal_ip_peer: &TrustedPeer,
     target: &HostName,
-) -> std::result::Result<(), AtmError> {
+) -> std::result::Result<(), sc_error::Error> {
     if let Some(existing) = store.trusted_peer(target)? {
         if existing.fingerprint != literal_ip_peer.fingerprint {
-            return Err(AtmError::peer_config_validation(format!(
+            return Err(atm_error::atm_peer_config_validation_failed(format!(
                 "trusted peer '{target}' already exists with a different fingerprint; \
                  resolve manually before migrating '{}'",
                 literal_ip_peer.host
@@ -457,9 +475,9 @@ fn peer(
     host: String,
     fingerprint: String,
     https_port: u16,
-) -> std::result::Result<TrustedPeer, AtmError> {
+) -> std::result::Result<TrustedPeer, sc_error::Error> {
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(AtmError::peer_config_validation(
+        return Err(atm_error::atm_peer_config_validation_failed(
             "invalid --fingerprint: trusted-peer fingerprints must be exactly 64 hexadecimal characters",
         ));
     }
@@ -467,19 +485,22 @@ fn peer(
         host: trusted_peer_host(&host)?,
         fingerprint: fingerprint
             .parse::<CertificateFingerprint>()
-            .map_err(|_source| AtmError::peer_config_validation("invalid --fingerprint"))?,
+            .map_err(|_source| {
+                atm_error::atm_peer_config_validation_failed("invalid --fingerprint")
+            })?,
         enabled: true,
-        https_port: NonZeroU16::new(https_port)
-            .ok_or_else(|| AtmError::peer_config_validation("--https-port must be non-zero"))?,
+        https_port: NonZeroU16::new(https_port).ok_or_else(|| {
+            atm_error::atm_peer_config_validation_failed("--https-port must be non-zero")
+        })?,
     })
 }
 
-fn trusted_peer_host(value: &str) -> std::result::Result<HostName, AtmError> {
+fn trusted_peer_host(value: &str) -> std::result::Result<HostName, sc_error::Error> {
     let host: HostName = value
         .parse()
-        .map_err(|_source| AtmError::peer_config_validation("invalid --host"))?;
+        .map_err(|_source| atm_error::atm_peer_config_validation_failed("invalid --host"))?;
     if !host.is_durable_hostname() {
-        return Err(AtmError::peer_config_validation(
+        return Err(atm_error::atm_peer_config_validation_failed(
             "--host must be a durable DNS or mDNS hostname (IP addresses are not stable peer identities)",
         ));
     }
@@ -489,12 +510,12 @@ fn trusted_peer_host(value: &str) -> std::result::Result<HostName, AtmError> {
 fn certificate(
     fingerprint: String,
     private_key_ref: String,
-) -> std::result::Result<LocalCertificate, AtmError> {
+) -> std::result::Result<LocalCertificate, sc_error::Error> {
     let fingerprint = fingerprint.parse().map_err(|error| {
-        AtmError::certificate_operation(format!("invalid --fingerprint: {error}"))
+        atm_error::atm_certificate_operation_failed(format!("invalid --fingerprint: {error}"))
     })?;
     let private_key_ref = private_key_ref.parse().map_err(|error| {
-        AtmError::certificate_operation(format!("invalid --private-key-ref: {error}"))
+        atm_error::atm_certificate_operation_failed(format!("invalid --private-key-ref: {error}"))
     })?;
     Ok(LocalCertificate {
         fingerprint,
@@ -502,32 +523,29 @@ fn certificate(
     })
 }
 
-fn require_confirmation(confirmed: bool, operation: &str) -> Result<(), AtmError> {
+fn require_confirmation(confirmed: bool, operation: &str) -> Result<(), sc_error::Error> {
     if confirmed {
         Ok(())
     } else {
-        Err(AtmError::validation(format!(
+        Err(atm_error::atm_message_validation_failed_default(format!(
             "{operation} requires explicit --yes confirmation"
         )))
     }
 }
 
-fn print_output<T: Serialize>(value: &T, json: bool) -> Result<(), AtmError> {
+fn print_output<T: Serialize>(value: &T, json: bool) -> Result<(), sc_error::Error> {
     println!("{}", render_output(value, json)?);
     Ok(())
 }
 
-fn render_output<T: Serialize>(value: &T, json: bool) -> Result<String, AtmError> {
+fn render_output<T: Serialize>(value: &T, json: bool) -> Result<String, sc_error::Error> {
     if json {
         serde_json::to_string(value)
     } else {
         serde_json::to_string_pretty(value)
     }
     .map_err(|_source| {
-        AtmError::new(
-            atm_storage::AtmErrorCode::SerializationFailed,
-            "failed to render peer configuration output",
-        )
+        atm_error::atm_serialization_failed("failed to render peer configuration output")
     })
 }
 
@@ -541,7 +559,7 @@ mod tests {
     use std::sync::Mutex;
 
     use atm_storage::{
-        AtmErrorCode, HostName, HttpsInterface, LocalCertificate, PeerConfigStore, TrustedPeer,
+        HostName, HttpsInterface, LocalCertificate, PeerConfigStore, TrustedPeer,
         TrustedPeerCatalogAudit,
     };
     use clap::Parser;
@@ -565,11 +583,11 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for InMemoryPeerConfigStore {}
 
     impl PeerConfigStore for InMemoryPeerConfigStore {
-        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, atm_storage::AtmError> {
+        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, sc_error::Error> {
             Ok(self.0.lock().expect("peer state lock").interfaces.clone())
         }
 
-        fn save_interface(&self, interface: &HttpsInterface) -> Result<(), atm_storage::AtmError> {
+        fn save_interface(&self, interface: &HttpsInterface) -> Result<(), sc_error::Error> {
             let mut state = self.0.lock().expect("peer state lock");
             state
                 .interfaces
@@ -581,7 +599,7 @@ mod tests {
         fn remove_interface(
             &self,
             bind_addr: std::net::SocketAddr,
-        ) -> Result<bool, atm_storage::AtmError> {
+        ) -> Result<bool, sc_error::Error> {
             let mut state = self.0.lock().expect("peer state lock");
             let initial_len = state.interfaces.len();
             state
@@ -590,26 +608,23 @@ mod tests {
             Ok(state.interfaces.len() != initial_len)
         }
 
-        fn local_certificate(&self) -> Result<Option<LocalCertificate>, atm_storage::AtmError> {
+        fn local_certificate(&self) -> Result<Option<LocalCertificate>, sc_error::Error> {
             Ok(self.0.lock().expect("peer state lock").certificate.clone())
         }
 
         fn save_local_certificate(
             &self,
             certificate: &LocalCertificate,
-        ) -> Result<(), atm_storage::AtmError> {
+        ) -> Result<(), sc_error::Error> {
             self.0.lock().expect("peer state lock").certificate = Some(certificate.clone());
             Ok(())
         }
 
-        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, atm_storage::AtmError> {
+        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, sc_error::Error> {
             Ok(self.0.lock().expect("peer state lock").peers.clone())
         }
 
-        fn trusted_peer(
-            &self,
-            host: &HostName,
-        ) -> Result<Option<TrustedPeer>, atm_storage::AtmError> {
+        fn trusted_peer(&self, host: &HostName) -> Result<Option<TrustedPeer>, sc_error::Error> {
             Ok(self
                 .0
                 .lock()
@@ -620,14 +635,14 @@ mod tests {
                 .cloned())
         }
 
-        fn save_trusted_peer(&self, peer: &TrustedPeer) -> Result<(), atm_storage::AtmError> {
+        fn save_trusted_peer(&self, peer: &TrustedPeer) -> Result<(), sc_error::Error> {
             let mut state = self.0.lock().expect("peer state lock");
             state.peers.retain(|existing| existing.host != peer.host);
             state.peers.push(peer.clone());
             Ok(())
         }
 
-        fn remove_trusted_peer(&self, host: &HostName) -> Result<bool, atm_storage::AtmError> {
+        fn remove_trusted_peer(&self, host: &HostName) -> Result<bool, sc_error::Error> {
             let mut state = self.0.lock().expect("peer state lock");
             let initial_len = state.peers.len();
             state.peers.retain(|peer| &peer.host != host);
@@ -638,7 +653,7 @@ mod tests {
     fn run_peer(
         store: &(dyn PeerConfigStore + Send + Sync),
         arguments: &[&str],
-    ) -> Result<(), atm_storage::AtmError> {
+    ) -> Result<(), sc_error::Error> {
         PeerCli::try_parse_from(arguments)
             .expect("peer command parses")
             .peer
@@ -729,7 +744,7 @@ mod tests {
     fn certificate_input_uses_the_semantic_certificate_error() {
         let error = certificate("   ".to_string(), "keychain:atm".to_string())
             .expect_err("blank certificate fingerprint must fail");
-        assert_eq!(error.code(), AtmErrorCode::CertificateOperationFailed);
+        assert_eq!(error.code(), atm_error::ATM_CERTIFICATE_OPERATION_FAILED);
     }
 
     #[test]
@@ -883,7 +898,7 @@ mod tests {
                 ],
             )
             .expect_err("malformed trusted-peer fingerprint must be rejected");
-            assert_eq!(error.code(), AtmErrorCode::PeerConfigValidationFailed);
+            assert_eq!(error.code(), atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED);
             assert!(error.message().contains("exactly 64 hexadecimal"));
         }
         assert!(store.list_trusted_peers().expect("list peers").is_empty());

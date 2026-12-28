@@ -21,9 +21,7 @@ use atm_core::send_to::classify_recipient_locality;
 use atm_core::send_to::RecipientLocality;
 use atm_core::types::{AgentIdentity, HostName, TaskId, TeamName};
 use atm_daemon_bootstrap::with_default_peer_address_stores;
-use atm_storage::{
-    AtmError, AtmErrorCode, PeerConfigStore, RosterStore, TaskCloseOutcome, TaskOp, TrustedPeer,
-};
+use atm_storage::{PeerConfigStore, RosterStore, TaskCloseOutcome, TaskOp, TrustedPeer};
 use clap::Args;
 
 use crate::commands::caller_context::{
@@ -225,20 +223,17 @@ impl SendCommand {
         message: impl Into<String>,
         recovery: impl Into<String>,
     ) -> anyhow::Error {
-        atm_core::error::AtmError::validation_with_recovery(message, recovery).into()
-    }
-
-    fn template_load_error(message: impl Into<String>) -> anyhow::Error {
-        atm_core::error::AtmError::new(atm_core::error::AtmErrorCode::TemplateLoadFailed, message)
+        atm_error::atm_message_validation_failed(Into::<String>::into(message))
+            .with_hint(Into::<String>::into(recovery))
             .into()
     }
 
+    fn template_load_error(message: impl Into<String>) -> anyhow::Error {
+        atm_error::template_load_failed(Into::<String>::into(message)).into()
+    }
+
     fn template_classification_error(message: impl Into<String>) -> anyhow::Error {
-        atm_core::error::AtmError::new(
-            atm_core::error::AtmErrorCode::TemplateClassificationInvalid,
-            message,
-        )
-        .into()
+        atm_error::template_classification_invalid(Into::<String>::into(message)).into()
     }
 
     /// Execute the `atm send` command.
@@ -281,7 +276,11 @@ impl SendCommand {
             )
             .map_err(|error| {
                 if task_alias {
-                    anyhow::anyhow!(error.to_string())
+                    anyhow::anyhow!(
+                        error
+                            .downcast_ref::<sc_error::Error>()
+                            .map_or_else(|| error.to_string(), atm_error::render)
+                    )
                 } else {
                     error
                 }
@@ -351,8 +350,7 @@ impl SendCommand {
         let target = self.target_with_explicit_host(&caller_context.caller_team)?;
         let address: AgentAddress = target.parse()?;
         let local_host = load_atm_config(current_dir)?.and_then(|config| config.local_host);
-        let locality = classify_recipient_locality(address.host(), local_host.as_ref())
-            .map_err(atm_core::error::AtmError::from)?;
+        let locality = classify_recipient_locality(address.host(), local_host.as_ref())?;
         let atm_temp = resolve_atm_temp_for_cli()?;
         let landing =
             land_attachments(&atm_temp, ulid::Ulid::generate(), &locality, &self.attach).await?;
@@ -499,7 +497,7 @@ impl SendCommand {
         caller_team: &TeamName,
         roster_store: &(dyn RosterStore + Send + Sync),
         peer_store: &(dyn PeerConfigStore + Send + Sync),
-    ) -> std::result::Result<String, AtmError> {
+    ) -> std::result::Result<String, sc_error::Error> {
         let known_teams = roster_store.list_teams()?;
         let peers = peer_store.list_trusted_peers()?;
         self.target_with_peer_records(caller_team, &known_teams, &peers)
@@ -510,7 +508,7 @@ impl SendCommand {
         caller_team: &TeamName,
         known_teams: &[TeamName],
         peers: &[TrustedPeer],
-    ) -> std::result::Result<String, AtmError> {
+    ) -> std::result::Result<String, sc_error::Error> {
         let parsed = CliRecipientInput::parse(self.to_str())?;
         let recipient = resolve_cli_recipient(&parsed, caller_team, known_teams, peers)?;
 
@@ -752,7 +750,7 @@ impl SendCommand {
 
 pub(super) async fn preflight_task_op_compatibility(
     composition: &CliComposition<'_>,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     preflight_daemon_api(
         composition,
         HttpApiVersion::parse("1.5.0")?,
@@ -765,7 +763,7 @@ pub(super) async fn preflight_daemon_api(
     composition: &CliComposition<'_>,
     minimum: HttpApiVersion,
     verb: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let response = composition
         .execute_request(RequestEnvelope::CompatibilityPreflight(
             CompatibilityPreflight {
@@ -779,19 +777,19 @@ pub(super) async fn preflight_daemon_api(
         ResponseEnvelope::CompatibilityVerdict(verdict) => {
             require_daemon_api(&verdict, minimum, verb)
         }
-        other => Err(AtmError::daemon_unavailable(format!(
+        other => Err(atm_error::atm_daemon_unavailable_default(format!(
             "daemon returned an unexpected response for {verb} compatibility preflight: {other:?}"
         ))),
     }
 }
 
 #[cfg(test)]
-fn require_task_op_compatibility(response: ResponseEnvelope) -> Result<(), AtmError> {
+fn require_task_op_compatibility(response: ResponseEnvelope) -> Result<(), sc_error::Error> {
     match response {
         ResponseEnvelope::CompatibilityVerdict(verdict) => {
             require_daemon_api(&verdict, HttpApiVersion::parse("1.5.0")?, "task operation")
         }
-        other => Err(AtmError::daemon_unavailable(format!(
+        other => Err(atm_error::atm_daemon_unavailable_default(format!(
             "daemon returned an unexpected response for task-operation compatibility preflight: {other:?}"
         ))),
     }
@@ -801,7 +799,7 @@ pub(super) fn require_daemon_api(
     verdict: &CompatibilityVerdict,
     minimum: HttpApiVersion,
     verb: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     match verdict {
         CompatibilityVerdict::Compatible {
             daemon_http_api_version,
@@ -810,19 +808,16 @@ pub(super) fn require_daemon_api(
         CompatibilityVerdict::Compatible {
             daemon_http_api_version,
             ..
-        } => Err(AtmError::new(
-            AtmErrorCode::ClientDaemonVersionIncompatible,
-            format!(
-                "{verb} requires client HTTP API {} and daemon HTTP API >= {minimum}; daemon reports {daemon_http_api_version}",
-                HttpApiVersion::current(),
-            ),
-        )),
+        } => Err(atm_error::atm_client_daemon_version_incompatible(format!(
+            "{verb} requires client HTTP API {} and daemon HTTP API >= {minimum}; daemon reports {daemon_http_api_version}",
+            HttpApiVersion::current(),
+        ))),
         CompatibilityVerdict::Incompatible {
             client_http_api_version,
             daemon_http_api_version,
             code,
             ..
-        } => Err(AtmError::new(
+        } => Err(atm_error::from_code_with_defaults(
             *code,
             format!(
                 "{verb} compatibility mismatch: client HTTP API {client_http_api_version}, daemon HTTP API {daemon_http_api_version}; daemon must support >= {minimum}"
@@ -852,7 +847,7 @@ fn resolve_cli_recipient(
     caller_team: &TeamName,
     known_teams: &[TeamName],
     peers: &[TrustedPeer],
-) -> std::result::Result<AgentAddress, AtmError> {
+) -> std::result::Result<AgentAddress, sc_error::Error> {
     let Some(destination) = input.destination.as_deref() else {
         return cli_recipient_address(input, None, None);
     };
@@ -870,7 +865,7 @@ fn resolve_cli_destination(
     destination: &str,
     caller_team: &TeamName,
     peers: &[TrustedPeer],
-) -> std::result::Result<AgentAddress, AtmError> {
+) -> std::result::Result<AgentAddress, sc_error::Error> {
     if Ipv4Addr::from_str(destination).is_ok() {
         let host = resolve_host_input(destination, peers)?;
         return cli_recipient_address(input, Some(caller_team.clone()), Some(host));
@@ -901,7 +896,7 @@ fn cli_recipient_address(
     input: &CliRecipientInput,
     team: Option<TeamName>,
     host: Option<HostName>,
-) -> std::result::Result<AgentAddress, AtmError> {
+) -> std::result::Result<AgentAddress, sc_error::Error> {
     AgentAddress::new(
         input.identity.agent.clone(),
         input.identity.chat_id.clone(),
@@ -920,7 +915,7 @@ struct CliRecipientInput {
 }
 
 impl CliRecipientInput {
-    fn parse(raw: &str) -> std::result::Result<Self, AtmError> {
+    fn parse(raw: &str) -> std::result::Result<Self, sc_error::Error> {
         let raw = raw.trim();
         let Some((identity, destination)) = raw.split_once('@') else {
             return Ok(Self {
@@ -929,10 +924,14 @@ impl CliRecipientInput {
             });
         };
         if destination.contains('@') {
-            return Err(AtmError::address_parse("address may contain only one '@'"));
+            return Err(atm_error::atm_address_parse_failed(
+                "address may contain only one '@'",
+            ));
         }
         if destination.is_empty() {
-            return Err(AtmError::address_parse("destination must not be empty"));
+            return Err(atm_error::atm_address_parse_failed(
+                "destination must not be empty",
+            ));
         }
         Ok(Self {
             identity: identity.parse()?,
@@ -951,7 +950,7 @@ fn merge_recipient_host(
     recipient: AgentAddress,
     explicit_host: Option<HostName>,
     caller_team: &TeamName,
-) -> std::result::Result<AgentAddress, AtmError> {
+) -> std::result::Result<AgentAddress, sc_error::Error> {
     if let (Some(address_host), Some(flag_host)) = (recipient.host(), explicit_host.as_ref())
         && !address_host
             .as_str()
@@ -996,7 +995,7 @@ fn is_legacy_direct_host(raw_host: &str) -> bool {
 fn resolve_host_input(
     raw_host: &str,
     peers: &[TrustedPeer],
-) -> std::result::Result<HostName, AtmError> {
+) -> std::result::Result<HostName, sc_error::Error> {
     try_resolve_host_input(raw_host, peers)?.ok_or_else(|| {
         peer_resolution_error(
             format!("no enabled trusted peer matches '{raw_host}'"),
@@ -1008,7 +1007,7 @@ fn resolve_host_input(
 fn try_resolve_host_input(
     raw_host: &str,
     peers: &[TrustedPeer],
-) -> std::result::Result<Option<HostName>, AtmError> {
+) -> std::result::Result<Option<HostName>, sc_error::Error> {
     let host = raw_host.parse::<HostName>().map_err(|_source| {
         peer_resolution_error(
             "invalid host",
@@ -1024,8 +1023,12 @@ fn try_resolve_host_input(
     resolve_trusted_host(host.as_str(), peers)
 }
 
-fn peer_resolution_error(message: impl Into<String>, recovery: impl Into<String>) -> AtmError {
-    AtmError::validation_with_recovery(message, recovery)
+fn peer_resolution_error(
+    message: impl Into<String>,
+    recovery: impl Into<String>,
+) -> sc_error::Error {
+    atm_error::atm_message_validation_failed(Into::<String>::into(message))
+        .with_hint(Into::<String>::into(recovery))
 }
 
 pub(crate) fn parse_assignment_values(
@@ -1165,7 +1168,7 @@ mod tests {
     use atm_core::send::{NudgeMode, SendMessageSource, input};
     use atm_core::test_support::{EnvGuard, TEST_SENDER};
     use atm_core::types::{TaskId, TeamName};
-    use atm_storage::{AtmErrorCode, HostName, TaskCloseOutcome, TaskOp, TrustedPeer};
+    use atm_storage::{HostName, TaskCloseOutcome, TaskOp, TrustedPeer};
     use clap::Parser;
     use serial_test::serial;
     use tempfile::TempDir;
@@ -1846,7 +1849,10 @@ mod tests {
 
         let error = require_task_op_compatibility(verdict)
             .expect_err("a 1.4 daemon cannot decode typed task operations");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
         assert!(error.message().contains("1.5.0"));
         assert!(error.message().contains("1.4.0"));
     }
@@ -1879,7 +1885,10 @@ mod tests {
         });
         let error = require_task_op_compatibility(verdict)
             .expect_err("a 1.4 daemon cannot decode task-id alias assignments");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
         assert!(error.message().contains("1.5.0"));
     }
 
@@ -1957,9 +1966,12 @@ mod tests {
             )
             .expect_err("invalid sources");
         assert!(
-            error
-                .to_string()
-                .contains("Choose exactly one message source")
+            atm_error::render(
+                error
+                    .downcast_ref::<sc_error::Error>()
+                    .expect("typed validation error")
+            )
+            .contains("Choose exactly one message source")
         );
     }
 
@@ -2033,10 +2045,17 @@ mod tests {
             )
             .expect_err("stdin/message conflict");
 
-        assert!(file_error.to_string().contains(
-            "Choose exactly one message source: either pass `--stdin` or `--file <path>`"
-        ));
-        assert!(message_error.to_string().contains(
+        assert!(
+            atm_error::render(
+                file_error
+                    .downcast_ref::<sc_error::Error>()
+                    .expect("typed validation error")
+            )
+            .contains(
+                "Choose exactly one message source: either pass `--stdin` or `--file <path>`"
+            )
+        );
+        assert!(atm_error::render(message_error.downcast_ref::<sc_error::Error>().expect("typed validation error")).contains(
             "Choose exactly one message source: either pass `--stdin` or provide positional message text"
         ));
     }
@@ -2078,7 +2097,7 @@ mod tests {
             )
             .expect_err("missing message");
 
-        assert!(error.to_string().contains(
+        assert!(atm_error::render(error.downcast_ref::<sc_error::Error>().expect("typed validation error")).contains(
             "Pass positional message text, `--file <path>`, `--stdin`, or `--attach <path>` before retrying `atm send`."
         ));
     }
@@ -2130,12 +2149,9 @@ mod tests {
         let error = super::validate_classification(&Some("Uppercase".to_string()), &[], &None)
             .expect_err("classification must be normalized");
         let error = error
-            .downcast_ref::<atm_core::error::AtmError>()
+            .downcast_ref::<sc_error::Error>()
             .expect("typed ATM error");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::TemplateClassificationInvalid
-        );
+        assert_eq!(error.code(), atm_error::TEMPLATE_CLASSIFICATION_INVALID);
     }
 
     // -- decision-(d) attachment-note composition (AC2: "message text names

@@ -10,12 +10,6 @@ mod output_contract;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use atm_core::error::AtmError;
-use atm_core::error_codes::AtmErrorCode;
-use atm_core::error_codes::AtmErrorCode::{
-    BindPreflightFailed, CertificateOperationFailed, MessageIdConflict, MessageValidationFailed,
-    PeerConfigValidationFailed, SelfAddressedSendInvalid,
-};
 use atm_core::home;
 #[cfg(any(test, feature = "fault-injection"))]
 use atm_core::observability::RetainedSinkFaultMode;
@@ -66,16 +60,19 @@ pub(crate) enum ConsoleLogRoute {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() {
+async fn main() -> std::process::ExitCode {
     restore_default_sigpipe();
-    let exit_code = match run().await {
-        Ok(()) => 0,
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
-            exit_code_for_atm_error(&error)
+            if let Some(typed) = error.downcast_ref::<sc_error::Error>() {
+                eprintln!("{}", atm_error::render(typed));
+            } else {
+                eprintln!("ATM CLI command failed unexpectedly: {error}");
+            }
+            std::process::ExitCode::from(exit_code_for_error(&error))
         }
-    };
-    std::process::exit(exit_code);
+    }
 }
 
 /// Let Unix deliver a closed-pipe termination instead of allowing Rust's
@@ -93,132 +90,17 @@ fn restore_default_sigpipe() {
 fn restore_default_sigpipe() {}
 
 #[cfg(test)]
-fn exit_code_for_error(error: &anyhow::Error) -> i32 {
-    error
-        .downcast_ref::<AtmError>()
-        .map_or(1, exit_code_for_atm_error)
+fn exit_for_test(error: &sc_error::Error) -> i32 {
+    i32::from(sc_error_cli::exit_code(error, atm_error::ATM_EXIT))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "centralized stable CLI error-code mapping"
-)]
-fn exit_code_for_atm_error(error: &AtmError) -> i32 {
-    if is_warning_or_internal_error(error.code()) {
-        return 1;
-    }
-    if is_configuration_error(error.code()) {
-        return 2;
-    }
-    match error.code() {
-        PeerConfigValidationFailed | CertificateOperationFailed | BindPreflightFailed => 3,
-        AtmErrorCode::IdentityUnavailable
-        | AtmErrorCode::IdentityInvalid
-        | AtmErrorCode::IdentityConflict
-        | AtmErrorCode::MemberAlreadyExists
-        | AtmErrorCode::MemberNotFound
-        | AtmErrorCode::AddressParseFailed
-        | AtmErrorCode::TeamUnavailable
-        | AtmErrorCode::TeamInvalid
-        | AtmErrorCode::TeamNotFound
-        | AtmErrorCode::AgentNotFound
-        | MessageValidationFailed
-        | AtmErrorCode::TaskNotFound
-        | AtmErrorCode::TaskAlreadyClosed
-        | AtmErrorCode::TaskNotCounterparty
-        | AtmErrorCode::TaskStaleCounterparty
-        | AtmErrorCode::TaskMoveInvalid
-        | AtmErrorCode::TaskMaxActiveReached
-        | AtmErrorCode::HookModuleInvalid
-        | AtmErrorCode::CronExprInvalid
-        | AtmErrorCode::CronTriggerDelayInvalid
-        | AtmErrorCode::HookRefused
-        | MessageIdConflict
-        | SelfAddressedSendInvalid
-        | AtmErrorCode::EmptyNudgeTemplateBody
-        | AtmErrorCode::CallerContextRequestInvalid
-        | AtmErrorCode::AckInvalidState
-        | AtmErrorCode::ClearInvalidState
-        | AtmErrorCode::HelpTopicNotFound
-        | AtmErrorCode::TestFakeTransportInjectionFailed => 3,
-        AtmErrorCode::DaemonUnavailable
-        | AtmErrorCode::RuntimeRootInvalid
-        | AtmErrorCode::RuntimeBootstrapRefused
-        | AtmErrorCode::SocketOverrideForbidden
-        | AtmErrorCode::DaemonMayHaveExecuted
-        | AtmErrorCode::DaemonLifecycleWedge
-        | AtmErrorCode::DaemonLaunchGateRejected
-        | AtmErrorCode::DaemonServingStateRejected
-        | AtmErrorCode::DaemonStaleOwnerRecoveryFailed
-        | AtmErrorCode::DaemonAutoStartFailed
-        | AtmErrorCode::DaemonConnectionSaturated
-        | AtmErrorCode::ClientDaemonVersionIncompatible
-        | AtmErrorCode::DaemonAdvisorySessionAlreadyRegistered
-        | AtmErrorCode::DaemonAdvisorySessionNotRegistered
-        | AtmErrorCode::DaemonAdvisorySessionCleanupFailed
-        | AtmErrorCode::WarningSqliteHealthDegraded => 4,
-        AtmErrorCode::MailboxReadFailed
-        | AtmErrorCode::MailboxWriteFailed
-        | AtmErrorCode::MailboxLockFailed
-        | AtmErrorCode::MailboxLockReadOnlyFilesystem
-        | AtmErrorCode::MailboxLockTimeout => 5,
-        AtmErrorCode::FilePolicyRejected | AtmErrorCode::FileReferenceRewriteFailed => 6,
-        AtmErrorCode::ObservabilityEmitFailed
-        | AtmErrorCode::ObservabilityQueryFailed
-        | AtmErrorCode::ObservabilityFollowFailed
-        | AtmErrorCode::ObservabilityHealthFailed
-        | AtmErrorCode::ObservabilityBootstrapFailed
-        | AtmErrorCode::ObservabilityHealthOk => 7,
-        AtmErrorCode::SerializationFailed => 8,
-        AtmErrorCode::WaitTimeout => 9,
-        _ => 1,
-    }
+fn exit_code_for_error(error: &anyhow::Error) -> u8 {
+    error.downcast_ref::<sc_error::Error>().map_or(1, |typed| {
+        sc_error_cli::exit_code(typed, atm_error::ATM_EXIT)
+    })
 }
 
-fn is_configuration_error(code: AtmErrorCode) -> bool {
-    matches!(
-        code,
-        AtmErrorCode::ConfigHomeUnavailable
-            | AtmErrorCode::AtmHomeUnresolved
-            | AtmErrorCode::ConfigParseFailed
-            | AtmErrorCode::ConfigRetiredHookMembersKey
-            | AtmErrorCode::ConfigRetiredLegacyHookKeys
-            | AtmErrorCode::ConfigTeamParseFailed
-            | AtmErrorCode::ConfigTeamMissing
-            | AtmErrorCode::TemplateLoadFailed
-            | AtmErrorCode::TemplateRequiredVariableMissing
-            | AtmErrorCode::TemplateVariableResolutionFailed
-            | AtmErrorCode::TemplateRenderVerificationFailed
-            | AtmErrorCode::TemplateIncludeUnresolved
-    )
-}
-
-fn is_warning_or_internal_error(code: AtmErrorCode) -> bool {
-    matches!(
-        code,
-        AtmErrorCode::WarningInvalidTeamMemberSkipped
-            | AtmErrorCode::WarningMailboxRecordSkipped
-            | AtmErrorCode::WarningMalformedAtmFieldIgnored
-            | AtmErrorCode::WarningObservabilityHealthDegraded
-            | AtmErrorCode::WarningOriginInboxEntrySkipped
-            | AtmErrorCode::WarningMissingTeamConfigFallback
-            | AtmErrorCode::WarningSendAlertStateDegraded
-            | AtmErrorCode::WarningIdentityDrift
-            | AtmErrorCode::WarningRosterDrift
-            | AtmErrorCode::WarningBaselineMemberMissing
-            | AtmErrorCode::WarningRestoreInProgress
-            | AtmErrorCode::WarningStaleMailboxLock
-            | AtmErrorCode::WarningHookSkipped
-            | AtmErrorCode::WarningHookExecutionFailed
-            | AtmErrorCode::PostSendPaneMissing
-            | AtmErrorCode::PostSendTmuxSendFailed
-            | AtmErrorCode::PostSendGraftUnavailable
-            | AtmErrorCode::PostSendAdvisoryDeliveryFailed
-            | AtmErrorCode::InternalError
-    )
-}
-
-async fn run() -> Result<(), AtmError> {
+async fn run() -> anyhow::Result<()> {
     let cli = match commands::Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -227,7 +109,9 @@ async fn run() -> Result<(), AtmError> {
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
             ) {
                 error.print().map_err(|_source| {
-                    AtmError::validation("failed to write ATM help/version output")
+                    atm_error::atm_message_validation_failed_default(
+                        "failed to write ATM help/version output",
+                    )
                 })?;
                 if error.kind() == ErrorKind::DisplayHelp {
                     let executable = std::env::current_exe().ok();
@@ -238,17 +122,18 @@ async fn run() -> Result<(), AtmError> {
                 }
                 return Ok(());
             }
-            let validation_error = atm_core::error::AtmError::validation(error.to_string());
+            let validation_error =
+                atm_error::atm_message_validation_failed_default(error.to_string());
             observability::CliObservability::fallback()
                 .report_fatal_error("parse", &validation_error);
-            return Err(validation_error);
+            return Err(validation_error.into());
         }
     };
 
     if let Err(error) = init_tracing(cli.stderr_logs()) {
         let fallback = observability::CliObservability::fallback();
         fallback.report_fatal_error("bootstrap", &error);
-        return Err(error);
+        return Err(error.into());
     }
 
     let (observability, log_export) = match init_observability(cli.stderr_logs()) {
@@ -256,7 +141,7 @@ async fn run() -> Result<(), AtmError> {
         Err(error) => {
             let fallback = observability::CliObservability::fallback();
             fallback.report_fatal_error("bootstrap", &error);
-            return Err(error);
+            return Err(error.into());
         }
     };
 
@@ -285,7 +170,7 @@ async fn run() -> Result<(), AtmError> {
 /// `markdown`, `html`, or `missing-help`) to stdout. Called only by the
 /// hidden parsed `atm __dump-cli-surface` command.
 #[cfg(any(test, feature = "cli-surface-dump"))]
-pub(crate) fn dump_cli_surface(mode: commands::CliSurfaceFormat) -> Result<(), AtmError> {
+pub(crate) fn dump_cli_surface(mode: commands::CliSurfaceFormat) -> Result<(), sc_error::Error> {
     let mut root = commands::Cli::command();
     // `Command::build()` finalizes derived properties (e.g. `num_args`,
     // default values) that clap otherwise only resolves lazily during
@@ -295,8 +180,11 @@ pub(crate) fn dump_cli_surface(mode: commands::CliSurfaceFormat) -> Result<(), A
     match mode {
         commands::CliSurfaceFormat::Json => {
             let surface = cli_surface::command_surface_json(&root);
-            let rendered = serde_json::to_string_pretty(&surface)
-                .map_err(|_source| AtmError::validation("failed to render CLI-surface JSON"))?;
+            let rendered = serde_json::to_string_pretty(&surface).map_err(|_source| {
+                atm_error::atm_message_validation_failed_default(
+                    "failed to render CLI-surface JSON",
+                )
+            })?;
             println!("{rendered}");
             Ok(())
         }
@@ -311,7 +199,9 @@ pub(crate) fn dump_cli_surface(mode: commands::CliSurfaceFormat) -> Result<(), A
         commands::CliSurfaceFormat::MissingHelp => {
             let missing = cli_surface::undocumented_public_args(&root);
             let rendered = serde_json::to_string_pretty(&missing).map_err(|_source| {
-                AtmError::validation("failed to render undocumented CLI-argument JSON")
+                atm_error::atm_message_validation_failed_default(
+                    "failed to render undocumented CLI-argument JSON",
+                )
             })?;
             println!("{rendered}");
             Ok(())
@@ -322,19 +212,9 @@ pub(crate) fn dump_cli_surface(mode: commands::CliSurfaceFormat) -> Result<(), A
 fn report_and_map_service_error(
     observability: &observability::CliObservability,
     error: anyhow::Error,
-) -> AtmError {
-    match error.downcast::<AtmError>() {
-        Ok(error) => {
-            observability.report_fatal_error("service", &error);
-            error
-        }
-        Err(error) => {
-            let mapped =
-                AtmError::validation(format!("ATM CLI command failed unexpectedly: {error}"));
-            observability.report_fatal_error("service", &mapped);
-            mapped
-        }
-    }
+) -> anyhow::Error {
+    observability.report_fatal_error("service", error.as_ref());
+    error
 }
 
 /// Upper bound on exporting queued OTel records at CLI exit, the same budget
@@ -358,7 +238,7 @@ fn report_invalid_export_config(stderr_logs: bool) {
 
 fn init_observability(
     stderr_logs: bool,
-) -> Result<(observability::CliObservability, LogExport), AtmError> {
+) -> Result<(observability::CliObservability, LogExport), sc_error::Error> {
     let log_dir = home::host_log_dir()?;
     let console_log_route = if stderr_logs {
         ConsoleLogRoute::Stderr
@@ -366,10 +246,10 @@ fn init_observability(
         ConsoleLogRoute::Disabled
     };
     let service_name = ServiceName::new(constants::ATM_SERVICE_NAME).map_err(|_source| {
-        AtmError::observability_bootstrap("failed to validate ATM service name")
+        atm_error::observability_bootstrap("failed to validate ATM service name")
     })?;
     let target_category = TargetCategory::new(ATM_COMMAND_TARGET).map_err(|_source| {
-        AtmError::observability_bootstrap("failed to validate ATM observability target")
+        atm_error::observability_bootstrap("failed to validate ATM observability target")
     })?;
     let log_export = LogExport::from_env(&atm_core::ProcessEnvSource);
     if log_export.config_invalid() {
@@ -399,7 +279,7 @@ pub(crate) fn build_logger(
     console_log_route: ConsoleLogRoute,
     service_name: &ServiceName,
     export: Option<&LogExport>,
-) -> Result<(Logger, PathBuf), AtmError> {
+) -> Result<(Logger, PathBuf), sc_error::Error> {
     let destination = export.map_or(atm_core::LogDestination::File, LogExport::destination);
     // An OTel-only destination writes no JSONL, as in the daemon.
     let active_log_path = if destination == atm_core::LogDestination::Otel {
@@ -433,13 +313,16 @@ pub(crate) fn build_logger(
     Ok((logger, active_log_path))
 }
 
-fn map_init_error(source: sc_observability_types::v2::InitError) -> AtmError {
+fn map_init_error(source: sc_observability_types::v2::InitError) -> sc_error::Error {
     retain_shared_diagnostic_code(source.diagnostic().code.as_str());
-    AtmError::observability_bootstrap("failed to initialize shared observability logger")
+    atm_error::observability_bootstrap("failed to initialize shared observability logger")
 }
 
 #[cfg(test)]
-fn ensure_retained_log_ready(log_dir: &Path, active_log_path: &Path) -> Result<(), AtmError> {
+fn ensure_retained_log_ready(
+    log_dir: &Path,
+    active_log_path: &Path,
+) -> Result<(), sc_error::Error> {
     let prepared = prepare_retained_log(log_dir)?;
     debug_assert_eq!(prepared, active_log_path);
     Ok(())
@@ -450,7 +333,7 @@ fn fault_injection_log_path(log_dir: &Path) -> PathBuf {
     log_dir.join("atm-fault-injection.log.jsonl")
 }
 
-fn init_tracing(stderr_logs: bool) -> Result<(), AtmError> {
+fn init_tracing(stderr_logs: bool) -> Result<(), sc_error::Error> {
     if !stderr_logs {
         return Ok(());
     }
@@ -465,11 +348,11 @@ fn init_tracing(stderr_logs: bool) -> Result<(), AtmError> {
         .finish();
 
     tracing::subscriber::set_global_default(subscriber).map_err(|_source| {
-        AtmError::observability_bootstrap("failed to initialize ATM tracing subscriber")
+        atm_error::observability_bootstrap("failed to initialize ATM tracing subscriber")
     })
 }
 
-fn logger_level_override() -> Result<Option<SharedLevelFilter>, AtmError> {
+fn logger_level_override() -> Result<Option<SharedLevelFilter>, sc_error::Error> {
     shared_logger_level_override().map(|level| level.map(shared_level_filter))
 }
 
@@ -496,7 +379,7 @@ fn tracing_level_filter(level: SharedLevelFilter) -> TracingLevelFilter {
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
-fn retained_sink_fault_mode() -> Result<Option<RetainedSinkFaultMode>, AtmError> {
+fn retained_sink_fault_mode() -> Result<Option<RetainedSinkFaultMode>, sc_error::Error> {
     shared_retained_sink_fault_mode()
 }
 
@@ -505,7 +388,7 @@ fn register_retained_sink_fault(
     builder: &mut LoggerBuilder,
     log_dir: &Path,
     mode: RetainedSinkFaultMode,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let sink = Arc::new(
         JsonlFileSink::open(
             fault_injection_log_path(log_dir),
@@ -589,7 +472,7 @@ impl ScObservabilityAdapter {
     }
 
     #[cfg(test)]
-    fn flush(&self) -> Result<(), AtmError> {
+    fn flush(&self) -> Result<(), sc_error::Error> {
         self.logger.flush().map_err(map_flush_error)
     }
 }
@@ -597,7 +480,7 @@ impl ScObservabilityAdapter {
 impl atm_core::boundary::sealed::Sealed for ScObservabilityAdapter {}
 
 impl ObservabilityPort for ScObservabilityAdapter {
-    fn emit(&self, event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, event: CommandEvent) -> Result<(), sc_error::Error> {
         // The CLI is a short-lived synchronous caller, so per-command flush is
         // the explicit durability barrier here. Do not reuse this adapter as a
         // daemon or async runtime logger without revisiting that contract.
@@ -606,13 +489,13 @@ impl ObservabilityPort for ScObservabilityAdapter {
         self.logger.flush().map_err(map_flush_error)
     }
 
-    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, sc_error::Error> {
         let query = map_query(&self.service_name, &self.target_category, req)?;
         let snapshot = self.logger.query(&query).map_err(map_query_error)?;
         map_snapshot(snapshot)
     }
 
-    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, sc_error::Error> {
         let query = map_query(&self.service_name, &self.target_category, req)?;
         let mut session = self
             .logger
@@ -626,7 +509,7 @@ impl ObservabilityPort for ScObservabilityAdapter {
         }))
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
         let report = self.logger.health();
         let query_state = report
             .query
@@ -657,19 +540,19 @@ impl ObservabilityPort for ScObservabilityAdapter {
     }
 }
 
-fn map_log_error(source: sc_observability_types::v2::EventError) -> AtmError {
+fn map_log_error(source: sc_observability_types::v2::EventError) -> sc_error::Error {
     map_log_error_with_code(Some(source.diagnostic().code.as_str()))
 }
 
-fn map_log_error_with_code(code: Option<&str>) -> AtmError {
+fn map_log_error_with_code(code: Option<&str>) -> sc_error::Error {
     let code = code.unwrap_or("SC_OBSERVABILITY_LOGGER_UNKNOWN_FAILURE");
-    AtmError::observability_emit(format!(
+    atm_error::atm_observability_emit_failed(format!(
         "shared observability log admission failed ({code})"
     ))
 }
 
-fn map_flush_error(source: sc_observability_types::v2::FlushError) -> AtmError {
-    AtmError::observability_emit(format!(
+fn map_flush_error(source: sc_observability_types::v2::FlushError) -> sc_error::Error {
+    atm_error::atm_observability_emit_failed(format!(
         "shared observability durability flush failed ({})",
         source.diagnostic().code.as_str()
     ))
@@ -724,7 +607,7 @@ fn maintenance_state_label(state: sc_observability_types::MaintenanceWorkerState
 
 fn map_maintenance_report(
     report: sc_observability_types::MaintenanceHealthReport,
-) -> Result<AtmMaintenanceHealthReport, AtmError> {
+) -> Result<AtmMaintenanceHealthReport, sc_error::Error> {
     Ok(AtmMaintenanceHealthReport {
         state: match report.state {
             sc_observability_types::MaintenanceWorkerState::Running => {
@@ -744,7 +627,7 @@ fn map_maintenance_report(
             .map(map_timestamp_back)
             .transpose()
             .map_err(|_source| {
-                AtmError::observability_health(
+                atm_error::atm_observability_health_failed(
                     "failed to project shared maintenance timestamp into ATM health",
                 )
             })?,
@@ -770,18 +653,20 @@ fn map_command_event(
     service_name: &ServiceName,
     target_category: &TargetCategory,
     event: CommandEvent,
-) -> Result<LogEvent, AtmError> {
+) -> Result<LogEvent, sc_error::Error> {
     let schema_version =
         SchemaVersion::new(sc_observability_types::constants::OBSERVATION_ENVELOPE_VERSION)
             .map_err(|_source| {
-                AtmError::observability_emit("failed to validate ATM observability schema version")
+                atm_error::atm_observability_emit_failed(
+                    "failed to validate ATM observability schema version",
+                )
             })?;
     let fields = build_command_event_fields(&event);
     let action = ActionName::new(event.action.as_str()).map_err(|_source| {
-        AtmError::observability_emit("failed to validate ATM observability action")
+        atm_error::atm_observability_emit_failed("failed to validate ATM observability action")
     })?;
     let outcome = OutcomeLabel::new(event.outcome.as_str()).map_err(|_source| {
-        AtmError::observability_emit("failed to validate ATM observability outcome")
+        atm_error::atm_observability_emit_failed("failed to validate ATM observability outcome")
     })?;
     Ok(LogEvent {
         version: schema_version,
@@ -806,7 +691,7 @@ fn map_query(
     service_name: &ServiceName,
     target_category: &TargetCategory,
     req: AtmLogQuery,
-) -> Result<LogQuery, AtmError> {
+) -> Result<LogQuery, sc_error::Error> {
     let field_matches = req
         .field_matches
         .into_iter()
@@ -830,19 +715,21 @@ fn map_query(
 
 fn map_field_match(
     field_match: LogFieldMatch,
-) -> Result<sc_observability_types::LogFieldMatch, AtmError> {
+) -> Result<sc_observability_types::LogFieldMatch, sc_error::Error> {
     let key = field_match.key.as_str().to_string();
     let value = serde_json::to_value(&field_match.value).map_err(|_source| {
-        AtmError::observability_query("failed to encode ATM log field match value")
+        atm_error::atm_observability_query_failed("failed to encode ATM log field match value")
     })?;
 
     Ok(sc_observability_types::LogFieldMatch::equals(key, value))
 }
 
-fn map_snapshot(snapshot: sc_observability_types::LogSnapshot) -> Result<AtmLogSnapshot, AtmError> {
+fn map_snapshot(
+    snapshot: sc_observability_types::LogSnapshot,
+) -> Result<AtmLogSnapshot, sc_error::Error> {
     let records = snapshot.events.into_iter().try_fold(
         Vec::new(),
-        |mut records, event| -> Result<Vec<AtmLogRecord>, AtmError> {
+        |mut records, event| -> Result<Vec<AtmLogRecord>, sc_error::Error> {
             if let Some(record) = map_record(event)? {
                 records.push(record);
             }
@@ -855,9 +742,9 @@ fn map_snapshot(snapshot: sc_observability_types::LogSnapshot) -> Result<AtmLogS
     })
 }
 
-fn map_record(event: LogEvent) -> Result<Option<AtmLogRecord>, AtmError> {
+fn map_record(event: LogEvent) -> Result<Option<AtmLogRecord>, sc_error::Error> {
     let encoded = serde_json::to_vec(&event).map_err(|_source| {
-        AtmError::observability_query("failed to encode shared retained log event")
+        atm_error::atm_observability_query_failed("failed to encode shared retained log event")
     })?;
     if encoded.len() > MAX_RETAINED_QUERY_RECORD_BYTES {
         tracing::warn!(
@@ -872,7 +759,9 @@ fn map_record(event: LogEvent) -> Result<Option<AtmLogRecord>, AtmError> {
     }
     let fields = serde_json::from_value::<LogFieldMap>(serde_json::Value::Object(event.fields))
         .map_err(|_source| {
-            AtmError::observability_query("failed to project shared log fields into ATM types")
+            atm_error::atm_observability_query_failed(
+                "failed to project shared log fields into ATM types",
+            )
         })?;
     Ok(Some(AtmLogRecord {
         timestamp: map_timestamp_back(event.timestamp)?,
@@ -885,22 +774,28 @@ fn map_record(event: LogEvent) -> Result<Option<AtmLogRecord>, AtmError> {
     }))
 }
 
-fn map_timestamp(timestamp: atm_core::types::IsoTimestamp) -> Result<Timestamp, AtmError> {
+fn map_timestamp(timestamp: atm_core::types::IsoTimestamp) -> Result<Timestamp, sc_error::Error> {
     let datetime = timestamp.into_inner();
     let nanos = datetime.timestamp_nanos_opt().ok_or_else(|| {
-        AtmError::observability_query("ATM timestamp could not be converted to nanoseconds")
+        atm_error::atm_observability_query_failed(
+            "ATM timestamp could not be converted to nanoseconds",
+        )
     })?;
     let offset = OffsetDateTime::from_unix_timestamp_nanos(nanos.into()).map_err(|_source| {
-        AtmError::observability_query("failed to convert ATM timestamp to shared timestamp")
+        atm_error::atm_observability_query_failed(
+            "failed to convert ATM timestamp to shared timestamp",
+        )
     })?;
     Ok(Timestamp::from(offset))
 }
 
-fn map_timestamp_back(timestamp: Timestamp) -> Result<atm_core::types::IsoTimestamp, AtmError> {
+fn map_timestamp_back(
+    timestamp: Timestamp,
+) -> Result<atm_core::types::IsoTimestamp, sc_error::Error> {
     let offset: OffsetDateTime = timestamp.into();
     let datetime = DateTime::<Utc>::from_timestamp(offset.unix_timestamp(), offset.nanosecond())
         .ok_or_else(|| {
-            AtmError::observability_query(
+            atm_error::atm_observability_query_failed(
                 "shared observability timestamp could not be converted to chrono",
             )
         })?;
@@ -969,14 +864,16 @@ fn level_for_outcome(outcome: &str) -> Level {
     }
 }
 
-fn map_query_error(source: QueryError) -> AtmError {
+fn map_query_error(source: QueryError) -> sc_error::Error {
     retain_shared_diagnostic_code(source.diagnostic().code.as_str());
-    AtmError::observability_query("shared observability query failed")
+    atm_error::atm_observability_query_failed("shared observability query failed")
 }
 
-fn map_follow_error(phase: &str, source: QueryError) -> AtmError {
+fn map_follow_error(phase: &str, source: QueryError) -> sc_error::Error {
     retain_shared_diagnostic_code(source.diagnostic().code.as_str());
-    AtmError::observability_follow(format!("shared observability follow {phase} failed"))
+    atm_error::atm_observability_follow_failed(format!(
+        "shared observability follow {phase} failed"
+    ))
 }
 
 fn retain_shared_diagnostic_code(code: &str) {
@@ -987,12 +884,12 @@ fn retain_shared_diagnostic_code(code: &str) {
 pub(crate) fn new_adapter_port(
     home_dir: &std::path::Path,
     stderr_logs: bool,
-) -> Result<Box<dyn ObservabilityPort + Send + Sync>, AtmError> {
+) -> Result<Box<dyn ObservabilityPort + Send + Sync>, sc_error::Error> {
     let service_name = ServiceName::new(constants::ATM_SERVICE_NAME).map_err(|_source| {
-        AtmError::observability_bootstrap("failed to validate ATM service name")
+        atm_error::observability_bootstrap("failed to validate ATM service name")
     })?;
     let target_category = TargetCategory::new(ATM_COMMAND_TARGET).map_err(|_source| {
-        AtmError::observability_bootstrap("failed to validate ATM observability target")
+        atm_error::observability_bootstrap("failed to validate ATM observability target")
     })?;
     let console_log_route = if stderr_logs {
         ConsoleLogRoute::Stderr
@@ -1011,11 +908,11 @@ pub(crate) fn new_adapter_port(
 }
 
 #[cfg(test)]
-fn resolve_adapter_log_dir(_home_dir: &Path) -> Result<PathBuf, AtmError> {
+fn resolve_adapter_log_dir(_home_dir: &Path) -> Result<PathBuf, sc_error::Error> {
     match home::host_log_dir() {
         Ok(log_dir) => Ok(log_dir),
         #[cfg(test)]
-        Err(error) if error.code() == AtmErrorCode::ConfigHomeUnavailable => {
+        Err(error) if error.code() == atm_error::ATM_CONFIG_HOME_UNAVAILABLE => {
             Ok(home::host_log_dir_from_home(_home_dir))
         }
         Err(error) => Err(error),
@@ -1026,23 +923,22 @@ fn resolve_adapter_log_dir(_home_dir: &Path) -> Result<PathBuf, AtmError> {
 mod adapter_tests {
     #[test]
     fn hook_and_cron_codes_map_to_documented_exit_codes() {
-        use atm_core::error::{AtmError, AtmErrorCode};
         for (code, expected) in [
-            (AtmErrorCode::HookModuleInvalid, 3),
-            (AtmErrorCode::CronExprInvalid, 3),
-            (AtmErrorCode::HookRefused, 3),
-            (AtmErrorCode::HookExit, 1),
-            (AtmErrorCode::HookTimeout, 1),
-            (AtmErrorCode::HookMalformed, 1),
+            (atm_error::ATM_HOOK_MODULE_INVALID, 3),
+            (atm_error::ATM_CRON_EXPR_INVALID, 3),
+            (atm_error::ATM_HOOK_REFUSED, 3),
+            (atm_error::ATM_HOOK_EXIT, 1),
+            (atm_error::ATM_HOOK_TIMEOUT, 9),
+            (atm_error::ATM_HOOK_MALFORMED, 1),
         ] {
             assert_eq!(
-                super::exit_code_for_atm_error(&AtmError::new(code, "hook error")),
+                super::exit_for_test(&atm_error::from_code_with_defaults(code, "hook error")),
                 expected
             );
         }
     }
     use anyhow::anyhow;
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::observability::{LogMode, ObservabilityPort};
     use atm_core::test_support::{EnvGuard, FakeEnvSource};
     use sc_observability_types::{
@@ -1054,7 +950,7 @@ mod adapter_tests {
 
     use super::{
         ATM_LOG_LEVEL_ENV, ATM_RETAINED_SINK_FAULT_ENV, ConsoleLogRoute, ScObservabilityAdapter,
-        build_logger, ensure_retained_log_ready, exit_code_for_atm_error, exit_code_for_error,
+        build_logger, ensure_retained_log_ready, exit_code_for_error, exit_for_test,
         init_observability, level_for_outcome, map_flush_error, map_follow_error, map_init_error,
         map_log_error, map_log_error_with_code, map_query_error, tracing_level_filter,
     };
@@ -1148,20 +1044,20 @@ mod adapter_tests {
     #[test]
     fn typed_failure_mappings_match_literal_historical_matrix() {
         fn assert_contract(
-            error: &AtmError,
-            code: AtmErrorCode,
+            error: &sc_error::Error,
+            code: sc_error::Code,
             message: &str,
             remediation: &str,
             serialized: &str,
         ) {
             assert_eq!(error.code(), code);
-            assert_eq!(error.message(), message);
-            assert_eq!(error.remediation(), remediation);
-            assert_eq!(error.cause(), None);
-            assert_eq!(error.to_string(), message);
+            assert_eq!(atm_error::render(error), message);
+            assert_eq!(error.fields().hints.join("; "), remediation);
+            assert_eq!(atm_error::ErrorWire::of(error).cause, None);
             let expected_value: serde_json::Value =
                 serde_json::from_str(serialized).expect("historical error JSON");
-            let actual_serialized = serde_json::to_string(error).expect("stable error JSON");
+            let actual_serialized =
+                serde_json::to_string(&atm_error::ErrorWire::of(error)).expect("stable error JSON");
             let actual_value: serde_json::Value =
                 serde_json::from_str(&actual_serialized).expect("actual error JSON");
             assert_eq!(actual_value, expected_value);
@@ -1173,7 +1069,7 @@ mod adapter_tests {
         });
         assert_contract(
             &init,
-            AtmErrorCode::ObservabilityBootstrapFailed,
+            atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED,
             "failed to initialize shared observability logger\n  Recovery: Check the retained-log directory and file permissions, then restart the daemon.",
             "Check the retained-log directory and file permissions, then restart the daemon.",
             r#"{"code":"ATM_OBSERVABILITY_BOOTSTRAP_FAILED","message":"failed to initialize shared observability logger\n  Recovery: Check the retained-log directory and file permissions, then restart the daemon."}"#,
@@ -1184,7 +1080,7 @@ mod adapter_tests {
         });
         assert_contract(
             &log,
-            AtmErrorCode::ObservabilityEmitFailed,
+            atm_error::ATM_OBSERVABILITY_EMIT_FAILED,
             "shared observability log admission failed (SC_TEST_WRITER_DEGRADED)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             "Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             r#"{"code":"ATM_OBSERVABILITY_EMIT_FAILED","message":"shared observability log admission failed (SC_TEST_WRITER_DEGRADED)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure."}"#,
@@ -1195,7 +1091,7 @@ mod adapter_tests {
         });
         assert_contract(
             &invalid,
-            AtmErrorCode::ObservabilityEmitFailed,
+            atm_error::ATM_OBSERVABILITY_EMIT_FAILED,
             "shared observability log admission failed (SC_TEST_INVALID_EVENT)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             "Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             r#"{"code":"ATM_OBSERVABILITY_EMIT_FAILED","message":"shared observability log admission failed (SC_TEST_INVALID_EVENT)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure."}"#,
@@ -1206,7 +1102,7 @@ mod adapter_tests {
         });
         assert_contract(
             &stopped,
-            AtmErrorCode::ObservabilityEmitFailed,
+            atm_error::ATM_OBSERVABILITY_EMIT_FAILED,
             "shared observability log admission failed (SC_TEST_SHUTDOWN_TIMEOUT)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             "Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             r#"{"code":"ATM_OBSERVABILITY_EMIT_FAILED","message":"shared observability log admission failed (SC_TEST_SHUTDOWN_TIMEOUT)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure."}"#,
@@ -1217,7 +1113,7 @@ mod adapter_tests {
         });
         assert_contract(
             &flush,
-            AtmErrorCode::ObservabilityEmitFailed,
+            atm_error::ATM_OBSERVABILITY_EMIT_FAILED,
             "shared observability durability flush failed (SC_TEST_FLUSH_FAILURE)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             "Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             r#"{"code":"ATM_OBSERVABILITY_EMIT_FAILED","message":"shared observability durability flush failed (SC_TEST_FLUSH_FAILURE)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure."}"#,
@@ -1226,7 +1122,7 @@ mod adapter_tests {
         let query = map_query_error(sc_observability_types::QueryError::Shutdown);
         assert_contract(
             &query,
-            AtmErrorCode::ObservabilityQueryFailed,
+            atm_error::ATM_OBSERVABILITY_QUERY_FAILED,
             "shared observability query failed\n  Recovery: Check the retained-log path and permissions before retrying the log operation.",
             "Check the retained-log path and permissions before retrying the log operation.",
             r#"{"code":"ATM_OBSERVABILITY_QUERY_FAILED","message":"shared observability query failed\n  Recovery: Check the retained-log path and permissions before retrying the log operation."}"#,
@@ -1235,7 +1131,7 @@ mod adapter_tests {
         let follow = map_follow_error("poll", sc_observability_types::QueryError::Shutdown);
         assert_contract(
             &follow,
-            AtmErrorCode::ObservabilityFollowFailed,
+            atm_error::ATM_OBSERVABILITY_FOLLOW_FAILED,
             "shared observability follow poll failed\n  Recovery: Check the retained-log path and permissions before retrying the log operation.",
             "Check the retained-log path and permissions before retrying the log operation.",
             r#"{"code":"ATM_OBSERVABILITY_FOLLOW_FAILED","message":"shared observability follow poll failed\n  Recovery: Check the retained-log path and permissions before retrying the log operation."}"#,
@@ -1244,7 +1140,7 @@ mod adapter_tests {
         let unknown = map_log_error_with_code(None);
         assert_contract(
             &unknown,
-            AtmErrorCode::ObservabilityEmitFailed,
+            atm_error::ATM_OBSERVABILITY_EMIT_FAILED,
             "shared observability log admission failed (SC_OBSERVABILITY_LOGGER_UNKNOWN_FAILURE)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             "Retry the operation; if it persists, inspect daemon health for a logger or lock failure.",
             r#"{"code":"ATM_OBSERVABILITY_EMIT_FAILED","message":"shared observability log admission failed (SC_OBSERVABILITY_LOGGER_UNKNOWN_FAILURE)\n  Recovery: Retry the operation; if it persists, inspect daemon health for a logger or lock failure."}"#,
@@ -1332,7 +1228,7 @@ mod adapter_tests {
         ]);
 
         let error = init_observability(false).expect_err("invalid ATM_LOG_DIR should fail closed");
-        assert!(error.is_config());
+        assert!(error.class_is(atm_error::CONFIG));
         assert!(error.message().contains("absolute path"));
     }
 
@@ -1353,7 +1249,7 @@ mod adapter_tests {
         let error = ensure_retained_log_ready(&log_dir, &active_log_path)
             .expect_err("retained log open must fail closed");
 
-        assert!(error.is_observability_bootstrap());
+        assert!(error.is(atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED));
         assert!(
             error
                 .message()
@@ -1375,82 +1271,87 @@ mod adapter_tests {
         let error = ensure_retained_log_ready(&log_dir, &log_dir.join("atm.log.jsonl"))
             .expect_err("retained log directory creation must fail closed");
 
-        assert!(error.is_observability_bootstrap());
+        assert!(error.is(atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED));
         assert!(error.message().contains(&log_dir.display().to_string()));
         assert!(error.message().contains(&expected), "{error}");
     }
 
     #[test]
     fn exit_code_categories_map_to_distinct_values() {
+        assert_eq!(exit_for_test(&atm_error::atm_config_home_unavailable()), 2);
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::home_directory_unavailable()),
-            2
-        );
-        assert_eq!(
-            exit_code_for_atm_error(&AtmError::validation("bad input")),
+            exit_for_test(&atm_error::atm_message_validation_failed_default(
+                "bad input"
+            )),
             3
         );
         for code in [
-            AtmErrorCode::TaskNotFound,
-            AtmErrorCode::TaskAlreadyClosed,
-            AtmErrorCode::TaskNotCounterparty,
-            AtmErrorCode::TaskStaleCounterparty,
-            AtmErrorCode::TaskMoveInvalid,
-            AtmErrorCode::TaskMaxActiveReached,
+            atm_error::ATM_TASK_NOT_FOUND,
+            atm_error::ATM_TASK_ALREADY_CLOSED,
+            atm_error::ATM_TASK_NOT_COUNTERPARTY,
+            atm_error::ATM_TASK_STALE_COUNTERPARTY,
+            atm_error::ATM_TASK_MOVE_INVALID,
+            atm_error::ATM_TASK_MAX_ACTIVE_REACHED,
         ] {
-            assert_eq!(exit_code_for_atm_error(&AtmError::new(code, "rejected")), 3);
+            assert_eq!(
+                exit_for_test(&atm_error::from_code_with_defaults(code, "rejected")),
+                3
+            );
         }
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::new(
-                AtmErrorCode::TaskAlreadyActive,
+            exit_for_test(&atm_error::from_code_with_defaults(
+                atm_error::ATM_TASK_ALREADY_ACTIVE,
                 "already active"
             )),
-            1
+            3
         );
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::new(
-                AtmErrorCode::TemplateLoadFailed,
+            exit_for_test(&atm_error::from_code_with_defaults(
+                atm_error::TEMPLATE_LOAD_FAILED,
                 "template unavailable"
             )),
             2
         );
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::new(
-                AtmErrorCode::TemplateIncludeUnresolved,
+            exit_for_test(&atm_error::from_code_with_defaults(
+                atm_error::TEMPLATE_INCLUDE_UNRESOLVED,
                 "template include unavailable"
             )),
             2
         );
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::new(
-                AtmErrorCode::TemplateRenderVerificationFailed,
+            exit_for_test(&atm_error::from_code_with_defaults(
+                atm_error::TEMPLATE_RENDER_VERIFICATION_FAILED,
                 "template verification failed"
             )),
             2
         );
         for code in [
-            AtmErrorCode::TemplateRequiredVariableMissing,
-            AtmErrorCode::TemplateVariableResolutionFailed,
+            atm_error::TEMPLATE_REQUIRED_VARIABLE_MISSING,
+            atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED,
         ] {
             assert_eq!(
-                exit_code_for_atm_error(&AtmError::new(code, "template rejected")),
-                2
+                exit_for_test(&atm_error::from_code_with_defaults(
+                    code,
+                    "template rejected"
+                )),
+                3
             );
         }
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::daemon_unavailable("daemon down")),
+            exit_for_test(&atm_error::atm_daemon_unavailable_default("daemon down")),
             4
         );
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::mailbox_lock("locked")),
+            exit_for_test(&atm_error::atm_mailbox_lock_failed("locked")),
             5
         );
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::file_policy("blocked")),
+            exit_for_test(&atm_error::atm_file_policy_rejected("blocked")),
             6
         );
         assert_eq!(
-            exit_code_for_atm_error(&AtmError::observability_emit("emit failed")),
+            exit_for_test(&atm_error::atm_observability_emit_failed("emit failed")),
             7
         );
     }

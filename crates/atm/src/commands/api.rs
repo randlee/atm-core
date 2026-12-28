@@ -73,7 +73,7 @@ mod tests {
             .is_object());
         assert!(
             serde_json::to_value(ResponseEnvelope::Error(
-                atm_core::error::AtmError::daemon_unavailable("test"),
+                atm_error::atm_daemon_unavailable_default("test"),
             ))
             .expect("error response JSON")
             .is_object()

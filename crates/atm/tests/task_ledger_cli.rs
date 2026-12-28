@@ -151,10 +151,7 @@ fn retired_hook_config_allows_real_send_and_persisted_delivery() {
         .unwrap()
         .unwrap();
     let (code, warning) = atm_core::retired_hook_warning(&config).expect("retired key warning");
-    assert_eq!(
-        code,
-        atm_core::error::AtmErrorCode::ConfigRetiredLegacyHookKeys
-    );
+    assert_eq!(code, atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS);
     assert!(warning.contains("[[atm.post_send_hooks]]"));
     let outcome = write_mail_with_runtime(
         fixture.request(ASSIGNER, None, None),
