@@ -140,14 +140,14 @@ mod tests {
             let error =
                 HookDoctorReply::parse(&serde_json::to_vec(&malformed).unwrap()).unwrap_err();
             assert_eq!(
-                serde_json::to_value(error).unwrap()["code"],
+                serde_json::to_value(atm_error::ErrorWire::of(&error)).unwrap()["code"],
                 "ATM_HOOK_MALFORMED"
             );
         }
         for malformed in [b"ok".as_slice(), b"{} {}", b"", b"{\"success\":"] {
             let error = HookDoctorReply::parse(malformed).unwrap_err();
             assert_eq!(
-                serde_json::to_value(error).unwrap()["code"],
+                serde_json::to_value(atm_error::ErrorWire::of(&error)).unwrap()["code"],
                 "ATM_HOOK_MALFORMED"
             );
         }

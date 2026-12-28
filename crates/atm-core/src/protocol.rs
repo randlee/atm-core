@@ -554,7 +554,6 @@ mod tests {
     use crate::boundary::NudgeKind;
     use crate::clear::{ClearOutcome, ClearQuery, RemovedByClass};
     use crate::doctor::DoctorQuery;
-    use sc_error::Error;
 
     use crate::list::{ListOutcome, ListQuery};
     use crate::read::{BucketCounts, MailboxQueryFilters, PeekQuery, ReadOutcome, ReadQuery};

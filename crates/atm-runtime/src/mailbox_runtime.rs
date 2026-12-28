@@ -1067,7 +1067,7 @@ mod tests {
     use atm_storage::testing::InMemoryMailboxReader;
     use atm_storage::{
         AgentName, AtmMessageId, IsoTimestamp, Message, MessageEnvelope, MessageKey, ReadLaneError,
-        TeamName, sc_error::Code, sc_error::Error,
+        TeamName,
     };
 
     use super::{

@@ -240,7 +240,7 @@ mod tests {
 
     fn assert_invalid(error: Error, field: &str, limit: usize) {
         assert_eq!(
-            serde_json::to_value(&error).unwrap()["code"],
+            serde_json::to_value(atm_error::ErrorWire::of(&error)).unwrap()["code"],
             "ATM_HOOK_MODULE_INVALID"
         );
         assert!(error.to_string().contains(field), "{error}");

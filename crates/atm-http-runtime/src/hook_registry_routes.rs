@@ -451,7 +451,7 @@ mod tests {
             ),
             _ => expected_message.to_owned(),
         };
-        assert_eq!(atm_error::render(&error), expected_message);
+        assert_eq!(atm_error::render(error), expected_message);
     }
 
     #[test]

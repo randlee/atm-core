@@ -452,6 +452,7 @@ pub(crate) fn ordered_roster_member_summaries(
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
     use std::sync::Mutex;

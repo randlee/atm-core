@@ -34,7 +34,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::wait_for_eligible_message;
-    use sc_error::Error;
 
     #[test]
     fn wait_for_eligible_message_propagates_eligibility_errors() {

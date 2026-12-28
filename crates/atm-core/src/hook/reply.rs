@@ -1017,8 +1017,8 @@ mod tests {
     fn hook_action_command_round_trips_every_variant() {
         for command in HookActionCommand::ALL {
             assert_eq!(
-                HookActionCommand::try_from(command.as_str().to_owned()),
-                Ok(command)
+                HookActionCommand::try_from(command.as_str().to_owned()).expect("known command"),
+                command
             );
             assert_eq!(
                 serde_json::to_value(command).unwrap(),

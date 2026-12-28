@@ -2337,7 +2337,7 @@ mod tests {
         }
         let server_errors = [
             atm_error::atm_hook_exit((HookExitCause::Panic("boom".to_owned())).to_string()),
-            atm_error::atm_hook_timeout((&phase).as_str(), "exceeded 1000 ms"),
+            atm_error::atm_hook_timeout(phase.as_str(), "exceeded 1000 ms"),
             atm_error::atm_hook_malformed("reply is not JSON"),
         ];
         for error in server_errors {

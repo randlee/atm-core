@@ -75,7 +75,7 @@ async fn cron_parse_refuses_five_fields_with_named_form() {
 async fn cron_parse_refuses_garbage_and_out_of_range() {
     for expression in ["x y", "0 0 25 * * *"] {
         let error = parse(expression).await.unwrap_err();
-        assert_eq!(error.code().as_str(), "ATM_CRON_EXPR_INVALID");
+        assert_eq!(error.code().wire(), "ATM_CRON_EXPR_INVALID");
         let parser_error = cron::Schedule::from_str(expression).unwrap_err();
         assert!(error.fields().message.contains(&parser_error.to_string()));
     }

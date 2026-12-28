@@ -91,6 +91,7 @@ fn rendered_prefix(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use atm_storage::{TemplateFrontmatter, TemplateSha};
+    use sc_error::Error;
     use serde_json::{Map, Value};
 
     use super::{render_decomposed, rendered_prefix};

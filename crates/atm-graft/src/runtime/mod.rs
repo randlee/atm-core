@@ -2003,7 +2003,7 @@ mod tests {
 
         for _ in 0..100 {
             let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
-            assert_eq!(response, GraftPostSendResponse::Delivered);
+            assert!(matches!(response, GraftPostSendResponse::Delivered));
         }
         let nudges = injector.nudges.lock().expect("nudges lock");
         assert_eq!(nudges.len(), 100);
@@ -2031,10 +2031,10 @@ mod tests {
                 Some(Arc::clone(&forced_empty)),
                 false,
             );
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
         assert_eq!(forced_empty.load(Ordering::SeqCst), 0);
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
         stop_receiver(stop_tx, join, wake);
@@ -2152,7 +2152,7 @@ mod tests {
             })
         });
         let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
-        assert_eq!(response, GraftPostSendResponse::Delivered);
+        assert!(matches!(response, GraftPostSendResponse::Delivered));
         stop_receiver(stop_tx, join, wake);
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
     }
@@ -2731,10 +2731,10 @@ mod tests {
                 super::serve_registered_receiver(&ctx, &bounded, receiver)
             })
         });
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
         stop_receiver(stop_tx, join, wake);
         assert_eq!(registry.refresh_count(), refreshes_before);
@@ -2772,10 +2772,10 @@ mod tests {
                 .owner_generation,
             generation
         );
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
         ticks.stop(stop_tx, join);
     }
 
@@ -2853,10 +2853,10 @@ mod tests {
             // The accept loop is handling a connection when the tick becomes due.
             ticks.advance_clock();
             release_tx.send(()).expect("release delivery");
-            assert_eq!(
+            assert!(matches!(
                 delivered_rx.recv().expect("delivery completed"),
                 GraftPostSendResponse::Delivered
-            );
+            ));
             delivery.join().expect("delivery thread");
             ticks.wait("ok");
         }
@@ -2879,10 +2879,10 @@ mod tests {
                 injector.clone() as Arc<dyn HostNudgeInjector>,
                 registry.client(),
             );
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
 
         registry.set_online(false);
         ticks.advance("error");
@@ -2892,9 +2892,11 @@ mod tests {
             GraftSessionState::Listening,
             "an injected refresh failure must not crash or degrade the accept loop"
         );
-        assert_eq!(
-            deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
-            GraftPostSendResponse::Delivered,
+        assert!(
+            matches!(
+                deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
+                GraftPostSendResponse::Delivered
+            ),
             "the accept loop must keep accepting connections after an injected refresh failure"
         );
 

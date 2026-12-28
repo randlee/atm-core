@@ -1144,7 +1144,7 @@ mod tests {
             .lock()
             .expect("replies")
             .push_back(Err(atm_error::atm_hook_timeout(
-                (&crate::hook_filter::test_support::phase("bk")).as_str(),
+                crate::hook_filter::test_support::phase("bk").as_str(),
                 "hook exceeded its deadline",
             )));
         let commands = hooked(&fixture.router, &store, runner.clone());

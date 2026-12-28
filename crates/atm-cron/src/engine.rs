@@ -840,9 +840,9 @@ mod tests {
             writes.last().expect("runner failure transition").transition,
             CronRunTransition::Failure(CronFailure {
                 kind: CronFailureKind::MalformedReply,
-                code: Some(atm_error::ATM_HOOK_MALFORMED),
+                code: Some(code),
                 ref detail,
-            }) if detail.as_str().contains("controlled original failure")
+            }) if code == atm_error::ATM_HOOK_MALFORMED && detail.as_str().contains("controlled original failure")
         ));
     }
 
@@ -935,7 +935,7 @@ mod tests {
         let cases = [
             (
                 atm_error::atm_hook_timeout(
-                    &PhaseId::parse("bk").expect("phase"),
+                    PhaseId::parse("bk").expect("phase"),
                     "controlled cron timeout",
                 )
                 .with_source("stderr tail: timeout diagnostic marker"),
@@ -1343,7 +1343,7 @@ mod tests {
             .lock()
             .expect("stop queue")
             .push_back(Err(atm_error::atm_hook_timeout(
-                &PhaseId::parse("bk").expect("phase"),
+                PhaseId::parse("bk").expect("phase"),
                 "controlled stop timeout",
             )
             .with_source("stderr tail: stop diagnostic marker")));
@@ -1511,7 +1511,7 @@ mod tests {
     async fn stop_hook_failure_skips_the_tick_and_keeps_the_row_active() {
         for error in [
             atm_error::atm_hook_exit(atm_core::boundary::HookExitCause::Missing("test".into())),
-            atm_error::atm_hook_timeout(&PhaseId::parse("bk").expect("phase"), "test"),
+            atm_error::atm_hook_timeout(PhaseId::parse("bk").expect("phase"), "test"),
             atm_error::atm_hook_malformed("test"),
         ] {
             let code = error.code();
@@ -1574,9 +1574,9 @@ mod tests {
             outcome,
             CronRunTransition::Failure(CronFailure {
                 kind: CronFailureKind::Refused,
-                code: Some(atm_error::ATM_HOOK_REFUSED),
+                code: Some(code),
                 ref detail,
-            }) if detail.as_str() == "quota"
+            }) if code == atm_error::ATM_HOOK_REFUSED && detail.as_str() == "quota"
         ));
         assert!(dispatcher.calls.lock().expect("dispatch calls").is_empty());
         assert!(matches!(

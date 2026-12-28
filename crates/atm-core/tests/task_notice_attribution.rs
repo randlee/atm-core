@@ -27,7 +27,7 @@ struct InMemoryAsyncStore;
 impl atm_storage::contract::sealed::Sealed for InMemoryAsyncStore {}
 
 impl atm_storage::MessageStore for InMemoryAsyncStore {
-    fn save_message(&self, _message: &atm_storage::Message) -> Result<(), atm_core::error::Error> {
+    fn save_message(&self, _message: &atm_storage::Message) -> Result<(), sc_error::Error> {
         Ok(())
     }
     fn admit_message_with_provenance(
@@ -36,7 +36,7 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
         _provenance: atm_storage::MessageWriteOrigin,
     ) -> Result<
         atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
-        atm_core::error::Error,
+        sc_error::Error,
     > {
         Ok(atm_storage::CommittedTaskWrite {
             operation: Ok(atm_storage::MessageAdmissionOutcome::passive(None)),
@@ -46,22 +46,22 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
     fn save_messages_atomically(
         &self,
         _messages: &[atm_storage::Message],
-    ) -> Result<(), atm_core::error::Error> {
+    ) -> Result<(), sc_error::Error> {
         Ok(())
     }
     fn load_message(
         &self,
         _key: &atm_storage::MessageKey,
-    ) -> Result<Option<atm_storage::Message>, atm_core::error::Error> {
+    ) -> Result<Option<atm_storage::Message>, sc_error::Error> {
         Ok(None)
     }
     fn list_messages(
         &self,
         _query: &atm_storage::MessageQuery,
-    ) -> Result<Vec<atm_storage::Message>, atm_core::error::Error> {
+    ) -> Result<Vec<atm_storage::Message>, sc_error::Error> {
         Ok(Vec::new())
     }
-    fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), atm_core::error::Error> {
+    fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), sc_error::Error> {
         Ok(())
     }
 }
@@ -74,7 +74,7 @@ impl atm_storage::AsyncMessageStore for InMemoryAsyncStore {
         provenance: atm_storage::MessageWriteOrigin,
     ) -> Result<
         atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
-        atm_core::error::Error,
+        sc_error::Error,
     > {
         atm_storage::MessageStore::admit_message_with_provenance(self, &message, provenance)
     }

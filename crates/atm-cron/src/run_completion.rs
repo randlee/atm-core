@@ -217,7 +217,7 @@ mod tests {
         tracker.close();
 
         let error = waiter.wait().await.expect_err("worker closure is reported");
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_UNAVAILABLE");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_UNAVAILABLE");
     }
 
     #[tokio::test]

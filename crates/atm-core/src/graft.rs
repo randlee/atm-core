@@ -2056,7 +2056,8 @@ mod tests {
             atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             "controlled connection refusal",
         );
-        let expected_error = serde_json::to_value(&connect_error).expect("serialize error");
+        let expected_error = serde_json::to_value(atm_error::ErrorWire::of(&connect_error))
+            .expect("serialize error");
         let error = deliver_published_receiver_hook_with_transport(
             &runtime,
             &dispatch_for(test_event()),
@@ -2069,7 +2070,8 @@ mod tests {
         .expect_err("a transport failure must surface the original delivery error");
         assert!(error.is(atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE));
         assert_eq!(
-            serde_json::to_value(&error).expect("serialize returned error"),
+            serde_json::to_value(atm_error::ErrorWire::of(&error))
+                .expect("serialize returned error"),
             expected_error,
         );
 

@@ -308,7 +308,7 @@ mod tests {
             json!({"x": "x".repeat(HOOK_CUSTOM_MAX_BYTES - 7)}),
         ] {
             let error = custom_object(value).unwrap_err();
-            let wire = serde_json::to_value(&error).unwrap();
+            let wire = serde_json::to_value(atm_error::ErrorWire::of(&error)).unwrap();
             assert_eq!(wire["code"], "ATM_HOOK_MODULE_INVALID");
             assert!(error.to_string().contains("custom"));
             assert!(error.to_string().contains("65536"));
