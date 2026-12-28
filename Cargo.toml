@@ -37,7 +37,6 @@ homepage = "https://randlee.github.io/atm-core/"
 [workspace.dependencies]
 sc-error = "0.2.2"
 sc-error-cli = "0.2.2"
-sc-error-http = "0.2.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 anyhow = "1.0.105"

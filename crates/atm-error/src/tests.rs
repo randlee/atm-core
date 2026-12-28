@@ -34,12 +34,7 @@ fn every_classification_has_its_wire_class_exit_and_status() {
             "{}",
             row.wire
         );
-        assert_eq!(
-            sc_error_http::status_or(&error, ATM_STATUS, 503),
-            row.status_new,
-            "{}",
-            row.wire
-        );
+        assert_eq!(status_for(&error), row.status_new, "{}", row.wire);
     }
     assert_eq!(
         sc_error::uncovered_classes(ATM_EXIT, CLASSES),
@@ -371,4 +366,16 @@ fn error_serde_preserves_wire_and_rejects_unknown_codes() {
         Err(err) => err,
     };
     assert!(err.to_string().contains("UNKNOWN_CODE"));
+}
+
+#[test]
+fn serde_json_maps_serialize_in_sorted_key_order() {
+    let mut map = serde_json::Map::new();
+    map.insert("zebra".into(), 1.into());
+    map.insert("apple".into(), 2.into());
+    map.insert("middle".into(), 3.into());
+    assert_eq!(
+        serde_json::to_string(&map).unwrap(),
+        r#"{"apple":2,"middle":3,"zebra":1}"#
+    );
 }

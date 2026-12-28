@@ -299,7 +299,6 @@ version = "1.7.2"
 dependencies = [
  "sc-error",
  "sc-error-cli",
- "sc-error-http",
  "serde",
  "serde_json",
 ]
@@ -2532,18 +2531,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-error-http"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3091b6ecf0645260bd284160787544cb9c3bd9dbfd53ccf4acfdaac367112ee"
-dependencies = [
- "http",
- "sc-error",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "sc-error-macros"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2745,8 +2732,6 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
- "foldhash",
- "indexmap",
  "itoa",
  "memchr",
  "serde",
