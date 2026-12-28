@@ -7,18 +7,17 @@ authors.workspace = true
 license.workspace = true
 description = "Shared same-host ATM daemon bootstrap helpers for thin clients."
 repository.workspace = true
-homepage.workspace = true
 
 [dependencies]
 sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-http-runtime.workspace = true
 atm-storage.workspace = true
-interprocess = "2.4"
+interprocess = "2.4.11"
 serde_json.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 atm-core.workspace = true
-tempfile = "3"
+tempfile = "3.27.0"

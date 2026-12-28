@@ -6,7 +6,6 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Persistent cron scheduling through ATM's sealed scheduler boundary."
 
 [features]
@@ -16,7 +15,7 @@ test-utils = ["atm-core/test-utils"]
 sc-lint-attributes = { workspace = true }
 async-trait.workspace = true
 atm-core.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4.46", features = ["serde"] }
 cron.workspace = true
 getrandom.workspace = true
 serde_json.workspace = true

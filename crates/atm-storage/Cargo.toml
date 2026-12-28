@@ -6,7 +6,6 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Shared audited storage contract and canonical domain types for ATM."
 
 [features]
@@ -22,7 +21,7 @@ rustls.workspace = true
 x509-parser.workspace = true
 zeroize.workspace = true
 sha2.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
-toml = "0.8"
+chrono = { version = "0.4.46", features = ["serde"] }
+toml = "1.2.3"
 ulid.workspace = true
 async-trait.workspace = true

@@ -9,7 +9,6 @@ authors.workspace = true
 license.workspace = true
 description = "Local read-only SQLite analyst interface for ATM's stable query view."
 repository.workspace = true
-homepage.workspace = true
 
 [lib]
 name = "atm_query"
@@ -19,10 +18,10 @@ crate-type = ["cdylib", "rlib"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-pyo3 = "0.29"
+pyo3 = "0.30.1"
 atm-storage.workspace = true
 atm-storage-rusqlite.workspace = true
 
 [dev-dependencies]
 atm-storage-rusqlite = { workspace = true, features = ["test-support"] }
-tempfile = "3"
+tempfile = "3.27.0"

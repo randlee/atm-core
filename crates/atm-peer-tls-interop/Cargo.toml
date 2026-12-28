@@ -8,7 +8,6 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Provisioning and bounded curl mTLS interoperability fixture for ATM."
 
 [dependencies]
@@ -17,5 +16,5 @@ atm-storage.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
-rcgen = "0.13"
-tempfile = "3"
+rcgen = "0.14.12"
+tempfile = "3.27.0"

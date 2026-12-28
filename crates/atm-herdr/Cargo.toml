@@ -7,7 +7,6 @@ authors.workspace = true
 license.workspace = true
 description = "Tokio-native process adapter for the Herdr CLI."
 repository.workspace = true
-homepage.workspace = true
 
 [features]
 test-utils = []
