@@ -4,7 +4,6 @@ use atm_core::boundary::{
     self, BuiltInPostSendDispatch, DeliveryReceipt, GraftNudgeTarget, MessageReceivedHookEmitter,
     PostSendBuiltInTarget, PostSendEmissionPath,
 };
-use atm_core::error::AtmError;
 use atm_core::graft::CronLifecycleGraftRequest;
 
 use crate::runtime::read_snapshot;
@@ -32,7 +31,7 @@ impl<'a> GraftReceiveHook<'a> {
 }
 
 impl GraftReceiveHook<'_> {
-    pub(crate) fn deliver(&self, nudge: HostNudge) -> Result<(), AtmError> {
+    pub(crate) fn deliver(&self, nudge: HostNudge) -> Result<(), sc_error::Error> {
         match self.injector.inject_nudge(&nudge) {
             Ok(()) => {
                 match read_snapshot(self.snapshot) {
@@ -41,8 +40,8 @@ impl GraftReceiveHook<'_> {
                         subsystem = "atm_graft.nudge_sink",
                         action = "deliver",
                         outcome = "snapshot_unavailable",
-                        error_code = %error.code(),
-                        error_message = %error.message(),
+                        error_code = %error.fields().code,
+                        error_message = %atm_error::render(&error),
                         "graft nudge delivery succeeded but the session snapshot could not be read for observability"
                     ),
                 }
@@ -58,10 +57,10 @@ impl GraftReceiveHook<'_> {
                         subsystem = "atm_graft.nudge_sink",
                         action = "deliver",
                         outcome = "snapshot_unavailable",
-                        error_code = %snapshot_error.code(),
-                        error_message = %snapshot_error.message(),
-                        delivery_error_code = %error.code(),
-                        delivery_error_message = %error.message(),
+                        error_code = %snapshot_error.fields().code,
+                        error_message = %atm_error::render(&snapshot_error),
+                        delivery_error_code = %error.fields().code,
+                        delivery_error_message = %atm_error::render(&error),
                         "graft nudge delivery failed and the session snapshot could not be read for observability"
                     ),
                 }
@@ -101,20 +100,20 @@ impl MessageReceivedHookEmitter for GraftReceiveHook<'_> {
         &self,
         dispatch: &BuiltInPostSendDispatch,
         _deadline: atm_core::RequestDeadline,
-    ) -> Result<PostSendEmissionPath, AtmError> {
+    ) -> Result<PostSendEmissionPath, sc_error::Error> {
         let PostSendBuiltInTarget::Graft(GraftNudgeTarget {
             recipient,
             recipient_team,
             rendered_nudge,
         }) = &dispatch.target
         else {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "graft receive hook received a non-graft target",
             ));
         };
         let snapshot = read_snapshot(self.snapshot)?;
         if recipient != &snapshot.agent || recipient_team != &snapshot.team {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "graft receive hook received an event for a different recipient",
             ));
         }
@@ -145,7 +144,6 @@ mod tests {
         GraftNudgeTarget, MessageReceivedHookEmitter, NudgeKind, PostSendBuiltInTarget,
         PostSendHookEvent,
     };
-    use atm_core::error::{AtmError, AtmErrorCode};
     use atm_core::graft::CronLifecycleGraftRequest;
     use atm_core::test_support::{TEST_ARCH_CTM, TEST_LEAD, TEST_TEAM};
     use atm_core::types::{AgentName, TeamName};
@@ -163,7 +161,7 @@ mod tests {
     }
 
     impl HostNudgeInjector for RecordingInjector {
-        fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), AtmError> {
+        fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), sc_error::Error> {
             self.nudges.lock().expect("nudges").push(nudge.clone());
             Ok(())
         }
@@ -185,9 +183,8 @@ mod tests {
     struct FailingInjector;
 
     impl HostNudgeInjector for FailingInjector {
-        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), AtmError> {
-            Err(AtmError::new(
-                AtmErrorCode::DaemonUnavailable,
+        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
+            Err(atm_error::atm_daemon_unavailable_default(
                 "synthetic graft receiver unavailable",
             ))
         }
@@ -306,11 +303,7 @@ mod tests {
                 event,
             })
             .expect_err("typed error");
-        assert!(
-            error
-                .message()
-                .contains("synthetic graft receiver unavailable")
-        );
+        assert!(atm_error::render(&error).contains("synthetic graft receiver unavailable"));
     }
 
     #[test]
