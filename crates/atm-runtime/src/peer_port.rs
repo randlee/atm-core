@@ -1,7 +1,6 @@
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-use atm_core::error::AtmError;
 use atm_core::types::HostName;
 use atm_storage::PeerConfigStore;
 
@@ -16,13 +15,13 @@ impl PeerPortResolver {
         Self { store }
     }
 
-    pub fn enabled_trusted_port(&self, host: &HostName) -> Result<NonZeroU16, AtmError> {
+    pub fn enabled_trusted_port(&self, host: &HostName) -> Result<NonZeroU16, sc_error::Error> {
         self.store
             .trusted_peer(host)?
             .filter(|peer| peer.enabled)
             .map(|peer| peer.https_port)
             .ok_or_else(|| {
-                AtmError::peer_config_validation(format!(
+                atm_error::atm_peer_config_validation_failed(format!(
                     "no enabled trusted peer configured for {host}"
                 ))
             })

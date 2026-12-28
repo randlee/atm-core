@@ -7,7 +7,6 @@ use atm_core::boundary::{
     self, ConfigDoctor, ConfigDoctorReport, NonClaudeOutbound, TemplateComposer,
 };
 use atm_core::doctor::{ReaderPoolDoctorReport, ReaderPoolMetricsDoctorReport, RuntimeDoctorPorts};
-use atm_core::error::AtmError;
 use atm_core::home::HostRuntimeScope;
 use atm_core::{LocalServiceRuntime, load_atm_config};
 use atm_storage::{
@@ -111,7 +110,7 @@ struct RuntimeConfigDoctor {
 impl boundary::sealed::Sealed for RuntimeConfigDoctor {}
 
 impl ConfigDoctor for RuntimeConfigDoctor {
-    fn inspect_config(&self) -> Result<ConfigDoctorReport, AtmError> {
+    fn inspect_config(&self) -> Result<ConfigDoctorReport, sc_error::Error> {
         if let Some(config_current_dir) = &self.config_current_dir {
             let _ = load_atm_config(config_current_dir)?;
         }
@@ -150,7 +149,7 @@ fn reader_pool_doctor_report(storage: &StorageHandles) -> Option<ReaderPoolDocto
     })
 }
 
-pub fn assemble_runtime(inputs: RuntimeAssemblyInputs) -> Result<RuntimeAssembly, AtmError> {
+pub fn assemble_runtime(inputs: RuntimeAssemblyInputs) -> Result<RuntimeAssembly, sc_error::Error> {
     let template_composer = inputs.template_composer;
     let task_telemetry = inputs
         .task_telemetry
@@ -221,7 +220,7 @@ pub fn assemble_runtime(inputs: RuntimeAssemblyInputs) -> Result<RuntimeAssembly
 /// runtime assembly only to reach durable configuration and mailbox boundaries.
 pub fn validate_enabled_peer_configuration(
     store: &(dyn PeerConfigStore + Send + Sync),
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     validate_enabled_peer_configuration_for_reload(store)?;
     let enabled = store
         .list_interfaces()?
@@ -230,7 +229,7 @@ pub fn validate_enabled_peer_configuration(
         .collect::<Vec<_>>();
     for interface in enabled {
         TcpListener::bind(interface.bind_addr).map_err(|error| {
-            AtmError::bind_preflight(format!(
+            atm_error::atm_bind_preflight_failed(format!(
                 "HTTPS bind preflight failed for {}: {error}",
                 interface.bind_addr
             ))
@@ -241,10 +240,10 @@ pub fn validate_enabled_peer_configuration(
 
 pub fn validate_enabled_peer_configuration_for_reload(
     store: &(dyn PeerConfigStore + Send + Sync),
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     for peer in store.list_trusted_peers()? {
         if peer.enabled && peer.fingerprint.as_str().trim().is_empty() {
-            return Err(AtmError::peer_config_validation(
+            return Err(atm_error::atm_peer_config_validation_failed(
                 "enabled trusted peers require a non-empty pinned fingerprint",
             ));
         }
@@ -258,14 +257,14 @@ pub fn validate_enabled_peer_configuration_for_reload(
         return Ok(());
     }
     let certificate = store.local_certificate()?.ok_or_else(|| {
-        AtmError::peer_config_validation(
+        atm_error::atm_peer_config_validation_failed(
             "enabled HTTPS interfaces require a configured local certificate reference",
         )
     })?;
     if certificate.fingerprint.as_str().trim().is_empty()
         || certificate.private_key_ref.as_str().trim().is_empty()
     {
-        return Err(AtmError::peer_config_validation(
+        return Err(atm_error::atm_peer_config_validation_failed(
             "enabled HTTPS interfaces require a non-empty certificate fingerprint and key reference",
         ));
     }
@@ -451,48 +450,45 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for TestPeerConfigStore {}
 
     impl PeerConfigStore for TestPeerConfigStore {
-        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, atm_storage::AtmError> {
+        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, sc_error::Error> {
             Ok(self.interfaces.clone())
         }
 
-        fn save_interface(&self, _interface: &HttpsInterface) -> Result<(), atm_storage::AtmError> {
+        fn save_interface(&self, _interface: &HttpsInterface) -> Result<(), sc_error::Error> {
             unreachable!("validation fixture is read-only")
         }
 
         fn remove_interface(
             &self,
             _bind_addr: std::net::SocketAddr,
-        ) -> Result<bool, atm_storage::AtmError> {
+        ) -> Result<bool, sc_error::Error> {
             unreachable!("validation fixture is read-only")
         }
 
-        fn local_certificate(&self) -> Result<Option<LocalCertificate>, atm_storage::AtmError> {
+        fn local_certificate(&self) -> Result<Option<LocalCertificate>, sc_error::Error> {
             Ok(self.certificate.clone())
         }
 
         fn save_local_certificate(
             &self,
             _certificate: &LocalCertificate,
-        ) -> Result<(), atm_storage::AtmError> {
+        ) -> Result<(), sc_error::Error> {
             unreachable!("validation fixture is read-only")
         }
 
-        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, atm_storage::AtmError> {
+        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, sc_error::Error> {
             Ok(self.peers.clone())
         }
 
-        fn trusted_peer(
-            &self,
-            _host: &HostName,
-        ) -> Result<Option<TrustedPeer>, atm_storage::AtmError> {
+        fn trusted_peer(&self, _host: &HostName) -> Result<Option<TrustedPeer>, sc_error::Error> {
             unreachable!("validation fixture is read-only")
         }
 
-        fn save_trusted_peer(&self, _peer: &TrustedPeer) -> Result<(), atm_storage::AtmError> {
+        fn save_trusted_peer(&self, _peer: &TrustedPeer) -> Result<(), sc_error::Error> {
             unreachable!("validation fixture is read-only")
         }
 
-        fn remove_trusted_peer(&self, _host: &HostName) -> Result<bool, atm_storage::AtmError> {
+        fn remove_trusted_peer(&self, _host: &HostName) -> Result<bool, sc_error::Error> {
             unreachable!("validation fixture is read-only")
         }
     }
@@ -534,7 +530,12 @@ mod tests {
             peers: Vec::new(),
         };
         let error = validate_enabled_peer_configuration(&store).expect_err("missing cert");
-        assert!(error.message().contains("configured local certificate"));
+        assert!(
+            error
+                .fields()
+                .message
+                .contains("configured local certificate")
+        );
     }
 
     #[test]
