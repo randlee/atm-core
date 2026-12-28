@@ -10,6 +10,8 @@ homepage.workspace = true
 description = "Concrete, bounded mTLS byte-stream adapter for ATM peers."
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 atm-storage.workspace = true
 rustls.workspace = true
 tokio.workspace = true

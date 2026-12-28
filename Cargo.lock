@@ -1862,9 +1862,11 @@ dependencies = [
 name = "peer-tls"
 version = "1.7.2"
 dependencies = [
+ "atm-error",
  "atm-storage",
  "rcgen",
  "rustls",
+ "sc-error",
  "tempfile",
  "tokio",
  "tokio-rustls",
