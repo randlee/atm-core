@@ -60,7 +60,6 @@ dependencies = [
  "atm-storage",
  "base64 0.23.1",
  "chrono",
- "fs4",
  "interprocess",
  "libc",
  "parking_lot 0.13.0",
@@ -259,7 +258,6 @@ dependencies = [
  "atm-storage-rusqlite",
  "atm-template-sc-compose",
  "chrono",
- "fs4",
  "opentelemetry",
  "opentelemetry-proto",
  "opentelemetry_sdk",
@@ -351,7 +349,6 @@ dependencies = [
  "atm-runtime-test-support",
  "axum",
  "base64 0.23.1",
- "fs4",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -440,7 +437,6 @@ dependencies = [
  "atm-storage",
  "atm-storage-rusqlite",
  "chrono",
- "fs4",
  "serde_json",
  "serial_test",
  "tempfile",
@@ -983,16 +979,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "fs4"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
-dependencies = [
- "rustix",
- "windows-sys 0.101.0",
 ]
 
 [[package]]

@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn ready<F: Future>(future: F) -> F::Output {
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         match future
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -191,7 +191,7 @@ mod tests {
             }))
         }));
         let (target, request, deadline) = inputs();
-        let mut future = Box::pin(runner.run(&target, &request, deadline));
+        let mut future = std::pin::pin!(runner.run(&target, &request, deadline));
         let mut context = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut context).is_pending());
         {

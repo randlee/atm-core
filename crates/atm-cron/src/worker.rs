@@ -700,7 +700,7 @@ mod tests {
         let (shutdown_tx, shutdown) = oneshot::channel();
         shutdown_tx.send(()).unwrap();
         let (running, _) = watch::channel(0);
-        let mut worker = Box::pin(run(
+        let mut worker = std::pin::pin!(run(
             cron.clone(),
             vec![schedule.clone()],
             reload,
@@ -732,7 +732,7 @@ mod tests {
         let (_reload_tx, reload) = watch::channel(0);
         let (_shutdown_tx, shutdown) = oneshot::channel();
         let (running, _) = watch::channel(0);
-        let mut worker = Box::pin(run(
+        let mut worker = std::pin::pin!(run(
             cron,
             vec![schedule.clone()],
             reload,

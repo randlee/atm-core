@@ -30,7 +30,6 @@ serde_json.workspace = true
 tokio.workspace = true
 tower.workspace = true
 async-trait.workspace = true
-fs4 = "1.1.1"
 tracing.workspace = true
 ulid.workspace = true
 

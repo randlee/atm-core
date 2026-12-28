@@ -18,6 +18,275 @@ use crate::composition::{
 };
 use crate::observability::CliObservability;
 
+#[derive(Debug, Parser)]
+#[command(
+    about = "Manage recurring hook schedules",
+    long_about = "Manage persistent UTC schedules that run a hook module. Schedules belong to a team and phase, survive daemon restarts, and require exactly one stop condition. Use atm help cron for the reply, output, lifecycle, and recovery guide."
+)]
+pub struct CronCommand {
+    #[command(subcommand)]
+    pub command: CronSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CronSubcommand {
+    /// Request one near-term tick for each active schedule in a phase.
+    Trigger(CronTriggerArgs),
+    #[command(
+        about = "Start a recurring hook schedule",
+        long_about = "Start a persistent schedule for a hook module. The expression uses six fields with seconds first, or seven fields with an optional year; the supported aliases are @yearly, @monthly, @weekly, @daily, and @hourly. Five-field expressions are refused. Give exactly one future --until timestamp or --until-hook. The module timeout comes from CRON_TIMEOUT_MS, falling back to TIMEOUT_MS, and is capped at 30 seconds. The daemon stores a fixed jitter offset with the schedule."
+    )]
+    Start(CronStartArgs),
+    #[command(
+        about = "End active schedules in a phase",
+        long_about = "End active schedules for the selected phase. Add a schedule name to end only that schedule; omit it to end every active schedule in the phase. Ended rows remain available in atm cron list. Ending a schedule is a manual stop and does not delete its history."
+    )]
+    End(CronEndArgs),
+    #[command(
+        about = "List active and ended schedules",
+        long_about = "List schedules for the caller's team, including active and ended rows. Filter by phase when needed. Human output summarizes custom-object keys; --json emits a bare array with the stored schedule fields, including creator, generation, jitter, last run, and outcome."
+    )]
+    List(CronListArgs),
+}
+
+#[derive(Debug, Args)]
+#[command(group = clap::ArgGroup::new("stop").required(true).multiple(false).args(["until", "until_hook"]))]
+pub struct CronStartArgs {
+    #[arg(
+        help = "Schedule name within the phase",
+        long_help = "Unique schedule name within the selected team and phase. An active schedule with the same name is refused; restarting an ended name reuses its stored row."
+    )]
+    pub name: String,
+    #[arg(
+        long = "cron",
+        help = "Six- or seven-field UTC cron expression",
+        long_help = "Cron 0.17 expression in UTC: six fields with seconds first, or seven fields with an optional year. The supported aliases are @yearly, @monthly, @weekly, @daily, and @hourly. Five fields, expressions with no future occurrence, and a stop time that is not in the future are rejected before a schedule is stored."
+    )]
+    pub cron_expr: String,
+    #[arg(
+        long,
+        help = "Hook module to run",
+        long_help = "Path to the Python hook module. The CLI resolves the module and working directory before sending the start request. The module declares CRON_TIMEOUT_MS, or TIMEOUT_MS when the cron-specific value is absent; the daemon enforces the 30,000 ms maximum."
+    )]
+    pub module: PathBuf,
+    #[arg(
+        long,
+        help = "Phase that owns the schedule",
+        long_help = "Phase associated with this schedule. Any roster member of the caller's team may start, end, or list schedules."
+    )]
+    pub phase: String,
+    #[arg(
+        long,
+        value_parser = parse_rfc3339_utc,
+        help = "Stop at a future RFC 3339 instant",
+        long_help = "End the schedule at this future RFC 3339 instant. The stored timestamp is normalized to UTC. This option conflicts with --until-hook; provide exactly one stop condition."
+    )]
+    pub until: Option<DateTime<Utc>>,
+    #[arg(
+        long = "until-hook",
+        help = "Ask the module stop hook before each tick",
+        long_help = "Use the module's cron.stop reply as the stop condition before each scheduled tick. Reply {\"stop\":false} to continue or {\"stop\":true,\"reason\":\"...\"} to end. This option conflicts with --until; provide exactly one stop condition."
+    )]
+    pub until_hook: bool,
+    #[arg(
+        long = "arg",
+        action = clap::ArgAction::Append,
+        allow_hyphen_values = true,
+        help = "Module argument; repeat for each argument",
+        long_help = "One argument passed in the cron.tick request's args array. Repeat this option for additional values. Values beginning with a hyphen, such as --json, are accepted and are not interpreted as ATM options."
+    )]
+    pub args: Vec<String>,
+    #[arg(
+        long,
+        help = "Working directory; defaults to the module directory",
+        long_help = "Working directory used to resolve and run the module. Relative paths are resolved from the current invocation directory. If omitted, the canonical module directory is used."
+    )]
+    pub cwd: Option<PathBuf>,
+    #[arg(
+        long,
+        value_parser = parse_custom_object,
+        help = "Custom JSON object passed to the module",
+        long_help = "JSON object passed unchanged to the module in the cron.tick and cron.stop request envelopes. Arrays, scalars, and malformed JSON are rejected. The serialized object is limited by the daemon's hook custom-data limit."
+    )]
+    pub custom: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Args)]
+pub struct CronTriggerArgs {
+    #[arg(long, help = "Phase whose schedules should run")]
+    pub phase: String,
+    #[arg(
+        long,
+        default_value = "10",
+        allow_hyphen_values = true,
+        help = "Delay in seconds, from 0 through 60"
+    )]
+    pub delay: String,
+    #[arg(long, help = "Emit per-schedule outcomes as JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CronEndArgs {
+    #[arg(
+        long,
+        help = "Phase whose active schedules will be ended",
+        long_help = "Select the phase whose active schedules are ended. The selected caller must belong to the schedule's team."
+    )]
+    pub phase: String,
+    #[arg(
+        help = "End only this schedule; otherwise end every schedule in the phase",
+        long_help = "Optional schedule name. When supplied, only that active schedule is ended; when omitted, every active schedule in the phase is ended."
+    )]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct CronListArgs {
+    #[arg(
+        long,
+        help = "Limit schedules to this phase",
+        long_help = "Show only schedules associated with this phase. Without this option, all schedules for the caller's team are listed."
+    )]
+    pub phase: Option<String>,
+    #[arg(
+        long,
+        help = "Emit full schedules as a bare JSON array",
+        long_help = "Write the stored schedule rows as one JSON array. Each row includes the creator, generation, active state, stop condition, custom object, fixed jitter_s, last_run_at, last_outcome, and ended_at fields. An empty result is []."
+    )]
+    pub json: bool,
+}
+
+impl CronCommand {
+    pub async fn run(self, observability: &CliObservability) -> Result<()> {
+        let caller = resolve_cli_caller_context(CallerContextOverrides::default())?;
+        let request = self.request(caller)?;
+        let (home, current) = resolve_command_runtime_context("cron")?;
+        let composition = CliComposition::bootstrap(
+            "cron",
+            observability,
+            InvocationDir::new(&current),
+            AtmHomePath::new(&home),
+        )?;
+        let minimum = if matches!(self.command, CronSubcommand::Trigger(_)) {
+            "1.18.0"
+        } else {
+            "1.13.0"
+        };
+        preflight_daemon_api(&composition, HttpApiVersion::parse(minimum)?, "cron").await?;
+        print!("{}", self.execute_request(&composition, request).await?);
+        Ok(())
+    }
+
+    pub(super) fn request(&self, caller: CallerContext) -> Result<RequestEnvelope> {
+        let caller_identity = caller.caller_identity;
+        let caller_team = caller.caller_team;
+        Ok(match &self.command {
+            CronSubcommand::Trigger(args) => {
+                let delay = atm_core::boundary::TriggerDelay::parse(&args.delay)?;
+                RequestEnvelope::CronTrigger(CronTriggerRequest {
+                    caller_identity,
+                    caller_team,
+                    phase: PhaseId::parse(&args.phase)?,
+                    delay_secs: Value::from(delay.seconds()),
+                })
+            }
+            CronSubcommand::Start(args) => {
+                let (module_path, cwd) = canonical_paths(&args.module, args.cwd.as_deref())?;
+                let timeout_ms = read_cron_timeout_ms(&module_path)?;
+                let stop = match (args.until, args.until_hook) {
+                    (Some(at), false) => StopCondition::Until { at: at.into() },
+                    (None, true) => StopCondition::Hook,
+                    _ => {
+                        return Err(atm_core::error::AtmError::validation(
+                            "exactly one stop condition is required",
+                        )
+                        .into());
+                    }
+                };
+                RequestEnvelope::CronStart(CronStartRequest {
+                    caller_identity,
+                    caller_team,
+                    phase: PhaseId::parse(&args.phase)?,
+                    name: args.name.clone(),
+                    cron_expr: args.cron_expr.clone(),
+                    module_path,
+                    cwd,
+                    args: args.args.clone(),
+                    timeout_ms,
+                    stop,
+                    custom: Value::Object(args.custom.clone().unwrap_or_default()),
+                })
+            }
+            CronSubcommand::End(args) => RequestEnvelope::CronEnd(CronEndRequest {
+                caller_identity,
+                caller_team,
+                phase: PhaseId::parse(&args.phase)?,
+                name: args.name.clone(),
+            }),
+            CronSubcommand::List(args) => RequestEnvelope::CronList(CronListQuery {
+                caller_identity,
+                caller_team,
+                phase: args.phase.as_deref().map(PhaseId::parse).transpose()?,
+            }),
+        })
+    }
+
+    pub(super) async fn execute_request(
+        &self,
+        composition: &CliComposition<'_>,
+        request: RequestEnvelope,
+    ) -> Result<String> {
+        let response = composition.execute_request(request).await?;
+        match (&self.command, response) {
+            (CronSubcommand::Trigger(args), ResponseEnvelope::CronTriggered(response)) => {
+                if args.json {
+                    return Ok(format!("{}\n", serde_json::to_string(&response)?));
+                }
+                if response.results.is_empty() {
+                    return Ok("no_schedule\n".into());
+                }
+                Ok(response
+                    .results
+                    .iter()
+                    .map(|item| match item {
+                        atm_core::boundary::CronTriggerResult::Triggered { name, run_at } => {
+                            format!(
+                                "{name}: triggered at {}\n",
+                                run_at.into_inner().with_timezone(&chrono::Local)
+                            )
+                        }
+                        atm_core::boundary::CronTriggerResult::AlreadyDue { name } => {
+                            format!("{name}: already_due\n")
+                        }
+                        atm_core::boundary::CronTriggerResult::InFlight { name } => {
+                            format!("{name}: in_flight\n")
+                        }
+                    })
+                    .collect())
+            }
+            (CronSubcommand::Start(_), ResponseEnvelope::CronStarted(row)) => Ok(format!(
+                "started {} for {}/{} (timeout {} ms)\n",
+                row.name, row.team, row.phase, row.timeout_ms
+            )),
+            (CronSubcommand::End(args), ResponseEnvelope::CronEnded(rows)) => {
+                if rows.is_empty() {
+                    Ok(format!("no active schedules for phase {}\n", args.phase))
+                } else {
+                    Ok(rows
+                        .iter()
+                        .map(|row| format!("ended {} for {}/{}\n", row.name, row.team, row.phase))
+                        .collect())
+                }
+            }
+            (CronSubcommand::List(args), ResponseEnvelope::CronList(rows)) => {
+                crate::output::render_cron_list(&rows, args.json)
+            }
+            (_, other) => Err(atm_daemon_client::unexpected_response("cron", other).into()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1057,274 +1326,5 @@ mod tests {
             read.message.expect("persisted custom mail").envelope.text,
             "fixture custom mail"
         );
-    }
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    about = "Manage recurring hook schedules",
-    long_about = "Manage persistent UTC schedules that run a hook module. Schedules belong to a team and phase, survive daemon restarts, and require exactly one stop condition. Use atm help cron for the reply, output, lifecycle, and recovery guide."
-)]
-pub struct CronCommand {
-    #[command(subcommand)]
-    pub command: CronSubcommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum CronSubcommand {
-    /// Request one near-term tick for each active schedule in a phase.
-    Trigger(CronTriggerArgs),
-    #[command(
-        about = "Start a recurring hook schedule",
-        long_about = "Start a persistent schedule for a hook module. The expression uses six fields with seconds first, or seven fields with an optional year; the supported aliases are @yearly, @monthly, @weekly, @daily, and @hourly. Five-field expressions are refused. Give exactly one future --until timestamp or --until-hook. The module timeout comes from CRON_TIMEOUT_MS, falling back to TIMEOUT_MS, and is capped at 30 seconds. The daemon stores a fixed jitter offset with the schedule."
-    )]
-    Start(CronStartArgs),
-    #[command(
-        about = "End active schedules in a phase",
-        long_about = "End active schedules for the selected phase. Add a schedule name to end only that schedule; omit it to end every active schedule in the phase. Ended rows remain available in atm cron list. Ending a schedule is a manual stop and does not delete its history."
-    )]
-    End(CronEndArgs),
-    #[command(
-        about = "List active and ended schedules",
-        long_about = "List schedules for the caller's team, including active and ended rows. Filter by phase when needed. Human output summarizes custom-object keys; --json emits a bare array with the stored schedule fields, including creator, generation, jitter, last run, and outcome."
-    )]
-    List(CronListArgs),
-}
-
-#[derive(Debug, Args)]
-#[command(group = clap::ArgGroup::new("stop").required(true).multiple(false).args(["until", "until_hook"]))]
-pub struct CronStartArgs {
-    #[arg(
-        help = "Schedule name within the phase",
-        long_help = "Unique schedule name within the selected team and phase. An active schedule with the same name is refused; restarting an ended name reuses its stored row."
-    )]
-    pub name: String,
-    #[arg(
-        long = "cron",
-        help = "Six- or seven-field UTC cron expression",
-        long_help = "Cron 0.17 expression in UTC: six fields with seconds first, or seven fields with an optional year. The supported aliases are @yearly, @monthly, @weekly, @daily, and @hourly. Five fields, expressions with no future occurrence, and a stop time that is not in the future are rejected before a schedule is stored."
-    )]
-    pub cron_expr: String,
-    #[arg(
-        long,
-        help = "Hook module to run",
-        long_help = "Path to the Python hook module. The CLI resolves the module and working directory before sending the start request. The module declares CRON_TIMEOUT_MS, or TIMEOUT_MS when the cron-specific value is absent; the daemon enforces the 30,000 ms maximum."
-    )]
-    pub module: PathBuf,
-    #[arg(
-        long,
-        help = "Phase that owns the schedule",
-        long_help = "Phase associated with this schedule. Any roster member of the caller's team may start, end, or list schedules."
-    )]
-    pub phase: String,
-    #[arg(
-        long,
-        value_parser = parse_rfc3339_utc,
-        help = "Stop at a future RFC 3339 instant",
-        long_help = "End the schedule at this future RFC 3339 instant. The stored timestamp is normalized to UTC. This option conflicts with --until-hook; provide exactly one stop condition."
-    )]
-    pub until: Option<DateTime<Utc>>,
-    #[arg(
-        long = "until-hook",
-        help = "Ask the module stop hook before each tick",
-        long_help = "Use the module's cron.stop reply as the stop condition before each scheduled tick. Reply {\"stop\":false} to continue or {\"stop\":true,\"reason\":\"...\"} to end. This option conflicts with --until; provide exactly one stop condition."
-    )]
-    pub until_hook: bool,
-    #[arg(
-        long = "arg",
-        action = clap::ArgAction::Append,
-        allow_hyphen_values = true,
-        help = "Module argument; repeat for each argument",
-        long_help = "One argument passed in the cron.tick request's args array. Repeat this option for additional values. Values beginning with a hyphen, such as --json, are accepted and are not interpreted as ATM options."
-    )]
-    pub args: Vec<String>,
-    #[arg(
-        long,
-        help = "Working directory; defaults to the module directory",
-        long_help = "Working directory used to resolve and run the module. Relative paths are resolved from the current invocation directory. If omitted, the canonical module directory is used."
-    )]
-    pub cwd: Option<PathBuf>,
-    #[arg(
-        long,
-        value_parser = parse_custom_object,
-        help = "Custom JSON object passed to the module",
-        long_help = "JSON object passed unchanged to the module in the cron.tick and cron.stop request envelopes. Arrays, scalars, and malformed JSON are rejected. The serialized object is limited by the daemon's hook custom-data limit."
-    )]
-    pub custom: Option<Map<String, Value>>,
-}
-
-#[derive(Debug, Args)]
-pub struct CronTriggerArgs {
-    #[arg(long, help = "Phase whose schedules should run")]
-    pub phase: String,
-    #[arg(
-        long,
-        default_value = "10",
-        allow_hyphen_values = true,
-        help = "Delay in seconds, from 0 through 60"
-    )]
-    pub delay: String,
-    #[arg(long, help = "Emit per-schedule outcomes as JSON")]
-    pub json: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct CronEndArgs {
-    #[arg(
-        long,
-        help = "Phase whose active schedules will be ended",
-        long_help = "Select the phase whose active schedules are ended. The selected caller must belong to the schedule's team."
-    )]
-    pub phase: String,
-    #[arg(
-        help = "End only this schedule; otherwise end every schedule in the phase",
-        long_help = "Optional schedule name. When supplied, only that active schedule is ended; when omitted, every active schedule in the phase is ended."
-    )]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Args)]
-pub struct CronListArgs {
-    #[arg(
-        long,
-        help = "Limit schedules to this phase",
-        long_help = "Show only schedules associated with this phase. Without this option, all schedules for the caller's team are listed."
-    )]
-    pub phase: Option<String>,
-    #[arg(
-        long,
-        help = "Emit full schedules as a bare JSON array",
-        long_help = "Write the stored schedule rows as one JSON array. Each row includes the creator, generation, active state, stop condition, custom object, fixed jitter_s, last_run_at, last_outcome, and ended_at fields. An empty result is []."
-    )]
-    pub json: bool,
-}
-
-impl CronCommand {
-    pub async fn run(self, observability: &CliObservability) -> Result<()> {
-        let caller = resolve_cli_caller_context(CallerContextOverrides::default())?;
-        let request = self.request(caller)?;
-        let (home, current) = resolve_command_runtime_context("cron")?;
-        let composition = CliComposition::bootstrap(
-            "cron",
-            observability,
-            InvocationDir::new(&current),
-            AtmHomePath::new(&home),
-        )?;
-        let minimum = if matches!(self.command, CronSubcommand::Trigger(_)) {
-            "1.18.0"
-        } else {
-            "1.13.0"
-        };
-        preflight_daemon_api(&composition, HttpApiVersion::parse(minimum)?, "cron").await?;
-        print!("{}", self.execute_request(&composition, request).await?);
-        Ok(())
-    }
-
-    pub(super) fn request(&self, caller: CallerContext) -> Result<RequestEnvelope> {
-        let caller_identity = caller.caller_identity;
-        let caller_team = caller.caller_team;
-        Ok(match &self.command {
-            CronSubcommand::Trigger(args) => {
-                let delay = atm_core::boundary::TriggerDelay::parse(&args.delay)?;
-                RequestEnvelope::CronTrigger(CronTriggerRequest {
-                    caller_identity,
-                    caller_team,
-                    phase: PhaseId::parse(&args.phase)?,
-                    delay_secs: Value::from(delay.seconds()),
-                })
-            }
-            CronSubcommand::Start(args) => {
-                let (module_path, cwd) = canonical_paths(&args.module, args.cwd.as_deref())?;
-                let timeout_ms = read_cron_timeout_ms(&module_path)?;
-                let stop = match (args.until, args.until_hook) {
-                    (Some(at), false) => StopCondition::Until { at: at.into() },
-                    (None, true) => StopCondition::Hook,
-                    _ => {
-                        return Err(atm_core::error::AtmError::validation(
-                            "exactly one stop condition is required",
-                        )
-                        .into());
-                    }
-                };
-                RequestEnvelope::CronStart(CronStartRequest {
-                    caller_identity,
-                    caller_team,
-                    phase: PhaseId::parse(&args.phase)?,
-                    name: args.name.clone(),
-                    cron_expr: args.cron_expr.clone(),
-                    module_path,
-                    cwd,
-                    args: args.args.clone(),
-                    timeout_ms,
-                    stop,
-                    custom: Value::Object(args.custom.clone().unwrap_or_default()),
-                })
-            }
-            CronSubcommand::End(args) => RequestEnvelope::CronEnd(CronEndRequest {
-                caller_identity,
-                caller_team,
-                phase: PhaseId::parse(&args.phase)?,
-                name: args.name.clone(),
-            }),
-            CronSubcommand::List(args) => RequestEnvelope::CronList(CronListQuery {
-                caller_identity,
-                caller_team,
-                phase: args.phase.as_deref().map(PhaseId::parse).transpose()?,
-            }),
-        })
-    }
-
-    pub(super) async fn execute_request(
-        &self,
-        composition: &CliComposition<'_>,
-        request: RequestEnvelope,
-    ) -> Result<String> {
-        let response = composition.execute_request(request).await?;
-        match (&self.command, response) {
-            (CronSubcommand::Trigger(args), ResponseEnvelope::CronTriggered(response)) => {
-                if args.json {
-                    return Ok(format!("{}\n", serde_json::to_string(&response)?));
-                }
-                if response.results.is_empty() {
-                    return Ok("no_schedule\n".into());
-                }
-                Ok(response
-                    .results
-                    .iter()
-                    .map(|item| match item {
-                        atm_core::boundary::CronTriggerResult::Triggered { name, run_at } => {
-                            format!(
-                                "{name}: triggered at {}\n",
-                                run_at.into_inner().with_timezone(&chrono::Local)
-                            )
-                        }
-                        atm_core::boundary::CronTriggerResult::AlreadyDue { name } => {
-                            format!("{name}: already_due\n")
-                        }
-                        atm_core::boundary::CronTriggerResult::InFlight { name } => {
-                            format!("{name}: in_flight\n")
-                        }
-                    })
-                    .collect())
-            }
-            (CronSubcommand::Start(_), ResponseEnvelope::CronStarted(row)) => Ok(format!(
-                "started {} for {}/{} (timeout {} ms)\n",
-                row.name, row.team, row.phase, row.timeout_ms
-            )),
-            (CronSubcommand::End(args), ResponseEnvelope::CronEnded(rows)) => {
-                if rows.is_empty() {
-                    Ok(format!("no active schedules for phase {}\n", args.phase))
-                } else {
-                    Ok(rows
-                        .iter()
-                        .map(|row| format!("ended {} for {}/{}\n", row.name, row.team, row.phase))
-                        .collect())
-                }
-            }
-            (CronSubcommand::List(args), ResponseEnvelope::CronList(rows)) => {
-                crate::output::render_cron_list(&rows, args.json)
-            }
-            (_, other) => Err(atm_daemon_client::unexpected_response("cron", other).into()),
-        }
     }
 }

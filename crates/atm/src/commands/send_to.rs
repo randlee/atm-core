@@ -257,7 +257,7 @@ async fn read_capped(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
 }
 
 // Unix-only: every test below invokes a real `#!/bin/sh` transfer
-// script directly (shebang exec, `sleep`, `env | cut`), which has no
+// script directly (shebang exec, a FIFO, `env | cut`), which has no
 // Windows equivalent, so the whole module is gated rather than each
 // test individually.
 //
@@ -349,11 +349,22 @@ mod tests {
         assert!(error.to_string().contains("boom over stderr"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[serial_test::serial(transfer_script_spawn)]
     async fn invoke_transfer_script_kills_a_wedged_child_after_its_deadline() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let script_path = write_script(dir.path(), "stub.sh", "#!/bin/sh\nsleep 30\n");
+        let fifo = dir.path().join("blocked-input");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo starts")
+                .success()
+        );
+        // No writer opens the FIFO, so the script cannot finish before the
+        // paused Tokio clock advances to the deadline.
+        let script = format!("#!/bin/sh\nexec cat < '{}'\n", fifo.display());
+        let script_path = write_script(dir.path(), "stub.sh", &script);
         let configured = fixture_configured_script(script_path, host("m5"));
 
         let error = invoke_transfer_script(

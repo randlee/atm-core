@@ -998,6 +998,58 @@ pub fn read_deadline(deadline: RequestDeadline) -> Result<ReadDeadline, AtmError
 }
 
 #[cfg(test)]
+#[derive(Debug)]
+struct TestOnlyWriterLane;
+
+#[cfg(test)]
+impl atm_storage::contract::sealed::Sealed for TestOnlyWriterLane {}
+
+#[cfg(test)]
+impl atm_storage::MessageStore for TestOnlyWriterLane {
+    fn save_message(&self, _message: &Message) -> Result<(), AtmError> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn admit_message_with_provenance(
+        &self,
+        _message: &Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), AtmError> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, AtmError> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn list_messages(&self, _query: &MessageQuery) -> Result<Vec<Message>, AtmError> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn delete_message(&self, _key: &MessageKey) -> Result<(), AtmError> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl AsyncMessageStore for TestOnlyWriterLane {
+    async fn admit_message_with_provenance_async(
+        &self,
+        _message: Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+    {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use atm_runtime_test_support::RecordingWriter;
     use std::path::PathBuf;
@@ -1888,57 +1940,5 @@ mod tests {
 
         assert!(!error.detail().contains("/private/atm.db"));
         assert!(error.cause().is_some());
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestOnlyWriterLane;
-
-#[cfg(test)]
-impl atm_storage::contract::sealed::Sealed for TestOnlyWriterLane {}
-
-#[cfg(test)]
-impl atm_storage::MessageStore for TestOnlyWriterLane {
-    fn save_message(&self, _message: &Message) -> Result<(), AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn admit_message_with_provenance(
-        &self,
-        _message: &Message,
-        _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn list_messages(&self, _query: &MessageQuery) -> Result<Vec<Message>, AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn delete_message(&self, _key: &MessageKey) -> Result<(), AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-}
-
-#[cfg(test)]
-#[async_trait::async_trait]
-impl AsyncMessageStore for TestOnlyWriterLane {
-    async fn admit_message_with_provenance_async(
-        &self,
-        _message: Message,
-        _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
-        unreachable!("reader-port test double must not use the writer lane")
     }
 }

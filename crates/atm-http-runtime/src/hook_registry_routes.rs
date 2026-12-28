@@ -310,7 +310,7 @@ mod tests {
     use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
     use atm_core::api::{AuthenticatedIngress, RequestDeadline};
@@ -333,15 +333,8 @@ mod tests {
     use crate::storage_and_nudge_router::tests::{Fixture, fixture};
     use crate::task_commands::NormalTaskCommands;
 
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     fn assert_pending_once<F: Future>(future: Pin<&mut F>) {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         assert!(
             matches!(future.poll(&mut context), Poll::Pending),
             "operation should be queued behind the in-flight bridge job"

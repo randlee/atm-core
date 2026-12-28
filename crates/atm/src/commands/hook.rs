@@ -22,6 +22,150 @@ pub struct HookCommand {
     pub command: HookSubcommand,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum HookSubcommand {
+    #[command(about = "Register a module for one task hook and phase")]
+    Register(HookRegisterArgs),
+    #[command(about = "Disable active registrations in a phase")]
+    Disable(HookDisableArgs),
+    #[command(about = "List active and inactive hook registrations")]
+    List(HookListArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HookRegisterArgs {
+    #[arg(help = "Task hook name, validated by the daemon")]
+    pub hook: String,
+    #[arg(long, help = "Python module declaring TIMEOUT_MS")]
+    pub module: PathBuf,
+    #[arg(long, help = "Phase owning the registration")]
+    pub phase: String,
+    #[arg(long, help = "Working directory; defaults to the module directory")]
+    pub cwd: Option<PathBuf>,
+    #[arg(long, value_parser = parse_custom_object, help = "Custom JSON object passed to the module")]
+    pub custom: Option<Map<String, Value>>,
+    #[arg(long, help = "Emit the persisted registration as JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct HookDisableArgs {
+    #[arg(long, help = "Phase whose active registrations will be disabled")]
+    pub phase: String,
+    #[arg(help = "Disable only this hook; otherwise disable every hook in the phase")]
+    pub hook: Option<String>,
+    #[arg(long, help = "Emit the disabled registrations as JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct HookListArgs {
+    #[arg(long, help = "Limit registrations to this phase")]
+    pub phase: Option<String>,
+    #[arg(long, help = "Emit the full registrations as a bare JSON array")]
+    pub json: bool,
+}
+
+impl HookCommand {
+    pub async fn run(self, observability: &CliObservability) -> Result<()> {
+        let caller = resolve_cli_caller_context(CallerContextOverrides::default())?;
+        let request = self.request(caller)?;
+        let (home, current) = resolve_command_runtime_context("hook")?;
+        let composition = CliComposition::bootstrap(
+            "hook",
+            observability,
+            InvocationDir::new(&current),
+            AtmHomePath::new(&home),
+        )?;
+        preflight_daemon_api(&composition, HttpApiVersion::parse("1.13.0")?, "hook").await?;
+        print!("{}", self.execute_request(&composition, request).await?);
+        Ok(())
+    }
+
+    pub(super) fn request(&self, caller: CallerContext) -> Result<RequestEnvelope> {
+        let caller_identity = caller.caller_identity;
+        let caller_team = caller.caller_team;
+        Ok(match &self.command {
+            HookSubcommand::Register(args) => {
+                let (module_path, cwd) = canonical_paths(&args.module, args.cwd.as_deref())?;
+                let timeout_ms = read_timeout_ms(&module_path)?;
+                RequestEnvelope::HookRegister(HookRegisterRequest {
+                    caller_identity,
+                    caller_team,
+                    phase: PhaseId::parse(&args.phase)?,
+                    hook: args.hook.clone(),
+                    module_path,
+                    cwd,
+                    timeout_ms,
+                    custom: Value::Object(args.custom.clone().unwrap_or_default()),
+                })
+            }
+            HookSubcommand::Disable(args) => RequestEnvelope::HookDisable(HookDisableRequest {
+                caller_identity,
+                caller_team,
+                phase: PhaseId::parse(&args.phase)?,
+                hook: args.hook.clone(),
+            }),
+            HookSubcommand::List(args) => RequestEnvelope::HookList(HookListQuery {
+                caller_identity,
+                caller_team,
+                phase: args.phase.as_deref().map(PhaseId::parse).transpose()?,
+            }),
+        })
+    }
+
+    pub(super) async fn execute_request(
+        &self,
+        composition: &CliComposition<'_>,
+        request: RequestEnvelope,
+    ) -> Result<String> {
+        let response = composition.execute_request(request).await?;
+        match (&self.command, response) {
+            (HookSubcommand::Register(args), ResponseEnvelope::HookRegistered(row)) => {
+                if args.json {
+                    Ok(format!(
+                        "{}\n",
+                        serde_json::to_string(&serde_json::json!({
+                            "action": "hook.register",
+                            "registration": row,
+                        }))?
+                    ))
+                } else {
+                    Ok(format!(
+                        "registered {} for {}/{} (timeout {} ms)\n",
+                        row.hook, row.team, row.phase, row.timeout_ms
+                    ))
+                }
+            }
+            (HookSubcommand::Disable(args), ResponseEnvelope::HookDisabled(rows)) => {
+                if args.json {
+                    Ok(format!(
+                        "{}\n",
+                        serde_json::to_string(&serde_json::json!({
+                            "action": "hook.disable",
+                            "disabled": rows,
+                            "count": rows.len(),
+                        }))?
+                    ))
+                } else if rows.is_empty() {
+                    Ok(format!("no active hooks for phase {}\n", args.phase))
+                } else {
+                    Ok(rows
+                        .iter()
+                        .map(|row| {
+                            format!("disabled {} for {}/{}\n", row.hook, row.team, row.phase)
+                        })
+                        .collect())
+                }
+            }
+            (HookSubcommand::List(args), ResponseEnvelope::HookList(rows)) => {
+                crate::output::render_hook_list(&rows, args.json)
+            }
+            (_, other) => Err(atm_daemon_client::unexpected_response("hook", other).into()),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -633,150 +777,6 @@ pub(super) mod tests {
                 serde_json::from_str::<Value>(&output).unwrap(),
                 serde_json::to_value(rows).unwrap()
             );
-        }
-    }
-}
-
-#[derive(Debug, Subcommand)]
-pub enum HookSubcommand {
-    #[command(about = "Register a module for one task hook and phase")]
-    Register(HookRegisterArgs),
-    #[command(about = "Disable active registrations in a phase")]
-    Disable(HookDisableArgs),
-    #[command(about = "List active and inactive hook registrations")]
-    List(HookListArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct HookRegisterArgs {
-    #[arg(help = "Task hook name, validated by the daemon")]
-    pub hook: String,
-    #[arg(long, help = "Python module declaring TIMEOUT_MS")]
-    pub module: PathBuf,
-    #[arg(long, help = "Phase owning the registration")]
-    pub phase: String,
-    #[arg(long, help = "Working directory; defaults to the module directory")]
-    pub cwd: Option<PathBuf>,
-    #[arg(long, value_parser = parse_custom_object, help = "Custom JSON object passed to the module")]
-    pub custom: Option<Map<String, Value>>,
-    #[arg(long, help = "Emit the persisted registration as JSON")]
-    pub json: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct HookDisableArgs {
-    #[arg(long, help = "Phase whose active registrations will be disabled")]
-    pub phase: String,
-    #[arg(help = "Disable only this hook; otherwise disable every hook in the phase")]
-    pub hook: Option<String>,
-    #[arg(long, help = "Emit the disabled registrations as JSON")]
-    pub json: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct HookListArgs {
-    #[arg(long, help = "Limit registrations to this phase")]
-    pub phase: Option<String>,
-    #[arg(long, help = "Emit the full registrations as a bare JSON array")]
-    pub json: bool,
-}
-
-impl HookCommand {
-    pub async fn run(self, observability: &CliObservability) -> Result<()> {
-        let caller = resolve_cli_caller_context(CallerContextOverrides::default())?;
-        let request = self.request(caller)?;
-        let (home, current) = resolve_command_runtime_context("hook")?;
-        let composition = CliComposition::bootstrap(
-            "hook",
-            observability,
-            InvocationDir::new(&current),
-            AtmHomePath::new(&home),
-        )?;
-        preflight_daemon_api(&composition, HttpApiVersion::parse("1.13.0")?, "hook").await?;
-        print!("{}", self.execute_request(&composition, request).await?);
-        Ok(())
-    }
-
-    pub(super) fn request(&self, caller: CallerContext) -> Result<RequestEnvelope> {
-        let caller_identity = caller.caller_identity;
-        let caller_team = caller.caller_team;
-        Ok(match &self.command {
-            HookSubcommand::Register(args) => {
-                let (module_path, cwd) = canonical_paths(&args.module, args.cwd.as_deref())?;
-                let timeout_ms = read_timeout_ms(&module_path)?;
-                RequestEnvelope::HookRegister(HookRegisterRequest {
-                    caller_identity,
-                    caller_team,
-                    phase: PhaseId::parse(&args.phase)?,
-                    hook: args.hook.clone(),
-                    module_path,
-                    cwd,
-                    timeout_ms,
-                    custom: Value::Object(args.custom.clone().unwrap_or_default()),
-                })
-            }
-            HookSubcommand::Disable(args) => RequestEnvelope::HookDisable(HookDisableRequest {
-                caller_identity,
-                caller_team,
-                phase: PhaseId::parse(&args.phase)?,
-                hook: args.hook.clone(),
-            }),
-            HookSubcommand::List(args) => RequestEnvelope::HookList(HookListQuery {
-                caller_identity,
-                caller_team,
-                phase: args.phase.as_deref().map(PhaseId::parse).transpose()?,
-            }),
-        })
-    }
-
-    pub(super) async fn execute_request(
-        &self,
-        composition: &CliComposition<'_>,
-        request: RequestEnvelope,
-    ) -> Result<String> {
-        let response = composition.execute_request(request).await?;
-        match (&self.command, response) {
-            (HookSubcommand::Register(args), ResponseEnvelope::HookRegistered(row)) => {
-                if args.json {
-                    Ok(format!(
-                        "{}\n",
-                        serde_json::to_string(&serde_json::json!({
-                            "action": "hook.register",
-                            "registration": row,
-                        }))?
-                    ))
-                } else {
-                    Ok(format!(
-                        "registered {} for {}/{} (timeout {} ms)\n",
-                        row.hook, row.team, row.phase, row.timeout_ms
-                    ))
-                }
-            }
-            (HookSubcommand::Disable(args), ResponseEnvelope::HookDisabled(rows)) => {
-                if args.json {
-                    Ok(format!(
-                        "{}\n",
-                        serde_json::to_string(&serde_json::json!({
-                            "action": "hook.disable",
-                            "disabled": rows,
-                            "count": rows.len(),
-                        }))?
-                    ))
-                } else if rows.is_empty() {
-                    Ok(format!("no active hooks for phase {}\n", args.phase))
-                } else {
-                    Ok(rows
-                        .iter()
-                        .map(|row| {
-                            format!("disabled {} for {}/{}\n", row.hook, row.team, row.phase)
-                        })
-                        .collect())
-                }
-            }
-            (HookSubcommand::List(args), ResponseEnvelope::HookList(rows)) => {
-                crate::output::render_hook_list(&rows, args.json)
-            }
-            (_, other) => Err(atm_daemon_client::unexpected_response("hook", other).into()),
         }
     }
 }

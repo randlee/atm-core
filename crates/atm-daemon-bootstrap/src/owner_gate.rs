@@ -10,7 +10,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use atm_core::error::AtmError;
-use fs4::{FileExt, TryLockError};
+use std::fs::TryLockError;
 use ulid::Ulid;
 
 #[derive(Debug)]
@@ -39,7 +39,7 @@ impl DaemonOwnerGuard {
             .map_err(|source| {
                 AtmError::daemon_unavailable("failed to open daemon owner lock").with_cause(source)
             })?;
-        match FileExt::try_lock(&lock_file) {
+        match lock_file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 return Err(AtmError::daemon_serving_state_rejected(format!(
@@ -148,7 +148,7 @@ impl Drop for DaemonOwnerGuard {
         if let Err(error) = sync_owner_record_shadow(&self.lock_path, "") {
             tracing::error!(%error, path = %self.lock_path.display(), "failed to clear daemon owner shadow record during cleanup");
         }
-        if let Err(error) = FileExt::unlock(&self.lock_file) {
+        if let Err(error) = self.lock_file.unlock() {
             tracing::error!(%error, path = %self.lock_path.display(), "failed to unlock daemon owner record during cleanup");
         }
     }

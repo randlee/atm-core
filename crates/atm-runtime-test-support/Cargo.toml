@@ -24,7 +24,6 @@ tokio.workspace = true
 [dev-dependencies]
 wait-timeout.workspace = true
 chrono = { version = "0.4.46", features = ["serde"] }
-fs4 = "1.1.1"
 serde_json.workspace = true
 serial_test = "4.0.1"
 tempfile = "3.27.0"

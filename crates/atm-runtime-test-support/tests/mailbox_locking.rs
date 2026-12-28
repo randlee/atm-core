@@ -696,7 +696,7 @@ fn clear_dry_run_does_not_wait_on_mailbox_lock() {
         .write(true)
         .open(&lock_path)
         .expect("open lock file");
-    fs4::FileExt::lock(&lock_file).expect("hold mailbox lock");
+    lock_file.lock().expect("hold mailbox lock");
 
     let mut clear_query = fixture.clear_query(PRIMARY_AGENT);
     clear_query.dry_run = true;
@@ -736,7 +736,7 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
         .write(true)
         .open(&mutation_lock_path)
         .expect("open mutation lock file");
-    fs4::FileExt::lock(&mutation_lock_file).expect("hold mutation lock");
+    mutation_lock_file.lock().expect("hold mutation lock");
     let mutation_query = mutation_fixture.read_query(PRIMARY_AGENT);
     let mutation_outcome = complete_while_locked(mutation_lock_file, move || {
         read_mail(mutation_query, &NullObservability)
@@ -759,7 +759,7 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
         .write(true)
         .open(&no_mutation_lock_path)
         .expect("open no-mutation lock file");
-    fs4::FileExt::lock(&no_mutation_lock_file).expect("hold no-mutation lock");
+    no_mutation_lock_file.lock().expect("hold no-mutation lock");
     let no_mutation_query =
         no_mutation_fixture.read_query_with_selection(PRIMARY_AGENT, ReadSelection::All);
     let outcome = complete_while_locked(no_mutation_lock_file, move || {

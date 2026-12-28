@@ -345,7 +345,7 @@ mod tests {
                 })
                 .cloned()
                 .collect();
-            rows.sort_by(|a, b| (b.ts_unix_ms, b.id).cmp(&(a.ts_unix_ms, a.id)));
+            rows.sort_by_key(|row| std::cmp::Reverse((row.ts_unix_ms, row.id)));
             rows.truncate(query.limit.unwrap_or(usize::MAX));
             Ok(rows)
         }

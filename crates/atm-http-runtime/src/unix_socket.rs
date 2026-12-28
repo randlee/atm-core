@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use atm_core::error::AtmError;
 #[cfg(unix)]
-use fs4::{FileExt, TryLockError};
+use std::fs::TryLockError;
 #[cfg(unix)]
 use tokio::net::UnixListener;
 
@@ -125,7 +125,7 @@ impl UnixSocketStartupLock {
             AtmError::daemon_unavailable("failed to protect Unix HTTP socket startup lock")
                 .with_cause(source)
         })?;
-        match FileExt::try_lock(&file) {
+        match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 return Err(AtmError::daemon_serving_state_rejected(format!(
@@ -147,7 +147,7 @@ impl UnixSocketStartupLock {
 #[cfg(unix)]
 impl Drop for UnixSocketStartupLock {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
+        let _ = self.file.unlock();
     }
 }
 

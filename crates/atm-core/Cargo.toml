@@ -32,7 +32,6 @@ parking_lot = "0.13.0"
 ulid.workspace = true
 base64.workspace = true
 semver.workspace = true
-fs4 = "1.1.1"
 async-trait.workspace = true
 sc-lint-attributes = { workspace = true }
 

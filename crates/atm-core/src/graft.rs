@@ -13,9 +13,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-use fs4::{FileExt, TryLockError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::fs::TryLockError;
 use ulid::Ulid;
 
 use crate::api::RequestDeadline;
@@ -560,7 +560,7 @@ impl ReceiverOwnershipGuard {
                     source,
                 )
             })?;
-        match FileExt::try_lock(&lock_file) {
+        match lock_file.try_lock() {
             Ok(()) => {
                 tracing::info!(team = %team, agent = %agent, action = "receiver_ownership", outcome = "acquired", "graft receiver ownership acquired");
                 Ok(Self { lock_file })
@@ -585,7 +585,7 @@ impl ReceiverOwnershipGuard {
 
 impl Drop for ReceiverOwnershipGuard {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.lock_file);
+        let _ = self.lock_file.unlock();
     }
 }
 

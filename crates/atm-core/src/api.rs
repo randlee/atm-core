@@ -687,6 +687,85 @@ impl ApiResponse {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthenticatedIngress {
+    Local,
+    /// A peer that completed the HTTPS adapter's mutual-TLS and exact-pin
+    /// checks. The application router receives no socket or peer configuration.
+    Peer,
+    /// Explicit plaintext-test provenance. This is not peer authentication.
+    UntrustedSmoke(UntrustedSmokeProvenance),
+    /// A plaintext diagnostic request without declared source provenance.
+    /// It is never peer authentication and cannot carry a write.
+    AnonymousSmoke,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntrustedSmokeProvenance {
+    declared_source_host: HostName,
+}
+
+impl UntrustedSmokeProvenance {
+    pub const fn new(declared_source_host: HostName) -> Self {
+        Self {
+            declared_source_host,
+        }
+    }
+
+    pub const fn declared_source_host(&self) -> &HostName {
+        &self.declared_source_host
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestDeadline(Instant);
+
+impl RequestDeadline {
+    pub fn after(duration: Duration) -> Self {
+        Self::after_at(Instant::now(), duration)
+    }
+
+    pub fn after_at(now: Instant, duration: Duration) -> Self {
+        Self(now + duration)
+    }
+
+    pub fn expired(self) -> bool {
+        self.remaining().is_none()
+    }
+
+    pub fn remaining(self) -> Option<Duration> {
+        self.remaining_at(Instant::now())
+    }
+
+    pub(crate) fn remaining_at(self, now: Instant) -> Option<Duration> {
+        self.0
+            .checked_duration_since(now)
+            .filter(|remaining| !remaining.is_zero())
+    }
+
+    pub fn minus(self, duration: Duration) -> Self {
+        Self(self.0.checked_sub(duration).unwrap_or_else(Instant::now))
+    }
+}
+
+/// The one application routing boundary for every daemon ingress.
+pub trait ApiRouter: crate::boundary::sealed::Sealed + Send + Sync {
+    /// Routes a validated API request to canonical application handlers.
+    fn route(
+        &self,
+        request: ApiRequest,
+        ingress: AuthenticatedIngress,
+        deadline: RequestDeadline,
+    ) -> Result<ApiResponse, AtmError>;
+}
+
+/// The one client-facing daemon API for CLI, graft, and test adapters.
+#[async_trait]
+pub trait DaemonApiClient: crate::boundary::sealed::Sealed + Send + Sync {
+    /// Executes one API request through the configured transport adapter.
+    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError>;
+}
+
 #[cfg(test)]
 mod tests {
     use base64::Engine as _;
@@ -1071,83 +1150,4 @@ mod tests {
             );
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthenticatedIngress {
-    Local,
-    /// A peer that completed the HTTPS adapter's mutual-TLS and exact-pin
-    /// checks. The application router receives no socket or peer configuration.
-    Peer,
-    /// Explicit plaintext-test provenance. This is not peer authentication.
-    UntrustedSmoke(UntrustedSmokeProvenance),
-    /// A plaintext diagnostic request without declared source provenance.
-    /// It is never peer authentication and cannot carry a write.
-    AnonymousSmoke,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UntrustedSmokeProvenance {
-    declared_source_host: HostName,
-}
-
-impl UntrustedSmokeProvenance {
-    pub const fn new(declared_source_host: HostName) -> Self {
-        Self {
-            declared_source_host,
-        }
-    }
-
-    pub const fn declared_source_host(&self) -> &HostName {
-        &self.declared_source_host
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RequestDeadline(Instant);
-
-impl RequestDeadline {
-    pub fn after(duration: Duration) -> Self {
-        Self::after_at(Instant::now(), duration)
-    }
-
-    pub fn after_at(now: Instant, duration: Duration) -> Self {
-        Self(now + duration)
-    }
-
-    pub fn expired(self) -> bool {
-        self.remaining().is_none()
-    }
-
-    pub fn remaining(self) -> Option<Duration> {
-        self.remaining_at(Instant::now())
-    }
-
-    pub(crate) fn remaining_at(self, now: Instant) -> Option<Duration> {
-        self.0
-            .checked_duration_since(now)
-            .filter(|remaining| !remaining.is_zero())
-    }
-
-    pub fn minus(self, duration: Duration) -> Self {
-        Self(self.0.checked_sub(duration).unwrap_or_else(Instant::now))
-    }
-}
-
-/// The one application routing boundary for every daemon ingress.
-pub trait ApiRouter: crate::boundary::sealed::Sealed + Send + Sync {
-    /// Routes a validated API request to canonical application handlers.
-    fn route(
-        &self,
-        request: ApiRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError>;
-}
-
-/// The one client-facing daemon API for CLI, graft, and test adapters.
-#[async_trait]
-pub trait DaemonApiClient: crate::boundary::sealed::Sealed + Send + Sync {
-    /// Executes one API request through the configured transport adapter.
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError>;
 }

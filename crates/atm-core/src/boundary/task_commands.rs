@@ -443,7 +443,7 @@ mod tests {
             request_id: RequestId::new(1).unwrap(),
         };
         for command in commands_to_call {
-            let mut future = Box::pin(command.call(&commands, &ctx));
+            let mut future = std::pin::pin!(command.call(&commands, &ctx));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(matches!(
                 std::future::Future::poll(future.as_mut(), &mut context),
