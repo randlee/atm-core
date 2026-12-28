@@ -1,11 +1,11 @@
 #[cfg(any(test, feature = "test-utils"))]
-use crate::error::AtmError;
-#[cfg(any(test, feature = "test-utils"))]
 use crate::observability::ObservabilityPort;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::service_runtime::LocalServiceRuntime;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::service_runtime_store::default_runtime;
+#[cfg(any(test, feature = "test-utils"))]
+use sc_error::Error;
 
 // The acknowledgement request/outcome types and admission pipeline live in the
 // canonical write module; `ack` re-exports the public API so external paths
@@ -22,17 +22,17 @@ pub(crate) use crate::write::{admit_acknowledgement_write, admit_acknowledgement
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::IdentityUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AgentNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AddressParseFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxReadFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxWriteFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxLockFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxLockTimeout`], or
-/// [`crate::error_codes::AtmErrorCode::MessageValidationFailed`] when actor or
+/// Returns [`Error`] with
+/// [`atm_error::ATM_IDENTITY_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_NOT_FOUND`],
+/// [`atm_error::ATM_AGENT_NOT_FOUND`],
+/// [`atm_error::ATM_ADDRESS_PARSE_FAILED`],
+/// [`atm_error::ATM_MAILBOX_READ_FAILED`],
+/// [`atm_error::ATM_MAILBOX_WRITE_FAILED`],
+/// [`atm_error::ATM_MAILBOX_LOCK_FAILED`],
+/// [`atm_error::ATM_MAILBOX_LOCK_TIMEOUT`], or
+/// [`atm_error::ATM_MESSAGE_VALIDATION_FAILED`] when actor or
 /// team resolution fails, the message is missing or no longer pending
 /// acknowledgement, reply-target validation fails, or either the source or
 /// reply inbox cannot be persisted.
@@ -40,7 +40,7 @@ pub(crate) use crate::write::{admit_acknowledgement_write, admit_acknowledgement
 pub fn ack_mail(
     request: AckRequest,
     observability: &dyn ObservabilityPort,
-) -> Result<AckOutcome, AtmError> {
+) -> Result<AckOutcome, Error> {
     let runtime = default_runtime()?;
     ack_mail_with_runtime(request, observability, &runtime)
 }
@@ -50,14 +50,14 @@ pub fn ack_mail_with_runtime(
     request: AckRequest,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<AckOutcome, AtmError> {
+) -> Result<AckOutcome, Error> {
     match crate::write::write_mail_with_runtime(
         request.into_write_request(),
         observability,
         runtime,
     )? {
         WriteOutcome::Acknowledged(outcome) => Ok(outcome),
-        WriteOutcome::Sent(_) => Err(AtmError::validation(
+        WriteOutcome::Sent(_) => Err(atm_error::atm_message_validation_failed_default(
             "acknowledgement command produced a non-acknowledgement write outcome",
         )),
     }

@@ -10,7 +10,6 @@ use atm_core::boundary::{
     MemberKey, NudgeKind, PostSendBuiltInTarget, RosterHarness, RosterMemberKind,
     built_in_nudge_template_kind_from_post_send_event,
 };
-use atm_core::error::AtmError;
 use atm_core::nudge_dispatch::{
     load_received_hook_dispatch_message, rebuild_received_hook_dispatch,
 };
@@ -21,6 +20,7 @@ use atm_core::send::{
 };
 use atm_core::types::{AgentName, IsoTimestamp, ModelName, PaneId, TaskId, TeamName};
 use atm_storage::testing::DummyPendingNudgeStore;
+use sc_error::Error;
 
 #[derive(Default)]
 struct InMemoryAsyncStore;
@@ -28,7 +28,7 @@ struct InMemoryAsyncStore;
 impl atm_storage::contract::sealed::Sealed for InMemoryAsyncStore {}
 
 impl atm_storage::MessageStore for InMemoryAsyncStore {
-    fn save_message(&self, _message: &atm_storage::Message) -> Result<(), AtmError> {
+    fn save_message(&self, _message: &atm_storage::Message) -> Result<(), Error> {
         Ok(())
     }
 
@@ -36,8 +36,7 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
         &self,
         _message: &atm_storage::Message,
         _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         // This fixture deliberately models a successful, non-persisting
         // admission. It cannot create task-ledger rows, so task-linked async
         // writes have no queue position to project into their dispatch.
@@ -47,25 +46,25 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
         })
     }
 
-    fn save_messages_atomically(&self, _messages: &[atm_storage::Message]) -> Result<(), AtmError> {
+    fn save_messages_atomically(&self, _messages: &[atm_storage::Message]) -> Result<(), Error> {
         Ok(())
     }
 
     fn load_message(
         &self,
         _key: &atm_storage::MessageKey,
-    ) -> Result<Option<atm_storage::Message>, AtmError> {
+    ) -> Result<Option<atm_storage::Message>, Error> {
         Ok(None)
     }
 
     fn list_messages(
         &self,
         _query: &atm_storage::MessageQuery,
-    ) -> Result<Vec<atm_storage::Message>, AtmError> {
+    ) -> Result<Vec<atm_storage::Message>, Error> {
         Ok(Vec::new())
     }
 
-    fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), AtmError> {
+    fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -76,8 +75,7 @@ impl atm_storage::AsyncMessageStore for InMemoryAsyncStore {
         &self,
         message: atm_storage::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         atm_storage::MessageStore::admit_message_with_provenance(self, &message, provenance)
     }
 }
@@ -147,7 +145,7 @@ fn setup_with_roster(
     let recording_store = DummyPendingNudgeStore::default();
     let recording_store = if fail_mark_pending {
         recording_store.with_mark_failure(
-            AtmError::mailbox_write("pending nudge test store rejected marker"),
+            atm_error::atm_mailbox_write_failed("pending nudge test store rejected marker"),
             usize::MAX,
         )
     } else {

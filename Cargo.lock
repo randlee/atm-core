@@ -63,6 +63,7 @@ dependencies = [
  "interprocess",
  "libc",
  "parking_lot 0.13.0",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "semver",
  "serde",

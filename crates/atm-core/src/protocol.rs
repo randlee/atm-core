@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::ack::AckOutcome;
 use crate::clear::{ClearOutcome, ClearQuery};
 use crate::doctor::{DoctorQuery, DoctorReport};
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
+
 use crate::hook::{
     CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, CronTriggerResponse,
     HookActionsResponse, HookDisableRequest, HookListQuery, HookRegisterRequest,
@@ -113,7 +113,7 @@ pub enum ResponseEnvelope {
     CronEnded(Vec<CronSchedule>),
     /// Hook actions ran in place of the hooked command; the count is also sent in `X-ATM-Hook-Actions`.
     HookActions(HookActionsResponse),
-    Error(AtmError),
+    Error(#[serde(with = "atm_error::error_serde")] Error),
 }
 
 pub const CLI_SCHEMA_VERSION: u16 = 1;
@@ -140,7 +140,7 @@ pub struct TaskMoveOutcome {
 pub struct ReleaseVersion(Version);
 
 impl ReleaseVersion {
-    pub fn parse(value: impl AsRef<str>) -> Result<Self, AtmError> {
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, Error> {
         parse_semver(value.as_ref(), "ATM release version").map(Self)
     }
 
@@ -160,7 +160,7 @@ impl fmt::Display for ReleaseVersion {
 pub struct HttpApiVersion(Version);
 
 impl HttpApiVersion {
-    pub fn parse(value: impl AsRef<str>) -> Result<Self, AtmError> {
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, Error> {
         parse_semver(value.as_ref(), "ATM HTTP API version").map(Self)
     }
 
@@ -173,17 +173,17 @@ impl HttpApiVersion {
     }
 }
 
-fn parse_semver(value: &str, label: &str) -> Result<Version, AtmError> {
+fn parse_semver(value: &str, label: &str) -> Result<Version, Error> {
     let value = value.trim();
     if value.len() > MAX_VERSION_LENGTH {
-        return Err(AtmError::new(
-            AtmErrorCode::ClientDaemonVersionIncompatible,
+        return Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE,
             format!("{label} exceeds the {MAX_VERSION_LENGTH}-byte limit"),
         ));
     }
     Version::parse(value).map_err(|_| {
-        AtmError::new(
-            AtmErrorCode::ClientDaemonVersionIncompatible,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE,
             format!("invalid {label} `{value}`"),
         )
     })
@@ -244,7 +244,8 @@ pub enum CompatibilityVerdict {
         daemon_schema_version: u16,
         client_http_api_version: HttpApiVersion,
         daemon_http_api_version: HttpApiVersion,
-        code: AtmErrorCode,
+        #[serde(with = "atm_error::code_serde")]
+        code: sc_error::Code,
     },
 }
 
@@ -255,9 +256,11 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 pub struct RequestId(NonZeroU64);
 
 impl RequestId {
-    pub fn new(request_id: u64) -> Result<Self, AtmError> {
+    pub fn new(request_id: u64) -> Result<Self, Error> {
         let request_id = NonZeroU64::new(request_id).ok_or_else(|| {
-            AtmError::validation("ATM daemon protocol request_id must be non-zero")
+            atm_error::atm_message_validation_failed_default(
+                "ATM daemon protocol request_id must be non-zero",
+            )
         })?;
         Ok(Self(request_id))
     }
@@ -287,26 +290,26 @@ pub fn next_request_id() -> RequestId {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the endpoint cannot be represented by the current
+/// Returns [`Error`] when the endpoint cannot be represented by the current
 /// platform-local IPC implementation.
 #[cfg(not(windows))]
-pub fn daemon_local_ipc_name_from_path(endpoint_path: &Path) -> Result<Name<'static>, AtmError> {
+pub fn daemon_local_ipc_name_from_path(endpoint_path: &Path) -> Result<Name<'static>, Error> {
     endpoint_path
         .to_path_buf()
         .into_os_string()
         .to_fs_name::<GenericFilePath>()
         .map_err(|source| {
-            AtmError::daemon_unavailable(format!(
+            atm_error::atm_daemon_unavailable_default(format!(
                 "failed to map daemon local IPC endpoint {} to a supported platform-local IPC name",
                 endpoint_path.display()
             ))
-            .with_cause(source)
+            .with_source(source)
         })
 }
 
 #[cfg(windows)]
-pub fn daemon_local_ipc_name_from_path(_endpoint_path: &Path) -> Result<Name<'static>, AtmError> {
-    Err(AtmError::daemon_unavailable(
+pub fn daemon_local_ipc_name_from_path(_endpoint_path: &Path) -> Result<Name<'static>, Error> {
+    Err(atm_error::atm_daemon_unavailable_default(
         "Windows local IPC is retired; use the local HTTP endpoint record",
     ))
 }
@@ -551,8 +554,8 @@ mod tests {
     use crate::boundary::NudgeKind;
     use crate::clear::{ClearOutcome, ClearQuery, RemovedByClass};
     use crate::doctor::DoctorQuery;
-    use crate::error::AtmError;
-    use crate::error_codes::AtmErrorCode;
+    use sc_error::Error;
+
     use crate::list::{ListOutcome, ListQuery};
     use crate::read::{BucketCounts, MailboxQueryFilters, PeekQuery, ReadOutcome, ReadQuery};
     use crate::search::{SearchInput, SearchRequest, SearchResponse};
@@ -607,7 +610,7 @@ mod tests {
         Doctor(Box<super::DoctorReport>),
         Search(Box<super::SearchResponse>),
         RuntimeViewReloaded,
-        Error(super::AtmError),
+        Error(#[serde(with = "atm_error::error_serde")] super::Error),
     }
 
     #[test]
@@ -847,7 +850,7 @@ mod tests {
 
     #[test]
     fn protocol_error_round_trip_preserves_exact_code_and_message() {
-        let error = AtmError::member_not_found(TEST_SENDER, TEST_TEAM);
+        let error = atm_error::atm_member_not_found(TEST_SENDER, TEST_TEAM);
         let response = ResponseEnvelope::Error(error.clone());
         let round_trip: ResponseEnvelope =
             serde_json::from_slice(&serde_json::to_vec(&response).expect("serialize error"))
@@ -856,8 +859,11 @@ mod tests {
         let ResponseEnvelope::Error(round_trip) = round_trip else {
             panic!("expected error response");
         };
-        assert_eq!(round_trip, error);
-        assert_eq!(round_trip.code(), AtmErrorCode::MemberNotFound);
+        assert_eq!(
+            atm_error::ErrorWire::of(&round_trip),
+            atm_error::ErrorWire::of(&error)
+        );
+        assert!(round_trip.is(atm_error::ATM_MEMBER_NOT_FOUND));
     }
 
     fn test_atm_home_dir() -> PathBuf {
@@ -1342,7 +1348,9 @@ mod tests {
                 lifecycle: None,
             })),
             ResponseEnvelope::RuntimeViewReloaded,
-            ResponseEnvelope::Error(AtmError::validation("pinned 1.12 error")),
+            ResponseEnvelope::Error(atm_error::atm_message_validation_failed_default(
+                "pinned 1.12 error",
+            )),
         ]
     }
 

@@ -5,8 +5,8 @@ use crate::boundary::{
     TaskTransition, TeamNudgeTemplateOverrideRow,
 };
 use crate::boundary::{CronLifecycleEvent, CronName};
-use crate::error::AtmError;
 use crate::types::TaskId;
+use sc_error::Error;
 
 pub fn resolve_template(
     override_row: Option<TeamNudgeTemplateOverrideRow>,
@@ -26,7 +26,7 @@ pub fn qualified_sender_identity(event: &PostSendHookEvent) -> String {
 pub fn render_resolved_built_in_nudge(
     event: &PostSendHookEvent,
     template: &ResolvedBuiltInNudgeTemplate,
-) -> Result<Option<String>, AtmError> {
+) -> Result<Option<String>, Error> {
     let Some(template_body) = template.body.as_deref() else {
         return Ok(None);
     };
@@ -42,9 +42,9 @@ pub fn render_cron_lifecycle_nudge(
     template: &ResolvedBuiltInNudgeTemplate,
     name: &CronName,
     event: &CronLifecycleEvent,
-) -> Result<Option<String>, AtmError> {
+) -> Result<Option<String>, Error> {
     if template.kind != BuiltInNudgeTemplateKind::Cron {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "cron lifecycle rendering requires the cron template kind",
         ));
     }
@@ -81,11 +81,11 @@ pub(crate) fn render_built_in_nudge(
     event: &PostSendHookEvent,
     template_body: &str,
     open_tasks: &[TaskId],
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     render_template(template_body, &render_values(event, open_tasks))
 }
 
-pub(crate) fn validate_built_in_nudge_template_body(template_body: &str) -> Result<(), AtmError> {
+pub(crate) fn validate_built_in_nudge_template_body(template_body: &str) -> Result<(), Error> {
     render_template(
         template_body,
         &BTreeMap::from([
@@ -106,7 +106,7 @@ pub(crate) fn validate_built_in_nudge_template_body(template_body: &str) -> Resu
 }
 
 /// Validate a cron-only override at write time, before it reaches storage.
-pub(crate) fn validate_cron_nudge_template_body(template_body: &str) -> Result<(), AtmError> {
+pub(crate) fn validate_cron_nudge_template_body(template_body: &str) -> Result<(), Error> {
     render_template(
         template_body,
         &BTreeMap::from([
@@ -239,9 +239,9 @@ pub fn default_template(kind: BuiltInNudgeTemplateKind) -> &'static str {
 fn render_template(
     template: &str,
     values: &BTreeMap<&'static str, String>,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     if template.contains("{%") || template.contains("%}") {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "built-in nudge templates do not support Jinja or conditional blocks",
         ));
     }
@@ -252,13 +252,13 @@ fn render_template(
         output.push_str(&rest[..start]);
         let after_start = &rest[start + 2..];
         let Some(end) = after_start.find("}}") else {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "unterminated built-in nudge placeholder",
             ));
         };
         let key = after_start[..end].trim();
         let Some(value) = values.get(key) else {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "unsupported built-in nudge placeholder `{{{{{key}}}}}`"
             )));
         };
@@ -613,10 +613,6 @@ mod tests {
     fn unknown_placeholder_is_a_validation_error() {
         let error = render_built_in_nudge(&base_event(), "{{unknown}}", &[])
             .expect_err("unknown placeholder");
-        assert!(
-            error
-                .message()
-                .contains("unsupported built-in nudge placeholder")
-        );
+        assert!(atm_error::render(&error).contains("unsupported built-in nudge placeholder"));
     }
 }

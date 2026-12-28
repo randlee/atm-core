@@ -10,10 +10,10 @@
 )]
 
 use crate::config::AtmConfig;
-use crate::error::AtmError;
 use crate::schema::InboxMessage;
 use crate::types::{AgentName, IsoTimestamp, PaneId, TeamName};
 pub use atm_storage::contract::{RosterHarness, RosterMemberKind};
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -76,39 +76,39 @@ pub struct NonClaudeOutboundDeliveryResponse {
 pub trait RosterStoreDoctor: sealed::Sealed + Send + Sync {
     /// # Errors
     ///
-    /// Returns `AtmError` when durable roster-store diagnostics cannot be
+    /// Returns `Error` when durable roster-store diagnostics cannot be
     /// collected or summarized into the shared doctor report shape.
-    fn inspect_roster_store(&self) -> Result<RosterStoreDoctorReport, AtmError>;
+    fn inspect_roster_store(&self) -> Result<RosterStoreDoctorReport, Error>;
 }
 
 /// BOUNDARY-ConfigIngress — see docs/atm-core/boundaries.md.
 pub trait ConfigIngress: sealed::Sealed {
     /// # Errors
     ///
-    /// Returns `AtmError` when persisted ATM configuration cannot be loaded,
+    /// Returns `Error` when persisted ATM configuration cannot be loaded,
     /// parsed, or validated into typed models.
-    fn load_config(&self, request: ConfigLoadRequest) -> Result<ConfigLoadResponse, AtmError>;
+    fn load_config(&self, request: ConfigLoadRequest) -> Result<ConfigLoadResponse, Error>;
 }
 
 /// BOUNDARY-ConfigDoctor — see docs/atm-core/boundaries.md.
 pub trait ConfigDoctor: sealed::Sealed + Send + Sync {
     /// # Errors
     ///
-    /// Returns `AtmError` when config diagnostics cannot be collected or
+    /// Returns `Error` when config diagnostics cannot be collected or
     /// summarized into the shared doctor report shape.
-    fn inspect_config(&self) -> Result<ConfigDoctorReport, AtmError>;
+    fn inspect_config(&self) -> Result<ConfigDoctorReport, Error>;
 }
 
 /// BOUNDARY-NonClaudeOutbound — see docs/atm-core/boundaries.md.
 pub trait NonClaudeOutbound: sealed::Sealed {
     /// # Errors
     ///
-    /// Returns `AtmError` when non-Claude logical payload delivery cannot be
+    /// Returns `Error` when non-Claude logical payload delivery cannot be
     /// executed through the approved outbound boundary.
     fn deliver_payloads(
         &self,
         request: NonClaudeOutboundDeliveryRequest,
-    ) -> Result<NonClaudeOutboundDeliveryResponse, AtmError>;
+    ) -> Result<NonClaudeOutboundDeliveryResponse, Error>;
 }
 
 #[cfg(test)]
@@ -122,13 +122,13 @@ mod tests {
     impl sealed::Sealed for WitnessConfigDoctor {}
 
     impl RosterStoreDoctor for WitnessRosterStoreDoctor {
-        fn inspect_roster_store(&self) -> Result<RosterStoreDoctorReport, AtmError> {
+        fn inspect_roster_store(&self) -> Result<RosterStoreDoctorReport, Error> {
             Ok(RosterStoreDoctorReport::default())
         }
     }
 
     impl ConfigDoctor for WitnessConfigDoctor {
-        fn inspect_config(&self) -> Result<ConfigDoctorReport, AtmError> {
+        fn inspect_config(&self) -> Result<ConfigDoctorReport, Error> {
             Ok(ConfigDoctorReport::default())
         }
     }

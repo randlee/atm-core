@@ -30,9 +30,7 @@ pub mod descriptor_limit;
 /// Doctor-report types and health checks for the CLI surface.
 pub mod doctor;
 /// Shared ATM error types and recovery-oriented error helpers.
-pub mod error;
 /// Stable ATM-owned error-code registry used by core and CLI layers.
-pub mod error_codes;
 pub mod escalation_admin;
 /// Thin graft-facing daemon client traits.
 pub mod graft;
@@ -186,9 +184,9 @@ pub use send_to::{
     format_attachment_note, member_host, parse_picker_output, resolve_picker_recipient,
     stage_same_host_attachments, validate_landed_dir_stdout,
 };
-// The canonical `GraftEndpointStoreError` -> `AtmError` mapping. Every
+// The canonical `GraftEndpointStoreError` -> `Error` mapping. Every
 // dispatch path (HTTP handlers, the retained-runtime bridge) must produce the
-// same `AtmError` — and therefore the same HTTP status — for a given store
+// same `Error` — and therefore the same HTTP status — for a given store
 // error; see the doc comment on `service_runtime::graft_store_error`.
 pub use service_runtime::graft_store_error;
 pub use service_runtime::{

@@ -5,7 +5,6 @@ use crate::api::{ApiRequest, ApiResponse, DaemonApiClient};
 use crate::boundary;
 use crate::clear;
 use crate::doctor;
-use crate::error::AtmError;
 use crate::list;
 use crate::observability::{
     AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, AtmObservabilityHealthState, CommandEvent,
@@ -15,10 +14,11 @@ use crate::protocol::{RequestEnvelope, ResponseEnvelope, SendResponseEnvelope};
 use crate::read;
 use crate::send;
 use async_trait::async_trait;
+use sc_error::Error;
 
 #[derive(Clone)]
 pub struct FakeClientTransport {
-    handler: Arc<dyn Fn(RequestEnvelope) -> Result<ResponseEnvelope, AtmError> + Send + Sync>,
+    handler: Arc<dyn Fn(RequestEnvelope) -> Result<ResponseEnvelope, Error> + Send + Sync>,
 }
 
 impl std::fmt::Debug for FakeClientTransport {
@@ -31,7 +31,7 @@ impl std::fmt::Debug for FakeClientTransport {
 impl FakeClientTransport {
     pub fn new<F>(handler: F) -> Self
     where
-        F: Fn(RequestEnvelope) -> Result<ResponseEnvelope, AtmError> + Send + Sync + 'static,
+        F: Fn(RequestEnvelope) -> Result<ResponseEnvelope, Error> + Send + Sync + 'static,
     {
         Self {
             handler: Arc::new(handler),
@@ -45,7 +45,7 @@ impl FakeClientTransport {
     /// façades pending their separately scoped end-to-end activation.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
-    pub fn execute_for_test(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    pub fn execute_for_test(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         (self.handler)(request.into_inner()).map(ApiResponse::new)
     }
 }
@@ -54,7 +54,7 @@ impl boundary::sealed::Sealed for FakeClientTransport {}
 
 #[async_trait]
 impl DaemonApiClient for FakeClientTransport {
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         (self.handler)(request.into_inner()).map(ApiResponse::new)
     }
 }
@@ -64,7 +64,7 @@ pub struct LoopbackClientTransport {
     async_handler: Option<Arc<AsyncLoopbackHandler>>,
 }
 
-type AsyncLoopbackHandler = dyn Fn(ApiRequest) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send>>
+type AsyncLoopbackHandler = dyn Fn(ApiRequest) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send>>
     + Send
     + Sync;
 
@@ -89,7 +89,7 @@ impl LoopbackClientTransport {
         handler: F,
     ) -> Self
     where
-        F: Fn(ApiRequest) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send>>
+        F: Fn(ApiRequest) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send>>
             + Send
             + Sync
             + 'static,
@@ -103,11 +103,11 @@ impl LoopbackClientTransport {
     /// Synchronous deterministic dispatch for legacy synchronous test façades.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
-    pub fn execute_for_test(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    pub fn execute_for_test(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         self.execute_inner(request)
     }
 
-    fn execute_inner(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    fn execute_inner(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         let response = match request.into_inner() {
             RequestEnvelope::Write(request) => {
                 send::write_mail(*request, self.observability.as_ref()).map(|outcome| match outcome
@@ -120,24 +120,28 @@ impl LoopbackClientTransport {
                     }
                 })
             }
-            RequestEnvelope::CompatibilityPreflight(_) => Err(AtmError::daemon_unavailable(
-                "loopback compatibility preflight is not wired outside the daemon runtime",
-            )),
-            RequestEnvelope::Heartbeat(_) => Err(AtmError::daemon_unavailable(
+            RequestEnvelope::CompatibilityPreflight(_) => {
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "loopback compatibility preflight is not wired outside the daemon runtime",
+                ))
+            }
+            RequestEnvelope::Heartbeat(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "loopback heartbeat transport is not wired outside the daemon runtime",
             )),
-            RequestEnvelope::QueueGetNext(_) => Err(AtmError::daemon_unavailable(
+            RequestEnvelope::QueueGetNext(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "loopback queue pull transport is not wired outside the daemon runtime",
             )),
-            RequestEnvelope::TaskMove(_) => Err(AtmError::daemon_unavailable(
+            RequestEnvelope::TaskMove(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "loopback task move transport is not wired outside the daemon runtime",
             )),
             RequestEnvelope::GraftReceiverRegister(_)
             | RequestEnvelope::GraftReceiverRefresh(_)
             | RequestEnvelope::GraftReceiverUnregister(_)
-            | RequestEnvelope::GraftReceiverLookup { .. } => Err(AtmError::daemon_unavailable(
-                "loopback graft receiver transport is not wired outside the daemon runtime",
-            )),
+            | RequestEnvelope::GraftReceiverLookup { .. } => {
+                Err(atm_error::atm_daemon_unavailable_default(
+                    "loopback graft receiver transport is not wired outside the daemon runtime",
+                ))
+            }
             RequestEnvelope::List(query) => {
                 list::list_mail(query, self.observability.as_ref()).map(ResponseEnvelope::List)
             }
@@ -159,10 +163,10 @@ impl LoopbackClientTransport {
                     )
                 })
                 .map(|report| ResponseEnvelope::Doctor(Box::new(report))),
-            RequestEnvelope::Search(_) => Err(AtmError::daemon_unavailable(
+            RequestEnvelope::Search(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "loopback search transport is not wired outside the replacement daemon runtime",
             )),
-            RequestEnvelope::ReloadRuntimeView => Err(AtmError::daemon_unavailable(
+            RequestEnvelope::ReloadRuntimeView => Err(atm_error::atm_daemon_unavailable_default(
                 "runtime reload requires the running daemon control plane",
             )),
             RequestEnvelope::HookRegister(_)
@@ -171,7 +175,7 @@ impl LoopbackClientTransport {
             | RequestEnvelope::CronStart(_)
             | RequestEnvelope::CronTrigger(_)
             | RequestEnvelope::CronEnd(_)
-            | RequestEnvelope::CronList(_) => Err(AtmError::daemon_unavailable(
+            | RequestEnvelope::CronList(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "loopback hook and cron transport is not wired outside the daemon runtime",
             )),
         };
@@ -183,7 +187,7 @@ impl boundary::sealed::Sealed for LoopbackClientTransport {}
 
 #[async_trait]
 impl DaemonApiClient for LoopbackClientTransport {
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         if let Some(handler) = &self.async_handler {
             return handler(request).await;
         }
@@ -197,19 +201,19 @@ pub struct HealthyObservability;
 impl boundary::sealed::Sealed for HealthyObservability {}
 
 impl ObservabilityPort for HealthyObservability {
-    fn emit(&self, _event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, _event: CommandEvent) -> Result<(), Error> {
         Ok(())
     }
 
-    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, Error> {
         Ok(AtmLogSnapshot::default())
     }
 
-    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, Error> {
         Ok(LogTailSession::empty())
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, Error> {
         Ok(AtmObservabilityHealth {
             active_log_path: None,
             logging_state: AtmObservabilityHealthState::Healthy,

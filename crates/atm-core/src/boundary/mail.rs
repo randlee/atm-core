@@ -1,7 +1,7 @@
-use crate::error::AtmError;
 use crate::schema::{AtmMessageId, ThreadMode};
 use crate::types::{AgentName, ChatId, IsoTimestamp, TaskId, TeamName};
 use atm_storage::contract::MessageKey;
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 
 use super::sealed;
@@ -95,7 +95,7 @@ pub struct MailStoreDoctorReport {
 pub trait MailStoreDoctor: sealed::Sealed + Send + Sync {
     /// # Errors
     ///
-    /// Returns `AtmError` when durable mail-store diagnostics cannot be
+    /// Returns `Error` when durable mail-store diagnostics cannot be
     /// collected or summarized into the shared doctor report shape.
-    fn inspect_mail_store(&self) -> Result<MailStoreDoctorReport, AtmError>;
+    fn inspect_mail_store(&self) -> Result<MailStoreDoctorReport, Error>;
 }

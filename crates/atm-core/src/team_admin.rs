@@ -8,10 +8,10 @@ use crate::boundary::{
     TeamNudgeTemplateOverrideMode,
 };
 use crate::delivery_channel::LocalMessageReceivedBackend;
-use crate::error::AtmError;
 use crate::schema::HomeDirPath;
 use crate::types::{AgentName, HostName, ModelName, PaneId, TeamName};
 use atm_storage::{RETIRED_TEMPLATE_KINDS, RosterSnapshot, RosterStore};
+use sc_error::Error;
 
 #[path = "team_admin/filesystem.rs"]
 mod filesystem;
@@ -100,7 +100,7 @@ pub struct BackupRequest {
 }
 
 impl BackupRequest {
-    pub fn new(home_dir: PathBuf, team: &str) -> Result<Self, AtmError> {
+    pub fn new(home_dir: PathBuf, team: &str) -> Result<Self, Error> {
         Ok(Self {
             home_dir,
             team: team.parse()?,
@@ -132,7 +132,7 @@ impl RestoreRequest {
         team: &str,
         from: Option<PathBuf>,
         dry_run: bool,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             home_dir,
             team: team.parse()?,
@@ -191,9 +191,9 @@ impl SetNudgeTemplateOverrideRequest {
         team: &str,
         kind: &str,
         template_body: String,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         if template_body.trim().is_empty() {
-            return Err(AtmError::empty_nudge_template_body());
+            return Err(atm_error::atm_nudge_template_body_empty());
         }
         Ok(Self {
             caller_team,
@@ -213,7 +213,7 @@ pub struct DisableNudgeTemplateOverrideRequest {
 }
 
 impl DisableNudgeTemplateOverrideRequest {
-    pub fn new(caller_team: TeamName, team: &str, kind: &str) -> Result<Self, AtmError> {
+    pub fn new(caller_team: TeamName, team: &str, kind: &str) -> Result<Self, Error> {
         Ok(Self {
             caller_team,
             team: team.parse()?,
@@ -231,7 +231,7 @@ pub struct ClearNudgeTemplateOverrideRequest {
 }
 
 impl ClearNudgeTemplateOverrideRequest {
-    pub fn new(caller_team: TeamName, team: &str, kind: &str) -> Result<Self, AtmError> {
+    pub fn new(caller_team: TeamName, team: &str, kind: &str) -> Result<Self, Error> {
         match kind.parse::<BuiltInNudgeTemplateKind>() {
             Ok(_) => {}
             Err(_) if RETIRED_TEMPLATE_KINDS.contains(&kind) => {}
@@ -277,7 +277,7 @@ fn replace_roster(
     store: &dyn RosterStore,
     team: &TeamName,
     members: &[RosterEntry],
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     store.save_roster(&RosterSnapshot {
         team_name: team.clone(),
         members: members.to_vec(),
@@ -289,12 +289,12 @@ fn replace_roster(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the canonical ATM roster store cannot enumerate
+/// Returns [`Error`] when the canonical ATM roster store cannot enumerate
 /// teams or load roster snapshots for summary counts.
 pub fn list_teams_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     current_team: TeamName,
-) -> Result<TeamsList, AtmError> {
+) -> Result<TeamsList, Error> {
     let mut teams = roster_store
         .list_teams()?
         .into_iter()
@@ -317,12 +317,12 @@ pub fn list_teams_with_roster_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the canonical ATM roster store cannot load the
+/// Returns [`Error`] when the canonical ATM roster store cannot load the
 /// target team roster or when the team is absent from canonical ATM state.
 pub fn list_members_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     query: MembersQuery,
-) -> Result<MembersList, AtmError> {
+) -> Result<MembersList, Error> {
     projection::list_members_from_roster_store(roster_store, query)
 }
 
@@ -330,12 +330,12 @@ pub fn list_members_with_roster_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the team/config is missing or backup directory/file
+/// Returns [`Error`] when the team/config is missing or backup directory/file
 /// creation fails.
 pub fn backup_team_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     request: BackupRequest,
-) -> Result<BackupOutcome, AtmError> {
+) -> Result<BackupOutcome, Error> {
     filesystem::backup_team_from_roster_store(roster_store, request)
 }
 
@@ -343,13 +343,13 @@ pub fn backup_team_with_roster_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when backup discovery, staging/live restore work, or
+/// Returns [`Error`] when backup discovery, staging/live restore work, or
 /// config-last persistence fails. Failure to remove the restore marker after a
 /// successful restore is degraded to a warning-only follow-up path.
 pub fn restore_team_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     request: RestoreRequest,
-) -> Result<RestoreResult, AtmError> {
+) -> Result<RestoreResult, Error> {
     restore::restore_team_with_roster_store(roster_store, request)
 }
 
@@ -357,12 +357,12 @@ pub fn restore_team_with_roster_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when caller-team validation fails or the override row
+/// Returns [`Error`] when caller-team validation fails or the override row
 /// cannot be persisted through the shared override-store boundary.
 pub fn set_nudge_template_override_with_store(
     override_store: &(dyn NudgeTemplateOverrideStore + Send + Sync),
     request: SetNudgeTemplateOverrideRequest,
-) -> Result<SetNudgeTemplateOverrideOutcome, AtmError> {
+) -> Result<SetNudgeTemplateOverrideOutcome, Error> {
     validate_nudge_template_override_team(&request.caller_team, &request.team)?;
     if request.kind == BuiltInNudgeTemplateKind::Cron {
         crate::send::nudge_template::validate_cron_nudge_template_body(&request.template_body)?;
@@ -392,12 +392,12 @@ pub fn set_nudge_template_override_with_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when caller-team validation fails or the disabled row
+/// Returns [`Error`] when caller-team validation fails or the disabled row
 /// cannot be persisted through the shared override-store boundary.
 pub fn disable_nudge_template_override_with_store(
     override_store: &(dyn NudgeTemplateOverrideStore + Send + Sync),
     request: DisableNudgeTemplateOverrideRequest,
-) -> Result<DisableNudgeTemplateOverrideOutcome, AtmError> {
+) -> Result<DisableNudgeTemplateOverrideOutcome, Error> {
     validate_nudge_template_override_team(&request.caller_team, &request.team)?;
     let row = override_store.disable_template_override(&request.team, request.kind)?;
     debug_assert!(matches!(row.mode, TeamNudgeTemplateOverrideMode::Disabled));
@@ -413,12 +413,12 @@ pub fn disable_nudge_template_override_with_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when caller-team validation fails or the clear
+/// Returns [`Error`] when caller-team validation fails or the clear
 /// operation cannot complete through the shared override-store boundary.
 pub fn clear_nudge_template_override_with_store(
     override_store: &(dyn NudgeTemplateOverrideStore + Send + Sync),
     request: ClearNudgeTemplateOverrideRequest,
-) -> Result<ClearNudgeTemplateOverrideOutcome, AtmError> {
+) -> Result<ClearNudgeTemplateOverrideOutcome, Error> {
     validate_nudge_template_override_team(&request.caller_team, &request.team)?;
     let cleared = override_store.clear_template_override(&request.team, &request.kind)?;
     Ok(ClearNudgeTemplateOverrideOutcome {
@@ -432,9 +432,9 @@ pub fn clear_nudge_template_override_with_store(
 fn validate_nudge_template_override_team(
     caller_team: &TeamName,
     team: &TeamName,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if caller_team != team {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "caller team '{}' does not match nudge-template target team '{}'",
             caller_team, team
         )));
@@ -475,7 +475,7 @@ mod tests {
         BuiltInNudgeTemplateKind, NudgeTemplateOverrideStore, RosterEntry, RosterHarness,
         RosterMemberKind, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow,
     };
-    use crate::error_codes::AtmErrorCode;
+
     use crate::schema::{HOME_DIR_METADATA_KEY, TeamConfig, WORKSPACE_ROOT_METADATA_KEY};
     use crate::test_support::{
         EnvGuard, ROLE_TEAM_LEAD, TEST_ARCH_CTM, TEST_RECIPIENT, TEST_SENDER, TEST_TEAM,
@@ -497,7 +497,7 @@ mod tests {
     }
 
     impl RecordingRosterStore {
-        fn load_roster(&self, team: &TeamName) -> Result<Vec<RosterEntry>, crate::error::AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<Vec<RosterEntry>, Error> {
             Ok(atm_storage::RosterStore::load_roster(self, team)?.members)
         }
 
@@ -513,10 +513,7 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for RecordingNudgeTemplateOverrideStore {}
 
     impl atm_storage::RosterStore for RecordingRosterStore {
-        fn load_roster(
-            &self,
-            team: &TeamName,
-        ) -> Result<atm_storage::RosterSnapshot, crate::error::AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, Error> {
             Ok(atm_storage::RosterSnapshot {
                 team_name: team.clone(),
                 members: self
@@ -530,10 +527,7 @@ mod tests {
             })
         }
 
-        fn save_roster(
-            &self,
-            roster: &atm_storage::RosterSnapshot,
-        ) -> Result<(), crate::error::AtmError> {
+        fn save_roster(&self, roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
             self.teams
                 .lock()
                 .expect("roster store lock")
@@ -541,7 +535,7 @@ mod tests {
             Ok(())
         }
 
-        fn list_teams(&self) -> Result<Vec<TeamName>, crate::error::AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             Ok(self
                 .teams
                 .lock()
@@ -556,16 +550,14 @@ mod tests {
         fn list_stale_template_override_kinds(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, crate::error::AtmError>
-        {
+        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, Error> {
             Ok(Vec::new())
         }
 
         fn list_template_overrides(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, crate::error::AtmError>
-        {
+        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             Ok(self
                 .rows
                 .lock()
@@ -579,7 +571,7 @@ mod tests {
             &self,
             team: &TeamName,
             kind: BuiltInNudgeTemplateKind,
-        ) -> Result<Option<TeamNudgeTemplateOverrideRow>, crate::error::AtmError> {
+        ) -> Result<Option<TeamNudgeTemplateOverrideRow>, Error> {
             Ok(self
                 .rows
                 .lock()
@@ -593,9 +585,9 @@ mod tests {
             team: &TeamName,
             kind: BuiltInNudgeTemplateKind,
             template_body: &str,
-        ) -> Result<TeamNudgeTemplateOverrideRow, crate::error::AtmError> {
+        ) -> Result<TeamNudgeTemplateOverrideRow, Error> {
             if template_body.trim().is_empty() {
-                return Err(crate::error::AtmError::empty_nudge_template_body());
+                return Err(atm_error::atm_nudge_template_body_empty());
             }
             let row = TeamNudgeTemplateOverrideRow {
                 team_name: team.clone(),
@@ -616,7 +608,7 @@ mod tests {
             &self,
             team: &TeamName,
             kind: BuiltInNudgeTemplateKind,
-        ) -> Result<TeamNudgeTemplateOverrideRow, crate::error::AtmError> {
+        ) -> Result<TeamNudgeTemplateOverrideRow, Error> {
             let row = TeamNudgeTemplateOverrideRow {
                 team_name: team.clone(),
                 kind,
@@ -630,11 +622,7 @@ mod tests {
             Ok(row)
         }
 
-        fn clear_template_override(
-            &self,
-            team: &TeamName,
-            kind: &str,
-        ) -> Result<bool, crate::error::AtmError> {
+        fn clear_template_override(&self, team: &TeamName, kind: &str) -> Result<bool, Error> {
             let Ok(kind) = kind.parse::<BuiltInNudgeTemplateKind>() else {
                 return Ok(false);
             };
@@ -690,7 +678,7 @@ mod tests {
         )
         .expect_err("invalid member");
 
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 
     #[test]
@@ -722,12 +710,8 @@ mod tests {
         let error = add_member_with_roster_store(&roster_store, request)
             .expect_err("reserved sender must be rejected");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(
-            error
-                .message()
-                .contains("atm-daemon is a reserved sender name")
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("atm-daemon is a reserved sender name"));
         assert_eq!(
             roster_store
                 .load_roster(&TEST_TEAM.parse().expect("team"))
@@ -773,12 +757,8 @@ mod tests {
         )
         .expect_err("reserved sender must be rejected");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(
-            error
-                .message()
-                .contains("atm-daemon is a reserved sender name")
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("atm-daemon is a reserved sender name"));
         assert_eq!(
             roster_store
                 .load_roster(&TEST_TEAM.parse().expect("team"))
@@ -827,7 +807,7 @@ mod tests {
             },
         )
         .expect_err("Herdr grammar must be strict");
-        assert!(error.message().contains("^[a-z][a-z0-9_-]{0,31}$"));
+        assert!(atm_error::render(&error).contains("^[a-z][a-z0-9_-]{0,31}$"));
     }
 
     #[test]
@@ -891,7 +871,7 @@ mod tests {
         )
         .expect_err("invalid team");
 
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 
     #[test]
@@ -1023,9 +1003,9 @@ mod tests {
         )
         .expect_err("invalid persisted agent id");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("invalid persisted agentId"));
-        assert!(error.message().contains("bad/agent/id"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("invalid persisted agentId"));
+        assert!(atm_error::render(&error).contains("bad/agent/id"));
     }
 
     #[test]
@@ -1215,7 +1195,7 @@ mod tests {
         .expect("request")
         .with_host(Some("has a space"))
         .expect_err("invalid host must be rejected");
-        assert!(error.detail().to_lowercase().contains("host"));
+        assert!(error.fields().message.to_lowercase().contains("host"));
     }
 
     /// ADR-055 decision (e) round trip on `update-member`: setting `--host`
@@ -1422,8 +1402,8 @@ mod tests {
         .with_max_tasks(Some(0)) else {
             panic!("max_tasks 0 must be refused");
         };
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("at least 1"), "{error}");
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("at least 1"), "{error}");
     }
 
     #[test]
@@ -1602,8 +1582,8 @@ mod tests {
         )
         .expect_err("caller team mismatch");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("caller team"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("caller team"));
     }
 
     #[test]
@@ -1634,8 +1614,8 @@ mod tests {
         )
         .expect_err("missing caller");
 
-        assert_eq!(error.code(), AtmErrorCode::MemberNotFound);
-        assert!(error.message().contains(TEST_SENDER));
+        assert!(error.is(atm_error::ATM_MEMBER_NOT_FOUND));
+        assert!(atm_error::render(&error).contains(TEST_SENDER));
     }
 
     #[test]
@@ -1666,7 +1646,7 @@ mod tests {
         )
         .expect_err("missing member");
 
-        assert_eq!(error.code(), AtmErrorCode::MemberNotFound);
+        assert!(error.is(atm_error::ATM_MEMBER_NOT_FOUND));
     }
 
     #[test]
@@ -1780,7 +1760,7 @@ mod tests {
         )
         .expect_err("missing member");
 
-        assert_eq!(error.code(), AtmErrorCode::MemberNotFound);
+        assert!(error.is(atm_error::ATM_MEMBER_NOT_FOUND));
         assert_eq!(
             roster_store
                 .load_roster(&TEST_TEAM.parse().expect("team"))
@@ -1807,8 +1787,8 @@ mod tests {
         )
         .expect_err("cross-team caller");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("caller team"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("caller team"));
         assert_eq!(
             roster_store
                 .load_roster(&TEST_TEAM.parse().expect("team"))
@@ -1835,8 +1815,8 @@ mod tests {
         )
         .expect_err("missing caller");
 
-        assert_eq!(error.code(), AtmErrorCode::MemberNotFound);
-        assert!(error.message().contains(TEST_SENDER));
+        assert!(error.is(atm_error::ATM_MEMBER_NOT_FOUND));
+        assert!(atm_error::render(&error).contains(TEST_SENDER));
         assert_eq!(
             roster_store
                 .load_roster(&TEST_TEAM.parse().expect("team"))
@@ -1882,12 +1862,8 @@ mod tests {
         )
         .expect_err("invalid kind");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(
-            error
-                .message()
-                .contains("unsupported built-in nudge template kind")
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("unsupported built-in nudge template kind"));
     }
 
     #[test]
@@ -1900,7 +1876,7 @@ mod tests {
         )
         .expect_err("empty body");
 
-        assert_eq!(error.code(), AtmErrorCode::EmptyNudgeTemplateBody);
+        assert!(error.is(atm_error::ATM_NUDGE_TEMPLATE_BODY_EMPTY));
     }
 
     #[test]
@@ -1918,12 +1894,8 @@ mod tests {
         )
         .expect_err("unknown placeholder");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(
-            error
-                .message()
-                .contains("unsupported built-in nudge placeholder")
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("unsupported built-in nudge placeholder"));
         assert!(
             override_store
                 .load_template_override(
@@ -1950,8 +1922,8 @@ mod tests {
         )
         .expect_err("caller mismatch");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("caller team"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("caller team"));
     }
 
     #[test]
@@ -2108,8 +2080,8 @@ mod tests {
         )
         .expect_err("invalid model");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("model"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("model"));
     }
 
     #[test]
@@ -2119,7 +2091,7 @@ mod tests {
         let error =
             BackupRequest::new(tempdir.path().to_path_buf(), "../evil").expect_err("invalid team");
 
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 
     #[test]
@@ -2129,6 +2101,6 @@ mod tests {
         let error = RestoreRequest::new(tempdir.path().to_path_buf(), "../evil", None, false)
             .expect_err("invalid team");
 
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 }

@@ -5,8 +5,8 @@ pub use atm_storage::schema::{AlertKind, AtmMessageId, InboxMessage, PendingAck,
 
 use serde_json::{Map, Value};
 
-use crate::error::AtmError;
 use crate::types::{HostName, IsoTimestamp};
+use sc_error::Error;
 
 const AUTHENTICATED_SOURCE_HOST_KEY: &str = "sourceHost";
 const PEER_OUTBOUND_KEY: &str = "peerOutbound";
@@ -22,24 +22,21 @@ pub(crate) fn clear_transport_delivery_metadata(message: &mut InboxMessage) {
 
 /// Returns the source host that the HTTPS adapter authenticated for this
 /// immutable inbound message. Local messages intentionally have no value.
-pub(crate) fn authenticated_source_host(
-    message: &InboxMessage,
-) -> Result<Option<HostName>, AtmError> {
+pub(crate) fn authenticated_source_host(message: &InboxMessage) -> Result<Option<HostName>, Error> {
     let Some(value) = message.extra.get(AUTHENTICATED_SOURCE_HOST_KEY) else {
         return Ok(None);
     };
     let value = value.as_str().ok_or_else(|| {
-        AtmError::mailbox_read("persisted authenticated source host is not a string")
+        atm_error::atm_mailbox_read_failed("persisted authenticated source host is not a string")
     })?;
-    value
-        .parse()
-        .map(Some)
-        .map_err(|_| AtmError::mailbox_read("persisted authenticated source host is invalid"))
+    value.parse().map(Some).map_err(|_| {
+        atm_error::atm_mailbox_read_failed("persisted authenticated source host is invalid")
+    })
 }
 
 /// Returns the direct-peer destination retained on an origin message.
 /// This is routing metadata, never peer provenance or replay state.
-pub(crate) fn peer_delivery_target(message: &InboxMessage) -> Result<Option<HostName>, AtmError> {
+pub(crate) fn peer_delivery_target(message: &InboxMessage) -> Result<Option<HostName>, Error> {
     let Some(value) = message.extra.get(PEER_OUTBOUND_KEY) else {
         return Ok(None);
     };
@@ -47,10 +44,12 @@ pub(crate) fn peer_delivery_target(message: &InboxMessage) -> Result<Option<Host
         .as_object()
         .and_then(|object| object.get("host"))
         .and_then(Value::as_str)
-        .ok_or_else(|| AtmError::mailbox_read("persisted peer outbound host is invalid"))?;
+        .ok_or_else(|| {
+            atm_error::atm_mailbox_read_failed("persisted peer outbound host is invalid")
+        })?;
     host.parse()
         .map(Some)
-        .map_err(|_| AtmError::mailbox_read("persisted peer outbound host is invalid"))
+        .map_err(|_| atm_error::atm_mailbox_read_failed("persisted peer outbound host is invalid"))
 }
 
 /// Persists only adapter-authenticated source-host metadata; callers must not

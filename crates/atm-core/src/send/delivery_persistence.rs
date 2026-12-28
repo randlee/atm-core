@@ -1,5 +1,6 @@
 use crate::schema::InboxMessage;
-use atm_storage::{AgentName, AtmError, Message, TaskCloseOutcome};
+use atm_storage::{AgentName, Message, TaskCloseOutcome};
+use sc_error::Error;
 
 use super::WarningEntry;
 
@@ -31,16 +32,16 @@ pub(crate) struct DeliveryPersistenceResult {
     pub(crate) task_assignee: Option<AgentName>,
     pub(crate) queued_position: Option<u32>,
     pub(crate) reassign_notice: Option<Message>,
-    pub(crate) task_rejection: Option<AtmError>,
+    pub(crate) task_rejection: Option<Error>,
     pub(crate) warnings: Vec<WarningEntry>,
-    pub(crate) operation: Result<(), AtmError>,
+    pub(crate) operation: Result<(), Error>,
     pub(crate) task_events: Vec<atm_storage::TaskEventRow>,
 }
 
 impl DeliveryPersistenceResult {
     pub(crate) fn with_committed_task_write(
         mut self,
-        operation: Result<(), AtmError>,
+        operation: Result<(), Error>,
         task_events: Vec<atm_storage::TaskEventRow>,
     ) -> Self {
         if operation.is_err() {
@@ -133,7 +134,7 @@ impl DeliveryPersistenceResult {
     }
 
     #[must_use]
-    pub(crate) fn with_task_rejection(mut self, task_rejection: Option<AtmError>) -> Self {
+    pub(crate) fn with_task_rejection(mut self, task_rejection: Option<Error>) -> Self {
         if task_rejection.is_some() {
             // The writer retained this report without task linkage. Keep the
             // post-write snapshot identical so hook routing observes an

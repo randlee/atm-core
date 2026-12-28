@@ -21,7 +21,6 @@ use crate::boundary::{
 use crate::config::AtmConfig;
 use crate::delivery_execution::{DeliveryExecutionDisposition, execute_delivery_plan};
 use crate::delivery_policy::{DeliveryEventFamily, DeliveryHarnessPath, DeliveryRecipientSnapshot};
-use crate::error::{AtmError, AtmErrorCode};
 use crate::observability::{
     AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, AtmObservabilityHealthState, CommandEvent,
     LogTailSession, ObservabilityPort,
@@ -34,6 +33,7 @@ use crate::service_runtime::RetainedServiceRuntime;
 use crate::service_runtime_store::RetainedMailboxRuntime;
 use crate::test_support::{EnvGuard, TEST_SENDER, TEST_TEAM};
 use crate::types::{AgentName, CommandAction, IsoTimestamp, PaneId, TaskId, TeamName};
+use sc_error::Error;
 
 #[test]
 fn writer_rejects_task_op_on_foreign_team_or_host_recipient() {
@@ -53,19 +53,11 @@ fn writer_rejects_task_op_on_foreign_team_or_host_recipient() {
     .unwrap();
     request.task_op = Some(atm_storage::TaskOp::Start);
     let foreign = super::validate_task_request(&mut request).expect_err("foreign team");
-    assert!(
-        foreign
-            .message()
-            .contains("task commands are local-team only")
-    );
+    assert!(atm_error::render(&foreign).contains("task commands are local-team only"));
 
     request.to = Some("recipient@local-team.example.test".parse().unwrap());
     let hosted = super::validate_task_request(&mut request).expect_err("host target");
-    assert!(
-        hosted
-            .message()
-            .contains("task commands are local-team only")
-    );
+    assert!(atm_error::render(&hosted).contains("task commands are local-team only"));
 }
 
 #[test]
@@ -101,8 +93,8 @@ fn legacy_task_complete_request_closes_the_task() {
     mismatch.task_id = Some("T1".parse().expect("task id"));
     mismatch.task_complete = Some("T2".parse().expect("task id"));
     let error = super::validate_task_request(&mut mismatch).expect_err("mismatch rejected");
-    assert!(error.message().contains("name different tasks"));
-    assert!(error.message().contains("Recovery:"));
+    assert!(atm_error::render(&error).contains("name different tasks"));
+    assert!(atm_error::render(&error).contains("Recovery:"));
 
     let mut explicit = mismatch;
     explicit.task_op = Some(atm_storage::TaskOp::Start);
@@ -154,17 +146,17 @@ pub(super) fn install_home_env(home_dir: &Path) -> EnvGuard {
 
 #[test]
 fn warning_render_keeps_catalog_recovery_singleton() {
-    let error = AtmError::new(
-        AtmErrorCode::ConfigParseFailed,
+    let error = atm_error::from_code_with_defaults(
+        atm_error::ATM_CONFIG_PARSE_FAILED,
         "post-send hook configuration is invalid",
     );
     let warning = WarningEntry::with_code(
         error.code(),
         format!(
             "warning: post-send hook config lookup failed: {}.",
-            error.message()
+            atm_error::render(&error)
         ),
-        Some(error.message()),
+        Some(atm_error::render(&error)),
     );
 
     assert_eq!(warning.render().matches("Recovery:").count(), 1);
@@ -212,7 +204,7 @@ impl TestRuntime {
 
 impl crate::boundary::sealed::Sealed for TestRuntime {}
 impl RetainedServiceRuntime for TestRuntime {
-    fn load_config(&self, _current_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
+    fn load_config(&self, _current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
         Ok(None)
     }
 
@@ -221,7 +213,7 @@ impl RetainedServiceRuntime for TestRuntime {
         home_dir: &Path,
         _team: &TeamName,
         _agent: &AgentName,
-    ) -> Result<PathBuf, AtmError> {
+    ) -> Result<PathBuf, Error> {
         Ok(home_dir.join("inbox.jsonl"))
     }
 
@@ -230,7 +222,7 @@ impl RetainedServiceRuntime for TestRuntime {
         _home_dir: &Path,
         _team: &TeamName,
         _agent: &AgentName,
-    ) -> Result<Option<IsoTimestamp>, AtmError> {
+    ) -> Result<Option<IsoTimestamp>, Error> {
         Ok(None)
     }
 
@@ -240,7 +232,7 @@ impl RetainedServiceRuntime for TestRuntime {
         _team: &TeamName,
         _agent: &AgentName,
         _timestamp: IsoTimestamp,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         Ok(())
     }
 
@@ -248,7 +240,7 @@ impl RetainedServiceRuntime for TestRuntime {
         &self,
         recipient: &DeliveryRecipientSnapshot,
         messages: &[InboxMessage],
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         self.non_claude_deliveries
             .lock()
             .expect("non-claude deliveries lock")
@@ -339,7 +331,7 @@ impl RetainedMailboxRuntime for TestRuntime {
         &self,
         source: &atm_storage::contract::AcknowledgementSource,
         builder: Arc<dyn atm_storage::contract::AcknowledgementReplyBuilder>,
-    ) -> Result<atm_storage::contract::AcknowledgementCommit, AtmError> {
+    ) -> Result<atm_storage::contract::AcknowledgementCommit, Error> {
         let mut records = self
             .persisted_records
             .lock()
@@ -351,12 +343,16 @@ impl RetainedMailboxRuntime for TestRuntime {
                     && record.agent == source.agent
                     && record.envelope.message_id == Some(source.message_id)
             })
-            .ok_or_else(|| AtmError::validation("acknowledgement source was not found"))?;
+            .ok_or_else(|| {
+                atm_error::atm_message_validation_failed_default(
+                    "acknowledgement source was not found",
+                )
+            })?;
         let mut acknowledged_source = records[source_index].clone();
         if acknowledged_source.envelope.pending_ack_at.is_none()
             || acknowledged_source.envelope.acknowledged_at.is_some()
         {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "acknowledgement source is not pending acknowledgement",
             ));
         }
@@ -365,7 +361,7 @@ impl RetainedMailboxRuntime for TestRuntime {
                 && record.agent == source.agent
                 && record.envelope.parent_message_id == Some(source.message_id)
         }) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "acknowledgement source already has a successor",
             ));
         }
@@ -394,8 +390,7 @@ impl RetainedMailboxRuntime for TestRuntime {
         home_dir: &Path,
         record: Message,
         _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         let existing =
             self.load_message_record(home_dir, &record.team, &record.agent, &record.message_key)?;
         if existing.is_none() {
@@ -413,7 +408,7 @@ impl RetainedMailboxRuntime for TestRuntime {
         _team: &TeamName,
         _agent: &AgentName,
         _limit: Option<usize>,
-    ) -> Result<Vec<MailboxMetadataRow>, AtmError> {
+    ) -> Result<Vec<MailboxMetadataRow>, Error> {
         self.mailbox_metadata_queries
             .fetch_add(1, Ordering::Relaxed);
         Ok(self.mailbox_rows.lock().expect("mailbox rows lock").clone())
@@ -425,7 +420,7 @@ impl RetainedMailboxRuntime for TestRuntime {
         team: &TeamName,
         agent: &AgentName,
         message_key: &MessageKey,
-    ) -> Result<Option<Message>, AtmError> {
+    ) -> Result<Option<Message>, Error> {
         Ok(self
             .persisted_records
             .lock()
@@ -437,9 +432,9 @@ impl RetainedMailboxRuntime for TestRuntime {
             .cloned())
     }
 
-    fn persist_message_record(&self, record: Message) -> Result<(), AtmError> {
+    fn persist_message_record(&self, record: Message) -> Result<(), Error> {
         if let Some(message) = self.commit_error_message {
-            return Err(AtmError::mailbox_write(message));
+            return Err(atm_error::atm_mailbox_write_failed(message));
         }
         self.persisted_records
             .lock()
@@ -448,7 +443,7 @@ impl RetainedMailboxRuntime for TestRuntime {
         Ok(())
     }
 
-    fn persist_message_state(&self, state: MailMessageState) -> Result<(), AtmError> {
+    fn persist_message_state(&self, state: MailMessageState) -> Result<(), Error> {
         self.persisted_states
             .lock()
             .expect("persisted states lock")
@@ -653,7 +648,7 @@ fn unique_name_d12_self_send_via_alias_is_rejected_after_ingress_resolution() {
         Err(error) => error,
     };
 
-    assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
+    assert!(error.is(atm_error::ATM_SELF_ADDRESSED_SEND_INVALID));
 }
 
 pub(super) fn delivery_snapshot(harness: DeliveryHarnessPath) -> DeliveryRecipientSnapshot {
@@ -896,20 +891,20 @@ fn path_body_detection_emits_structured_warning_event() {
 impl crate::boundary::sealed::Sealed for RecordingObservability {}
 
 impl ObservabilityPort for RecordingObservability {
-    fn emit(&self, event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, event: CommandEvent) -> Result<(), Error> {
         self.events.lock().expect("events lock").push(event);
         Ok(())
     }
 
-    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, Error> {
         Ok(AtmLogSnapshot::default())
     }
 
-    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, Error> {
         Ok(LogTailSession::empty())
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, Error> {
         Ok(AtmObservabilityHealth {
             active_log_path: None,
             logging_state: AtmObservabilityHealthState::Unavailable,
@@ -946,7 +941,7 @@ fn sqlite_failure_is_an_error_without_a_degraded_delivery() {
         )
         .expect_err("a failed SQLite write must not become a recovered delivery");
 
-        assert_eq!(error.code(), AtmErrorCode::MailboxWriteFailed);
+        assert!(error.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
         assert!(
             runtime
                 .non_claude_deliveries
@@ -1021,7 +1016,7 @@ fn duplicate_ulid_with_different_immutable_payload_is_rejected_without_overwrite
     )
     .expect_err("mismatched duplicate ULID must fail");
 
-    assert_eq!(error.code(), AtmErrorCode::MessageIdConflict);
+    assert!(error.is(atm_error::ATM_MESSAGE_ID_CONFLICT));
     let records = runtime
         .persisted_records
         .lock()
@@ -1107,7 +1102,7 @@ fn rejected_task_report_uses_plain_message_post_write_snapshot() {
         reason: Some("report".to_owned()),
     });
     let persistence = crate::send::DeliveryPersistenceResult::persisted(message)
-        .with_task_rejection(Some(AtmError::validation(
+        .with_task_rejection(Some(atm_error::atm_message_validation_failed_default(
             "task close rejected; report delivered",
         )));
 
@@ -1131,7 +1126,7 @@ fn send_sqlite_failure_is_an_error_without_outbound_delivery_or_hook() {
     )
     .expect_err("failed SQLite admission must fail the send");
 
-    assert_eq!(error.code(), AtmErrorCode::MailboxWriteFailed);
+    assert!(error.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
     assert!(
         runtime
             .non_claude_deliveries
@@ -1281,11 +1276,11 @@ fn z11_empty_atm_roster_failure_is_actionable_without_fallback() {
     )
     .expect_err("empty atm roster must fail");
 
-    assert!(error.code() == crate::error_codes::AtmErrorCode::AgentNotFound);
-    assert!(error.message().starts_with(&format!(
+    assert!(error.is(atm_error::ATM_AGENT_NOT_FOUND));
+    assert!(atm_error::render(&error).starts_with(&format!(
         "agent 'recipient' was not found in team '{TEST_TEAM}'"
     )));
-    assert!(error.message().contains("Recovery:"));
+    assert!(atm_error::render(&error).contains("Recovery:"));
     assert!(
         runtime
             .appended_messages
@@ -1315,12 +1310,8 @@ fn self_addressed_plain_send_is_rejected_before_persistence() {
     let error = super::send_mail_with_runtime_impl(request, &observability, &runtime, None)
         .expect_err("self-addressed send must fail");
 
-    assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
-    assert!(
-        error
-            .message()
-            .contains("self-addressed messages are invalid ATM input")
-    );
+    assert!(error.is(atm_error::ATM_SELF_ADDRESSED_SEND_INVALID));
+    assert!(atm_error::render(&error).contains("self-addressed messages are invalid ATM input"));
     assert!(
         runtime
             .appended_messages
@@ -1436,7 +1427,7 @@ fn self_addressed_dry_run_is_rejected_before_reporting_success() {
     let error = super::send_mail_with_runtime_impl(request, &observability, &runtime, None)
         .expect_err("self-addressed dry-run must fail");
 
-    assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
+    assert!(error.is(atm_error::ATM_SELF_ADDRESSED_SEND_INVALID));
     assert!(
         runtime
             .appended_messages
@@ -1475,14 +1466,14 @@ fn send_request_new_rejects_invalid_recipient_before_command_execution() {
     )
     .expect_err("invalid address");
 
-    assert!(error.message().contains("agent name"));
+    assert!(atm_error::render(&error).contains("agent name"));
 }
 
 #[test]
 fn send_request_new_rejects_invalid_caller_team_before_command_execution() {
-    let error: AtmError = "../evil".parse::<TeamName>().expect_err("invalid team");
+    let error: Error = "../evil".parse::<TeamName>().expect_err("invalid team");
 
-    assert!(error.message().contains("team name"));
+    assert!(atm_error::render(&error).contains("team name"));
 }
 
 #[test]
@@ -1548,5 +1539,5 @@ fn prepare_threaded_message_rejects_non_originating_sender() {
         Some(ThreadMode::Supersede),
     );
     let error = prepare_threaded_message(&mut update, &[root]).expect_err("different sender");
-    assert!(error.message().contains("original sender"));
+    assert!(atm_error::render(&error).contains("original sender"));
 }

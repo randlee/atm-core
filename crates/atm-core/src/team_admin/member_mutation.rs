@@ -7,8 +7,8 @@ use serde_json::json;
 use crate::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
 use crate::caller_context::resolve_roster_alias;
 use crate::delivery_channel::{HerdrAgentName, HerdrSession, LocalMessageReceivedBackend};
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
+
 use crate::home;
 use crate::schema::{AgentType, HOME_DIR_METADATA_KEY, HomeDirPath, WORKSPACE_ROOT_METADATA_KEY};
 use crate::types::{AgentName, HostName, ModelName, PaneId, TeamName};
@@ -74,7 +74,7 @@ impl AddMemberRequest {
         model: String,
         member_home_dir: PathBuf,
         options: BackendOptions<'_>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let member_name: AgentName = member.parse()?;
         let alias = parse_alias(options.alias, options.clear_alias)?.flatten();
         let (local_backend, backend_warning) = parse_backend(
@@ -103,14 +103,14 @@ impl AddMemberRequest {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when `host` is not a valid [`HostName`].
-    pub fn with_host(mut self, host: Option<&str>) -> Result<Self, AtmError> {
+    /// Returns [`Error`] when `host` is not a valid [`HostName`].
+    pub fn with_host(mut self, host: Option<&str>) -> Result<Self, Error> {
         self.host = host.map(str::parse).transpose()?;
         Ok(self)
     }
 
     /// Sets the member's harness; `None` keeps the `claude-code` default.
-    pub fn with_harness(mut self, harness: Option<String>) -> Result<Self, AtmError> {
+    pub fn with_harness(mut self, harness: Option<String>) -> Result<Self, Error> {
         if let Some(harness) = harness {
             self.harness = parse_roster_harness(harness)?;
         }
@@ -171,7 +171,7 @@ impl UpdateMemberRequest {
         agent_type: Option<String>,
         model: Option<String>,
         options: BackendOptions<'_>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let member_name: AgentName = member.parse()?;
         let alias = parse_alias(options.alias, options.clear_alias)?;
         let (local_backend, backend_warning) = parse_backend(
@@ -204,19 +204,22 @@ impl UpdateMemberRequest {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when `host` is not a valid [`HostName`].
-    pub fn with_host(mut self, host: Option<&str>) -> Result<Self, AtmError> {
+    /// Returns [`Error`] when `host` is not a valid [`HostName`].
+    pub fn with_host(mut self, host: Option<&str>) -> Result<Self, Error> {
         self.host = host.map(str::parse).transpose()?;
         Ok(self)
     }
 
     /// Sets the active-task limit. `Some(0)` is a validation error; `None`
     /// leaves the stored limit unchanged.
-    pub fn with_max_tasks(mut self, max_tasks: Option<u32>) -> Result<Self, AtmError> {
+    pub fn with_max_tasks(mut self, max_tasks: Option<u32>) -> Result<Self, Error> {
         self.max_tasks = max_tasks
             .map(|value| {
-                MaxTasks::new(value)
-                    .ok_or_else(|| AtmError::validation("--max-tasks must be at least 1"))
+                MaxTasks::new(value).ok_or_else(|| {
+                    atm_error::atm_message_validation_failed_default(
+                        "--max-tasks must be at least 1",
+                    )
+                })
             })
             .transpose()?;
         Ok(self)
@@ -251,7 +254,7 @@ impl RemoveMemberRequest {
         caller_team: TeamName,
         team: &str,
         member: &str,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             caller_identity,
             caller_team,
@@ -273,19 +276,19 @@ pub struct RemoveMemberOutcome {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the team is missing, the member already exists, or
+/// Returns [`Error`] when the team is missing, the member already exists, or
 /// inbox/config persistence fails.
 pub fn add_member_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     request: AddMemberRequest,
-) -> Result<AddMemberOutcome, AtmError> {
+) -> Result<AddMemberOutcome, Error> {
     let mut existing_roster = projection::load_team_roster(roster_store, &request.team)?;
     ensure_member_name_available(request.member.as_str())?;
     if existing_roster
         .iter()
         .any(|member| member.agent_name == request.member)
     {
-        return Err(AtmError::member_already_exists(
+        return Err(atm_error::atm_member_already_exists(
             request.member.as_str(),
             request.team.as_str(),
         ));
@@ -317,12 +320,12 @@ pub fn add_member_with_roster_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the team is missing, the member does not exist,
+/// Returns [`Error`] when the team is missing, the member does not exist,
 /// or roster/config persistence fails.
 pub fn update_member_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     request: UpdateMemberRequest,
-) -> Result<UpdateMemberOutcome, AtmError> {
+) -> Result<UpdateMemberOutcome, Error> {
     let mut request = request;
     let mut existing_roster = projection::load_team_roster(roster_store, &request.team)?;
     canonicalize_aliases(
@@ -344,7 +347,9 @@ pub fn update_member_with_roster_store(
     let member_index = existing_roster
         .iter()
         .position(|existing_member| existing_member.agent_name == member_name)
-        .ok_or_else(|| AtmError::member_not_found(member_name.as_str(), request.team.as_str()))?;
+        .ok_or_else(|| {
+            atm_error::atm_member_not_found(member_name.as_str(), request.team.as_str())
+        })?;
 
     validate_effective_herdr_agent_name(&existing_roster[member_index], &request)?;
     apply_member_metadata_update(&mut existing_roster[member_index], &request);
@@ -364,13 +369,13 @@ pub fn update_member_with_roster_store(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the caller does not belong to the target team,
+/// Returns [`Error`] when the caller does not belong to the target team,
 /// the target team or member is missing, or loading/persisting the roster
 /// fails. It never removes inbox data.
 pub fn remove_member_with_roster_store(
     roster_store: &(dyn RosterStore + Send + Sync),
     request: RemoveMemberRequest,
-) -> Result<RemoveMemberOutcome, AtmError> {
+) -> Result<RemoveMemberOutcome, Error> {
     let mut request = request;
     let mut existing_roster = projection::load_team_roster(roster_store, &request.team)?;
     canonicalize_aliases(
@@ -391,7 +396,7 @@ pub fn remove_member_with_roster_store(
         .iter()
         .any(|member| member.agent_name == request.member)
     {
-        return Err(AtmError::member_not_found(
+        return Err(atm_error::atm_member_not_found(
             request.member.as_str(),
             request.team.as_str(),
         ));
@@ -429,7 +434,7 @@ fn preflight_roster_unique_names(
     roster_store: &dyn RosterStore,
     proposed_member: &RosterEntry,
     proposed_roster: &[RosterEntry],
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let persisted_names = roster_store.unique_names()?;
     let proposed_names = proposed_roster
         .iter()
@@ -468,7 +473,7 @@ fn preflight_roster_unique_names(
 fn validate_effective_herdr_agent_name(
     member: &RosterEntry,
     request: &UpdateMemberRequest,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let requested_herdr = matches!(
         request.local_backend,
         Some(LocalMessageReceivedBackend::Herdr { .. })
@@ -495,10 +500,10 @@ fn validate_effective_herdr_agent_name(
     HerdrAgentName::new(alias.unwrap_or(member.agent_name.as_str())).map(|_| ())
 }
 
-fn ensure_member_name_available(member: &str) -> Result<(), AtmError> {
+fn ensure_member_name_available(member: &str) -> Result<(), Error> {
     if member == atm_storage::DAEMON_ACTOR_NAME {
-        return Err(AtmError::new(
-            AtmErrorCode::MessageValidationFailed,
+        return Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_MESSAGE_VALIDATION_FAILED,
             "atm-daemon is a reserved sender name",
         ));
     }
@@ -515,9 +520,9 @@ fn validate_member_mutation_caller(
     caller_team: &TeamName,
     target_team: &TeamName,
     action: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if caller_team != target_team {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "caller team '{}' does not match {action} target team '{target_team}'",
             caller_team,
         )));
@@ -527,7 +532,7 @@ fn validate_member_mutation_caller(
         .iter()
         .any(|member| member.agent_name == *caller_identity)
     {
-        return Err(AtmError::member_not_found(
+        return Err(atm_error::atm_member_not_found(
             caller_identity.as_str(),
             target_team.as_str(),
         ));
@@ -667,20 +672,20 @@ fn apply_member_metadata_update(member: &mut RosterEntry, request: &UpdateMember
     }
 }
 
-fn parse_roster_harness(value: String) -> Result<RosterHarness, AtmError> {
+fn parse_roster_harness(value: String) -> Result<RosterHarness, Error> {
     if value.len() > MAX_MEMBER_METADATA_FIELD_LEN {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "harness must be at most {MAX_MEMBER_METADATA_FIELD_LEN} bytes"
         )));
     }
-    RosterHarness::parse(&value).ok_or_else(|| AtmError::validation(
+    RosterHarness::parse(&value).ok_or_else(|| atm_error::atm_message_validation_failed_default(
         "harness must be one of: claude-code, codex-cli, gemini-cli, opencode, hermes, python-graft"
     ))
 }
 
-fn parse_agent_type(value: String) -> Result<AgentType, AtmError> {
+fn parse_agent_type(value: String) -> Result<AgentType, Error> {
     if value.len() > MAX_MEMBER_METADATA_FIELD_LEN {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "agent_type must be at most {MAX_MEMBER_METADATA_FIELD_LEN} bytes"
         )));
     }
@@ -695,7 +700,7 @@ pub(crate) enum TmuxTargetShape {
 
 fn normalize_tmux_pane_id(
     pane_id: Option<&str>,
-) -> Result<Option<(PaneId, TmuxTargetShape)>, AtmError> {
+) -> Result<Option<(PaneId, TmuxTargetShape)>, Error> {
     let Some(raw) = pane_id.map(str::trim) else {
         return Ok(None);
     };
@@ -720,11 +725,11 @@ fn parse_backend(
     target: Option<&str>,
     session: Option<&str>,
     alias: Option<&str>,
-) -> Result<(Option<LocalMessageReceivedBackend>, Option<String>), AtmError> {
+) -> Result<(Option<LocalMessageReceivedBackend>, Option<String>), Error> {
     match backend {
         None => {
             if session.is_some() || target.is_some() {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "--target and --session require an explicit --backend",
                 ));
             }
@@ -732,10 +737,13 @@ fn parse_backend(
         }
         Some("tmux") => {
             if session.is_some() {
-                return Err(AtmError::validation("--session requires --backend herdr"));
+                return Err(atm_error::atm_message_validation_failed_default(
+                    "--session requires --backend herdr",
+                ));
             }
-            let normalized = normalize_tmux_pane_id(target)?
-                .ok_or_else(|| AtmError::validation("--backend tmux requires --target"))?;
+            let normalized = normalize_tmux_pane_id(target)?.ok_or_else(|| {
+                atm_error::atm_message_validation_failed_default("--backend tmux requires --target")
+            })?;
             let warning = (normalized.1 == TmuxTargetShape::NonStandard).then(|| format!(
                 "member {member} uses backend tmux with non-standard target '{}'; verify --backend (herdr|tmux) for every member in the team; mixed-backend rosters require an explicit correct backend",
                 normalized.0.as_str()
@@ -749,7 +757,7 @@ fn parse_backend(
         }
         Some("herdr") => {
             if target.is_some() {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "--backend herdr does not accept --target",
                 ));
             }
@@ -771,15 +779,15 @@ fn parse_backend(
                 None,
             ))
         }
-        Some(other) => Err(AtmError::validation(format!(
+        Some(other) => Err(atm_error::atm_message_validation_failed_default(format!(
             "unsupported local backend '{other}'; expected tmux or herdr"
         ))),
     }
 }
 
-fn parse_alias(alias: Option<&str>, clear_alias: bool) -> Result<Option<Option<String>>, AtmError> {
+fn parse_alias(alias: Option<&str>, clear_alias: bool) -> Result<Option<Option<String>>, Error> {
     if clear_alias && alias.is_some_and(|value| !value.trim().is_empty()) {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "--alias and --clear-alias cannot be combined",
         ));
     }
@@ -830,18 +838,18 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for TestRosterStore {}
 
     impl RosterStore for TestRosterStore {
-        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, Error> {
             Ok(atm_storage::RosterSnapshot {
                 team_name: team.clone(),
                 members: self.members(team),
                 refreshed_at: None,
             })
         }
-        fn save_roster(&self, roster: &atm_storage::RosterSnapshot) -> Result<(), AtmError> {
+        fn save_roster(&self, roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
             self.seed(&roster.team_name, roster.members.clone());
             Ok(())
         }
-        fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             Ok(self
                 .teams
                 .lock()
@@ -947,7 +955,7 @@ mod tests {
 
         let error = add_member_with_roster_store(&store, request).expect_err("reserved name");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
         assert_eq!(store.members(&team), initial);
     }
 
@@ -982,7 +990,7 @@ mod tests {
 
         let error = update_member_with_roster_store(&store, request).expect_err("reserved name");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
         assert_eq!(store.members(&team), initial);
     }
 
@@ -1087,7 +1095,7 @@ mod tests {
         )
         .expect_err("canonical Herdr name must meet Herdr grammar");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     }
 
     #[test]
@@ -1112,7 +1120,7 @@ mod tests {
         )
         .expect_err("Herdr backend requires a valid effective name");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     }
 
     #[test]
@@ -1135,7 +1143,7 @@ mod tests {
             options,
         )
         .expect_err("reserved alias must be rejected at add-member");
-        assert_eq!(add_error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(add_error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
 
         let update_error = UpdateMemberRequest::new_with_backend(
             ROLE_TEAM_LEAD.parse().expect("caller"),
@@ -1150,7 +1158,7 @@ mod tests {
             options,
         )
         .expect_err("reserved alias must be rejected at set-member");
-        assert_eq!(update_error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(update_error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     }
 
     #[test]
@@ -1173,7 +1181,7 @@ mod tests {
         )
         .expect_err("uppercase Herdr aliases are rejected");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     }
 
     #[test]
@@ -1198,7 +1206,7 @@ mod tests {
             .expect_err("invalid ATM alias must be rejected at add-member");
             assert_eq!(
                 add_error.code(),
-                AtmErrorCode::AddressParseFailed,
+                atm_error::ATM_ADDRESS_PARSE_FAILED,
                 "{alias}"
             );
 
@@ -1223,7 +1231,7 @@ mod tests {
             .expect_err("invalid ATM alias must be rejected at set-member");
             assert_eq!(
                 update_error.code(),
-                AtmErrorCode::AddressParseFailed,
+                atm_error::ATM_ADDRESS_PARSE_FAILED,
                 "{alias}"
             );
         }
@@ -1252,7 +1260,7 @@ mod tests {
             .expect_err("invalid Herdr alias must be rejected at add-member");
             assert_eq!(
                 add_error.code(),
-                AtmErrorCode::MessageValidationFailed,
+                atm_error::ATM_MESSAGE_VALIDATION_FAILED,
                 "{alias}"
             );
 
@@ -1277,7 +1285,7 @@ mod tests {
             .expect_err("invalid Herdr alias must be rejected at set-member");
             assert_eq!(
                 update_error.code(),
-                AtmErrorCode::MessageValidationFailed,
+                atm_error::ATM_MESSAGE_VALIDATION_FAILED,
                 "{alias}"
             );
         }
@@ -1331,9 +1339,9 @@ mod tests {
         .expect("request");
         let error =
             add_member_with_roster_store(&store, rejected).expect_err("effective-name collision");
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains(&format!("({TEST_TEAM}, worker)")));
-        assert!(error.message().contains("--alias"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains(&format!("({TEST_TEAM}, worker)")));
+        assert!(atm_error::render(&error).contains("--alias"));
     }
 
     #[test]
@@ -1378,10 +1386,10 @@ mod tests {
         ]);
 
         assert_eq!(error.code(), expected.code());
-        assert_eq!(error.message(), expected.message());
-        assert!(error.message().contains("(team-a, robert)"));
-        assert!(error.message().contains("(team-b, bob)"));
-        assert!(error.message().contains("--alias"));
+        assert_eq!(atm_error::render(&error), atm_error::render(&expected));
+        assert!(atm_error::render(&error).contains("(team-a, robert)"));
+        assert!(atm_error::render(&error).contains("(team-b, bob)"));
+        assert!(atm_error::render(&error).contains("--alias"));
     }
 
     #[test]
@@ -1601,8 +1609,8 @@ mod tests {
         let error = update_member_with_roster_store(&store, request)
             .expect_err("other-team effective alias collision");
 
-        assert!(error.message().contains("(team-a, bob)"));
-        assert!(error.message().contains("--alias"));
+        assert!(atm_error::render(&error).contains("(team-a, bob)"));
+        assert!(atm_error::render(&error).contains("--alias"));
     }
 
     #[test]
@@ -1688,8 +1696,8 @@ mod tests {
         let error = update_member_with_roster_store(&store, request)
             .expect_err("other-team canonical effective name collision");
 
-        assert!(error.message().contains("(team-a, bob)"));
-        assert!(error.message().contains("--alias"));
+        assert!(atm_error::render(&error).contains("(team-a, bob)"));
+        assert!(atm_error::render(&error).contains("--alias"));
     }
 
     #[test]
@@ -1738,8 +1746,8 @@ mod tests {
         )
         .expect("request");
         let error = add_member_with_roster_store(&store, no_alias).expect_err("duplicate name");
-        assert!(error.message().contains("other-team"));
-        assert!(error.message().contains("--alias"));
+        assert!(atm_error::render(&error).contains("other-team"));
+        assert!(atm_error::render(&error).contains("--alias"));
 
         let with_alias = AddMemberRequest::new_with_backend(
             root.path().to_path_buf(),
@@ -1792,8 +1800,8 @@ mod tests {
         )
         .expect("clear request");
         let error = update_member_with_roster_store(&store, request).expect_err("duplicate name");
-        assert!(error.message().contains("other-team"));
-        assert!(error.message().contains("--alias"));
+        assert!(atm_error::render(&error).contains("other-team"));
+        assert!(atm_error::render(&error).contains("--alias"));
     }
 
     #[test]

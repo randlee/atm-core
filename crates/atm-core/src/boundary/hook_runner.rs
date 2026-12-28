@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use super::sealed;
 use crate::api::RequestDeadline;
 use crate::doctor::hooks::HookDoctorReply;
-use crate::error::AtmError;
 use crate::hook::{HookReply, HookRequest, HookTarget};
+use sc_error::Error;
 
 #[derive(Debug)]
 pub struct HookOutcome {
@@ -25,12 +25,12 @@ pub trait HookRunner: sealed::Sealed + Send + Sync {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<HookOutcome, AtmError>;
+    ) -> Result<HookOutcome, Error>;
     async fn doctor(
         &self,
         target: &HookTarget,
         deadline: RequestDeadline,
-    ) -> Result<HookDoctorReply, AtmError>;
+    ) -> Result<HookDoctorReply, Error>;
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -48,9 +48,9 @@ pub type BeforeReply = std::sync::Arc<
 #[cfg(any(test, feature = "test-utils"))]
 #[derive(Default)]
 pub struct DummyHookRunner {
-    pub replies: std::sync::Mutex<std::collections::VecDeque<Result<HookOutcome, AtmError>>>,
+    pub replies: std::sync::Mutex<std::collections::VecDeque<Result<HookOutcome, Error>>>,
     pub doctor_replies:
-        std::sync::Mutex<std::collections::VecDeque<Result<HookDoctorReply, AtmError>>>,
+        std::sync::Mutex<std::collections::VecDeque<Result<HookDoctorReply, Error>>>,
     pub calls: std::sync::Mutex<Vec<(HookTarget, HookCall, RequestDeadline)>>,
     pub before_reply: std::sync::Mutex<Option<BeforeReply>>,
     pub panic_on_run: std::sync::atomic::AtomicBool,
@@ -87,7 +87,7 @@ impl HookRunner for DummyHookRunner {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<HookOutcome, AtmError> {
+    ) -> Result<HookOutcome, Error> {
         self.record(target, HookCall::Run(Box::new(request.clone())), deadline)
             .await;
         assert!(
@@ -99,8 +99,10 @@ impl HookRunner for DummyHookRunner {
             .expect("hook replies mutex poisoned")
             .pop_front()
             .unwrap_or_else(|| {
-                Err(AtmError::validation_with_recovery(
+                Err(atm_error::atm_message_validation_failed(
                     "DummyHookRunner run reply queue is empty",
+                )
+                .with_hint(
                     "push an `Ok(HookOutcome)` into `DummyHookRunner.replies` before calling `run`",
                 ))
             })
@@ -110,17 +112,14 @@ impl HookRunner for DummyHookRunner {
         &self,
         target: &HookTarget,
         deadline: RequestDeadline,
-    ) -> Result<HookDoctorReply, AtmError> {
+    ) -> Result<HookDoctorReply, Error> {
         self.record(target, HookCall::Doctor, deadline).await;
         self.doctor_replies
             .lock()
             .expect("doctor replies mutex poisoned")
             .pop_front()
             .unwrap_or_else(|| {
-                Err(AtmError::validation_with_recovery(
-                    "DummyHookRunner doctor reply queue is empty",
-                    "push an `Ok(HookDoctorReply)` into `DummyHookRunner.doctor_replies` before calling `doctor`",
-                ))
+                Err(atm_error::atm_message_validation_failed("DummyHookRunner doctor reply queue is empty").with_hint("push an `Ok(HookDoctorReply)` into `DummyHookRunner.doctor_replies` before calling `doctor`"))
             })
     }
 }
@@ -244,32 +243,17 @@ mod tests {
         let (target, request, deadline) = inputs();
 
         let run_error = ready(runner.run(&target, &request, deadline)).unwrap_err();
-        assert_eq!(
-            run_error.code(),
-            crate::error_codes::AtmErrorCode::MessageValidationFailed
-        );
-        assert!(
-            run_error
-                .message()
-                .contains("DummyHookRunner run reply queue is empty")
-        );
-        assert!(run_error.message().contains("DummyHookRunner.replies"));
+        assert!(run_error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&run_error).contains("DummyHookRunner run reply queue is empty"));
+        assert!(atm_error::render(&run_error).contains("DummyHookRunner.replies"));
 
         let doctor_error = ready(runner.doctor(&target, deadline)).unwrap_err();
-        assert_eq!(
-            doctor_error.code(),
-            crate::error_codes::AtmErrorCode::MessageValidationFailed
-        );
+        assert!(doctor_error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
         assert!(
-            doctor_error
-                .message()
+            atm_error::render(&doctor_error)
                 .contains("DummyHookRunner doctor reply queue is empty")
         );
-        assert!(
-            doctor_error
-                .message()
-                .contains("DummyHookRunner.doctor_replies")
-        );
+        assert!(atm_error::render(&doctor_error).contains("DummyHookRunner.doctor_replies"));
     }
 
     #[test]

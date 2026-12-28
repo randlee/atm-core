@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::boundary::{CronName, CronStartSpec, PhaseId, StopCondition};
-use crate::error::AtmError;
 use crate::types::{AgentName, TeamName};
+use sc_error::Error;
 
 use super::request::{CRON_ARGS_MAX_BYTES, custom_object};
 use super::{CRON_ARGS_MAX, HOOK_PATH_MAX_BYTES};
@@ -98,9 +98,9 @@ pub struct HookActionsResponse {
     pub dispatched: usize,
 }
 
-fn path_limit(path: &Path, field: &str) -> Result<(), AtmError> {
+fn path_limit(path: &Path, field: &str) -> Result<(), Error> {
     if path.as_os_str().as_encoded_bytes().len() > HOOK_PATH_MAX_BYTES {
-        return Err(AtmError::hook_module_invalid(&format!(
+        return Err(atm_error::atm_hook_module_invalid(format!(
             "{field} must be at most {HOOK_PATH_MAX_BYTES} bytes"
         )));
     }
@@ -117,7 +117,7 @@ fn custom_or_empty(custom: &Value) -> Value {
 }
 
 impl HookRegisterRequest {
-    pub fn check_limits(&self) -> Result<Map<String, Value>, AtmError> {
+    pub fn check_limits(&self) -> Result<Map<String, Value>, Error> {
         let custom = custom_object(custom_or_empty(&self.custom))?;
         path_limit(&self.module_path, "module_path")?;
         path_limit(&self.cwd, "cwd")?;
@@ -126,18 +126,18 @@ impl HookRegisterRequest {
 }
 
 impl CronStartRequest {
-    pub fn into_spec(self) -> Result<CronStartSpec, AtmError> {
+    pub fn into_spec(self) -> Result<CronStartSpec, Error> {
         let custom = custom_object(custom_or_empty(&self.custom))?;
         path_limit(&self.module_path, "module_path")?;
         path_limit(&self.cwd, "cwd")?;
         let name = CronName::parse(&self.name)?;
         if self.args.len() > CRON_ARGS_MAX {
-            return Err(AtmError::hook_module_invalid(&format!(
+            return Err(atm_error::atm_hook_module_invalid(format!(
                 "args must contain at most {CRON_ARGS_MAX} items"
             )));
         }
         if self.args.iter().map(String::len).sum::<usize>() > CRON_ARGS_MAX_BYTES {
-            return Err(AtmError::hook_module_invalid(&format!(
+            return Err(atm_error::atm_hook_module_invalid(format!(
                 "args must contain at most {CRON_ARGS_MAX_BYTES} total bytes"
             )));
         }
@@ -238,7 +238,7 @@ mod tests {
         );
     }
 
-    fn assert_invalid(error: AtmError, field: &str, limit: usize) {
+    fn assert_invalid(error: Error, field: &str, limit: usize) {
         assert_eq!(
             serde_json::to_value(&error).unwrap()["code"],
             "ATM_HOOK_MODULE_INVALID"

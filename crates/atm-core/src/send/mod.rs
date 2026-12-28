@@ -11,7 +11,6 @@ use crate::caller_context::ActivityObservation;
 use crate::delivery_execution::{
     DeliveryTransitionContext, emit_delivery_plan_transitions, execute_delivery_plan,
 };
-use crate::error::AtmError;
 use crate::observability::{CommandEvent, ObservabilityPort, action_name, outcome_label};
 use crate::schema::{
     AckIntentFields, AtmMessageId, InboxMessage, ThreadMode, set_authenticated_source_host,
@@ -22,6 +21,7 @@ use crate::service_runtime_store::RetainedMailboxRuntime;
 use crate::types::{AgentName, ChatId, HostName, IsoTimestamp, TaskId, TeamName};
 pub use atm_storage::MessageWriteOrigin;
 use atm_storage::{MoveTarget, TaskOp};
+use sc_error::Error;
 
 pub(crate) mod async_persistence;
 mod delivery_persistence;
@@ -75,7 +75,7 @@ pub fn preflight_template_send(
     composer: &dyn TemplateComposer,
     request: &TemplateSendSource,
     max_message_bytes: usize,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     verify_template_send(composer, request, max_message_bytes).map(|_| ())
 }
 
@@ -220,14 +220,11 @@ pub struct WriteRequest {
 
 impl WriteRequest {
     /// Normalize the legacy completion carrier into the typed task operation.
-    pub fn task_op_normalized(&self) -> Result<(Option<TaskId>, Option<TaskOp>), AtmError> {
+    pub fn task_op_normalized(&self) -> Result<(Option<TaskId>, Option<TaskOp>), Error> {
         match (&self.task_id, &self.task_op, &self.task_complete) {
             (_, Some(op), _) => Ok((self.task_id.clone(), Some(op.clone()))),
             (Some(id), None, Some(legacy)) if id != legacy => {
-                Err(AtmError::validation_with_recovery(
-                    "task_id and task_complete name different tasks",
-                    "pass one task: `--task-id <id> --task-complete`, or the legacy `--task-complete <id>` alone",
-                ))
+                Err(atm_error::atm_message_validation_failed("task_id and task_complete name different tasks").with_hint("pass one task: `--task-id <id> --task-complete`, or the legacy `--task-complete <id>` alone"))
             }
             (_, None, Some(legacy)) => Ok((
                 Some(legacy.clone()),
@@ -251,7 +248,7 @@ impl WriteRequest {
         requires_ack: bool,
         task_id: Option<TaskId>,
         dry_run: bool,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             home_dir,
             current_dir,
@@ -422,10 +419,12 @@ pub(crate) fn request_requires_ack(request: &SendRequest, _task_id: &Option<Task
     request.requires_ack
 }
 
-pub fn validate_task_request(request: &mut SendRequest) -> Result<(), AtmError> {
+pub fn validate_task_request(request: &mut SendRequest) -> Result<(), Error> {
     let (task_id, task_op) = request.task_op_normalized()?;
     if task_op.is_some() && task_id.is_none() {
-        return Err(AtmError::validation("task_op requires task_id"));
+        return Err(atm_error::atm_message_validation_failed_default(
+            "task_op requires task_id",
+        ));
     }
     if (task_id.is_some() || task_op.is_some())
         && request.to.as_ref().is_some_and(|target| {
@@ -436,7 +435,7 @@ pub fn validate_task_request(request: &mut SendRequest) -> Result<(), AtmError> 
         })
     {
         let target = request.to.as_ref().expect("checked target");
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "task commands are local-team only; {target} resolves to another team or host — send a plain message or assign the local alias"
         )));
     }
@@ -475,7 +474,7 @@ pub(crate) fn finalize_send_outcome<
     task_id: Option<TaskId>,
     persistence: &DeliveryPersistenceResult,
     delivery_mode: DeliveryExecutionMode,
-) -> Result<SendOutcome, AtmError> {
+) -> Result<SendOutcome, Error> {
     let command_outcome = if request.dry_run {
         SendCommandOutcome::DryRun
     } else {
@@ -602,7 +601,7 @@ fn emit_path_body_detection_event(
         error_code: None,
         error_message: Some("content_format=path-ref".to_owned()),
     }) {
-        warn!(%error, command = "send", action = "path_body_detected", "failed to emit path-body detection event");
+        warn!(error = %atm_error::render(&error), command = "send", action = "path_body_detected", "failed to emit path-body detection event");
     }
 }
 
@@ -621,7 +620,7 @@ pub(crate) fn persist_send_message<R: RetainedServiceRuntime + RetainedMailboxRu
     requires_ack: bool,
     task_id: Option<TaskId>,
     acknowledgement_source_update: Option<boundary::Message>,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     let mut envelope = build_send_envelope(
         request,
         context,
@@ -792,7 +791,7 @@ pub(crate) fn emit_send_command_event(
         error_code: None,
         error_message: None,
     }) {
-        warn!(%error, command = "send", action = "send", "failed to emit send command event");
+        warn!(error = %atm_error::render(&error), command = "send", action = "send", "failed to emit send command event");
     }
 }
 

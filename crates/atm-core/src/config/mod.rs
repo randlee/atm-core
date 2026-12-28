@@ -24,23 +24,23 @@ use tracing::warn;
 pub use types::{AtmConfig, RetiredHookKey};
 
 use crate::caller_context::read_cli_team_from_env;
-use crate::error::{AtmError, AtmErrorCode};
 #[cfg(test)]
 use crate::schema::{AgentMember, TeamConfig};
 #[cfg(test)]
 use crate::types::AgentName;
 use crate::types::HostName;
 use crate::types::TeamName;
+use sc_error::Error;
 use types::{ByteCount, GraftConfig, MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES, MAX_MESSAGE_BYTES};
 
 /// Load `.atm.toml` by walking upward from `start_dir`.
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::ConfigParseFailed`] when the config file
+/// Returns [`Error`] with
+/// [`atm_error::ATM_CONFIG_PARSE_FAILED`] when the config file
 /// cannot be read or parsed as TOML.
-pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
+pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, Error> {
     let Some(path) = find_config_path(start_dir) else {
         return Ok(None);
     };
@@ -74,23 +74,23 @@ pub fn load_config(start_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
     }))
 }
 
-fn parse_raw_config_file(path: &Path) -> Result<(RawConfigFile, Vec<RetiredHookKey>), AtmError> {
+fn parse_raw_config_file(path: &Path) -> Result<(RawConfigFile, Vec<RetiredHookKey>), Error> {
     let contents = fs::read_to_string(path).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!("failed to read config at {}: {error}", path.display()),
         )
     })?;
     let raw_toml = toml::from_str::<TomlValue>(&contents).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!("failed to parse config at {}: {error}", path.display()),
         )
     })?;
     let retired = retired_post_send_hook_keys(&raw_toml);
     let parsed = raw_toml.try_into::<RawConfigFile>().map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!("failed to parse config at {}: {error}", path.display()),
         )
     })?;
@@ -100,16 +100,16 @@ fn parse_raw_config_file(path: &Path) -> Result<(RawConfigFile, Vec<RetiredHookK
 /// Parses the optional `[atm] local_host` key (ADR-055 decision (f)): this
 /// machine's own routable host identity, used only to classify a Send-To
 /// recipient as same-host or remote.
-fn parse_local_host(raw_host: Option<String>, path: &Path) -> Result<Option<HostName>, AtmError> {
+fn parse_local_host(raw_host: Option<String>, path: &Path) -> Result<Option<HostName>, Error> {
     raw_host
         .map(|host| {
             host.parse::<HostName>().map_err(|error| {
-                AtmError::new(
-                    AtmErrorCode::ConfigParseFailed,
+                atm_error::from_code_with_defaults(
+                    atm_error::ATM_CONFIG_PARSE_FAILED,
                     format!(
                         "invalid local_host in {}: {}",
                         path.display(),
-                        error.detail()
+                        error.fields().message
                     ),
                 )
             })
@@ -117,16 +117,16 @@ fn parse_local_host(raw_host: Option<String>, path: &Path) -> Result<Option<Host
         .transpose()
 }
 
-fn parse_default_team(raw_team: Option<String>, path: &Path) -> Result<Option<TeamName>, AtmError> {
+fn parse_default_team(raw_team: Option<String>, path: &Path) -> Result<Option<TeamName>, Error> {
     raw_team
         .map(|team| {
             team.parse::<TeamName>().map_err(|error| {
-                AtmError::new(
-                    AtmErrorCode::ConfigParseFailed,
+                atm_error::from_code_with_defaults(
+                    atm_error::ATM_CONFIG_PARSE_FAILED,
                     format!(
                         "invalid default team in {}: {}",
                         path.display(),
-                        error.detail()
+                        error.fields().message
                     ),
                 )
             })
@@ -143,23 +143,23 @@ fn parse_default_team(raw_team: Option<String>, path: &Path) -> Result<Option<Te
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::ConfigTeamMissing`] when the team config
+/// Returns [`Error`] with
+/// [`atm_error::ATM_CONFIG_TEAM_MISSING`] when the team config
 /// document does not exist, or
-/// [`crate::error_codes::AtmErrorCode::ConfigTeamParseFailed`] when the JSON
+/// [`atm_error::ATM_CONFIG_TEAM_PARSE_FAILED`] when the JSON
 /// document is malformed or violates the required team-config shape.
 #[cfg(test)]
-pub fn load_claude_team_config_document(team_dir: &Path) -> Result<TeamConfig, AtmError> {
+pub fn load_claude_team_config_document(team_dir: &Path) -> Result<TeamConfig, Error> {
     let config_path = team_dir.join("config.json");
     let raw = fs::read_to_string(&config_path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            AtmError::missing_document(format!(
+            atm_error::atm_config_team_missing(format!(
                 "team config is missing at {}",
                 config_path.display()
             ))
         } else {
-            AtmError::new(
-                AtmErrorCode::ConfigParseFailed,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_CONFIG_PARSE_FAILED,
                 format!(
                     "failed to read team config at {}: {error}",
                     config_path.display()
@@ -253,7 +253,7 @@ fn retired_post_send_hook_keys(raw_toml: &TomlValue) -> Vec<RetiredHookKey> {
 }
 
 /// Render a typed warning for ignored retired hook configuration.
-pub fn retired_hook_warning(config: &AtmConfig) -> Option<(AtmErrorCode, String)> {
+pub fn retired_hook_warning(config: &AtmConfig) -> Option<(sc_error::Code, String)> {
     if config.retired_hook_keys.is_empty() {
         return None;
     }
@@ -264,7 +264,7 @@ pub fn retired_hook_warning(config: &AtmConfig) -> Option<(AtmErrorCode, String)
         .collect::<Vec<_>>()
         .join(", ");
     Some((
-        AtmErrorCode::ConfigRetiredLegacyHookKeys,
+        atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS,
         format!(
             "{}: retired post-send hook configuration {keys} is ignored; remove these keys.",
             config.config_root.join(".atm.toml").display()
@@ -275,11 +275,11 @@ pub fn retired_hook_warning(config: &AtmConfig) -> Option<(AtmErrorCode, String)
 fn normalize_claude_jsonl_body_export_max_bytes(
     raw: Option<u64>,
     path: &Path,
-) -> Result<ByteCount, AtmError> {
+) -> Result<ByteCount, Error> {
     let value = raw.unwrap_or(types::DEFAULT_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES);
     if value > MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES {
-        return Err(AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        return Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!(
                 "invalid [atm].claude_jsonl_body_export_max_bytes in {}: {value} exceeds the maximum of {} bytes",
                 path.display(),
@@ -290,11 +290,11 @@ fn normalize_claude_jsonl_body_export_max_bytes(
     Ok(ByteCount::new(value))
 }
 
-fn normalize_max_message_bytes(raw: Option<u64>, path: &Path) -> Result<ByteCount, AtmError> {
+fn normalize_max_message_bytes(raw: Option<u64>, path: &Path) -> Result<ByteCount, Error> {
     let value = raw.unwrap_or(types::DEFAULT_MAX_MESSAGE_BYTES);
     if value == 0 || value > MAX_MESSAGE_BYTES {
-        return Err(AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        return Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!(
                 "invalid [atm].max_message_bytes in {}: {value} must be between 1 and {MAX_MESSAGE_BYTES} bytes",
                 path.display(),
@@ -310,15 +310,15 @@ fn normalize_graft_config(raw: Option<RawGraftSection>) -> GraftConfig {
     }
 }
 
-fn normalize_team_members(values: Vec<String>, path: &Path) -> Result<Vec<TeamName>, AtmError> {
+fn normalize_team_members(values: Vec<String>, path: &Path) -> Result<Vec<TeamName>, Error> {
     values
         .into_iter()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .map(|value| {
             value.parse::<TeamName>().map_err(|error| {
-                AtmError::new(
-                    AtmErrorCode::ConfigParseFailed,
+                atm_error::from_code_with_defaults(
+                    atm_error::ATM_CONFIG_PARSE_FAILED,
                     format!(
                         "invalid [atm].team_members entry in {}: {error}",
                         path.display()
@@ -330,17 +330,17 @@ fn normalize_team_members(values: Vec<String>, path: &Path) -> Result<Vec<TeamNa
 }
 
 #[cfg(test)]
-fn parse_team_config(config_path: &Path, raw: &str) -> Result<TeamConfig, AtmError> {
+fn parse_team_config(config_path: &Path, raw: &str) -> Result<TeamConfig, Error> {
     let root: Value = serde_json::from_str(raw).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::ConfigTeamParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_TEAM_PARSE_FAILED,
             format!("failed to parse {}: {error}", config_path.display()),
         )
     })?;
 
     let object = root.as_object().ok_or_else(|| {
-        AtmError::new(
-            AtmErrorCode::ConfigTeamParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_TEAM_PARSE_FAILED,
             format!("{} root value must be a JSON object", config_path.display()),
         )
     })?;
@@ -353,8 +353,8 @@ fn parse_team_config(config_path: &Path, raw: &str) -> Result<TeamConfig, AtmErr
             .filter_map(|(index, entry)| parse_team_member(config_path, index, entry))
             .collect(),
         Some(_) => {
-            return Err(AtmError::new(
-                AtmErrorCode::ConfigTeamParseFailed,
+            return Err(atm_error::from_code_with_defaults(
+                atm_error::ATM_CONFIG_TEAM_PARSE_FAILED,
                 format!(
                     "{} field 'members' must be a JSON array",
                     config_path.display()
@@ -376,11 +376,11 @@ fn parse_team_member(config_path: &Path, index: usize, entry: &Value) -> Option<
             Ok(name) => Some(AgentMember::with_name(name)),
             Err(error) => {
                 warn!(
-                    code = %AtmErrorCode::WarningInvalidTeamMemberSkipped,
+                    code = %atm_error::ATM_WARNING_INVALID_TEAM_MEMBER_SKIPPED,
                     path = %config_path.display(),
                     member_index = index,
                     member = %name,
-                    %error,
+                    error = %atm_error::render(&error),
                     "skipping invalid team member record"
                 );
                 None
@@ -396,7 +396,7 @@ fn parse_team_member(config_path: &Path, index: usize, entry: &Value) -> Option<
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| format!("#{index}"));
                 warn!(
-                    code = %AtmErrorCode::WarningInvalidTeamMemberSkipped,
+                    code = %atm_error::ATM_WARNING_INVALID_TEAM_MEMBER_SKIPPED,
                     path = %config_path.display(),
                     member_index = index,
                     member = %member_label,
@@ -414,7 +414,7 @@ mod tests {
     use crate::config::types::{
         ByteCount, MAX_CLAUDE_JSONL_BODY_EXPORT_MAX_BYTES, MAX_MESSAGE_BYTES,
     };
-    use crate::error_codes::AtmErrorCode;
+
     use crate::roles::ROLE_TEAM_LEAD;
     use crate::test_support::{TEST_QA, TEST_SENDER, TEST_TEAM};
     use crate::types::TeamName;
@@ -542,8 +542,8 @@ blank = ""
             .expect("config");
 
             let error = load_config(root.path()).expect_err("invalid message cap should fail");
-            assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-            assert!(error.message().contains("max_message_bytes"));
+            assert!(error.is(atm_error::ATM_CONFIG_PARSE_FAILED));
+            assert!(atm_error::render(&error).contains("max_message_bytes"));
         }
     }
 
@@ -584,13 +584,9 @@ blank = ""
 
         let error = load_config(root.path()).expect_err("oversized export cap should fail");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(
-            error
-                .message()
-                .contains("claude_jsonl_body_export_max_bytes")
-        );
-        assert!(error.message().contains("exceeds the maximum"));
+        assert!(error.is(atm_error::ATM_CONFIG_PARSE_FAILED));
+        assert!(atm_error::render(&error).contains("claude_jsonl_body_export_max_bytes"));
+        assert!(atm_error::render(&error).contains("exceeds the maximum"));
     }
 
     #[test]
@@ -603,7 +599,7 @@ blank = ""
             .expect("present");
         assert_eq!(config.retired_hook_keys.len(), 5);
         let (code, warning) = super::retired_hook_warning(&config).expect("warning");
-        assert_eq!(code, AtmErrorCode::ConfigRetiredLegacyHookKeys);
+        assert_eq!(code, atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS);
         assert!(warning.contains(&path.display().to_string()));
         for key in &config.retired_hook_keys {
             assert!(warning.contains(key.name()));
@@ -623,7 +619,7 @@ blank = ""
 
         let error = load_config(root.path()).expect_err("invalid team member");
 
-        assert!(error.message().contains("[atm].team_members"));
+        assert!(atm_error::render(&error).contains("[atm].team_members"));
     }
 
     #[test]
@@ -637,8 +633,8 @@ blank = ""
 
         let error = load_config(root.path()).expect_err("invalid default team must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert_eq!(error.message().matches("Recovery:").count(), 1);
+        assert!(error.is(atm_error::ATM_CONFIG_PARSE_FAILED));
+        assert_eq!(atm_error::render(&error).matches("Recovery:").count(), 1);
     }
 
     #[test]
@@ -748,19 +744,18 @@ post_send_hooks = []
         let raw = format!(r#"{{"members":[{{"name":"{TEST_SENDER}""#);
         let error = parse_team_config(&config_path, &raw).expect_err("syntax error");
 
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert_eq!(error.code(), AtmErrorCode::ConfigTeamParseFailed);
-        assert!(error.message().contains("config.json"));
-        assert!(error.message().contains("EOF while parsing"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(
+            (error.is(atm_error::ATM_CONFIG_HOME_UNAVAILABLE)
+                || error.is(atm_error::ATM_CONFIG_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS)
+                || error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_TEAM_MISSING))
+        );
+        assert!(error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED));
+        assert!(atm_error::render(&error).contains("config.json"));
+        assert!(atm_error::render(&error).contains("EOF while parsing"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
     }
 
     #[test]
@@ -769,18 +764,17 @@ post_send_hooks = []
         let raw = format!(r#"["{TEST_SENDER}"]"#);
         let error = parse_team_config(&config_path, &raw).expect_err("root shape error");
 
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert_eq!(error.code(), AtmErrorCode::ConfigTeamParseFailed);
-        assert!(error.message().contains("root value must be a JSON object"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(
+            (error.is(atm_error::ATM_CONFIG_HOME_UNAVAILABLE)
+                || error.is(atm_error::ATM_CONFIG_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS)
+                || error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_TEAM_MISSING))
+        );
+        assert!(error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED));
+        assert!(atm_error::render(&error).contains("root value must be a JSON object"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
     }
 
     #[test]
@@ -789,22 +783,17 @@ post_send_hooks = []
         let raw = format!(r#"{{"members":{{"name":"{TEST_SENDER}"}}}}"#);
         let error = parse_team_config(&config_path, &raw).expect_err("members shape error");
 
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert_eq!(error.code(), AtmErrorCode::ConfigTeamParseFailed);
         assert!(
-            error
-                .message()
-                .contains("field 'members' must be a JSON array")
+            (error.is(atm_error::ATM_CONFIG_HOME_UNAVAILABLE)
+                || error.is(atm_error::ATM_CONFIG_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS)
+                || error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_TEAM_MISSING))
         );
-        assert!(error.message().contains("Recovery:"));
+        assert!(error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED));
+        assert!(atm_error::render(&error).contains("field 'members' must be a JSON array"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
     }
 
     #[test]
@@ -815,9 +804,9 @@ post_send_hooks = []
 
         let error = super::load_claude_team_config_document(&team_dir).expect_err("missing config");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::ConfigTeamMissing);
-        assert!(error.message().contains("team config is missing"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(error.is(atm_error::ATM_CONFIG_TEAM_MISSING));
+        assert!(atm_error::render(&error).contains("team config is missing"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use super::{
 use crate::boundary::{MailboxMetadataRow, Message, MessageKey};
 use crate::caller_context::ActivityObservation;
 use crate::delivery_policy::DeliveryHarnessPath;
-use crate::error_codes::AtmErrorCode;
+
 use crate::schema::{AtmMessageId, set_authenticated_source_host, set_peer_delivery_target};
 use crate::test_support::{TEST_SENDER, TEST_TEAM};
 use crate::types::{AgentName, HostName, IsoTimestamp, SessionId, TeamName};
@@ -287,7 +287,7 @@ fn conflicting_origin_ulid_stops_before_post_write_or_outbound_delivery() {
     let error = super::send_mail_with_runtime_impl(conflicting, &observability, &runtime, None)
         .expect_err("conflicting origin ULID must fail before routing");
 
-    assert_eq!(error.code(), AtmErrorCode::MessageIdConflict);
+    assert!(error.is(atm_error::ATM_MESSAGE_ID_CONFLICT));
     assert_eq!(
         runtime
             .persisted_records

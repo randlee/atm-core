@@ -1,7 +1,7 @@
 use std::io::Read;
 
 use crate::config::types::DEFAULT_MAX_MESSAGE_BYTES;
-use crate::error::{AtmError, AtmErrorCode};
+use sc_error::Error;
 
 /// Default bounded message payload policy when no workspace config is present.
 pub const DEFAULT_MESSAGE_MAX_BYTES: usize = DEFAULT_MAX_MESSAGE_BYTES as usize;
@@ -12,9 +12,9 @@ pub const DEFAULT_MESSAGE_MAX_BYTES: usize = DEFAULT_MAX_MESSAGE_BYTES as usize;
 /// The daemon treats [`crate::send::WriteRequest::max_message_bytes`] as
 /// untrusted wire data: a client may lower the configured limit, but cannot
 /// use the field to widen the server's fixed admission budget.
-pub fn validate_message_size_limit(max_message_bytes: usize) -> Result<(), AtmError> {
+pub fn validate_message_size_limit(max_message_bytes: usize) -> Result<(), Error> {
     if max_message_bytes == 0 || max_message_bytes > DEFAULT_MESSAGE_MAX_BYTES {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "message byte limit must be between 1 and {DEFAULT_MESSAGE_MAX_BYTES} bytes"
         )));
     }
@@ -29,7 +29,7 @@ pub const fn default_message_max_bytes() -> usize {
 }
 
 /// Materialize stdin under the caller-selected bounded message policy.
-pub fn read_message_from_stdin_with_limit(max_message_bytes: usize) -> Result<String, AtmError> {
+pub fn read_message_from_stdin_with_limit(max_message_bytes: usize) -> Result<String, Error> {
     read_message_from_reader_with_limit(std::io::stdin(), max_message_bytes)
 }
 
@@ -37,14 +37,16 @@ pub fn read_message_from_stdin_with_limit(max_message_bytes: usize) -> Result<St
 pub fn validate_message_text_with_limit(
     message: impl Into<String>,
     max_message_bytes: usize,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     validate_message_size_limit(max_message_bytes)?;
     let message = message.into();
     if message.trim().is_empty() {
-        return Err(AtmError::validation("message text cannot be empty"));
+        return Err(atm_error::atm_message_validation_failed_default(
+            "message text cannot be empty",
+        ));
     }
     if message.len() > max_message_bytes {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "message text exceeds the {}-byte limit",
             max_message_bytes
         )));
@@ -56,29 +58,29 @@ pub fn validate_message_text_with_limit(
 fn read_message_from_reader_with_limit(
     reader: impl Read,
     max_message_bytes: usize,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     validate_message_size_limit(max_message_bytes)?;
     let mut bytes = Vec::new();
     reader
         .take((max_message_bytes + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| {
-            AtmError::new(
-                AtmErrorCode::MailboxReadFailed,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_MAILBOX_READ_FAILED,
                 format!("failed to read stdin: {error}"),
             )
         })?;
 
     if bytes.len() > max_message_bytes {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "stdin message exceeds the {}-byte limit",
             max_message_bytes
         )));
     }
 
     let buffer = String::from_utf8(bytes).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::MailboxReadFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_MAILBOX_READ_FAILED,
             format!("failed to read stdin as UTF-8 text: {error}"),
         )
     })?;
@@ -92,7 +94,6 @@ mod tests {
     use super::{
         DEFAULT_MESSAGE_MAX_BYTES, read_message_from_reader_with_limit, validate_message_size_limit,
     };
-    use crate::error_codes::AtmErrorCode;
 
     struct Unreadable;
 
@@ -121,10 +122,10 @@ mod tests {
             read_message_from_reader_with_limit(Cursor::new(oversized), DEFAULT_MESSAGE_MAX_BYTES)
                 .expect_err("oversized stdin");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::MessageValidationFailed);
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(error.message().contains("stdin message exceeds"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("stdin message exceeds"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
     }
 
     #[test]
@@ -134,7 +135,7 @@ mod tests {
         let error = super::validate_message_text_with_limit(oversized, DEFAULT_MESSAGE_MAX_BYTES)
             .expect_err("oversized inline message");
 
-        assert!(error.message().contains("message text exceeds"));
+        assert!(atm_error::render(&error).contains("message text exceeds"));
     }
 
     #[test]
@@ -143,8 +144,8 @@ mod tests {
             let error =
                 read_message_from_reader_with_limit(Cursor::new(input), DEFAULT_MESSAGE_MAX_BYTES)
                     .expect_err("empty stdin");
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-            assert!(error.message().contains("cannot be empty"));
+            assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+            assert!(atm_error::render(&error).contains("cannot be empty"));
         }
     }
 
@@ -154,8 +155,8 @@ mod tests {
             read_message_from_reader_with_limit(Cursor::new(vec![0xff]), DEFAULT_MESSAGE_MAX_BYTES)
                 .expect_err("non UTF-8 stdin");
 
-        assert_eq!(error.code(), AtmErrorCode::MailboxReadFailed);
-        assert!(error.message().contains("UTF-8"));
+        assert!(error.is(atm_error::ATM_MAILBOX_READ_FAILED));
+        assert!(atm_error::render(&error).contains("UTF-8"));
     }
 
     #[test]
@@ -163,8 +164,8 @@ mod tests {
         let error = read_message_from_reader_with_limit(Unreadable, DEFAULT_MESSAGE_MAX_BYTES)
             .expect_err("unreadable stdin");
 
-        assert_eq!(error.code(), AtmErrorCode::MailboxReadFailed);
-        assert!(error.message().contains("failed to read stdin"));
+        assert!(error.is(atm_error::ATM_MAILBOX_READ_FAILED));
+        assert!(atm_error::render(&error).contains("failed to read stdin"));
     }
 
     #[test]
@@ -172,8 +173,8 @@ mod tests {
         for limit in [0, DEFAULT_MESSAGE_MAX_BYTES + 1] {
             let error = validate_message_size_limit(limit).expect_err("invalid message policy");
 
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-            assert!(error.message().contains("message byte limit"));
+            assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+            assert!(atm_error::render(&error).contains("message byte limit"));
         }
     }
 }

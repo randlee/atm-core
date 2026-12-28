@@ -14,13 +14,13 @@ use crate::boundary::{
     TaskTransition,
 };
 use crate::delivery_policy::DeliveryPolicyCoordinator;
-use crate::error::AtmError;
 use crate::schema::{AtmMessageId, authenticated_source_host};
 use crate::send::NudgeMode;
 use crate::send::hook::{build_built_in_dispatch, build_built_in_dispatch_with_open_tasks};
 use crate::service_runtime::LocalServiceRuntime;
 use crate::types::TaskId;
 use atm_storage::TaskRow;
+use sc_error::Error;
 
 /// Returns whether this was admitted by the daemon escalation path, whose
 /// successful queue handoff is terminal even while the recipient keeps it
@@ -62,7 +62,7 @@ pub fn rearm_queue_marker_after_handoff(
                 subsystem = "atm_core.queue",
                 action = "handoff_marker_clear",
                 outcome = "failed",
-                %error,
+                error = %atm_error::render(&error),
                 msg_id = %message_id,
                 "queue delivery succeeded but pending marker store was unavailable"
             );
@@ -75,7 +75,7 @@ pub fn rearm_queue_marker_after_handoff(
             subsystem = "atm_core.queue",
             action = "handoff_marker_clear",
             outcome = "failed",
-            %error,
+            error = %atm_error::render(&error),
             msg_id = %message_id,
             "queue delivery succeeded but pending marker clear failed; retrying"
         );
@@ -85,7 +85,7 @@ pub fn rearm_queue_marker_after_handoff(
                 subsystem = "atm_core.queue",
                 action = "handoff_marker_clear",
                 outcome = "failed",
-                %retry_error,
+                retry_error = %atm_error::render(&retry_error),
                 msg_id = %message_id,
                 "pending marker clear retry failed after successful queue delivery"
             );
@@ -104,15 +104,15 @@ pub fn reserve_queue_marker_for_terminal_handoff(
     service_runtime: &LocalServiceRuntime,
     member: &MemberKey,
     claim: &atm_storage::NudgeClaim,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let reserved = service_runtime
         .pending_nudge_store()?
         .complete_pending_before_terminal_handoff(member, claim)?;
     if reserved {
         Ok(())
     } else {
-        Err(AtmError::new(
-            crate::error::AtmErrorCode::InternalError,
+        Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "terminal queue claim no longer owns its pending marker",
         ))
     }
@@ -125,15 +125,15 @@ pub fn restore_queue_marker_after_failed_terminal_handoff(
     service_runtime: &LocalServiceRuntime,
     member: &MemberKey,
     claim: &atm_storage::NudgeClaim,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let restored = service_runtime
         .pending_nudge_store()?
         .restore_pending_after_failed_terminal_handoff(member, claim)?;
     if restored {
         Ok(())
     } else {
-        Err(AtmError::new(
-            crate::error::AtmErrorCode::InternalError,
+        Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "terminal queue claim could not restore its pending marker",
         ))
     }
@@ -147,7 +147,7 @@ pub fn load_received_hook_dispatch_message(
     runtime: &LocalServiceRuntime,
     member: &MemberKey,
     message_id: AtmMessageId,
-) -> Result<Option<Message>, AtmError> {
+) -> Result<Option<Message>, Error> {
     let key = MessageKey::from(message_id);
     Ok(runtime
         .message_store
@@ -165,14 +165,14 @@ pub fn load_received_hook_dispatch_message(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] if the recipient is no longer present in the roster.
+/// Returns [`Error`] if the recipient is no longer present in the roster.
 pub fn rebuild_received_hook_dispatch(
     runtime: &LocalServiceRuntime,
     member: &MemberKey,
     message_id: AtmMessageId,
     kind: NudgeKind,
     message: &Message,
-) -> Result<Option<BuiltInPostSendDispatch>, AtmError> {
+) -> Result<Option<BuiltInPostSendDispatch>, Error> {
     if &message.team != member.team() || &message.agent != member.agent() {
         return Ok(None);
     }
@@ -228,7 +228,7 @@ pub fn build_task_reminder_dispatch(
     member: &MemberKey,
     head: &TaskRow,
     open_tasks: &[TaskId],
-) -> Result<Option<BuiltInPostSendDispatch>, AtmError> {
+) -> Result<Option<BuiltInPostSendDispatch>, Error> {
     let delivery_snapshot = DeliveryPolicyCoordinator::new().resolve_recipient_snapshot(
         runtime,
         member.team(),

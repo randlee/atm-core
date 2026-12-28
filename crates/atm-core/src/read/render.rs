@@ -9,8 +9,8 @@
 use atm_storage::{MergedVarsJson, StoredTemplate, TemplateCatalogStore};
 
 use crate::boundary::{RenderedBody, TemplateComposer, TemplateSource};
-use crate::error::AtmError;
 use crate::schema::{AtmMessageId, InboxMessage};
+use sc_error::Error;
 
 /// Render one stored template without making filesystem or resolver calls.
 ///
@@ -20,9 +20,9 @@ pub fn render_decomposed(
     composer: &dyn TemplateComposer,
     template: &StoredTemplate,
     vars: &MergedVarsJson,
-) -> Result<RenderedBody, AtmError> {
+) -> Result<RenderedBody, Error> {
     let output_format = template.output_format.ok_or_else(|| {
-        AtmError::mailbox_read(
+        atm_error::atm_mailbox_read_failed(
             "stored template is legacy/unverified for output format; re-register the source through the current adapter before checked rendering",
         )
     })?;
@@ -34,7 +34,11 @@ pub fn render_decomposed(
                 .template_name
                 .as_deref()
                 .unwrap_or(template.sha.as_str());
-            error.with_context(format!("stored template {template_name}"))
+            let message = format!(
+                "stored template {template_name}: {}",
+                error.fields().message
+            );
+            error.with_message(message)
         })
 }
 
@@ -49,7 +53,7 @@ pub(crate) fn render_message_body(
     key: &crate::boundary::MessageKey,
     message_id: Option<AtmMessageId>,
     envelope: &InboxMessage,
-) -> Result<InboxMessage, AtmError> {
+) -> Result<InboxMessage, Error> {
     let Some(decomposed) = catalog.load_decomposed_message(key)? else {
         return Ok(envelope.clone());
     };
@@ -58,19 +62,21 @@ pub(crate) fn render_message_body(
         .unwrap_or_else(|| "<none>".to_string());
     let template_sha = decomposed.template_sha.clone();
     let composer = composer.ok_or_else(|| {
-        AtmError::mailbox_read(format!(
+        atm_error::atm_mailbox_read_failed(format!(
             "decomposed message_id {message_label} template_sha {template_sha} cannot be rendered because no TemplateComposer is installed"
         ))
     })?;
     let template = catalog.load(&template_sha)?.ok_or_else(|| {
-        AtmError::mailbox_read(format!(
+        atm_error::atm_mailbox_read_failed(format!(
             "decomposed message_id {message_label} template_sha {template_sha} is missing; re-register the same template SHA"
         ))
     })?;
     let rendered = render_decomposed(composer, &template, &decomposed.vars).map_err(|error| {
-        error.with_context(format!(
-            "decomposed message_id {message_label} template_sha {template_sha}"
-        ))
+        let message = format!(
+            "decomposed message_id {message_label} template_sha {template_sha}: {}",
+            error.fields().message
+        );
+        error.with_message(message)
     })?;
     let mut envelope = envelope.clone();
     envelope.text = rendered.text;
@@ -100,10 +106,7 @@ mod tests {
     impl sealed::Sealed for FixtureComposer {}
 
     impl TemplateComposer for FixtureComposer {
-        fn inspect(
-            &self,
-            _source: &TemplateSource,
-        ) -> Result<TemplateInspection, crate::error::AtmError> {
+        fn inspect(&self, _source: &TemplateSource) -> Result<TemplateInspection, Error> {
             Ok(TemplateInspection {
                 sha: TemplateSha::new("a".repeat(64)).expect("fixture SHA"),
                 frontmatter: TemplateFrontmatter::default(),
@@ -117,7 +120,7 @@ mod tests {
             _template: &TemplateSource,
             _vars: &Map<String, Value>,
             _root: &TemplateRoot,
-        ) -> Result<RenderedBody, crate::error::AtmError> {
+        ) -> Result<RenderedBody, Error> {
             unreachable!("render-on-read never uses a loader-backed operation")
         }
 
@@ -125,16 +128,17 @@ mod tests {
             &self,
             source: &TemplateSource,
             vars: &Map<String, Value>,
-        ) -> Result<RenderedBody, crate::error::AtmError> {
+        ) -> Result<RenderedBody, Error> {
             if source.raw_file_bytes == b"{{ missing }}" {
-                return Err(crate::error::AtmError::template_variable_resolution_failed(
+                return Err(atm_error::template_variable_resolution_failed(
                     "undeclared variable missing",
                 ));
             }
             if self.includes {
-                return Err(crate::error::AtmError::template_include_unresolved(
-                    "include escaped declared root",
-                ));
+                return Err(atm_error::template_include_unresolved(
+                    "template include could not be resolved within its declared root",
+                )
+                .with_source(("include escaped declared root").to_string()));
             }
             Ok(RenderedBody {
                 text: vars.get("ATM_TEAM").and_then(Value::as_str).map_or_else(
@@ -190,12 +194,12 @@ mod tests {
             &atm_storage::MergedVarsJson::default(),
         )
         .expect_err("include-bearing stored source");
+        assert!(error.is(atm_error::TEMPLATE_INCLUDE_UNRESOLVED));
+        assert!(error.fields().message.starts_with("stored template "));
         assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::TemplateIncludeUnresolved
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
+            Some("include escaped declared root")
         );
-        assert!(error.detail().starts_with("stored template "));
-        assert_eq!(error.cause(), Some("include escaped declared root"));
     }
 
     #[test]
@@ -210,7 +214,7 @@ mod tests {
         )
         .expect_err("legacy rows must be re-registered before checked rendering");
 
-        assert!(error.detail().contains("legacy/unverified"));
+        assert!(error.fields().message.contains("legacy/unverified"));
     }
 
     #[test]
@@ -224,14 +228,14 @@ mod tests {
         let error = render_decomposed(&composer, &stored, &atm_storage::MergedVarsJson::default())
             .expect_err("undeclared variable in legacy row must fail closed");
 
+        assert!(error.is(atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED));
+        assert!(error.fields().message.contains("missing"));
+        assert!(error.fields().message.contains("legacy-template"));
         assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::TemplateVariableResolutionFailed
+            atm_error::render(&error).matches("legacy-template").count(),
+            1
         );
-        assert!(error.detail().contains("missing"));
-        assert!(error.detail().contains("legacy-template"));
-        assert_eq!(error.message().matches("legacy-template").count(), 1);
-        assert!(!error.message().contains("stored-template"));
+        assert!(!atm_error::render(&error).contains("stored-template"));
     }
 
     #[test]

@@ -7,12 +7,13 @@
 use std::str::FromStr;
 
 use atm_storage::{
-    AgentName, AsyncMessageSearchStore, AtmError, IsoTimestamp, MessageSearchPage,
-    MessageSearchQuery, SearchAggregate, SearchAtom, SearchCursor, SearchDeadline,
-    SearchExpression, SearchFilters, SearchGroupBy, SearchKey, SearchLimit, SearchMetadataMatch,
-    SearchPageRequest, SearchResultKey, SearchTimestampField, SearchValue, SimpleAggregate,
-    StoredSearchAddress, StoredSearchMatch, TeamName, TemplateSha, TimeRange,
+    AgentName, AsyncMessageSearchStore, IsoTimestamp, MessageSearchPage, MessageSearchQuery,
+    SearchAggregate, SearchAtom, SearchCursor, SearchDeadline, SearchExpression, SearchFilters,
+    SearchGroupBy, SearchKey, SearchLimit, SearchMetadataMatch, SearchPageRequest, SearchResultKey,
+    SearchTimestampField, SearchValue, SimpleAggregate, StoredSearchAddress, StoredSearchMatch,
+    TeamName, TemplateSha, TimeRange,
 };
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{AuthenticatedIngress, RequestDeadline};
@@ -105,7 +106,7 @@ pub enum SearchAggregateInput {
 
 impl SearchInput {
     /// Compiles public primitives to AN.5's backend-neutral storage DTO.
-    pub fn compile_query(&self) -> Result<MessageSearchQuery, AtmError> {
+    pub fn compile_query(&self) -> Result<MessageSearchQuery, Error> {
         let query = MessageSearchQuery {
             expression: self.parse_expression()?,
             filters: self.compile_filters()?,
@@ -117,7 +118,7 @@ impl SearchInput {
         Ok(query)
     }
 
-    fn compile_filters(&self) -> Result<SearchFilters, AtmError> {
+    fn compile_filters(&self) -> Result<SearchFilters, Error> {
         Ok(SearchFilters {
             team: self.parse_team()?,
             agent: self.parse_agent()?,
@@ -145,47 +146,47 @@ impl SearchInput {
         })
     }
 
-    fn parse_expression(&self) -> Result<Option<SearchExpression>, AtmError> {
+    fn parse_expression(&self) -> Result<Option<SearchExpression>, Error> {
         self.text
             .as_deref()
             .map(|value| parse_search_expression(value, self.raw_match))
             .transpose()
     }
 
-    fn parse_team(&self) -> Result<Option<TeamName>, AtmError> {
+    fn parse_team(&self) -> Result<Option<TeamName>, Error> {
         self.team.as_deref().map(TeamName::from_str).transpose()
     }
 
-    fn parse_agent(&self) -> Result<Option<AgentName>, AtmError> {
+    fn parse_agent(&self) -> Result<Option<AgentName>, Error> {
         self.agent.as_deref().map(AgentName::from_str).transpose()
     }
 
-    fn parse_from_agent(&self) -> Result<Option<AgentName>, AtmError> {
+    fn parse_from_agent(&self) -> Result<Option<AgentName>, Error> {
         self.from.as_deref().map(AgentName::from_str).transpose()
     }
 
-    fn parse_template_sha(&self) -> Result<Option<TemplateSha>, AtmError> {
+    fn parse_template_sha(&self) -> Result<Option<TemplateSha>, Error> {
         self.template_sha
             .as_deref()
             .map(TemplateSha::from_str)
             .transpose()
     }
 
-    fn parse_template_metadata(&self) -> Result<Vec<(SearchKey, SearchMetadataMatch)>, AtmError> {
+    fn parse_template_metadata(&self) -> Result<Vec<(SearchKey, SearchMetadataMatch)>, Error> {
         self.template_meta
             .iter()
             .map(|value| parse_metadata_match(value))
             .collect()
     }
 
-    fn parse_vars(&self) -> Result<Vec<(SearchKey, SearchValue)>, AtmError> {
+    fn parse_vars(&self) -> Result<Vec<(SearchKey, SearchValue)>, Error> {
         self.vars
             .iter()
             .map(|value| parse_key_value(value, "variable"))
             .collect()
     }
 
-    fn parse_effective_tags(&self) -> Result<Vec<atm_storage::EffectiveTag>, AtmError> {
+    fn parse_effective_tags(&self) -> Result<Vec<atm_storage::EffectiveTag>, Error> {
         self.effective_tags
             .iter()
             .cloned()
@@ -193,53 +194,49 @@ impl SearchInput {
             .collect()
     }
 
-    fn parse_workflow_scope_kind(
-        &self,
-    ) -> Result<Option<atm_storage::WorkflowScopeKind>, AtmError> {
+    fn parse_workflow_scope_kind(&self) -> Result<Option<atm_storage::WorkflowScopeKind>, Error> {
         self.workflow_scope_kind
             .as_deref()
             .map(atm_storage::WorkflowScopeKind::new)
             .transpose()
     }
 
-    fn parse_workflow_scope_id(&self) -> Result<Option<atm_storage::WorkflowScopeId>, AtmError> {
+    fn parse_workflow_scope_id(&self) -> Result<Option<atm_storage::WorkflowScopeId>, Error> {
         self.workflow_scope_id
             .as_deref()
             .map(atm_storage::WorkflowScopeId::new)
             .transpose()
     }
 
-    fn parse_workflow_state(&self) -> Result<Option<atm_storage::WorkflowState>, AtmError> {
+    fn parse_workflow_state(&self) -> Result<Option<atm_storage::WorkflowState>, Error> {
         self.workflow_state
             .as_deref()
             .map(atm_storage::WorkflowState::new)
             .transpose()
     }
 
-    fn parse_workflow_stage(&self) -> Result<Option<atm_storage::WorkflowStage>, AtmError> {
+    fn parse_workflow_stage(&self) -> Result<Option<atm_storage::WorkflowStage>, Error> {
         self.workflow_stage
             .as_deref()
             .map(atm_storage::WorkflowStage::new)
             .transpose()
     }
 
-    fn parse_workflow_transition(
-        &self,
-    ) -> Result<Option<atm_storage::WorkflowTransition>, AtmError> {
+    fn parse_workflow_transition(&self) -> Result<Option<atm_storage::WorkflowTransition>, Error> {
         self.workflow_transition
             .as_deref()
             .map(atm_storage::WorkflowTransition::new)
             .transpose()
     }
 
-    fn parse_workflow_iteration(&self) -> Result<Option<atm_storage::WorkflowIteration>, AtmError> {
+    fn parse_workflow_iteration(&self) -> Result<Option<atm_storage::WorkflowIteration>, Error> {
         self.workflow_iteration
             .as_deref()
             .map(atm_storage::WorkflowIteration::new)
             .transpose()
     }
 
-    fn parse_time_range(&self) -> Result<Option<TimeRange>, AtmError> {
+    fn parse_time_range(&self) -> Result<Option<TimeRange>, Error> {
         match (&self.since, &self.until) {
             (None, None) => Ok(None),
             (since, until) => Ok(Some(TimeRange {
@@ -249,14 +246,14 @@ impl SearchInput {
         }
     }
 
-    fn parse_aggregate(&self) -> Result<Option<SimpleAggregate>, AtmError> {
+    fn parse_aggregate(&self) -> Result<Option<SimpleAggregate>, Error> {
         self.aggregate
             .as_ref()
             .map(SearchAggregateInput::compile)
             .transpose()
     }
 
-    fn parse_page(&self) -> Result<SearchPageRequest, AtmError> {
+    fn parse_page(&self) -> Result<SearchPageRequest, Error> {
         Ok(SearchPageRequest {
             limit: self
                 .limit
@@ -279,13 +276,13 @@ impl From<SearchInput> for SearchRequest {
 
 impl SearchRequest {
     /// Compiles the shared public input immediately before storage selection.
-    pub fn compile_query(&self) -> Result<MessageSearchQuery, AtmError> {
+    pub fn compile_query(&self) -> Result<MessageSearchQuery, Error> {
         self.query.compile_query()
     }
 }
 
 impl SearchAggregateInput {
-    fn compile(&self) -> Result<SimpleAggregate, AtmError> {
+    fn compile(&self) -> Result<SimpleAggregate, Error> {
         match self {
             Self::Count => Ok(SimpleAggregate::Count),
             Self::GroupBy(value) => {
@@ -304,13 +301,15 @@ pub async fn execute_search(
     request: SearchRequest,
     store: &(dyn AsyncMessageSearchStore + Send + Sync),
     deadline: RequestDeadline,
-) -> Result<SearchResponse, AtmError> {
+) -> Result<SearchResponse, Error> {
     if ingress != AuthenticatedIngress::Local {
-        return Err(AtmError::search_local_only());
+        return Err(atm_error::atm_search_local_only());
     }
     let query = request.compile_query()?;
     let remaining = deadline.remaining().ok_or_else(|| {
-        AtmError::daemon_unavailable("request deadline expired before local search execution")
+        atm_error::atm_daemon_unavailable_default(
+            "request deadline expired before local search execution",
+        )
     })?;
     let page = store
         .search_async(query, SearchDeadline::new(remaining)?)
@@ -322,7 +321,7 @@ pub async fn execute_search(
 pub fn response_from_page(
     page: MessageSearchPage,
     lifecycle_request: Option<WorkflowProjectionRequest>,
-) -> Result<SearchResponse, AtmError> {
+) -> Result<SearchResponse, Error> {
     let lifecycle = lifecycle_request
         .as_ref()
         .map(|request| project_lifecycles(request, page.matches.clone()))
@@ -364,19 +363,23 @@ fn hit_from_match(record: StoredSearchMatch) -> SearchHit {
 fn parse_key_value(
     value: &str,
     label: &str,
-) -> Result<(atm_storage::SearchKey, SearchValue), AtmError> {
-    let (key, value) = value
-        .split_once('=')
-        .ok_or_else(|| AtmError::validation(format!("{label} filter must use KEY=VALUE")))?;
+) -> Result<(atm_storage::SearchKey, SearchValue), Error> {
+    let (key, value) = value.split_once('=').ok_or_else(|| {
+        atm_error::atm_message_validation_failed_default(format!(
+            "{label} filter must use KEY=VALUE"
+        ))
+    })?;
     Ok((key.parse()?, SearchValue::new(value)?))
 }
 
 fn parse_metadata_match(
     value: &str,
-) -> Result<(atm_storage::SearchKey, SearchMetadataMatch), AtmError> {
-    let (key, value) = value
-        .split_once('=')
-        .ok_or_else(|| AtmError::validation("template metadata filter must use KEY=VALUE"))?;
+) -> Result<(atm_storage::SearchKey, SearchMetadataMatch), Error> {
+    let (key, value) = value.split_once('=').ok_or_else(|| {
+        atm_error::atm_message_validation_failed_default(
+            "template metadata filter must use KEY=VALUE",
+        )
+    })?;
     let matcher = if let Some(prefix) = value.strip_suffix('*') {
         SearchMetadataMatch::prefix(prefix)?
     } else {
@@ -385,24 +388,28 @@ fn parse_metadata_match(
     Ok((key.parse()?, matcher))
 }
 
-fn parse_timestamp(value: Option<&str>, flag: &str) -> Result<Option<IsoTimestamp>, AtmError> {
+fn parse_timestamp(value: Option<&str>, flag: &str) -> Result<Option<IsoTimestamp>, Error> {
     value
         .map(IsoTimestamp::from_str)
         .transpose()
-        .map_err(|error| AtmError::validation(format!("search {flag} must be RFC 3339: {error}")))
+        .map_err(|error| {
+            atm_error::atm_message_validation_failed_default(format!(
+                "search {flag} must be RFC 3339: {error}"
+            ))
+        })
 }
 
 /// Parses an ordinary literal phrase or the documented bounded advanced
 /// grammar. The advanced grammar intentionally stays tiny: quoted phrases,
 /// words, `NEAR(term term[, distance])`, and `AND`/`OR`/`NOT` are converted
 /// to the storage AST; arbitrary FTS5 syntax is never accepted.
-pub fn parse_search_expression(value: &str, raw_match: bool) -> Result<SearchExpression, AtmError> {
+pub fn parse_search_expression(value: &str, raw_match: bool) -> Result<SearchExpression, Error> {
     if !raw_match {
         return SearchAtom::phrase(value.to_owned()).map(SearchExpression::Atom);
     }
     let tokens = tokenize_advanced(value)?;
     if tokens.is_empty() {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "--raw-match expression must not be blank",
         ));
     }
@@ -419,7 +426,7 @@ enum Token {
     Not,
 }
 
-fn tokenize_advanced(input: &str) -> Result<Vec<Token>, AtmError> {
+fn tokenize_advanced(input: &str) -> Result<Vec<Token>, Error> {
     let mut output = Vec::new();
     let characters = input.chars().collect::<Vec<_>>();
     let mut index = 0;
@@ -433,7 +440,11 @@ fn tokenize_advanced(input: &str) -> Result<Vec<Token>, AtmError> {
                 .iter()
                 .position(|character| *character == ')')
                 .map(|offset| index + 5 + offset)
-                .ok_or_else(|| AtmError::validation("NEAR must use NEAR(term term[, distance])"))?;
+                .ok_or_else(|| {
+                    atm_error::atm_message_validation_failed_default(
+                        "NEAR must use NEAR(term term[, distance])",
+                    )
+                })?;
             let near = characters[index..=close].iter().collect::<String>();
             output.push(parse_near(&near)?);
             index = close + 1;
@@ -452,7 +463,7 @@ fn tokenize_advanced(input: &str) -> Result<Vec<Token>, AtmError> {
                 phrase.push(character);
             }
             if !closed {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "unterminated quoted phrase in --raw-match",
                 ));
             }
@@ -460,7 +471,7 @@ fn tokenize_advanced(input: &str) -> Result<Vec<Token>, AtmError> {
             continue;
         }
         if !character.is_ascii_alphanumeric() && !matches!(character, '_' | '-') {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "unsupported --raw-match syntax; use words, quoted phrases, NEAR(...), AND, OR, and NOT",
             ));
         }
@@ -483,16 +494,20 @@ fn tokenize_advanced(input: &str) -> Result<Vec<Token>, AtmError> {
     Ok(output)
 }
 
-fn parse_near(input: &str) -> Result<Token, AtmError> {
+fn parse_near(input: &str) -> Result<Token, Error> {
     let inner = input
         .strip_prefix("NEAR(")
         .and_then(|value| value.strip_suffix(')'))
-        .ok_or_else(|| AtmError::validation("NEAR must use NEAR(term term[, distance])"))?;
+        .ok_or_else(|| {
+            atm_error::atm_message_validation_failed_default(
+                "NEAR must use NEAR(term term[, distance])",
+            )
+        })?;
     let (terms, distance) = match inner.rsplit_once(',') {
         Some((terms, distance)) => (
             terms,
             distance.trim().parse::<u8>().map_err(|_| {
-                AtmError::validation(
+                atm_error::atm_message_validation_failed_default(
                     "NEAR distance must be an integer in the inclusive range 1..=16",
                 )
             })?,
@@ -507,7 +522,7 @@ fn parse_near(input: &str) -> Result<Token, AtmError> {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
             {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "NEAR terms must be plain words; quote/proximity nesting is not supported",
                 ));
             }
@@ -522,7 +537,7 @@ fn parse_near(input: &str) -> Result<Token, AtmError> {
     Ok(Token::Near(terms, distance))
 }
 
-fn parse_or(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
+fn parse_or(tokens: &[Token]) -> Result<SearchExpression, Error> {
     let mut groups = Vec::new();
     let mut start = 0;
     for (index, token) in tokens.iter().enumerate() {
@@ -539,9 +554,9 @@ fn parse_or(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
     }
 }
 
-fn parse_and(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
+fn parse_and(tokens: &[Token]) -> Result<SearchExpression, Error> {
     if tokens.is_empty() {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "--raw-match cannot have an empty boolean branch",
         ));
     }
@@ -552,18 +567,22 @@ fn parse_and(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
         match token {
             Token::And => {
                 if needs_term {
-                    return Err(AtmError::validation("AND requires a term on both sides"));
+                    return Err(atm_error::atm_message_validation_failed_default(
+                        "AND requires a term on both sides",
+                    ));
                 }
                 needs_term = true;
             }
             Token::Not => {
                 if !needs_term || negate {
-                    return Err(AtmError::validation("NOT must precede one term"));
+                    return Err(atm_error::atm_message_validation_failed_default(
+                        "NOT must precede one term",
+                    ));
                 }
                 negate = true;
             }
             Token::Or => {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "internal advanced-search parser error",
                 ));
             }
@@ -598,7 +617,7 @@ fn parse_and(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
         }
     }
     if needs_term {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "--raw-match cannot end with an operator",
         ));
     }
@@ -606,7 +625,9 @@ fn parse_and(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
         .iter()
         .all(|item| matches!(item, SearchExpression::Not(_)))
     {
-        return Err(AtmError::validation("--raw-match requires a positive term"));
+        return Err(atm_error::atm_message_validation_failed_default(
+            "--raw-match requires a positive term",
+        ));
     }
     if items.len() == 1 {
         Ok(items.remove(0))
@@ -615,7 +636,7 @@ fn parse_and(tokens: &[Token]) -> Result<SearchExpression, AtmError> {
     }
 }
 
-fn parse_group_by(value: &str) -> Result<SearchGroupBy, AtmError> {
+fn parse_group_by(value: &str) -> Result<SearchGroupBy, Error> {
     if let Some(key) = value.strip_prefix("var:") {
         return Ok(SearchGroupBy::Var(key.parse()?));
     }
@@ -630,7 +651,7 @@ fn parse_group_by(value: &str) -> Result<SearchGroupBy, AtmError> {
         "stage" => atm_storage::SearchGroupField::WorkflowStage,
         "transition" => atm_storage::SearchGroupField::WorkflowTransition,
         _ => {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "group-by must be var:KEY, team, agent, from_agent, template_type, category, scope_kind, state, stage, or transition",
             ));
         }
@@ -792,7 +813,7 @@ mod tests {
             crate::api::RequestDeadline::after(Duration::from_secs(1)),
         ))
         .expect_err("peer search must reject");
-        assert_eq!(error.code(), atm_storage::AtmErrorCode::SearchLocalOnly);
+        assert!(error.is(atm_error::ATM_SEARCH_LOCAL_ONLY));
         assert_eq!(store.search_calls_for_test(), 0);
     }
 

@@ -18,16 +18,16 @@ pub(crate) fn validate_async_write_admission(
     request: &WriteRequest,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
     stable_message_id: Option<AtmMessageId>,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if stable_message_id.is_some() && cron_run_fence.is_none() {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "a caller-selected stable message id requires a cron run permit",
         ));
     }
     if stable_message_id.is_some()
         && (request.origin_message_id.is_some() || request.origin_timestamp.is_some())
     {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "cron module mail cannot override canonical origin metadata",
         ));
     }
@@ -41,7 +41,7 @@ pub(crate) fn validate_async_write_admission(
         },
     )?;
     if request.acknowledges_message_id.is_none() && request.to.is_none() {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "message write is missing a destination",
         ));
     }
@@ -66,12 +66,14 @@ pub struct TemplateVerification(Option<template::VerifiedTemplateSend>);
 pub fn verify_template_request(
     runtime: &LocalServiceRuntime,
     request: &SendRequest,
-) -> Result<TemplateVerification, AtmError> {
+) -> Result<TemplateVerification, Error> {
     let SendMessageSource::Template(source) = &request.message_source else {
         return Ok(TemplateVerification(None));
     };
     let composer = runtime.template_composer().ok_or_else(|| {
-        AtmError::daemon_unavailable("Tokio template admission was not installed in this runtime")
+        atm_error::atm_daemon_unavailable_default(
+            "Tokio template admission was not installed in this runtime",
+        )
     })?;
     verify_template_send(composer.as_ref(), source, request.max_message_bytes)
         .map(Some)
@@ -111,7 +113,7 @@ pub struct WriteSourcePreflight {
 pub fn preflight_write_source_request(
     runtime: &LocalServiceRuntime,
     request: &SendRequest,
-) -> Result<WriteSourcePreflight, AtmError> {
+) -> Result<WriteSourcePreflight, Error> {
     match &request.message_source {
         SendMessageSource::Inline(message) => Ok(WriteSourcePreflight {
             kind: PreflightSourceKind::Inline,
@@ -158,14 +160,14 @@ impl WriteSourcePreflight {
     pub(crate) fn into_parts(
         self,
         source: &SendMessageSource,
-    ) -> Result<(String, Option<template::VerifiedTemplateSend>), AtmError> {
+    ) -> Result<(String, Option<template::VerifiedTemplateSend>), Error> {
         let expected_kind = match source {
             SendMessageSource::Inline(_) => PreflightSourceKind::Inline,
             SendMessageSource::File { .. } => PreflightSourceKind::File,
             SendMessageSource::Template(_) => PreflightSourceKind::Template,
         };
         if self.kind != expected_kind {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "write source preflight does not match the request source",
             ));
         }
@@ -180,7 +182,7 @@ impl WriteSourcePreflight {
 pub(crate) fn resolve_async_body(
     request: &SendRequest,
     source_preflight: WriteSourcePreflight,
-) -> Result<(String, Option<template::VerifiedTemplateSend>), AtmError> {
+) -> Result<(String, Option<template::VerifiedTemplateSend>), Error> {
     source_preflight.into_parts(&request.message_source)
 }
 
@@ -200,7 +202,7 @@ pub(crate) async fn persist_send_message_async(
     task_id: Option<TaskId>,
     verified_template: Option<&template::VerifiedTemplateSend>,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     let mut envelope = build_send_envelope(
         request,
         context,
@@ -288,7 +290,7 @@ async fn admit_verified_template(
     identity: (AtmMessageId, IsoTimestamp),
     verified: &template::VerifiedTemplateSend,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     let (message_id, timestamp) = identity;
     let admission = build_template_admission(
         request,
@@ -309,7 +311,7 @@ async fn admit_verified_template(
     };
     if let Some(existing) = admission.existing {
         if existing.envelope != envelope {
-            return Err(AtmError::message_id_conflict(format!(
+            return Err(atm_error::atm_message_id_conflict(format!(
                 "message {message_id} already exists with different immutable data"
             )));
         }
@@ -330,7 +332,7 @@ fn build_template_admission(
     timestamp: IsoTimestamp,
     verified: &template::VerifiedTemplateSend,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-) -> Result<atm_storage::TemplateMessageAdmission, AtmError> {
+) -> Result<atm_storage::TemplateMessageAdmission, Error> {
     let (template_type, template_name, frontmatter, vars, tags, workflow_snapshot) =
         template_admission_parts(request, verified)?;
     let mut admission = atm_storage::TemplateMessageAdmission {
@@ -347,7 +349,7 @@ fn build_template_admission(
                 template_name,
                 content_bytes: verified.source.raw_file_bytes.clone(),
                 content_text: std::str::from_utf8(&verified.source.raw_file_bytes)
-                    .map_err(|_| AtmError::template_content_not_utf8())?
+                    .map_err(|_| atm_error::template_content_not_utf8())?
                     .to_owned(),
                 output_format: verified.inspection.output_format,
                 frontmatter,
@@ -390,7 +392,7 @@ fn build_template_admission(
 fn template_admission_parts(
     request: &SendRequest,
     verified: &template::VerifiedTemplateSend,
-) -> Result<TemplateAdmissionParts, AtmError> {
+) -> Result<TemplateAdmissionParts, Error> {
     let template_type = verified
         .inspection
         .frontmatter
@@ -445,7 +447,7 @@ async fn persist_plain_async_message(
     context: &SendExecutionContext,
     envelope: &InboxMessage,
     cron_run_fence: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     persistence::persist_message_with_async_admission(
         runtime,
         &request.home_dir,

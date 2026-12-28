@@ -18,7 +18,6 @@ use crate::boundary::{
 };
 use crate::config::AtmConfig;
 use crate::delivery_policy::DeliveryRecipientSnapshot;
-use crate::error::AtmError;
 #[cfg(test)]
 use crate::protocol::NotificationEvent;
 #[cfg(any(test, feature = "test-utils"))]
@@ -27,6 +26,7 @@ use crate::schema::InboxMessage;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::types::IsoTimestamp;
 use crate::types::{AgentName, TeamName};
+use sc_error::Error;
 
 mod roster_resolution;
 mod runtime_helpers;
@@ -81,11 +81,11 @@ impl GraftReceiverLeaseCache {
         entry: &'entry GraftReceiverLeaseEntry,
         mut state: MutexGuard<'entry, GraftReceiverLeaseState>,
         expires_at: Instant,
-    ) -> Result<MutexGuard<'entry, GraftReceiverLeaseState>, AtmError> {
+    ) -> Result<MutexGuard<'entry, GraftReceiverLeaseState>, Error> {
         while matches!(*state, GraftReceiverLeaseState::Loading) {
             let remaining = expires_at.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(AtmError::daemon_unavailable(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "graft receiver lease lookup exceeded its deadline",
                 ));
             }
@@ -95,7 +95,7 @@ impl GraftReceiverLeaseCache {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state = next_state;
             if timeout.timed_out() && matches!(*state, GraftReceiverLeaseState::Loading) {
-                return Err(AtmError::daemon_unavailable(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "graft receiver lease lookup exceeded its deadline",
                 ));
             }
@@ -157,13 +157,13 @@ impl GraftReceiverLeaseCache {
         team: &TeamName,
         agent: &AgentName,
         deadline: Duration,
-        load: impl FnOnce(Duration) -> Result<Option<GraftReceiverLease>, AtmError>,
-    ) -> Result<Option<GraftReceiverLease>, AtmError> {
+        load: impl FnOnce(Duration) -> Result<Option<GraftReceiverLease>, Error>,
+    ) -> Result<Option<GraftReceiverLease>, Error> {
         let key = (team.clone(), agent.clone());
         let entry = self.entry(&key);
         let mut load = Some(load);
         let expires_at = Instant::now().checked_add(deadline).ok_or_else(|| {
-            AtmError::daemon_unavailable("graft receiver lease deadline overflow")
+            atm_error::atm_daemon_unavailable_default("graft receiver lease deadline overflow")
         })?;
 
         loop {
@@ -187,7 +187,7 @@ impl GraftReceiverLeaseCache {
                     drop(state);
                     let remaining = expires_at.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
-                        return Err(AtmError::daemon_unavailable(
+                        return Err(atm_error::atm_daemon_unavailable_default(
                             "graft receiver lease lookup exceeded its deadline",
                         ));
                     }
@@ -226,12 +226,12 @@ impl GraftReceiverLeaseCache {
 }
 
 pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
-    fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, AtmError>;
+    fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error>;
     fn load_nudge_template_override(
         &self,
         _team: &TeamName,
         _kind: crate::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         Ok(None)
     }
     fn graft_receiver_lease(
@@ -239,7 +239,7 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
         _team: &TeamName,
         _agent: &AgentName,
         _deadline: Duration,
-    ) -> Result<Option<GraftReceiverLease>, AtmError> {
+    ) -> Result<Option<GraftReceiverLease>, Error> {
         Ok(None)
     }
     fn mark_graft_receiver_unreachable(
@@ -248,7 +248,7 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
         _agent: &AgentName,
         _owner_generation: &OwnerGeneration,
         _now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         Ok(())
     }
     fn inbox_path(
@@ -256,14 +256,14 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
         home_dir: &Path,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<PathBuf, AtmError>;
+    ) -> Result<PathBuf, Error>;
     #[cfg(any(test, feature = "test-utils"))]
     fn load_seen_watermark(
         &self,
         home_dir: &Path,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<Option<IsoTimestamp>, AtmError>;
+    ) -> Result<Option<IsoTimestamp>, Error>;
     #[cfg(any(test, feature = "test-utils"))]
     fn save_seen_watermark(
         &self,
@@ -271,12 +271,12 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
         team: &TeamName,
         agent: &AgentName,
         timestamp: IsoTimestamp,
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), Error>;
     fn deliver_non_claude_payloads(
         &self,
         recipient: &DeliveryRecipientSnapshot,
         messages: &[InboxMessage],
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), Error>;
     fn load_roster_member(
         &self,
         team: &TeamName,
@@ -306,8 +306,8 @@ pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
     }
 }
 
-fn required<T>(value: Option<T>, message: &str) -> Result<T, AtmError> {
-    value.ok_or_else(|| AtmError::daemon_unavailable(message))
+fn required<T>(value: Option<T>, message: &str) -> Result<T, Error> {
+    value.ok_or_else(|| atm_error::atm_daemon_unavailable_default(message))
 }
 
 #[derive(Clone)]
@@ -361,7 +361,7 @@ impl LocalServiceRuntime {
         &self,
         team: &TeamName,
         kind: crate::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         self.nudge_template_override_store
             .load_template_override(team, kind)
     }
@@ -373,7 +373,7 @@ impl LocalServiceRuntime {
         team: &TeamName,
         recipient: &AgentName,
         rendered_nudge: String,
-    ) -> Result<Option<crate::boundary::CronLifecycleNudgeTarget>, AtmError> {
+    ) -> Result<Option<crate::boundary::CronLifecycleNudgeTarget>, Error> {
         use crate::boundary::{
             CronLifecycleNudgeTarget as Target, GraftNudgeTarget, HerdrNudgeTarget,
             LocalTmuxNudgeTarget,
@@ -384,7 +384,7 @@ impl LocalServiceRuntime {
         if snapshot.local_tmux_post_send {
             let member = self
                 .load_roster_member(team, recipient)
-                .ok_or_else(|| AtmError::agent_not_found(recipient, team))?;
+                .ok_or_else(|| atm_error::atm_agent_not_found(recipient, team))?;
             let Some(pane_id) = member.recipient_pane_id.or(snapshot.recipient_pane_id) else {
                 return Ok(None);
             };
@@ -494,7 +494,7 @@ impl LocalServiceRuntime {
     /// Returns the Tokio-safe bounded mailbox reader selected by composition.
     pub fn async_mailbox_reader(
         &self,
-    ) -> Result<std::sync::Arc<dyn atm_storage::AsyncMailboxReader + Send + Sync>, AtmError> {
+    ) -> Result<std::sync::Arc<dyn atm_storage::AsyncMailboxReader + Send + Sync>, Error> {
         required(
             self.async_mailbox_reader.clone(),
             "Tokio mailbox reader was not installed in this runtime",
@@ -515,7 +515,7 @@ impl LocalServiceRuntime {
     /// Returns the runtime-selected bounded task-ledger reader.
     pub fn async_task_ledger_reader(
         &self,
-    ) -> Result<std::sync::Arc<dyn AsyncTaskLedgerReader + Send + Sync>, AtmError> {
+    ) -> Result<std::sync::Arc<dyn AsyncTaskLedgerReader + Send + Sync>, Error> {
         required(
             self.async_task_ledger_reader.clone(),
             "Tokio task-ledger reader was not installed in this runtime",
@@ -537,7 +537,7 @@ impl LocalServiceRuntime {
     /// Returns the runtime-selected typed asynchronous search capability.
     pub fn async_message_search_store(
         &self,
-    ) -> Result<std::sync::Arc<dyn AsyncMessageSearchStore + Send + Sync>, AtmError> {
+    ) -> Result<std::sync::Arc<dyn AsyncMessageSearchStore + Send + Sync>, Error> {
         required(
             self.async_message_search_store.clone(),
             "Tokio typed message search was not installed in this runtime",
@@ -559,11 +559,11 @@ impl LocalServiceRuntime {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if no `PendingNudgeStore` was installed in this
+    /// Returns [`Error`] if no `PendingNudgeStore` was installed in this
     /// runtime.
     pub fn pending_nudge_store(
         &self,
-    ) -> Result<std::sync::Arc<dyn PendingNudgeStore + Send + Sync>, AtmError> {
+    ) -> Result<std::sync::Arc<dyn PendingNudgeStore + Send + Sync>, Error> {
         required(
             self.pending_nudge_store.clone(),
             "the deferred-nudge pending store was not installed in this runtime",
@@ -581,7 +581,7 @@ impl LocalServiceRuntime {
     }
 
     /// Returns the runtime-selected task ledger capability.
-    pub fn task_store(&self) -> Result<std::sync::Arc<dyn TaskStore + Send + Sync>, AtmError> {
+    pub fn task_store(&self) -> Result<std::sync::Arc<dyn TaskStore + Send + Sync>, Error> {
         required(
             self.task_store.clone(),
             "the task store was not installed in this runtime",
@@ -594,7 +594,7 @@ impl LocalServiceRuntime {
         self
     }
 
-    pub fn hook_registration_store(&self) -> Result<Arc<dyn HookRegistrationStore>, AtmError> {
+    pub fn hook_registration_store(&self) -> Result<Arc<dyn HookRegistrationStore>, Error> {
         required(
             self.hook_registration_store.clone(),
             "the hook registration store was not installed in this runtime",
@@ -607,7 +607,7 @@ impl LocalServiceRuntime {
         self
     }
 
-    pub fn cron_schedule_store(&self) -> Result<Arc<dyn CronScheduleStore>, AtmError> {
+    pub fn cron_schedule_store(&self) -> Result<Arc<dyn CronScheduleStore>, Error> {
         required(
             self.cron_schedule_store.clone(),
             "the cron schedule store was not installed in this runtime",
@@ -620,7 +620,7 @@ impl LocalServiceRuntime {
         self
     }
 
-    pub fn cron_transition_store(&self) -> Result<Arc<dyn CronTransitionStore>, AtmError> {
+    pub fn cron_transition_store(&self) -> Result<Arc<dyn CronTransitionStore>, Error> {
         required(
             self.cron_transition_store.clone(),
             "the cron transition store was not installed in this runtime",
@@ -640,7 +640,7 @@ impl LocalServiceRuntime {
 
     pub fn graft_receiver_endpoint_store(
         &self,
-    ) -> Result<std::sync::Arc<dyn AsyncGraftReceiverEndpointStore + Send + Sync>, AtmError> {
+    ) -> Result<std::sync::Arc<dyn AsyncGraftReceiverEndpointStore + Send + Sync>, Error> {
         required(
             self.graft_receiver_endpoint_store.clone(),
             "the graft receiver endpoint store was not installed in this runtime",
@@ -685,7 +685,7 @@ impl LocalServiceRuntime {
     pub async fn save_message_if_absent_async(
         &self,
         message: crate::boundary::Message,
-    ) -> Result<Option<crate::boundary::Message>, AtmError> {
+    ) -> Result<Option<crate::boundary::Message>, Error> {
         let store = required(
             self.async_message_store.as_ref(),
             "Tokio durable message admission was not installed in this runtime",
@@ -699,8 +699,7 @@ impl LocalServiceRuntime {
         &self,
         message: crate::boundary::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         let store = required(
             self.async_message_store.as_ref(),
             "Tokio durable message admission was not installed in this runtime",
@@ -714,8 +713,7 @@ impl LocalServiceRuntime {
     pub async fn admit_template_message_async(
         &self,
         admission: atm_storage::TemplateMessageAdmission,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         let store = required(
             self.async_message_store.as_ref(),
             "Tokio template message admission was not installed in this runtime",
@@ -728,13 +726,13 @@ impl LocalServiceRuntime {
     pub async fn list_messages_async(
         &self,
         query: atm_storage::MessageQuery,
-    ) -> Result<Vec<crate::boundary::Message>, AtmError> {
+    ) -> Result<Vec<crate::boundary::Message>, Error> {
         let scope = atm_storage::MailboxScope::new(query.team.clone(), query.agent.clone());
         let deadline = atm_storage::ReadDeadline::new(std::time::Duration::from_secs(5))?;
         self.async_mailbox_reader()?
             .list_messages(scope, query, deadline)
             .await
-            .map_err(|error| AtmError::daemon_unavailable(error.to_string()))
+            .map_err(|error| atm_error::atm_daemon_unavailable_default(error.to_string()))
     }
 
     /// Performs the acknowledgement source transition and reply insertion on
@@ -743,7 +741,7 @@ impl LocalServiceRuntime {
         &self,
         source: atm_storage::AcknowledgementSource,
         builder: std::sync::Arc<dyn atm_storage::AcknowledgementReplyBuilder>,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::AcknowledgementCommit>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::AcknowledgementCommit>, Error> {
         let store = required(
             self.async_message_store.as_ref(),
             "Tokio acknowledgement admission was not installed in this runtime",
@@ -760,7 +758,7 @@ impl LocalServiceRuntime {
         source: atm_storage::AcknowledgementSource,
         builder: std::sync::Arc<dyn atm_storage::AcknowledgementReplyBuilder>,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::AcknowledgementCommit>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::AcknowledgementCommit>, Error> {
         let store = required(
             self.async_message_store.as_ref(),
             "Tokio acknowledgement admission was not installed in this runtime",
@@ -796,8 +794,8 @@ impl LocalServiceRuntime {
         &self,
         team: &TeamName,
         agent: &AgentName,
-        operation: impl FnOnce(Option<RosterMemberEphemeralState>) -> Result<T, AtmError>,
-    ) -> Result<T, AtmError> {
+        operation: impl FnOnce(Option<RosterMemberEphemeralState>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let mut operation = Some(operation);
         let mut outcome = None;
         self.roster_runtime
@@ -858,7 +856,7 @@ impl LocalServiceRuntime {
     /// before the reload was attempted (the mirror itself clears and
     /// re-hydrates atomically per the implementation's own contract), and
     /// the error is propagated to the caller rather than silently degrading.
-    pub fn reload_roster_from_durable_store(&self) -> Result<(), AtmError> {
+    pub fn reload_roster_from_durable_store(&self) -> Result<(), Error> {
         self.roster_runtime.reload_from_durable()
     }
 
@@ -947,26 +945,26 @@ impl crate::boundary::NonClaudeOutbound for LocalFileNonClaudeOutbound {
     fn deliver_payloads(
         &self,
         request: crate::boundary::NonClaudeOutboundDeliveryRequest,
-    ) -> Result<crate::boundary::NonClaudeOutboundDeliveryResponse, AtmError> {
+    ) -> Result<crate::boundary::NonClaudeOutboundDeliveryResponse, Error> {
         let output_path = match &self.output_path {
             Some(path) => path.clone(),
             None => crate::home::host_runtime_dir()?.join("non_claude_outbound.jsonl"),
         };
-        let bytes = serde_json::to_vec(&request)?;
+        let bytes = serde_json::to_vec(&request).map_err(atm_error::json_error)?;
         if bytes.len() > MAX_NON_CLAUDE_PAYLOAD_BYTES {
-            return Err(AtmError::mailbox_write(format!(
+            return Err(atm_error::atm_mailbox_write_failed(format!(
                 "non-Claude outbound payload for {} exceeded {MAX_NON_CLAUDE_PAYLOAD_BYTES} bytes",
                 output_path.display()
             )));
         }
         let parent = output_path.parent().ok_or_else(|| {
-            AtmError::mailbox_write(format!(
+            atm_error::atm_mailbox_write_failed(format!(
                 "non-Claude outbound path {} has no parent directory",
                 output_path.display()
             ))
         })?;
         std::fs::create_dir_all(parent).map_err(|error| {
-            AtmError::mailbox_write(format!(
+            atm_error::atm_mailbox_write_failed(format!(
                 "failed to create non-Claude outbound directory {}: {error}",
                 parent.display()
             ))
@@ -982,15 +980,15 @@ impl crate::boundary::NonClaudeOutbound for LocalFileNonClaudeOutbound {
 pub(crate) fn append_notification_log_at_path(
     path: &Path,
     event: &NotificationEvent,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let parent = path.parent().ok_or_else(|| {
-        AtmError::mailbox_write(format!(
+        atm_error::atm_mailbox_write_failed(format!(
             "notification log path {} has no parent directory",
             path.display()
         ))
     })?;
     std::fs::create_dir_all(parent).map_err(|error| {
-        AtmError::mailbox_write(format!(
+        atm_error::atm_mailbox_write_failed(format!(
             "failed to create notification log directory {}: {error}",
             parent.display()
         ))
@@ -999,7 +997,7 @@ pub(crate) fn append_notification_log_at_path(
 }
 
 impl RetainedServiceRuntime for LocalServiceRuntime {
-    fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
+    fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
         load_workspace_config(self.workspace_config_access, current_dir)
     }
 
@@ -1007,7 +1005,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         &self,
         team: &TeamName,
         kind: crate::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         self.nudge_template_override_store
             .load_template_override(team, kind)
     }
@@ -1017,7 +1015,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         team: &TeamName,
         agent: &AgentName,
         deadline: Duration,
-    ) -> Result<Option<GraftReceiverLease>, AtmError> {
+    ) -> Result<Option<GraftReceiverLease>, Error> {
         let Some(store) = &self.graft_receiver_endpoint_store else {
             return Ok(None);
         };
@@ -1035,7 +1033,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         agent: &AgentName,
         owner_generation: &OwnerGeneration,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         let Some(store) = &self.graft_receiver_endpoint_store else {
             return Ok(());
         };
@@ -1051,7 +1049,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         home_dir: &Path,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<PathBuf, AtmError> {
+    ) -> Result<PathBuf, Error> {
         crate::home::inbox_path_from_home(home_dir, team, agent)
     }
 
@@ -1061,7 +1059,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         home_dir: &Path,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<Option<IsoTimestamp>, AtmError> {
+    ) -> Result<Option<IsoTimestamp>, Error> {
         seen_state::load_seen_watermark(home_dir, team, agent)
     }
 
@@ -1072,7 +1070,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         team: &TeamName,
         agent: &AgentName,
         timestamp: IsoTimestamp,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         seen_state::save_seen_watermark(home_dir, team, agent, timestamp)
     }
 
@@ -1096,7 +1094,7 @@ impl RetainedServiceRuntime for LocalServiceRuntime {
         &self,
         recipient: &DeliveryRecipientSnapshot,
         messages: &[InboxMessage],
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         self.non_claude_outbound
             .deliver_payloads(crate::boundary::NonClaudeOutboundDeliveryRequest {
                 team: recipient.team.clone(),
@@ -1131,7 +1129,7 @@ mod tests {
         GraftReceiverLeaseCache, LocalFileNonClaudeOutbound, MAX_NON_CLAUDE_PAYLOAD_BYTES,
         append_notification_log_at_path,
     };
-    use crate::error_codes::AtmErrorCode;
+
     use crate::protocol::{NotificationEvent, NotificationKind};
     use crate::schema::InboxMessage;
     use crate::types::{AgentName, IsoTimestamp, TeamName};
@@ -1158,10 +1156,7 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for UnusedRuntimeStore {}
 
     impl atm_storage::MessageStore for UnusedRuntimeStore {
-        fn save_message(
-            &self,
-            _message: &atm_storage::Message,
-        ) -> Result<(), crate::error::AtmError> {
+        fn save_message(&self, _message: &atm_storage::Message) -> Result<(), Error> {
             unreachable!("task-store absence test does not write messages")
         }
 
@@ -1169,58 +1164,47 @@ mod tests {
             &self,
             _message: &atm_storage::Message,
             _provenance: atm_storage::MessageWriteOrigin,
-        ) -> Result<
-            atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
-            crate::error::AtmError,
-        > {
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error>
+        {
             unreachable!("task-store absence test does not admit messages")
         }
 
         fn save_messages_atomically(
             &self,
             _messages: &[atm_storage::Message],
-        ) -> Result<(), crate::error::AtmError> {
+        ) -> Result<(), Error> {
             unreachable!("task-store absence test does not write messages")
         }
 
         fn load_message(
             &self,
             _key: &atm_storage::MessageKey,
-        ) -> Result<Option<atm_storage::Message>, crate::error::AtmError> {
+        ) -> Result<Option<atm_storage::Message>, Error> {
             unreachable!("task-store absence test does not read messages")
         }
 
         fn list_messages(
             &self,
             _query: &atm_storage::MessageQuery,
-        ) -> Result<Vec<atm_storage::Message>, crate::error::AtmError> {
+        ) -> Result<Vec<atm_storage::Message>, Error> {
             unreachable!("task-store absence test does not list messages")
         }
 
-        fn delete_message(
-            &self,
-            _key: &atm_storage::MessageKey,
-        ) -> Result<(), crate::error::AtmError> {
+        fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), Error> {
             unreachable!("task-store absence test does not delete messages")
         }
     }
 
     impl atm_storage::RosterStore for UnusedRuntimeStore {
-        fn load_roster(
-            &self,
-            _team: &TeamName,
-        ) -> Result<atm_storage::RosterSnapshot, crate::error::AtmError> {
+        fn load_roster(&self, _team: &TeamName) -> Result<atm_storage::RosterSnapshot, Error> {
             unreachable!("task-store absence test does not read rosters")
         }
 
-        fn save_roster(
-            &self,
-            _roster: &atm_storage::RosterSnapshot,
-        ) -> Result<(), crate::error::AtmError> {
+        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
             unreachable!("task-store absence test does not write rosters")
         }
 
-        fn list_teams(&self) -> Result<Vec<TeamName>, crate::error::AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             Ok(Vec::new())
         }
     }
@@ -1229,16 +1213,14 @@ mod tests {
         fn list_stale_template_override_kinds(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, crate::error::AtmError>
-        {
+        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, Error> {
             Ok(Vec::new())
         }
 
         fn list_template_overrides(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, crate::error::AtmError>
-        {
+        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             Ok(Vec::new())
         }
 
@@ -1246,8 +1228,7 @@ mod tests {
             &self,
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
-        ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, crate::error::AtmError>
-        {
+        ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             unreachable!("task-store absence test does not read nudge templates")
         }
 
@@ -1256,7 +1237,7 @@ mod tests {
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
             _template_body: &str,
-        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, crate::error::AtmError> {
+        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
             unreachable!("task-store absence test does not write nudge templates")
         }
 
@@ -1264,15 +1245,11 @@ mod tests {
             &self,
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
-        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, crate::error::AtmError> {
+        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
             unreachable!("task-store absence test does not write nudge templates")
         }
 
-        fn clear_template_override(
-            &self,
-            _team: &TeamName,
-            _kind: &str,
-        ) -> Result<bool, crate::error::AtmError> {
+        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, Error> {
             unreachable!("task-store absence test does not write nudge templates")
         }
     }
@@ -1350,9 +1327,9 @@ mod tests {
         )
         .expect_err("oversized non-claude payload must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::MailboxWriteFailed);
-        assert!(error.message().contains("exceeded"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(error.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
+        assert!(atm_error::render(&error).contains("exceeded"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
         assert!(!output_path.exists());
     }
 
@@ -1374,10 +1351,9 @@ mod tests {
             Err(error) => error,
         };
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert!(error.is(atm_error::ATM_DAEMON_UNAVAILABLE));
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .starts_with("the task store was not installed in this runtime")
         );
     }
@@ -1406,8 +1382,8 @@ mod tests {
             (runtime.cron_schedule_store().map(|_| ()), "cron schedule"),
         ] {
             let error = result.expect_err("store is not installed");
-            assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
-            assert!(error.message().starts_with(&format!(
+            assert!(error.is(atm_error::ATM_DAEMON_UNAVAILABLE));
+            assert!(atm_error::render(&error).starts_with(&format!(
                 "the {name} store was not installed in this runtime"
             )));
         }
@@ -1694,7 +1670,7 @@ mod tests {
         loader: std::thread::ScopedJoinHandle<'_, Option<atm_storage::GraftReceiverLease>>,
         invalidated_rx: &mpsc::Receiver<bool>,
         waiter_done_rx: &mpsc::Receiver<
-            Result<Option<atm_storage::GraftReceiverLease>, crate::service_runtime::AtmError>,
+            Result<Option<atm_storage::GraftReceiverLease>, crate::service_runtime::Error>,
         >,
     ) {
         assert_eq!(
@@ -1745,7 +1721,7 @@ mod tests {
     }
 
     // RBP-F001/RBP-F003: `graft_store_error` is the single canonical
-    // `GraftEndpointStoreError` -> `AtmError` mapping. This covers all three
+    // `GraftEndpointStoreError` -> `Error` mapping. This covers all three
     // variants, including the ADR-056-reserved `AlreadyActive` (RBP-F003:
     // never constructed by the only production implementer today, but the
     // mapping for it must still be exercised and correct for the day a
@@ -1756,22 +1732,25 @@ mod tests {
         use atm_storage::contract::GraftEndpointStoreError;
 
         let not_owner = graft_store_error(GraftEndpointStoreError::NotOwner);
-        assert_eq!(not_owner.code(), AtmErrorCode::GraftReceiverNotOwner);
+        assert!(not_owner.is(atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER));
 
         let already_active = graft_store_error(GraftEndpointStoreError::AlreadyActive);
-        assert_eq!(already_active.code(), AtmErrorCode::MessageValidationFailed);
-        assert!(already_active.message().contains("already active"));
+        assert!(already_active.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&already_active).contains("already active"));
 
         // A representative backend failure code distinct from the generic
         // `daemon_unavailable` this used to collapse into (RBP-F001): the
         // original code and cause survive the round trip through `Storage`.
         let storage_error = graft_store_error(GraftEndpointStoreError::Storage {
-            code: AtmErrorCode::MailboxWriteFailed,
+            code: atm_error::ATM_MAILBOX_WRITE_FAILED,
             message: "disk full".to_string(),
             cause: Some("ENOSPC".to_string()),
         });
-        assert_eq!(storage_error.code(), AtmErrorCode::MailboxWriteFailed);
-        assert!(storage_error.message().starts_with("disk full"));
-        assert_eq!(storage_error.cause(), Some("ENOSPC"));
+        assert!(storage_error.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
+        assert!(atm_error::render(&storage_error).starts_with("disk full"));
+        assert_eq!(
+            atm_error::ErrorWire::of(&storage_error).cause.as_deref(),
+            Some("ENOSPC")
+        );
     }
 }

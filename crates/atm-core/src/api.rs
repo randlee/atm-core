@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 
-use crate::error::AtmError;
 use crate::hook::HookActionsResponse;
 use crate::protocol::{RequestEnvelope, ResponseEnvelope};
 use crate::types::HostName;
 use base64::Engine as _;
+use sc_error::Error;
 
 pub const MAX_HTTP_REQUEST_BODY_BYTES: usize = 1_048_576;
 /// Version of the daemon's HTTP request contract.
@@ -355,11 +355,11 @@ pub fn endpoint_for(request: &RequestEnvelope) -> (&'static str, String) {
 pub fn encode_http_request(
     request: &RequestEnvelope,
     adapter_headers: &[(&str, &str)],
-) -> Result<HttpRequest, AtmError> {
+) -> Result<HttpRequest, Error> {
     let body = encode_request_body(request)?;
     let (method, mut path) = endpoint_for(request);
     if let RequestEnvelope::Search(value) = request {
-        let encoded = serde_json::to_vec(value).map_err(AtmError::from)?;
+        let encoded = serde_json::to_vec(value).map_err(atm_error::json_error)?;
         let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(encoded);
         path.push_str("?request=");
         path.push_str(&encoded);
@@ -388,12 +388,21 @@ pub fn decode_http_response(
     status: u16,
     headers: &[String],
     body: &[u8],
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     if status == 204 {
         return decode_no_content_response(request, headers, body);
     }
     if !(200..300).contains(&status) {
-        return decode_response_body(body, "error").map(ResponseEnvelope::Error);
+        let wire: atm_error::ErrorWire = decode_response_body(body, "error")?;
+        return wire
+            .into_error()
+            .map(ResponseEnvelope::Error)
+            .map_err(|source| {
+                atm_error::atm_message_validation_failed(format!(
+                    "daemon HTTP error response body is invalid: {source}"
+                ))
+                .with_hint("ensure the daemon returns the documented JSON response body and retry")
+            });
     }
     if let Some(count) = http_header(headers, HOOK_ACTIONS_HEADER) {
         return decode_hook_actions_response(count, body).map(ResponseEnvelope::HookActions);
@@ -405,22 +414,18 @@ pub fn decode_http_response(
 fn decode_hook_actions_response(
     header_count: &str,
     body: &[u8],
-) -> Result<HookActionsResponse, AtmError> {
+) -> Result<HookActionsResponse, Error> {
     let response: HookActionsResponse = decode_response_body(body, "hook actions")?;
     let header_count: usize = header_count.parse().map_err(|_| {
-        AtmError::validation_with_recovery(
-            "daemon hook actions header is not a count",
-            "ensure the daemon sends X-ATM-Hook-Actions as a decimal count",
-        )
+        atm_error::atm_message_validation_failed("daemon hook actions header is not a count")
+            .with_hint("ensure the daemon sends X-ATM-Hook-Actions as a decimal count")
     })?;
     if header_count != response.dispatched {
-        return Err(AtmError::validation_with_recovery(
-            format!(
-                "daemon hook actions header says {header_count} but body says {}",
-                response.dispatched
-            ),
-            "ensure the daemon sends the same count in the header and the body",
-        ));
+        return Err(atm_error::atm_message_validation_failed(format!(
+            "daemon hook actions header says {header_count} but body says {}",
+            response.dispatched
+        ))
+        .with_hint("ensure the daemon sends the same count in the header and the body"));
     }
     Ok(response)
 }
@@ -429,38 +434,40 @@ fn decode_no_content_response(
     request: &RequestEnvelope,
     headers: &[String],
     body: &[u8],
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     if !body.is_empty() {
-        return Err(AtmError::validation_with_recovery(
+        return Err(atm_error::atm_message_validation_failed(
             "daemon returned a body with an HTTP 204 response",
-            "ensure the daemon returns an empty body for HTTP 204 responses",
-        ));
+        )
+        .with_hint("ensure the daemon returns an empty body for HTTP 204 responses"));
     }
     let RequestEnvelope::Clear(_) = request else {
-        return Err(AtmError::validation_with_recovery(
+        return Err(atm_error::atm_message_validation_failed(
             "daemon returned HTTP 204 for a request that does not clear messages",
-            "ensure the daemon returns HTTP 204 only for clear-message requests",
-        ));
+        )
+        .with_hint("ensure the daemon returns HTTP 204 only for clear-message requests"));
     };
     let encoded = http_header(headers, CLEAR_OUTCOME_HEADER).ok_or_else(|| {
-        AtmError::validation_with_recovery(
+        atm_error::atm_message_validation_failed(
             "daemon HTTP 204 response is missing clear outcome metadata",
-            "ensure the daemon includes clear outcome metadata in its HTTP 204 response",
         )
+        .with_hint("ensure the daemon includes clear outcome metadata in its HTTP 204 response")
     })?;
     let outcome = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|source| {
-            AtmError::validation_with_recovery(
+            atm_error::atm_message_validation_failed(
                 "daemon HTTP clear outcome metadata is invalid",
+            )
+            .with_hint(
                 "ensure the daemon encodes valid clear outcome metadata in its HTTP 204 response",
             )
-            .with_cause(source)
+            .with_source(source)
         })?;
     decode_response_body(&outcome, "clear outcome").map(ResponseEnvelope::Clear)
 }
 
-fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, AtmError> {
+fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, Error> {
     match request {
         RequestEnvelope::Write(value) => serde_json::to_vec(value),
         RequestEnvelope::TaskMove(value) => serde_json::to_vec(value),
@@ -493,18 +500,15 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, AtmError> {
         RequestEnvelope::CronEnd(value) => serde_json::to_vec(value),
         RequestEnvelope::CronList(value) => serde_json::to_vec(value),
     }
-    .map_err(AtmError::from)
+    .map_err(atm_error::json_error)
 }
 
-fn decode_response_body<T: DeserializeOwned>(
-    body: &[u8],
-    response_kind: &str,
-) -> Result<T, AtmError> {
+fn decode_response_body<T: DeserializeOwned>(body: &[u8], response_kind: &str) -> Result<T, Error> {
     serde_json::from_slice(body).map_err(|source| {
-        AtmError::validation_with_recovery(
-            format!("daemon HTTP {response_kind} response body is invalid: {source}"),
-            "ensure the daemon returns the documented JSON response body and retry",
-        )
+        atm_error::atm_message_validation_failed(format!(
+            "daemon HTTP {response_kind} response body is invalid: {source}"
+        ))
+        .with_hint("ensure the daemon returns the documented JSON response body and retry")
     })
 }
 
@@ -512,14 +516,14 @@ fn decode_response_as<T: DeserializeOwned>(
     body: &[u8],
     response_kind: &str,
     wrap: impl FnOnce(T) -> ResponseEnvelope,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     decode_response_body(body, response_kind).map(wrap)
 }
 
 fn decode_success_response(
     request: &RequestEnvelope,
     body: &[u8],
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     match request {
         RequestEnvelope::Write(request) if request.acknowledges_message_id.is_some() => {
             decode_response_body(body, "acknowledged write").map(|value| {
@@ -557,7 +561,7 @@ fn decode_success_response(
 fn decode_read_success_response(
     body: &[u8],
     request: &RequestEnvelope,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     match request {
         RequestEnvelope::List(_) => decode_response_as(body, "list", ResponseEnvelope::List),
         RequestEnvelope::Peek(_) => decode_response_as(body, "peek", |value| {
@@ -580,7 +584,7 @@ fn decode_read_success_response(
 fn decode_control_success_response(
     body: &[u8],
     request: &RequestEnvelope,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     match request {
         RequestEnvelope::TaskMove(_) => {
             decode_response_as(body, "task move", ResponseEnvelope::TaskMove)
@@ -647,7 +651,7 @@ fn decode_unit_response(
     body: &[u8],
     response_kind: &str,
     wrap: ResponseEnvelope,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     decode_response_body::<()>(body, response_kind).map(|()| wrap)
 }
 
@@ -756,18 +760,42 @@ pub trait ApiRouter: crate::boundary::sealed::Sealed + Send + Sync {
         request: ApiRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError>;
+    ) -> Result<ApiResponse, Error>;
 }
 
 /// The one client-facing daemon API for CLI, graft, and test adapters.
 #[async_trait]
 pub trait DaemonApiClient: crate::boundary::sealed::Sealed + Send + Sync {
     /// Executes one API request through the configured transport adapter.
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError>;
+    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, Error>;
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn error_wire_is_preserved_through_http_and_graft_responses() {
+        use crate::graft::GraftPostSendResponse;
+        use crate::protocol::{RequestEnvelope, ResponseEnvelope};
+
+        let error = atm_error::atm_daemon_unavailable_default("socket closed")
+            .with_source("connection refused");
+        let expected = atm_error::ErrorWire::of(&error);
+        let body = serde_json::to_vec(&expected).expect("encode error body");
+        let ResponseEnvelope::Error(decoded) =
+            super::decode_http_response(&RequestEnvelope::ReloadRuntimeView, 503, &[], &body)
+                .expect("decode error response")
+        else {
+            panic!("expected error response")
+        };
+        assert_eq!(atm_error::ErrorWire::of(&decoded), expected);
+        let bytes = serde_json::to_vec(&GraftPostSendResponse::Error(error)).expect("encode graft");
+        let GraftPostSendResponse::Error(decoded) =
+            serde_json::from_slice(&bytes).expect("decode graft")
+        else {
+            panic!("expected graft error")
+        };
+        assert_eq!(atm_error::ErrorWire::of(&decoded), expected);
+    }
     use base64::Engine as _;
     use std::net::SocketAddr;
 
@@ -964,7 +992,7 @@ mod tests {
     #[test]
     fn pre_1_13_write_decode_fails_typed_on_a_hook_actions_body() {
         use super::decode_http_response;
-        use crate::error::AtmErrorCode;
+
         use crate::send::{SendMessageSource, WriteRequest};
 
         let home = tempfile::tempdir().expect("home");
@@ -990,13 +1018,11 @@ mod tests {
         let Err(error) = decode_http_response(&request, 200, &[], body) else {
             panic!("a pre-1.13 write response must not decode a hook-actions body");
         };
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
         assert!(
-            error
-                .message()
-                .contains("daemon HTTP write response body is invalid"),
+            atm_error::render(&error).contains("daemon HTTP write response body is invalid"),
             "message was: {}",
-            error.message()
+            atm_error::render(&error)
         );
     }
 

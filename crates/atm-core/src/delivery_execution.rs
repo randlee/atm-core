@@ -1,12 +1,12 @@
 use crate::config::AtmConfig;
 use crate::delivery_plan::{DeliveryPlan, LogicalMessage};
 use crate::delivery_policy::{DeliveryEventFamily, persisted_success_transition_names};
-use crate::error::AtmError;
 use crate::observability::ObservabilityPort;
 use crate::schema::AtmMessageId;
 use crate::send::WarningEntry;
 use crate::service_runtime::RetainedServiceRuntime;
 use crate::types::{AgentName, TaskId, TeamName};
+use sc_error::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeliveryExecutionDisposition {
@@ -42,7 +42,7 @@ pub(crate) trait NonClaudeOutboundDeliveryWriter: crate::boundary::sealed::Seale
         &self,
         recipient: &crate::delivery_policy::DeliveryRecipientSnapshot,
         messages: &[LogicalMessage],
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), Error>;
 }
 
 impl<T> NonClaudeOutboundDeliveryWriter for T
@@ -53,7 +53,7 @@ where
         &self,
         recipient: &crate::delivery_policy::DeliveryRecipientSnapshot,
         messages: &[LogicalMessage],
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         // NonClaudeOutbound is still defined in terms of owned envelopes at
         // the retained runtime boundary, so this path clones until that
         // boundary contract changes.
@@ -72,7 +72,7 @@ pub(crate) fn execute_delivery_plan<R>(
     runtime: &R,
     _config: Option<&AtmConfig>,
     plan: &DeliveryPlan,
-) -> Result<DeliveryExecutionResult, AtmError>
+) -> Result<DeliveryExecutionResult, Error>
 where
     R: NonClaudeOutboundDeliveryWriter,
 {
@@ -86,7 +86,7 @@ pub(crate) fn emit_delivery_plan_transitions(
     context: DeliveryTransitionContext<'_>,
     plan: &DeliveryPlan,
     _execution: &DeliveryExecutionResult,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let transitions =
         persisted_success_transition_names(context.family, plan.delivery_target.harness_path());
     for transition in transitions {
@@ -122,7 +122,6 @@ mod tests {
     use crate::delivery_policy::{
         DeliveryEventFamily, DeliveryHarnessPath, DeliveryRecipientSnapshot,
     };
-    use crate::error::AtmError;
     use crate::observability::{
         AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, AtmObservabilityHealthState,
         CommandEvent, LogTailSession, ObservabilityPort,
@@ -131,6 +130,7 @@ mod tests {
     use crate::send::ResolvedRecipient;
     use crate::test_support::{TEST_SENDER, TEST_TEAM};
     use crate::types::{AgentName, IsoTimestamp, TeamName};
+    use sc_error::Error;
 
     struct NoopRuntime;
 
@@ -141,7 +141,7 @@ mod tests {
             &self,
             _recipient: &crate::delivery_policy::DeliveryRecipientSnapshot,
             _messages: &[LogicalMessage],
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             Ok(())
         }
     }
@@ -154,20 +154,20 @@ mod tests {
     impl crate::boundary::sealed::Sealed for RecordingObservability {}
 
     impl ObservabilityPort for RecordingObservability {
-        fn emit(&self, event: CommandEvent) -> Result<(), AtmError> {
+        fn emit(&self, event: CommandEvent) -> Result<(), Error> {
             self.events.lock().expect("events").push(event);
             Ok(())
         }
 
-        fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+        fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, Error> {
             Ok(AtmLogSnapshot::default())
         }
 
-        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, Error> {
             Ok(LogTailSession::empty())
         }
 
-        fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+        fn health(&self) -> Result<AtmObservabilityHealth, Error> {
             Ok(AtmObservabilityHealth {
                 active_log_path: None,
                 logging_state: AtmObservabilityHealthState::Unavailable,

@@ -144,10 +144,7 @@ mod tests {
     fn rejects_empty_host_segment_without_team_fallback() {
         let error = AgentAddress::from_str(&format!("{TEST_SENDER}@{TEST_TEAM}."))
             .expect_err("empty host must be a typed address parse failure");
-        assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::AddressParseFailed
-        );
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 
     #[test]

@@ -3,22 +3,22 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 
 use super::{CronName, CronSchedule, PhaseId, StopCondition, sealed};
-use crate::error::AtmError;
 use crate::types::{AgentName, IsoTimestamp, TeamName};
+use sc_error::Error;
 
 /// A validated manual trigger delay in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TriggerDelay(u8);
 
 impl TriggerDelay {
-    pub fn parse(value: &str) -> Result<Self, AtmError> {
+    pub fn parse(value: &str) -> Result<Self, Error> {
         let seconds = value
             .parse::<u8>()
             .ok()
             .filter(|seconds| *seconds <= 60)
             .ok_or_else(|| {
-                AtmError::new(
-                    crate::error::AtmErrorCode::CronTriggerDelayInvalid,
+                atm_error::from_code_with_defaults(
+                    atm_error::ATM_CRON_TRIGGER_DELAY_INVALID,
                     "cron trigger delay must be between 0 and 60 seconds",
                 )
             })?;
@@ -45,19 +45,19 @@ pub trait CronScheduler: sealed::Sealed + Send + Sync {
         team: &TeamName,
         phase: &PhaseId,
         delay: TriggerDelay,
-    ) -> Result<Vec<CronTriggerResult>, AtmError>;
-    async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError>;
+    ) -> Result<Vec<CronTriggerResult>, Error>;
+    async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, Error>;
     async fn end(
         &self,
         team: &TeamName,
         phase: &PhaseId,
         name: Option<&CronName>,
-    ) -> Result<Vec<CronSchedule>, AtmError>;
+    ) -> Result<Vec<CronSchedule>, Error>;
     async fn list(
         &self,
         team: Option<&TeamName>,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<CronSchedule>, AtmError>;
+    ) -> Result<Vec<CronSchedule>, Error>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +99,7 @@ impl CronScheduler for RecordingCronScheduler {
         _team: &TeamName,
         _phase: &PhaseId,
         delay: TriggerDelay,
-    ) -> Result<Vec<CronTriggerResult>, AtmError> {
+    ) -> Result<Vec<CronTriggerResult>, Error> {
         if let Some(observer) = self
             .trigger_observer
             .lock()
@@ -115,7 +115,7 @@ impl CronScheduler for RecordingCronScheduler {
         Ok(Vec::new())
     }
 
-    async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, AtmError> {
+    async fn start(&self, spec: CronStartSpec) -> Result<CronSchedule, Error> {
         self.calls
             .lock()
             .expect("cron calls mutex poisoned")
@@ -128,10 +128,10 @@ impl CronScheduler for RecordingCronScheduler {
             row.team == spec.team && row.phase == spec.phase && row.name == spec.name.as_str()
         });
         if existing.is_some_and(|index| rows[index].active) {
-            return Err(AtmError::validation_with_recovery(
+            return Err(atm_error::atm_message_validation_failed(
                 "cron schedule is already active",
-                "run atm cron end before restarting the schedule",
-            ));
+            )
+            .with_hint("run atm cron end before restarting the schedule"));
         }
         let id = existing.map(|index| rows[index].id).unwrap_or_else(|| {
             super::CronScheduleId::new(rows.iter().map(|row| row.id.get()).max().unwrap_or(0) + 1)
@@ -178,7 +178,7 @@ impl CronScheduler for RecordingCronScheduler {
         team: &TeamName,
         phase: &PhaseId,
         name: Option<&CronName>,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, Error> {
         self.calls
             .lock()
             .expect("cron calls mutex poisoned")
@@ -206,7 +206,7 @@ impl CronScheduler for RecordingCronScheduler {
         &self,
         team: Option<&TeamName>,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, Error> {
         self.calls
             .lock()
             .expect("cron calls mutex poisoned")
@@ -269,7 +269,7 @@ mod tests {
         for value in ["-1", "61", "999999999999999999999999999"] {
             assert_eq!(
                 TriggerDelay::parse(value).unwrap_err().code(),
-                crate::error::AtmErrorCode::CronTriggerDelayInvalid
+                atm_error::ATM_CRON_TRIGGER_DELAY_INVALID
             );
         }
     }

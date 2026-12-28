@@ -1,6 +1,6 @@
 use super::{DoctorFinding, DoctorSeverity, team_scope};
 use crate::boundary::RosterEntry;
-use crate::error_codes::AtmErrorCode;
+
 use crate::types::TeamName;
 
 pub(super) fn push_duplicate_effective_name_warnings(
@@ -39,7 +39,7 @@ pub(super) fn push_duplicate_effective_name_warnings(
             );
             findings.push(DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: AtmErrorCode::WarningRosterDrift,
+                code: atm_error::ATM_WARNING_ROSTER_DRIFT,
                 message: if team_context {
                     team_scope::team_message(team, detail)
                 } else {

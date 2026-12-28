@@ -1,7 +1,7 @@
 use crate::address::AgentAddress;
 use crate::config;
-use crate::error::AtmError;
 use crate::types::{AgentName, TeamName};
+use sc_error::Error;
 
 #[cfg(test)]
 #[derive(Debug, Clone)]
@@ -23,7 +23,7 @@ pub(crate) fn resolve_target(
     actor: &AgentName,
     caller_team: &TeamName,
     _config: Option<&config::AtmConfig>,
-) -> Result<ResolvedTarget, AtmError> {
+) -> Result<ResolvedTarget, Error> {
     let Some(target_address) = target_address else {
         return Ok(ResolvedTarget {
             agent: actor.clone(),
@@ -49,7 +49,7 @@ pub(crate) fn validate_target_member_in_roster<
 >(
     runtime: &R,
     target: &crate::mailbox::source::ResolvedTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if !target.explicit {
         return Ok(());
     }
@@ -58,7 +58,7 @@ pub(crate) fn validate_target_member_in_roster<
         .load_roster_member(&target.team, &target.agent)
         .is_none()
     {
-        return Err(AtmError::agent_not_found(&target.agent, &target.team));
+        return Err(atm_error::atm_agent_not_found(&target.agent, &target.team));
     }
 
     Ok(())

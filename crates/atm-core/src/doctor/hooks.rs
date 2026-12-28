@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::boundary::{HookName, PhaseId};
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
+
 use crate::hook::{HOOK_SCHEMA_VERSION, HookTarget};
 use crate::types::TeamName;
 
@@ -41,9 +41,9 @@ pub struct HookDoctorReply {
 }
 
 impl HookDoctorReply {
-    pub fn parse(stdout: &[u8]) -> Result<Self, AtmError> {
+    pub fn parse(stdout: &[u8]) -> Result<Self, Error> {
         serde_json::from_slice(stdout)
-            .map_err(|error| AtmError::hook_malformed(&format!("doctor reply: {error}")))
+            .map_err(|error| atm_error::atm_hook_malformed(format!("doctor reply: {error}")))
     }
 }
 
@@ -77,7 +77,8 @@ pub struct HookDoctorEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookDoctorError {
-    pub code: AtmErrorCode,
+    #[serde(with = "atm_error::code_serde")]
+    pub code: sc_error::Code,
     pub message: String,
 }
 

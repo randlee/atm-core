@@ -6,7 +6,6 @@ use crate::api::ApiRequest;
 use crate::boundary::{HookName, TaskCommand};
 use crate::clear::ClearQuery;
 use crate::doctor::DoctorQuery;
-use crate::error::AtmError;
 use crate::list::{ListQuery, TaskLedgerQuery};
 use crate::protocol::TaskMoveRequest;
 use crate::read::{PeekQuery, ReadQuery};
@@ -14,6 +13,7 @@ use crate::search::SearchRequest;
 use crate::send::WriteRequest;
 use crate::types::{AgentName, TeamName};
 use atm_storage::{CronDiagnosticDetail, CronModuleOutput, CronOutputBody};
+use sc_error::Error;
 
 use super::{CRON_OUTPUT_MAX_ITEMS, CronStopReply, CronTickReply};
 
@@ -25,7 +25,7 @@ pub(crate) const HOOK_ACTIONS_MAX: usize = 32;
 /// duplicate key before it can be silently overwritten.  Cron replies are a
 /// security boundary: the hook receives authority to request actions, so its
 /// complete JSON tree is duplicate-free, not merely the top-level object.
-pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
+pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, Error> {
     let object = strict_object(stdout, "cron tick reply")?;
     let result = required_string(&object, "result")?;
     let output = parse_cron_output(object.get("cron-output"))?;
@@ -36,7 +36,7 @@ pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
         }
         "handled" if keys_are(&object, &["result", "atm-action", "cron-output"]) => {
             let actions = object.get("atm-action").ok_or_else(|| {
-                AtmError::hook_malformed("handled cron reply requires atm-action")
+                atm_error::atm_hook_malformed("handled cron reply requires atm-action")
             })?;
             let mut actions = actions.clone();
             if let Some(actions) = actions.as_array_mut() {
@@ -48,18 +48,19 @@ pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
                     }
                 }
             }
-            let actions: Vec<HookAction> = serde_json::from_value(actions)
-                .map_err(|error| AtmError::hook_malformed(&format!("cron atm-action: {error}")))?;
+            let actions: Vec<HookAction> = serde_json::from_value(actions).map_err(|error| {
+                atm_error::atm_hook_malformed(format!("cron atm-action: {error}"))
+            })?;
             if actions
                 .iter()
                 .any(|action| action.command == HookActionCommand::CronTrigger)
             {
-                return Err(AtmError::hook_malformed(
+                return Err(atm_error::atm_hook_malformed(
                     "cron.trigger is not allowed in cron.tick replies",
                 ));
             }
             if actions.is_empty() || actions.len() > HOOK_ACTIONS_MAX {
-                return Err(AtmError::hook_malformed(&format!(
+                return Err(atm_error::atm_hook_malformed(format!(
                     "cron atm-action must contain 1..={HOOK_ACTIONS_MAX} actions"
                 )));
             }
@@ -69,81 +70,82 @@ pub fn parse_cron_tick_reply(stdout: &[u8]) -> Result<CronTickReply, AtmError> {
         "refused" if keys_are(&object, &["result", "message"]) => Ok(CronTickReply::Refused {
             message: CronDiagnosticDetail::parse(required_string(&object, "message")?.to_owned())?,
         }),
-        _ => Err(AtmError::hook_malformed(
+        _ => Err(atm_error::atm_hook_malformed(
             "cron tick reply keys and result must match pass-through, handled, not-applicable or refused exactly",
         )),
     }
 }
 
 /// Parse the cron-only stop-check reply.  Task hooks do not use this shape.
-pub fn parse_cron_stop_reply(stdout: &[u8]) -> Result<CronStopReply, AtmError> {
+pub fn parse_cron_stop_reply(stdout: &[u8]) -> Result<CronStopReply, Error> {
     let object = strict_object(stdout, "cron stop reply")?;
     let stop = object
         .get("stop")
         .and_then(Value::as_bool)
-        .ok_or_else(|| AtmError::hook_malformed("cron stop reply requires boolean stop"))?;
+        .ok_or_else(|| atm_error::atm_hook_malformed("cron stop reply requires boolean stop"))?;
     let reason = object
         .get("reason")
         .map(|value| {
             value
                 .as_str()
-                .ok_or_else(|| AtmError::hook_malformed("cron stop reason must be a string"))
+                .ok_or_else(|| atm_error::atm_hook_malformed("cron stop reason must be a string"))
         })
         .transpose()?
         .map(|value| CronDiagnosticDetail::parse(value.to_owned()))
         .transpose()?;
     if !keys_are(&object, &["stop", "reason", "cron-output"]) {
-        return Err(AtmError::hook_malformed(
+        return Err(atm_error::atm_hook_malformed(
             "cron stop reply permits only stop, reason and cron-output",
         ));
     }
     CronStopReply::new(stop, reason, parse_cron_output(object.get("cron-output"))?)
 }
 
-fn required_string<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, AtmError> {
+fn required_string<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, Error> {
     object
         .get(key)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AtmError::hook_malformed(&format!("cron reply requires non-empty {key}")))
+        .ok_or_else(|| {
+            atm_error::atm_hook_malformed(format!("cron reply requires non-empty {key}"))
+        })
 }
 
 fn keys_are(object: &Map<String, Value>, allowed: &[&str]) -> bool {
     object.keys().all(|key| allowed.contains(&key.as_str()))
 }
 
-fn parse_cron_output(value: Option<&Value>) -> Result<Vec<CronModuleOutput>, AtmError> {
+fn parse_cron_output(value: Option<&Value>) -> Result<Vec<CronModuleOutput>, Error> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
     let values = value
         .as_array()
-        .ok_or_else(|| AtmError::hook_malformed("cron-output must be an array"))?;
+        .ok_or_else(|| atm_error::atm_hook_malformed("cron-output must be an array"))?;
     if values.len() > CRON_OUTPUT_MAX_ITEMS {
-        return Err(AtmError::hook_malformed(&format!(
+        return Err(atm_error::atm_hook_malformed(format!(
             "cron-output must contain at most {CRON_OUTPUT_MAX_ITEMS} entries"
         )));
     }
     values
         .iter()
         .map(|item| {
-            let item = item
-                .as_object()
-                .ok_or_else(|| AtmError::hook_malformed("cron-output entries must be objects"))?;
+            let item = item.as_object().ok_or_else(|| {
+                atm_error::atm_hook_malformed("cron-output entries must be objects")
+            })?;
             if item.len() != 2 || !item.contains_key("kind") || !item.contains_key("body") {
-                return Err(AtmError::hook_malformed(
+                return Err(atm_error::atm_hook_malformed(
                     "cron-output entries require exactly kind and body",
                 ));
             }
-            let body = item
-                .get("body")
-                .and_then(Value::as_str)
-                .ok_or_else(|| AtmError::hook_malformed("cron-output body must be a string"))?;
+            let body = item.get("body").and_then(Value::as_str).ok_or_else(|| {
+                atm_error::atm_hook_malformed("cron-output body must be a string")
+            })?;
             let body = CronOutputBody::parse(body.to_owned())?;
             match item.get("kind").and_then(Value::as_str) {
                 Some("message") => Ok(CronModuleOutput::Message { body }),
                 Some("error") => Ok(CronModuleOutput::Error { body }),
-                _ => Err(AtmError::hook_malformed(
+                _ => Err(atm_error::atm_hook_malformed(
                     "cron-output kind must be message or error",
                 )),
             }
@@ -151,16 +153,16 @@ fn parse_cron_output(value: Option<&Value>) -> Result<Vec<CronModuleOutput>, Atm
         .collect()
 }
 
-fn strict_object(stdout: &[u8], context: &str) -> Result<Map<String, Value>, AtmError> {
+fn strict_object(stdout: &[u8], context: &str) -> Result<Map<String, Value>, Error> {
     let mut deserializer = serde_json::Deserializer::from_slice(stdout);
     let value = StrictValue::deserialize(&mut deserializer)
-        .map_err(|error| AtmError::hook_malformed(&format!("{context} JSON: {error}")))?;
+        .map_err(|error| atm_error::atm_hook_malformed(format!("{context} JSON: {error}")))?;
     deserializer.end().map_err(|error| {
-        AtmError::hook_malformed(&format!("{context} must contain one JSON object: {error}"))
+        atm_error::atm_hook_malformed(format!("{context} must contain one JSON object: {error}"))
     })?;
     match value.0 {
         Value::Object(object) => Ok(object),
-        _ => Err(AtmError::hook_malformed(&format!(
+        _ => Err(atm_error::atm_hook_malformed(format!(
             "{context} must be one JSON object"
         ))),
     }
@@ -245,7 +247,7 @@ pub enum HookReply {
 
 impl HookReply {
     /// Validate context-sensitive actions before any action can run.
-    pub fn validate_trigger_barrier(&self, command: &TaskCommand) -> Result<(), AtmError> {
+    pub fn validate_trigger_barrier(&self, command: &TaskCommand) -> Result<(), Error> {
         let Self::Handled(actions) = self else {
             return Ok(());
         };
@@ -256,7 +258,7 @@ impl HookReply {
             return Ok(());
         }
         let TaskCommand::Close(close) = command else {
-            return Err(AtmError::hook_malformed(
+            return Err(atm_error::atm_hook_malformed(
                 "cron.trigger requires a task.close hook",
             ));
         };
@@ -269,7 +271,7 @@ impl HookReply {
                 }
             }
             if action.command == HookActionCommand::CronTrigger && !matching_close {
-                return Err(AtmError::hook_malformed(
+                return Err(atm_error::atm_hook_malformed(
                     "cron.trigger requires an earlier matching task.close action",
                 ));
             }
@@ -277,11 +279,11 @@ impl HookReply {
         Ok(())
     }
 
-    pub fn parse(stdout: &[u8]) -> Result<Self, AtmError> {
+    pub fn parse(stdout: &[u8]) -> Result<Self, Error> {
         let value: Value = serde_json::from_slice(stdout)
-            .map_err(|error| AtmError::hook_malformed(&format!("reply JSON: {error}")))?;
+            .map_err(|error| atm_error::atm_hook_malformed(format!("reply JSON: {error}")))?;
         let object = value.as_object().ok_or_else(|| {
-            AtmError::hook_malformed("reply must be one JSON object with a result")
+            atm_error::atm_hook_malformed("reply must be one JSON object with a result")
         })?;
         match object.get("result").and_then(Value::as_str) {
             Some("handled") if object.len() == 2 && object.contains_key("atm-action") => {
@@ -293,10 +295,11 @@ impl HookReply {
                         }
                     }
                 }
-                let actions: Vec<HookAction> = serde_json::from_value(raw)
-                    .map_err(|error| AtmError::hook_malformed(&format!("atm-action: {error}")))?;
+                let actions: Vec<HookAction> = serde_json::from_value(raw).map_err(|error| {
+                    atm_error::atm_hook_malformed(format!("atm-action: {error}"))
+                })?;
                 if actions.is_empty() || actions.len() > HOOK_ACTIONS_MAX {
-                    return Err(AtmError::hook_malformed(&format!(
+                    return Err(atm_error::atm_hook_malformed(format!(
                         "atm-action must contain 1..={HOOK_ACTIONS_MAX} actions"
                     )));
                 }
@@ -310,13 +313,13 @@ impl HookReply {
                     .and_then(Value::as_str)
                     .filter(|message| !message.is_empty())
                     .ok_or_else(|| {
-                        AtmError::hook_malformed("refused reply requires a non-empty message")
+                        atm_error::atm_hook_malformed("refused reply requires a non-empty message")
                     })?;
                 Ok(Self::Refused {
                     message: message.to_owned(),
                 })
             }
-            _ => Err(AtmError::hook_malformed(
+            _ => Err(atm_error::atm_hook_malformed(
                 "reply keys and result must match handled, pass-through, not-applicable or refused exactly",
             )),
         }
@@ -396,15 +399,18 @@ impl HookActionCommand {
 }
 
 impl TryFrom<String> for HookActionCommand {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         Self::ALL
             .into_iter()
             .find(|command| command.as_str() == value)
             .ok_or_else(|| {
-                AtmError::hook_malformed(&format!("command {value} is not an allowed hook action"))
+                atm_error::atm_hook_malformed(format!(
+                    "command {value} is not an allowed hook action"
+                ))
             })
+            .map_err(Into::into)
     }
 }
 
@@ -433,7 +439,7 @@ pub struct HookAction {
 
 impl HookAction {
     /// Verify an explicit cron sender against the persisted schedule creator.
-    pub fn validate_cron_from(&self, team: &TeamName, creator: &AgentName) -> Result<(), AtmError> {
+    pub fn validate_cron_from(&self, team: &TeamName, creator: &AgentName) -> Result<(), Error> {
         let Some(from) = &self.from else {
             return Ok(());
         };
@@ -455,7 +461,7 @@ impl HookAction {
         &self,
         team: &TeamName,
         identity: &AgentName,
-    ) -> Result<ApiRequest, AtmError> {
+    ) -> Result<ApiRequest, Error> {
         let mut action = self.clone();
         if action.command == HookActionCommand::Send && action.from.is_some() {
             action.run_as = None;
@@ -469,23 +475,23 @@ impl HookAction {
         }
         action.into_api_request(team, identity)
     }
-    fn malformed(&self, detail: &str) -> AtmError {
-        AtmError::hook_malformed(&format!("action {}: {detail}", self.command))
+    fn malformed(&self, detail: &str) -> Error {
+        atm_error::atm_hook_malformed(format!("action {}: {detail}", self.command))
     }
 
-    fn body<T: DeserializeOwned>(&self) -> Result<T, AtmError> {
+    fn body<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_value(self.request.clone())
             .map_err(|error| self.malformed(&format!("request: {error}")))
     }
 
-    fn check_team(&self, actual: &TeamName, expected: &TeamName) -> Result<(), AtmError> {
+    fn check_team(&self, actual: &TeamName, expected: &TeamName) -> Result<(), Error> {
         if actual != expected {
             return Err(self.malformed("caller_team must equal the registered team"));
         }
         Ok(())
     }
 
-    fn write_request(&self, team: &TeamName, identity: &AgentName) -> Result<ApiRequest, AtmError> {
+    fn write_request(&self, team: &TeamName, identity: &AgentName) -> Result<ApiRequest, Error> {
         let mut request: WriteRequest = self.body()?;
         self.check_team(&request.caller_team, team)?;
         if request.authenticated_source_host.is_some()
@@ -525,7 +531,7 @@ impl HookAction {
         Ok(ApiRequest::Write(Box::new(request)))
     }
 
-    fn list_request(&self, team: &TeamName, identity: &AgentName) -> Result<ApiRequest, AtmError> {
+    fn list_request(&self, team: &TeamName, identity: &AgentName) -> Result<ApiRequest, Error> {
         let mut request: ListQuery = self.body()?;
         self.check_team(&request.caller_team, team)?;
         let is_history = self.command == HookActionCommand::TaskHistory
@@ -541,11 +547,7 @@ impl HookAction {
         Ok(api_request)
     }
 
-    fn trigger_request(
-        &self,
-        team: &TeamName,
-        identity: &AgentName,
-    ) -> Result<ApiRequest, AtmError> {
+    fn trigger_request(&self, team: &TeamName, identity: &AgentName) -> Result<ApiRequest, Error> {
         if self.run_as.is_some() {
             return Err(self.malformed("cron.trigger requires no as"));
         }
@@ -568,7 +570,7 @@ impl HookAction {
         }))
     }
 
-    fn search_request(&self, team: &TeamName) -> Result<ApiRequest, AtmError> {
+    fn search_request(&self, team: &TeamName) -> Result<ApiRequest, Error> {
         let mut request: SearchRequest = self.body()?;
         if self.run_as.is_some()
             || request
@@ -587,7 +589,7 @@ impl HookAction {
         &self,
         team: &TeamName,
         default_as: &AgentName,
-    ) -> Result<ApiRequest, AtmError> {
+    ) -> Result<ApiRequest, Error> {
         let identity = self.run_as.as_ref().unwrap_or(default_as);
         match self.command {
             HookActionCommand::Send
@@ -657,6 +659,17 @@ mod tests {
     use crate::send::SendMessageSource;
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[test]
+    fn invalid_hook_action_serde_error_retains_recovery() {
+        let error = serde_json::from_str::<HookActionCommand>("\"not-a-command\"")
+            .expect_err("invalid action");
+        assert!(
+            error.to_string().contains(
+                "Recovery: Make the hook reply match the JSON reply contract, then retry."
+            )
+        );
+    }
 
     fn team() -> TeamName {
         "test-team".parse().unwrap()
@@ -739,8 +752,8 @@ mod tests {
         }
     }
 
-    fn malformed<T: std::fmt::Debug>(result: Result<T, AtmError>) {
-        assert_eq!(result.unwrap_err().code().as_str(), "ATM_HOOK_MALFORMED");
+    fn malformed<T: std::fmt::Debug>(result: Result<T, Error>) {
+        assert_eq!(result.unwrap_err().code().wire(), "ATM_HOOK_MALFORMED");
     }
 
     #[test]
@@ -917,8 +930,8 @@ mod tests {
         }
         .into_api_request(&team(), &identity())
         .unwrap_err();
-        assert_eq!(error.code().as_str(), "ATM_HOOK_MALFORMED");
-        assert!(error.message().contains("cron.trigger requires no as"));
+        assert_eq!(error.code().wire(), "ATM_HOOK_MALFORMED");
+        assert!(atm_error::render(&error).contains("cron.trigger requires no as"));
         assert!(
             HookReply::Handled(vec![close.clone(), trigger.clone()])
                 .validate_trigger_barrier(&hooked)

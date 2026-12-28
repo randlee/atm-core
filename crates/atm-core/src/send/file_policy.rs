@@ -1,15 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::error::{AtmError, AtmErrorCode};
 use crate::types::TeamName;
+use sc_error::Error;
 
 const MAX_FILE_REFERENCE_BYTES: u64 = 10 * 1024 * 1024;
 /// Process a send `--file` reference under the ATM file-policy rules.
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with [`crate::error_codes::AtmErrorCode::FilePolicyRejected`]
+/// Returns [`Error`] with [`atm_error::ATM_FILE_POLICY_REJECTED`]
 /// when the source file is missing, metadata inspection fails, the source file
 /// exceeds the 10 MiB copy limit, the team share directory cannot be created,
 /// the source path has no terminal file name, or copying the file into the
@@ -20,9 +20,9 @@ pub fn process_file_reference(
     team_name: &TeamName,
     current_dir: &Path,
     home_dir: &Path,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     if !file_path.is_file() {
-        return Err(AtmError::file_policy(format!(
+        return Err(atm_error::atm_file_policy_rejected(format!(
             "file not found: {}",
             file_path.display()
         )));
@@ -33,13 +33,13 @@ pub fn process_file_reference(
     }
 
     let file_size = fs::metadata(file_path).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::FilePolicyRejected,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_FILE_POLICY_REJECTED,
             format!("failed to inspect file {}: {error}", file_path.display()),
         )
     })?;
     if file_size.len() > MAX_FILE_REFERENCE_BYTES {
-        return Err(AtmError::file_policy(format!(
+        return Err(atm_error::atm_file_policy_rejected(format!(
             "file reference exceeds the {}-byte limit: {}",
             MAX_FILE_REFERENCE_BYTES,
             file_path.display()
@@ -52,8 +52,8 @@ pub fn process_file_reference(
         .join("share")
         .join(team_name.as_str());
     fs::create_dir_all(&share_dir).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::FilePolicyRejected,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_FILE_POLICY_REJECTED,
             format!(
                 "failed to create share directory {}: {error}",
                 share_dir.display()
@@ -63,10 +63,10 @@ pub fn process_file_reference(
 
     let file_name = file_path
         .file_name()
-        .ok_or_else(|| AtmError::file_policy("file path has no file name"))?;
+        .ok_or_else(|| atm_error::atm_file_policy_rejected("file path has no file name"))?;
     let share_copy = share_dir.join(file_name);
     if paths_refer_to_same_file(file_path, &share_copy).map_err(|error| {
-        AtmError::file_policy(format!(
+        atm_error::atm_file_policy_rejected(format!(
             "failed to compare file identities for {} and {}: {error}",
             file_path.display(),
             share_copy.display()
@@ -75,11 +75,13 @@ pub fn process_file_reference(
         return Ok(render_reference_message(message_text, &share_copy));
     }
     let copied_bytes = fs::copy(file_path, &share_copy).map_err(|error| {
-        AtmError::file_policy(format!("failed to copy file into share directory: {error}"))
+        atm_error::atm_file_policy_rejected(format!(
+            "failed to copy file into share directory: {error}"
+        ))
     })?;
     if copied_bytes != file_size.len() {
         let _ = fs::remove_file(&share_copy);
-        return Err(AtmError::file_policy(format!(
+        return Err(atm_error::atm_file_policy_rejected(format!(
             "file reference copy was incomplete (copied {copied_bytes} of {} bytes): {}",
             file_size.len(),
             file_path.display()
@@ -216,9 +218,9 @@ mod tests {
         )
         .expect_err("oversized file should fail");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::FilePolicyRejected);
-        assert!(error.message().contains("exceeds"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(error.is(atm_error::ATM_FILE_POLICY_REJECTED));
+        assert!(atm_error::render(&error).contains("exceeds"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
         assert!(
             fs::read_dir(
                 home_dir

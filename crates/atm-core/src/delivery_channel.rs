@@ -12,8 +12,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::AtmError;
 use crate::types::{AgentName, PaneId};
+use sc_error::Error;
 
 pub const BACKEND_TYPE_METADATA_KEY: &str = "backendType";
 
@@ -36,17 +36,17 @@ impl HerdrSession {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if `value` is empty (after trimming) or contains
+    /// Returns [`Error`] if `value` is empty (after trimming) or contains
     /// whitespace or control characters.
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.trim().is_empty() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "herdr session identifier must not be blank",
             ));
         }
         if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "herdr session identifier must not contain whitespace or control characters",
             ));
         }
@@ -101,8 +101,8 @@ impl HerdrAgentName {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the name is not `[a-z][a-z0-9_-]{0,31}`.
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    /// Returns [`Error`] when the name is not `[a-z][a-z0-9_-]{0,31}`.
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let valid = (1..=32).contains(&value.len())
             && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -110,7 +110,7 @@ impl HerdrAgentName {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
             });
         if !valid {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "Herdr agent name must match ^[a-z][a-z0-9_-]{0,31}$",
             ));
         }
@@ -150,7 +150,7 @@ pub fn resolve_herdr_agent_target(
             tracing::warn!(
                 warning_site,
                 member = %member,
-                %error,
+                error = %atm_error::render(&error),
                 "skipping Herdr operation because the canonical member name is not a valid Herdr target"
             );
             None
@@ -278,7 +278,7 @@ pub fn local_message_received_backend(
                     outcome = "failed",
                     agent = %member.agent_name,
                     team = %member.team_name,
-                    %error,
+                    error = %atm_error::render(&error),
                     "ignoring invalid herdrSession roster metadata"
                 );
                 None
@@ -297,7 +297,7 @@ pub fn local_message_received_backend(
                     outcome = "failed",
                     agent = %member.agent_name,
                     team = %member.team_name,
-                    %error,
+                    error = %atm_error::render(&error),
                     "ignoring invalid Herdr roster alias metadata"
                 );
                 None
