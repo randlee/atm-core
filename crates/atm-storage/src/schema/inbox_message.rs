@@ -25,7 +25,7 @@ pub struct AtmMessageId(Ulid);
 
 impl AtmMessageId {
     pub fn new() -> Self {
-        Self(Ulid::new())
+        Self(Ulid::generate())
     }
 
     pub fn timestamp(self) -> IsoTimestamp {
@@ -320,7 +320,7 @@ pub struct PendingAck {
 
 #[cfg(test)]
 mod tests {
-    use super::MessageEnvelope;
+    use super::{AtmMessageId, MessageEnvelope};
     use crate::types::{AgentName, IsoTimestamp, TaskId};
     use crate::{TaskCloseOutcome, TaskOp};
 
@@ -349,6 +349,21 @@ mod tests {
             task_op: None,
             task_complete,
             extra: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
+    fn ulid_v3_round_trips_v1_stored_ids() {
+        // Captured from mail_messages.message_key in an ATM 1.7.0 SQLite store;
+        // that release used ulid 1.2.1. The `atm:` storage prefix is not the ULID.
+        for stored_id in [
+            "01KYV5QZFE03QAP9C986Z8610T",
+            "01KYV5QZFEDYVSAH3TWHA7C8BD",
+            "01KYV5QZFEPZJY9S9726VFB9JA",
+            "01KYV5QZFEQFAZQQNGBRTWHJYP",
+        ] {
+            let parsed: AtmMessageId = stored_id.parse().expect("stored ULID parses");
+            assert_eq!(parsed.to_string().as_bytes(), stored_id.as_bytes());
         }
     }
 

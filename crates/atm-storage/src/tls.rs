@@ -3,7 +3,7 @@
 //! These types own only certificate parsing and client-certificate admission.
 //! They do not own listeners, senders, routes, retries, or daemon lifecycle.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::RwLock;
 
@@ -205,7 +205,12 @@ pub fn certificate_valid_now(certificate: &CertificateDer<'_>) -> Result<(), Err
 
 /// Return the normalized SHA-256 fingerprint for a DER certificate.
 pub fn certificate_fingerprint(certificate: &CertificateDer<'_>) -> String {
-    format!("{:x}", Sha256::digest(certificate.as_ref()))
+    let digest = Sha256::digest(certificate.as_ref());
+    let mut fingerprint = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut fingerprint, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    fingerprint
 }
 
 /// Normalize a configured fingerprint by removing presentation separators.
@@ -215,4 +220,18 @@ pub fn normalize_fingerprint(value: &str) -> String {
         .filter(char::is_ascii_hexdigit)
         .collect::<String>()
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificate_fingerprint_is_lowercase_sha256_hex() {
+        let certificate = CertificateDer::from(b"abc".to_vec());
+        assert_eq!(
+            certificate_fingerprint(&certificate),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }
