@@ -262,7 +262,9 @@ mode = "conservative"
 anchors = ["ANC-004", "ANC-006"]
 records = ["REQ-SEP-0005"]
 evidence = "upstream-and-scope.md 'sc-error-py', 'Python helpers'"
-blocked_on = ["sc-runtime run-phase-m.6 landed", "sc-error release containing IntoPyReturn/assert_sc_error published"]
+blocked_on = ["sc-runtime run-phase-m.6 landed"]
+# w3_query_py and w3_graft_py additionally wait on gate-sc-error-py-helpers: the sc-error release that publishes
+# w3_sep_code's helpers (cut by sc-error's owners). w3_sep_record/w3_sep_code run in randlee/sc-error, not this stack.
 design = "wave-3.md"
 
 [[wave.sprint]]

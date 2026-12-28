@@ -4,6 +4,10 @@ Wave design for `plan.toml` wave 3 (`plan-wave-design`). Evidence: `upstream-and
 
 Every bead cites its section as `Design: docs/plans/phase-bx/wave-3.md#<bead id>`.
 
+## Where the sc-error beads run
+
+w3_sep_record and w3_sep_code work in randlee/sc-error, not in atm-core: branch `feature/sep-0005-py-helpers` off sc-error `develop`, worktree `/Users/randlee/github/sc-error-worktrees/feature/sep-0005-py-helpers`, PR to sc-error `develop`, validated there with `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. They are not layers of atm-core's wave/phase-bx-3 stack. The release that contains the helpers is cut by the sc-error owners (pyr, Rand merges); gate `atm-phase-bx.gate-sc-error-py-helpers` closes only when that version is on crates.io, and its close reason records the version, which becomes the `sc-error-py` floor of w3_query_py and w3_graft_py.
+
 ## w3_sep_record (sc-error)
 
 Write REQ-SEP-0005 with req-author (Jev PASS) on a branch off randlee/sc-error `develop`; send to pyr@run before coding.
@@ -23,4 +27,12 @@ Implement the record as written; tests for Ok, Err and construction failure; PR 
 
 ## w3_query_py, w3_graft_py (atm-query-python, atm-graft-python)
 
-Depend on `sc-error-py` (floor = release with the helpers); call `sc_error_py::register(m)` in `#[pymodule]`; every fallible `#[pyfunction]` returns `result.into_py_return(py)`. Delete the local to-PyErr function and exception type (query lib.rs:120-135, graft lib.rs:68-92). Tests use `assert_sc_error`. No local conversion (ANC-006). Budgets: query `-20`, graft `-30`.
+<a id="w3_query_py"></a>
+
+Depend on `sc-error-py` (floor = release with the helpers); call `sc_error_py::register(m)` in `#[pymodule]`; every fallible `#[pyfunction]` returns `result.into_py_return(py)`. Delete the local to-PyErr function and exception type (query lib.rs:120-135, graft lib.rs:68-92). Tests use `assert_sc_error`. No local conversion (ANC-006). Python callers see a changed contract: fallible functions return an `ScError` value instead of raising the wheel's exception; each wheel's README states this. Budget: query `-20`.
+
+<a id="w3_graft_py"></a>Graft specifics (ANC-006 'no local conversion' means no local error-to-PyErr conversion and no local exception type; `PyResult` from pyo3 object construction stays):
+- `AtmToolError` stays as the tool-host JSON projection, built from an `ScError`: `code` and `message` from it, `recovery` = its hints joined with "; ", `layer` unchanged ("native_client"). `from_native_error` reads the `ScError`, not PyErr attributes.
+- `recovery.rs` and `with_daemon_recovery` decide retry from the error's code and class (`atm_error::is_delivery_uncertain`, `class_is`), not from PyErr contents.
+- The ANC-006 check is `rg 'create_exception|fn .*-> PyErr|PyErr::new' crates/atm-query-python crates/atm-graft-python` finding nothing.
+Budget: graft `0` (exception path removed, projection and recovery classification rewritten).

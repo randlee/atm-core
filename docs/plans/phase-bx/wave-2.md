@@ -4,7 +4,9 @@ Wave design for `plan.toml` wave 2 (`plan-wave-design`). Evidence: `error-classi
 
 Every module section below is cited by its bead (`Design: docs/plans/phase-bx/wave-2.md#<bead id>`). Sprint record lists are in `plan.toml` (`[[wave.sprint]]`).
 
-Common to every consumer bead: the `AtmError` to `sc_error::Error` rename is mechanical and compiler-checked. Replace `AtmError` with `sc_error::Error`, `AtmErrorCode::X` with the constant named by its wire string, for example `atm_error::ATM_MEMBER_NOT_FOUND` or `atm_error::REMOTE_DELIVERY_UNCONFIRMED` (rows whose name would collide use a `wire` clause), `e.code() == AtmErrorCode::X` with `e.is(<that constant>)`, `e.remediation()`/recovery text with `e.fields().hints`, `with_cause(c)` with `with_source(..)`. No `PartialEq` on `Error`: compare by `is(code)`. A dependent adds `sc-error` (floor `>= 0.2.2`) and `atm-error` to its own `Cargo.toml`. Net line budgets are production lines only; the rename itself is line-neutral. A dependent adds `sc-error` and `atm-error` to its own crate `Cargo.toml` only; the root `Cargo.toml` belongs to w2_codes.
+Common to every consumer bead: the `AtmError` to `sc_error::Error` rename is mechanical and compiler-checked. Replace `AtmError` with `sc_error::Error`, `AtmErrorCode::X` with the constant named by its wire string, for example `atm_error::ATM_MEMBER_NOT_FOUND` or `atm_error::REMOTE_DELIVERY_UNCONFIRMED` (rows whose name would collide use a `wire` clause), `e.code() == AtmErrorCode::X` with `e.is(<that constant>)`, `e.remediation()`/recovery text with `e.fields().hints`, `with_cause(c)` with `with_source(..)`. No `PartialEq` on `Error`: compare by `is(code)`. A dependent adds `sc-error` (floor `>= 0.2.2`) and `atm-error` to its own `Cargo.toml`. Net line budgets are production lines only; the rename itself is line-neutral.
+
+Not compiler-checked, so every consumer applies these exactly: AtmError Display, `to_string()`, `into_message()` and `message()` where the text reaches a user, a log field or stderr become `atm_error::render(&e)` (sc_error::Error's Display omits hints); `detail()` becomes `e.fields().message`; `remediation()` becomes `e.fields().hints.join("; ")`; a struct that holds `Error` or `Option<Error>` and derives PartialEq drops PartialEq and its tests compare with `is(code)`; a field typed `AtmErrorCode` becomes `sc_error::Code` with `#[serde(with = "atm_error::code_serde")]` (or `::option`); a `match`/`matches!` over codes becomes `is()` or an atm-error predicate. Tests that assert recovery text inside `.message()` port to `render()`. A dependent adds `sc-error` and `atm-error` to its own crate `Cargo.toml` only; the root `Cargo.toml` belongs to w2_codes.
 
 Order and validation: edges follow the Cargo normal/build dependency graph, because with no alias a crate compiles only after every workspace crate it compiles against returns `sc_error::Error`. Critical path 8 dev beads (codes, storage, core, runtime, obs, rts, bootstrap, cli/daemon), widest level 6. This depth is the cost of the closed no-alias decision. Beads whose crate dev-depends on a later bead's crate (core, runtime, http, cron, graft, cli) validate `cargo clippy -p <crate> --lib -- -D warnings` (`--bins` for atm) at their own head; the wave's quality review runs `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`.
 
@@ -40,21 +42,35 @@ pub const VALIDATION_CLASSES: &[sc_error::Class] = &[ARGUMENT, NOT_FOUND, CONFLI
 // plain functions that add meaning no row can express (the only non-generated constructors)
 pub fn json_error(source: impl std::fmt::Display) -> sc_error::Error;  // ATM_SERIALIZATION_FAILED "json error: {source}"; replaces From<serde_json::Error>
 pub fn toml_error(source: impl std::fmt::Display) -> sc_error::Error;  // ATM_CONFIG_PARSE_FAILED "toml error: {source}"; replaces From<toml::de::Error>
-pub fn observability_bootstrap(detail: impl std::fmt::Display) -> sc_error::Error; // keeps the three detail-prefix-specific hints (retained log dir, log file, ATM_LOG) via with_hint
+pub fn observability_bootstrap(detail: impl std::fmt::Display) -> sc_error::Error; // row ATM_OBSERVABILITY_BOOTSTRAP_FAILED is declared hint-free; this attaches exactly one hint: the prefix-specific one (retained log dir, log file, ATM_LOG) or today's fallback text
 pub fn code_from_wire(wire: &str) -> Option<sc_error::Code>;            // ALL.iter().find(|c| c.wire() == wire)
+pub fn render(error: &sc_error::Error) -> String;  // today's AtmError Display: message, then "\n  Recovery: <hint>" per hint
+pub fn is_delivery_uncertain(code: sc_error::Code) -> bool; // replaces graft-python DELIVERY_UNCERTAIN_CODES and per-crate matches!
+pub const DAEMON_USAGE_EXIT_CODES: &[sc_error::Code] = &[ /* exactly today's is_validation() codes + CONFIG_PARSE_FAILED, CONFIG_HOME_UNAVAILABLE, DAEMON_SERVING_STATE_REJECTED */ ];
+
+// code_serde.rs: one shared serde shape for the ~25 types that embed a code today
+// (DoctorFinding.code, CronFailure/CronFailureKey, send outcome code, observability error_code,
+// herdr last_error_code, task_state code ...). Serializes the exact wire string; deserializing an
+// unknown wire string is a serde error naming the string. Used as #[serde(with = "atm_error::code_serde")]
+// and #[serde(with = "atm_error::code_serde::option")]. sc_error::Code is Copy/Eq/Hash, so those derives stay.
+pub mod code_serde { pub fn serialize<S>(..); pub fn deserialize<'de, D>(..); pub mod option { .. } }
 
 // wire.rs: the atm-owned wire shape that replaces Serialize/Deserialize on AtmError
 #[derive(Serialize, Deserialize)]
 pub struct ErrorWire { pub code: String, pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub cause: Option<String> }
 impl ErrorWire {
-    pub fn of(error: &sc_error::Error) -> Self;   // message = fields().message + "\n  Recovery: " + each hint, so bytes on the wire and in CLI text are unchanged
-    pub fn into_error(self) -> Result<sc_error::Error, UnknownAtmErrorCode>; // Error::from_code(code, message) (no hint, recovery already in message)
+    pub fn of(error: &sc_error::Error) -> Self;   // message = render(error); cause = first source's to_string(); bytes on the wire and in CLI text are unchanged
+    pub fn into_error(self) -> Result<sc_error::Error, UnknownAtmErrorCode>;
+    // splits message at the first "\n  Recovery: ": the part before becomes the error message, each
+    // following Recovery line becomes a hint unless it equals a hint the row already carries, so
+    // render(into_error(w)) and of(into_error(w)) reproduce w byte for byte; cause is restored with
+    // with_source(cause string)
 }
 pub struct UnknownAtmErrorCode(pub String);
 ```
 
-Tests: `uncovered_classes(ATM_STATUS, CLASSES)` and `uncovered_classes(ATM_EXIT, CLASSES)` equal exactly the documented defaulting classes; wire strings equal `error-classification.json`; row count 154; class per row equals the json; `ErrorWire::of` reproduces today's `{"code","message"}` bytes for a spliced-recovery sample; `duplicate_wires` and `empty_hints` are empty except rows documented as hint-free.
+Tests: `uncovered_classes(ATM_STATUS, CLASSES)` and `uncovered_classes(ATM_EXIT, CLASSES)` equal exactly the documented defaulting classes; wire strings equal `error-classification.json`; row count 154; class per row equals the json; for each hint shape (static row hint, placeholder hint, hint-free row, extra `with_hint`, context-prefixed message, with cause) `of -> JSON -> into_error -> of` is the identity, its JSON equals today's AtmError serialization, and `render` equals today's AtmError Display; `observability_bootstrap` renders exactly one `Recovery:` line for each of its four detail cases; `code_serde` round-trips every row and rejects an unknown string; `is_delivery_uncertain` matches today's DELIVERY_UNCERTAIN_CODES set; once the sc-error 0.2.2 gate closes, these tests run against the published crate before the bead closes; `duplicate_wires` and `empty_hints` are empty except rows documented as hint-free.
 
 Docs: `docs/atm-error-codes.md` gains a class column and the exit/status per code. `docs/adr/ADR-061-governed-interface-schema-versioning.md` is amended with the 70 approved value changes (quote Rand, ANC-002) and the sentence that exit and status values now derive from class tables; the amendment must pass judge-jev before this bead merges. atm-core has no `.raptor` config: this bead adds the minimal config Raptor needs to load ADR-061 (it rejects the 3-digit id without it) so judge-jev can run; nothing else in `.raptor` is written.
 
@@ -75,23 +91,36 @@ Deletes the error type; becomes a consumer.
 
 Constructors that were wrappers become the generated row constructors (`atm_error::atm_agent_not_found(agent, team)`). The splice/re-split of `"\n  Recovery: "` (`detail()`, `remediation()`, `with_context`) is deleted: context is `Error::with_message`/`with_hint`. Port tests that asserted `.message()` containing recovery text to `fields().hints`. Budget `-900`: `error.rs` production 556 lines, `error_catalog.rs` 363, `error_codes.rs` 5, minus a small number of added `map_err(atm_error::json_error)` sites.
 
-## w2_rusqlite, w2_core, w2_runtime, w2_cron, w2_graft (w2_minor), w2_herdr, w2_obs, w2_client, w2_peertls, w2_tlsinterop, w2_rts, w2_sqlserver, w2_arch, w2_graft_py, w2_query_py
+## w2_rusqlite, w2_core, w2_runtime, w2_cron, w2_minor, w2_herdr, w2_obs, w2_client, w2_peertls, w2_tlsinterop, w2_rts, w2_sqlserver, w2_graft_py, w2_query_py
+
+<a id="w2_rusqlite"></a><a id="w2_runtime"></a><a id="w2_cron"></a><a id="w2_minor"></a><a id="w2_herdr"></a><a id="w2_obs"></a><a id="w2_client"></a><a id="w2_peertls"></a><a id="w2_tlsinterop"></a><a id="w2_rts"></a><a id="w2_sqlserver"></a><a id="w2_graft_py"></a><a id="w2_query_py"></a>
 
 Mechanical rename per the common rules, one crate per bead. Delivered signatures: none new; public fns now return `Result<_, sc_error::Error>`. Per-module specifics:
 
-- w2_core (atm-core): `atm_core::error` module (the `AtmError` re-export) is deleted; callers import `sc_error::Error`. Replace `remediation()` users (doctor findings, `read/render.rs`, `send_to.rs`) with `fields().hints.join("; ")` only where today's text is the recovery line. Budget `0`.
+- <a id="w2_core"></a>w2_core (atm-core): `atm_core::error` module (the `AtmError` re-export) is deleted; callers import `sc_error::Error`. `remediation()` users (doctor/mod.rs, doctor/report.rs findings, `read/render.rs`, `send_to.rs`) use `fields().hints.join("; ")`. Test: a doctor finding built from a local error and from the same error after `ErrorWire::of` + `into_error` has today's remediation string. Budget `0`.
 - w2_rusqlite (atm-storage-rusqlite): `AtmError::...` conversions from rusqlite errors become the matching `atm_error` row constructors. Schema, migrations, `user_version` unchanged. Budget `0`.
 - w2_client (atm-daemon-client): deserialize `{code,message}` bodies with `atm_error::ErrorWire` then `into_error()`. Budget `0`.
-- w2_runtime, w2_cron, w2_graft, w2_herdr, w2_obs: `is()` comparisons and constructor imports only. Budget `0` each.
-- w2_peertls (peer-tls), w2_tlsinterop (atm-peer-tls-interop), w2_rts (atm-runtime-test-support), w2_sqlserver (atm-storage-sqlserver-proof), w2_arch (atm-architecture tests): they name `AtmError` and fail to compile without it; same rename. Budget `0`.
-- w2_graft_py (atm-graft-python), w2_query_py (atm-query-python): rename only. The local PyErr conversion stays until wave 3 replaces it (ANC-006). Budget `0`.
+- w2_runtime, w2_cron, w2_minor (atm-graft), w2_herdr, w2_obs: `is()` comparisons and constructor imports only. Budget `0` each.
+- w2_peertls (peer-tls), w2_tlsinterop (atm-peer-tls-interop), w2_rts (atm-runtime-test-support), w2_sqlserver (atm-storage-sqlserver-proof): they name `AtmError` and fail to compile without it; same rename. Budget `0`.
+- w2_graft_py (atm-graft-python), w2_query_py (atm-query-python): rename; graft's DELIVERY_UNCERTAIN_CODES becomes `atm_error::is_delivery_uncertain`. The local PyErr conversion stays until wave 3 replaces it (ANC-006). Budget `0`.
+
+## w2_arch (atm-architecture)
+
+Source-text tests in `tests/boundary_enforcement.rs` read files this wave deletes; they fail at run time, not compile time. Each keeps its invariant with a new assertion:
+- the neutral registry test (reads `atm-error/src/error_codes.rs` for `pub enum AtmErrorCode`): `crates/atm-error/src/codes.rs` holds the only `error_codes!` invocation in the workspace.
+- the no-duplicate-registry tests (`atm-storage/src/error_codes.rs`, `atm-core/src/error_codes.rs` re-export checks): no crate other than atm-error contains `error_codes!` or a `pub use atm_error` code facade.
+- the single-literal test (`atm-storage/src/error.rs` as the only module defining an AtmError literal): no crate other than atm-error calls `Error::from_code`/`Error::new` with a code literal; consumers use the generated row constructors.
+- the peer-wire codes test: every peer-wire code string is a row in `codes.rs`.
+- the `AtmErrorKind` forbidden-name entry stays and gains `AtmError` and `AtmErrorCode`.
+The bead's grep check excludes the forbidden-name list itself. Budget `0`.
 
 ## w2_template (atm-template-sc-compose)
 
 Maps `sc_composer >= 1.11.0` errors to declared rows in `src/lib.rs`; codes verbatim.
 
 ```rust
-fn adapt(error: sc_composer::Error) -> sc_error::Error; // one arm per sc_composer variant -> atm_error::ATM_TEMPLATE_* / TEMPLATE_* row
+fn adapt(error: sc_composer::ComposeError) -> sc_error::Error;      // one arm per variant -> atm_error::ATM_TEMPLATE_* / TEMPLATE_* row
+fn adapt_validation(error: sc_composer::ValidationError) -> sc_error::Error; // same; if sc-composer 1.11 already carries an sc_error::Error, map its code to the atm row by wire string
 ```
 
 Existing constructors `template_variable_resolution_failed`, `template_render_verification_failed`, `template_json_escape_migration_required` and `template_include_unresolved` become rows with the cause attached via `with_source`. Test: every mapped variant. Budget `+10`.
@@ -123,12 +152,12 @@ Delete `exit_code_for_atm_error` (lines 106-219). Never `report_exit`: it render
 
 ```rust
 fn replacement_exit_code(error: &sc_error::Error) -> u8 {
-    // 64: VALIDATION_CLASSES or CONFIG class, or ATM_DAEMON_SERVING_STATE_REJECTED; 70: ATM_DAEMON_UNAVAILABLE; else 1
+    // unchanged values: 64 if atm_error::DAEMON_USAGE_EXIT_CODES contains the code; 70 for ATM_DAEMON_UNAVAILABLE; else 1
 }
 ```
 
-Tests one per branch. The 64 set grows with the redefined validation classes (noted in error-classification.md). Budget `0`.
+Tests one per branch. Daemon exit values do not change: they are not in the 70 approved changes, so the code list is today's set, not a class rule. Budget `0`.
 
 ## w2_bootstrap (atm-daemon-bootstrap)
 
-Rename plus `is()` comparisons. `atm-daemon-benchmark.rs:524` predicate becomes `atm_error::VALIDATION_CLASSES.iter().any(|c| e.class_is(*c))`. Budget `0`.
+Rename plus `is()` comparisons. `atm-daemon-benchmark.rs:524` predicate becomes `atm_error::DAEMON_USAGE_EXIT_CODES.iter().any(|c| e.is(*c))` (today's set, unchanged). Budget `0`.

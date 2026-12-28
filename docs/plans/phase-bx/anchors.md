@@ -95,7 +95,7 @@ Summary: Python wheels return ScError values via sc-error-py
 
 Scope: phase-bx
 
-Deterministic check to pair with the development gate: rg 'PyErr|create_exception' crates/atm-query-python crates/atm-graft-python finds no local error conversion; wheel tests call assert_sc_error
+Deterministic check to pair with the development gate: rg 'create_exception|fn .*-> PyErr|PyErr::new' crates/atm-query-python crates/atm-graft-python finds nothing (no local exception type or error-to-PyErr conversion; pyo3 PyResult from object construction stays); wheel tests call assert_sc_error
 
 ## Quality screen (2026-12-27, recorded in each anchor's `screen` field in anchors.json)
 
