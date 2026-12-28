@@ -225,7 +225,7 @@ enum DaemonRecovery<T> {
     },
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct PyNudge {
     #[pyo3(get)]
@@ -265,7 +265,7 @@ impl PyNudge {
 }
 
 /// Python projection of one keyed cron lifecycle nudge.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct PyCronNudge {
     #[pyo3(get)]
@@ -342,7 +342,7 @@ impl PyNudge {
     }
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct PyGraftSessionSnapshot {
     #[pyo3(get)]
@@ -432,7 +432,7 @@ fn unknown_cron_receipt(reason: &'static str) -> DeliveryReceipt {
     atm_core::graft::unknown_cron_lifecycle_receipt(reason)
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 pub struct PyGraftSession {
     caller: AgentAddress,
     // PyO3 methods can cross the GIL from multiple Python threads; these

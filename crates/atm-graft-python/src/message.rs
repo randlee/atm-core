@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use super::{PyAgentAddress, atm_error};
 use crate::tool_types::canonical_timestamp;
 
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct PyMessage {
     #[pyo3(get)]

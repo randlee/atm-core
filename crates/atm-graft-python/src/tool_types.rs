@@ -13,7 +13,7 @@ use crate::observability::ObservabilityStatus;
 
 /// Diagnostic information attached when the fallback writer could not retain
 /// an event. It is intentionally optional so successful calls remain compact.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct PyObservability {
     #[pyo3(get)]
@@ -23,7 +23,7 @@ pub struct PyObservability {
 }
 
 /// Rust-resolved retained-log locations exposed to embedded hosts.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct PyObservabilityPaths {
     #[pyo3(get)]
@@ -37,7 +37,7 @@ pub struct PyObservabilityPaths {
 }
 
 /// Typed, JSON-compatible projection of the canonical send outcome.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct AtmSendResult {
     outcome_value: WriteOutcome,
@@ -165,7 +165,7 @@ impl AtmSendResult {
 }
 
 /// Typed projection of the canonical mailbox read outcome.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct AtmReadResult {
     outcome_value: ReadOutcome,
@@ -256,7 +256,7 @@ impl AtmReadResult {
 }
 
 /// One typed row in a bounded native mailbox list result.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct AtmListRow {
     #[pyo3(get)]
@@ -324,7 +324,7 @@ impl AtmListRow {
 }
 
 /// Typed, bounded projection of the canonical mailbox list outcome.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct AtmListResult {
     outcome_value: ListOutcome,
@@ -478,7 +478,7 @@ fn bucket_counts_dict<'py>(
 }
 
 /// Structured native-tool error data used by Python adapters' failure envelope.
-#[pyclass(skip_from_py_object)]
+#[pyclass]
 #[derive(Clone, Debug)]
 pub struct AtmToolError {
     #[pyo3(get)]
