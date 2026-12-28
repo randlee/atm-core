@@ -92,7 +92,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           components: clippy, rustfmt
 
       - name: Install Python
@@ -204,7 +204,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           components: clippy, rustfmt
 
       - name: Check formatting
@@ -225,7 +225,7 @@ jobs:
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           components: clippy, rustfmt
 
       # Only develop/main save; PRs restore the default branch (develop) cache.
@@ -276,7 +276,7 @@ jobs:
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           # Keep these components explicit even though this job only calls
           # maturin/cargo test. Without them, maturin's nested toolchain
           # resolution can race the hosted runner's preinstalled cargo-fmt
@@ -573,7 +573,7 @@ jobs:
         with:
           command: build
           maturin-version: v1.14.1
-          rust-toolchain: "1.94.1"
+          rust-toolchain: "1.101.0"
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           container: ${{ matrix.container }}
@@ -597,7 +597,7 @@ jobs:
         with:
           command: build
           maturin-version: v1.14.1
-          rust-toolchain: "1.94.1"
+          rust-toolchain: "1.101.0"
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           container: ${{ matrix.container }}
@@ -690,7 +690,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           # See the matching test-job setup above. Maturin resolves Rust
           # tooling during the sdist build; explicit components avoid the
           # hosted-runner rustfmt-preview `bin/cargo-fmt` install conflict.
