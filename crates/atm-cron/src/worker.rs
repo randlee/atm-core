@@ -866,7 +866,7 @@ mod tests {
 
         let error = next_time(&row, row.created_at.into_inner()).unwrap_err();
 
-        assert_eq!(error.code().as_str(), "ATM_CRON_EXPR_INVALID");
+        assert_eq!(error.code(), atm_error::ATM_CRON_EXPR_INVALID);
     }
 
     #[test]

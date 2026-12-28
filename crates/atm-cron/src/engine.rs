@@ -584,11 +584,10 @@ fn runner_failure(error: sc_error::Error, fallback_kind: CronFailureKind) -> Cro
 }
 
 fn error_failure(kind: CronFailureKind, error: &sc_error::Error) -> CronFailure {
-    let fields = error.fields();
-    let message = fields.message.as_ref();
+    let rendered = atm_error::render(error);
     let detail = match std::error::Error::source(error).map(ToString::to_string) {
-        Some(cause) if !message.contains(&cause) => format!("{message}; {cause}"),
-        _ => message.to_owned(),
+        Some(cause) if !rendered.contains(&cause) => format!("{rendered}; {cause}"),
+        _ => rendered,
     };
     CronFailure {
         kind,
@@ -1636,5 +1635,21 @@ mod tests {
         );
         assert_eq!(calls[0].spec.deadline, None);
         assert!(!calls[0].spec.dry_run);
+    }
+}
+
+#[cfg(test)]
+mod error_failure_tests {
+    use super::{CronFailureKind, error_failure};
+
+    #[test]
+    fn cron_failure_diagnostic_keeps_rendered_recovery_text() {
+        let error = atm_error::atm_daemon_unavailable_default("cron worker stopped");
+        let failure = error_failure(CronFailureKind::ActionFailed, &error);
+
+        assert_eq!(
+            failure.detail.as_str(),
+            "cron worker stopped Recovery: Ensure atm-daemon binary is installed, then restore the single local daemon to a healthy serving state and retry."
+        );
     }
 }
