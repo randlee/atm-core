@@ -1460,6 +1460,7 @@ fn atm_error_codes_are_declared_by_one_registry_invocation() {
     collect_rust_files(&root, &mut files);
     let registries = files
         .into_iter()
+        .filter(|path| !is_error_contract_guard_fixture(path))
         .filter(|path| read_source(path).contains("sc_error::error_codes!"))
         .collect::<Vec<_>>();
 
@@ -2387,6 +2388,7 @@ fn al1_http_runtime_has_only_authorized_contract_ports_and_excludes_retired_tran
         actual,
         &BTreeSet::from([
             "agent-team-mail-core".to_string(),
+            "atm-error".to_string(),
             "atm-herdr".to_string(),
             "atm-runtime".to_string(),
         ]),
@@ -2444,6 +2446,7 @@ fn al9_atm_graft_pins_full_dependency_set_including_http_runtime() {
     let expected = BTreeSet::from([
         "agent-team-mail-core".to_string(),
         "atm-daemon-client".to_string(),
+        "atm-error".to_string(),
         "atm-http-runtime".to_string(),
     ]);
     assert_eq!(
@@ -2464,6 +2467,7 @@ fn al9_atm_graft_pins_full_dependency_set_including_http_runtime() {
         .collect::<BTreeSet<_>>();
     let package_to_crate_name = BTreeMap::from([
         ("agent-team-mail-core".to_string(), "atm-core".to_string()),
+        ("atm-error".to_string(), "atm-error".to_string()),
         (
             "atm-daemon-client".to_string(),
             "atm-daemon-client".to_string(),
@@ -2943,6 +2947,7 @@ fn al8_active_daemon_root_cannot_reach_frozen_server_composition() {
         &BTreeSet::from([
             "agent-team-mail-core".to_string(),
             "atm-daemon-bootstrap".to_string(),
+            "atm-error".to_string(),
         ]),
         "the active daemon executable may reach ATM code only through core contracts and the replacement bootstrap"
     );
@@ -3348,8 +3353,13 @@ fn al3_replacement_runtime_cannot_restore_legacy_or_blocking_runtime_constructs(
             "local_tcp_transport",
             "https_transport",
         ] {
+            let forbidden = if prohibited == "atm_daemon" {
+                contains_exact_rust_identifier(&source, prohibited)
+            } else {
+                source.contains(prohibited)
+            };
             assert!(
-                !source.contains(prohibited),
+                !forbidden,
                 "replacement runtime {} must not restore `{prohibited}`",
                 source_path.display()
             );
@@ -3372,6 +3382,33 @@ fn al3_replacement_runtime_cannot_restore_legacy_or_blocking_runtime_constructs(
             "the replacement runtime must not open a direct SQLite transaction through `{prohibited}`"
         );
     }
+}
+
+fn contains_exact_rust_identifier(source: &str, identifier: &str) -> bool {
+    let identifier_byte = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    source.match_indices(identifier).any(|(offset, _)| {
+        let bytes = source.as_bytes();
+        let before = offset.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(offset + identifier.len());
+        !before.is_some_and(|byte| identifier_byte(*byte))
+            && !after.is_some_and(|byte| identifier_byte(*byte))
+    })
+}
+
+#[test]
+fn al3_daemon_identifier_guard_distinguishes_the_crate_from_error_constructors() {
+    assert!(contains_exact_rust_identifier(
+        "use atm_daemon::runtime;",
+        "atm_daemon"
+    ));
+    assert!(contains_exact_rust_identifier(
+        "extern crate atm_daemon as old;",
+        "atm_daemon"
+    ));
+    assert!(!contains_exact_rust_identifier(
+        "atm_error::atm_daemon_unavailable_default()",
+        "atm_daemon"
+    ));
 }
 
 #[test]
