@@ -23,6 +23,7 @@ dependencies = [
  "async-trait",
  "atm-daemon-bootstrap",
  "atm-daemon-client",
+ "atm-error",
  "atm-graft",
  "atm-http-runtime",
  "atm-observability",
@@ -33,6 +34,8 @@ dependencies = [
  "libc",
  "noyalib",
  "opentelemetry-proto",
+ "sc-error",
+ "sc-error-cli",
  "sc-lint-attributes 0.8.9",
  "sc-observability",
  "sc-observability-types",
@@ -242,6 +245,8 @@ version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
  "atm-daemon-bootstrap",
+ "atm-error",
+ "sc-error",
  "tokio",
 ]
 
@@ -252,6 +257,7 @@ dependencies = [
  "agent-team-mail-core",
  "async-trait",
  "atm-cron",
+ "atm-error",
  "atm-herdr",
  "atm-http-runtime",
  "atm-observability",
@@ -266,6 +272,7 @@ dependencies = [
  "opentelemetry_sdk",
  "peer-tls",
  "rustix",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "serde",
  "serde_json",
@@ -285,9 +292,11 @@ name = "atm-daemon-client"
 version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
+ "atm-error",
  "atm-http-runtime",
  "atm-storage",
  "interprocess",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "serde_json",
  "tempfile",
@@ -312,8 +321,10 @@ dependencies = [
  "agent-team-mail-core",
  "async-trait",
  "atm-daemon-client",
+ "atm-error",
  "atm-http-runtime",
  "atm-runtime-test-support",
+ "sc-error",
  "serde_json",
  "tempfile",
  "tokio",
@@ -325,8 +336,10 @@ name = "atm-graft-python"
 version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
+ "atm-error",
  "atm-graft",
  "pyo3",
+ "sc-error",
  "serde_json",
  "tempfile",
  "tokio",
@@ -350,6 +363,7 @@ version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
  "async-trait",
+ "atm-error",
  "atm-herdr",
  "atm-observability",
  "atm-runtime",
@@ -361,6 +375,7 @@ dependencies = [
  "hyper-util",
  "noyalib",
  "reqwest",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "serde",
  "serde_json",
@@ -378,11 +393,13 @@ name = "atm-observability"
 version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
+ "atm-error",
  "atm-runtime",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-proto",
  "opentelemetry_sdk",
+ "sc-error",
  "sc-observability",
  "sc-observability-log",
  "sc-observability-types",
@@ -403,9 +420,11 @@ name = "atm-peer-tls-interop"
 version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
+ "atm-error",
  "atm-storage",
  "rcgen",
  "rustls",
+ "sc-error",
  "tempfile",
 ]
 
@@ -413,9 +432,11 @@ dependencies = [
 name = "atm-query-python"
 version = "1.7.2"
 dependencies = [
+ "atm-error",
  "atm-storage",
  "atm-storage-rusqlite",
  "pyo3",
+ "sc-error",
  "tempfile",
 ]
 
@@ -425,8 +446,10 @@ version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
  "async-trait",
+ "atm-error",
  "atm-runtime-test-support",
  "atm-storage",
+ "sc-error",
  "sc-lint-attributes 0.8.9",
  "serde_json",
  "tokio",
@@ -439,11 +462,13 @@ version = "1.7.2"
 dependencies = [
  "agent-team-mail-core",
  "async-trait",
+ "atm-error",
  "atm-observability",
  "atm-runtime",
  "atm-storage",
  "atm-storage-rusqlite",
  "chrono",
+ "sc-error",
  "serde_json",
  "serial_test",
  "tempfile",
