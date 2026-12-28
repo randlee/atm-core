@@ -94,10 +94,8 @@ pub fn from_code_with_defaults(
         Some(DEFAULT_ATM_DAEMON_UNAVAILABLE_HINT)
     } else if code == ATM_DAEMON_CONNECTION_SATURATED {
         Some(DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT)
-    } else if code == ATM_MESSAGE_VALIDATION_FAILED {
+    } else if code == ATM_MESSAGE_VALIDATION_FAILED || code == TEMPLATE_CONTENT_NOT_UTF8 {
         Some(DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT)
-    } else if code == TEMPLATE_CONTENT_NOT_UTF8 {
-        Some(DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT)
     } else {
         None
     };
@@ -117,21 +115,6 @@ pub fn atm_daemon_connection_saturated_default(detail: impl std::fmt::Display) -
 /// Construct a validation error with its default recovery.
 pub fn atm_message_validation_failed_default(detail: impl std::fmt::Display) -> sc_error::Error {
     atm_message_validation_failed(detail).with_hint(DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT)
-}
-const POST_SEND_DEFAULT: &str =
-    "Repair the configured post-send target and retry if delivery is required.";
-
-/// Construct the original pane-missing message without a recovery line.
-pub fn atm_post_send_pane_missing_default() -> sc_error::Error {
-    atm_post_send_pane_missing(POST_SEND_DEFAULT)
-}
-/// Construct the original tmux-send failure message without a recovery line.
-pub fn atm_post_send_tmux_send_failed_default() -> sc_error::Error {
-    atm_post_send_tmux_send_failed(POST_SEND_DEFAULT)
-}
-/// Construct the original graft-unavailable message without a recovery line.
-pub fn atm_post_send_graft_unavailable_default() -> sc_error::Error {
-    atm_post_send_graft_unavailable(POST_SEND_DEFAULT)
 }
 /// Display an error in ATM's established message and recovery format.
 #[derive(Debug, Clone)]

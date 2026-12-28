@@ -1228,7 +1228,9 @@ mod tests {
 
     impl HostNudgeInjector for FailingInjector {
         fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
-            Err(atm_error::atm_post_send_graft_unavailable_default())
+            Err(atm_error::atm_post_send_graft_unavailable(
+                "Repair the configured post-send target and retry if delivery is required.",
+            ))
         }
     }
 

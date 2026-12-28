@@ -168,7 +168,3 @@ pub const DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT: &str =
 /// Default recovery for ATM_MESSAGE_VALIDATION_FAILED.
 pub const DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT: &str =
     "Correct the invalid ATM request or state before retrying.";
-
-/// Default recovery for runtime construction of TEMPLATE_CONTENT_NOT_UTF8.
-pub const DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT: &str =
-    "Correct the invalid ATM request or state before retrying.";

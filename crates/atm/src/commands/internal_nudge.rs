@@ -31,6 +31,8 @@ const GRAFT_POST_SEND_IO_DEADLINE: Duration = Duration::from_secs(3);
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+const POST_SEND_FAILURE_MESSAGE: &str =
+    "Repair the configured post-send target and retry if delivery is required.";
 const INTERNAL_NUDGE_ENV: &str = "ATM_INTERNAL_NUDGE";
 const TMUX_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -148,7 +150,7 @@ impl TmuxNudgeSink {
         let pane_id = event
             .recipient_pane_id
             .as_ref()
-            .ok_or_else(atm_error::atm_post_send_pane_missing_default)?;
+            .ok_or_else(|| atm_error::atm_post_send_pane_missing(POST_SEND_FAILURE_MESSAGE))?;
         run_tmux_command(
             {
                 let mut command = tmux_command();
@@ -199,7 +201,8 @@ impl GraftNudgeSink {
             if error.code() == atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE {
                 error
             } else {
-                atm_error::atm_post_send_graft_unavailable_default().with_source(error)
+                atm_error::atm_post_send_graft_unavailable(POST_SEND_FAILURE_MESSAGE)
+                    .with_source(error)
             }
         })?;
         match response {
@@ -256,7 +259,7 @@ fn tmux_command() -> Command {
 fn run_tmux_command(mut command: Command, action: &'static str) -> Result<()> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = command.spawn().map_err(|source| {
-        atm_error::atm_post_send_tmux_send_failed_default().with_source(source)
+        atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE).with_source(source)
     })?;
     let output = wait_for_tmux_output(child, action)?;
     ensure_tmux_success(output, action).map_err(Into::into)
@@ -269,7 +272,7 @@ fn wait_for_tmux_output(mut child: Child, _action: &'static str) -> Result<Outpu
         match child.try_wait() {
             Ok(Some(_)) => {
                 return child.wait_with_output().map_err(|source| {
-                    atm_error::atm_post_send_tmux_send_failed_default()
+                    atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE)
                         .with_source(source)
                         .into()
                 });
@@ -280,14 +283,18 @@ fn wait_for_tmux_output(mut child: Child, _action: &'static str) -> Result<Outpu
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(atm_error::atm_post_send_tmux_send_failed_default().into());
+                return Err(
+                    atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE).into(),
+                );
             }
             Err(source) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(atm_error::atm_post_send_tmux_send_failed_default()
-                    .with_source(source)
-                    .into());
+                return Err(
+                    atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE)
+                        .with_source(source)
+                        .into(),
+                );
             }
         }
     }
@@ -303,7 +310,7 @@ fn ensure_tmux_success(output: Output, action: &'static str) -> Result<(), sc_er
     } else {
         format!("tmux exited unsuccessfully while trying to {action}: {stderr}")
     };
-    Err(atm_error::atm_post_send_tmux_send_failed_default().with_source(detail))
+    Err(atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE).with_source(detail))
 }
 
 #[cfg(test)]
@@ -363,6 +370,40 @@ mod tests {
             atm_error::render(typed),
             "Repair the configured post-send target and retry if delivery is required."
         );
+    }
+
+    #[test]
+    fn post_send_failure_messages_preserve_their_codes_and_wire_text() {
+        for (error, code) in [
+            (
+                atm_error::atm_post_send_pane_missing(super::POST_SEND_FAILURE_MESSAGE),
+                atm_error::ATM_POST_SEND_PANE_MISSING,
+            ),
+            (
+                atm_error::atm_post_send_tmux_send_failed(super::POST_SEND_FAILURE_MESSAGE),
+                atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
+            ),
+            (
+                atm_error::atm_post_send_graft_unavailable(super::POST_SEND_FAILURE_MESSAGE),
+                atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert!(error.fields().hints.is_empty());
+            assert_eq!(
+                atm_error::render(&error),
+                "Repair the configured post-send target and retry if delivery is required."
+            );
+            let wire = atm_error::ErrorWire::of(&error);
+            assert_eq!(
+                atm_error::ErrorWire::of(&wire.clone().into_error().unwrap()),
+                wire
+            );
+            assert_eq!(
+                atm_error::render(&sc_error::Error::from_code(code, "custom detail")),
+                "custom detail"
+            );
+        }
     }
 
     #[test]

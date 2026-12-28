@@ -59,8 +59,8 @@ their `DEFAULT_*_HINT`, while callers with a specific recovery attach only that
 recovery. `ATM_OBSERVABILITY_BOOTSTRAP_FAILED` selects one hint from its detail;
 `ATM_HOOK_REFUSED`, `TEMPLATE_CONTENT_NOT_UTF8`, `ATM_POST_SEND_PANE_MISSING`,
 `ATM_POST_SEND_TMUX_SEND_FAILED`, and `ATM_POST_SEND_GRAFT_UNAVAILABLE` carry
-no recovery hint. The three PostSend default constructors return their established
-guidance as the message.
+no recovery hint. PostSend callers supply their established guidance as the
+message.
 
 | Wire code | Class |
 |---|---|
