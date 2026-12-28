@@ -649,7 +649,7 @@ mod tests {
             &'a self,
             _stream: tokio::net::TcpStream,
         ) -> PeerStreamFuture<'a, AcceptedPeerStream> {
-            Box::pin(async { Err(atm_core::error::AtmError::config("test accepts no peers")) })
+            Box::pin(async { Err(atm_error::atm_config_parse_failed("test accepts no peers")) })
         }
     }
 

@@ -222,7 +222,9 @@ async fn run_bounded_diagnostics_query(
                 "diagnostic timeline query worker stopped",
             )
         })?
-        .map_err(|error| diagnostics_error(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))
+        .map_err(|error| {
+            diagnostics_error(StatusCode::SERVICE_UNAVAILABLE, atm_error::render(&error))
+        })
 }
 
 fn diagnostic_record(event: atm_runtime::DiagnosticEvent) -> DiagnosticTimelineRecord {
@@ -244,10 +246,10 @@ fn diagnostics_error(status: StatusCode, message: impl Into<String>) -> Response
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::sync::Arc;
     use std::time::Duration;
 
-    use atm_core::error::AtmError;
     use atm_core::observability_counters::{
         DIAGNOSTIC_QUERY_MAX_LIMIT, DiagnosticTimelineResponse,
     };
@@ -328,7 +330,7 @@ mod tests {
             unimplemented!("the diagnostics route never writes")
         }
 
-        fn query(&self, query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, AtmError> {
+        fn query(&self, query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, Error> {
             if let Some(gate) = &self.gate {
                 gate.enter_and_wait();
             }
@@ -350,7 +352,7 @@ mod tests {
             Ok(rows)
         }
 
-        fn prune(&self, _now_unix_ms: i64) -> Result<u64, AtmError> {
+        fn prune(&self, _now_unix_ms: i64) -> Result<u64, Error> {
             unimplemented!("the diagnostics route never prunes")
         }
     }

@@ -1,11 +1,12 @@
 //! Bounded, daemon-lifetime FIFO storage for bare-CLI queue pulls.
 
+use sc_error::Error;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use atm_core::boundary::{MemberKey, NudgeKind};
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::protocol::QueuedNudgeMessage;
 
 /// Maximum number of undelivered bare-CLI messages retained per member.
@@ -21,10 +22,10 @@ pub type BareCliQueueFullDrops = Arc<AtomicU64>;
 
 fn lock_fifo(
     fifo: &BareCliFifo,
-) -> Result<MutexGuard<'_, HashMap<MemberKey, VecDeque<QueuedNudgeMessage>>>, AtmError> {
+) -> Result<MutexGuard<'_, HashMap<MemberKey, VecDeque<QueuedNudgeMessage>>>, Error> {
     fifo.lock().map_err(|_| {
-        AtmError::new(
-            AtmErrorCode::InternalError,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "bare-CLI queue FIFO lock is poisoned",
         )
     })
@@ -36,7 +37,7 @@ pub fn append_bare_cli_message(
     drops: &BareCliQueueFullDrops,
     member: MemberKey,
     message: QueuedNudgeMessage,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let mut queues = lock_fifo(fifo)?;
     let queue = queues.entry(member).or_default();
     if queue.len() >= BARE_CLI_FIFO_CAPACITY {
@@ -51,7 +52,7 @@ pub fn append_bare_cli_message(
 pub fn drain_bare_cli_messages(
     fifo: &BareCliFifo,
     member: &MemberKey,
-) -> Result<Vec<QueuedNudgeMessage>, AtmError> {
+) -> Result<Vec<QueuedNudgeMessage>, Error> {
     let mut queues = lock_fifo(fifo)?;
     let Some(mut queue) = queues.remove(member) else {
         return Ok(Vec::new());

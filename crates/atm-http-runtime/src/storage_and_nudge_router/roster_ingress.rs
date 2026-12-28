@@ -1,5 +1,6 @@
 use atm_core::api::{ApiResponse, RequestDeadline};
-use atm_core::error::AtmError;
+use sc_error::Error;
+
 use atm_core::list::ListQuery;
 use atm_core::protocol::ResponseEnvelope;
 use atm_core::read::{PeekQuery, ReadQuery};
@@ -7,9 +8,9 @@ use atm_core::read::{PeekQuery, ReadQuery};
 use super::StorageAndNudgeRouter;
 
 impl StorageAndNudgeRouter {
-    fn mailbox(&self) -> Result<&std::sync::Arc<dyn atm_runtime::AsyncMailboxRuntime>, AtmError> {
+    fn mailbox(&self) -> Result<&std::sync::Arc<dyn atm_runtime::AsyncMailboxRuntime>, Error> {
         self.async_mailbox_runtime.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "async mailbox runtime was not installed at daemon startup",
             )
         })
@@ -19,7 +20,7 @@ impl StorageAndNudgeRouter {
         &self,
         mut query: ListQuery,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         atm_core::list::canonicalize_roster_aliases(
             &mut query,
             |team, member, allow_database_wide_alias| {
@@ -32,7 +33,7 @@ impl StorageAndNudgeRouter {
         );
         if query.task_ledger.is_some() {
             if deadline.expired() {
-                return Err(AtmError::daemon_unavailable(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "request deadline expired before task-ledger inspection",
                 ));
             }
@@ -59,7 +60,7 @@ impl StorageAndNudgeRouter {
         &self,
         mut query: PeekQuery,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let runtime = self.mailbox()?;
         atm_core::read::canonicalize_peek_roster_aliases(
             &mut query,
@@ -85,7 +86,7 @@ impl StorageAndNudgeRouter {
         mut query: ReadQuery,
         deadline: RequestDeadline,
         origin: atm_core::send::MessageWriteOrigin,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let runtime = self.mailbox()?;
         atm_core::read::canonicalize_roster_aliases(
             &mut query,

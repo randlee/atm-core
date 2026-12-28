@@ -9,7 +9,8 @@ use atm_core::api::ApiResponse;
 use atm_core::boundary::{
     TaskAssign, TaskCallCtx, TaskClose, TaskCommands, TaskEvents, TaskList, TaskStart, sealed,
 };
-use atm_core::error::AtmError;
+use sc_error::Error;
+
 use atm_core::protocol::TaskMoveRequest;
 
 use crate::storage_and_nudge_router::StorageAndNudgeRouter;
@@ -28,17 +29,17 @@ impl sealed::Sealed for NormalTaskCommands {}
 
 #[async_trait]
 impl TaskCommands for NormalTaskCommands {
-    async fn assign(&self, req: TaskAssign, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn assign(&self, req: TaskAssign, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.router
             .write_unhooked(*req.0, ctx.ingress.clone(), ctx.deadline, ctx.request_id)
             .await
     }
-    async fn start(&self, req: TaskStart, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn start(&self, req: TaskStart, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.router
             .write_unhooked(*req.0, ctx.ingress.clone(), ctx.deadline, ctx.request_id)
             .await
     }
-    async fn close(&self, req: TaskClose, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn close(&self, req: TaskClose, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.router
             .write_unhooked(*req.0, ctx.ingress.clone(), ctx.deadline, ctx.request_id)
             .await
@@ -47,15 +48,15 @@ impl TaskCommands for NormalTaskCommands {
         &self,
         req: TaskMoveRequest,
         ctx: &TaskCallCtx,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         self.router
             .task_move(req, ctx.ingress.clone(), ctx.deadline, None)
             .await
     }
-    async fn list(&self, req: TaskList, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn list(&self, req: TaskList, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.router.list_messages(req.0, ctx.deadline).await
     }
-    async fn events(&self, req: TaskEvents, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn events(&self, req: TaskEvents, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.router.list_messages(req.0, ctx.deadline).await
     }
 }

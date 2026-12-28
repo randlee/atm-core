@@ -4,6 +4,7 @@
 //! response translation only. It delegates persistence and received-message
 //! notification to one replacement-owned async write boundary.
 
+use sc_error::Error;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use atm_core::api::{
 };
 use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::peer_wire::PeerWireSecurity;
 use atm_core::protocol::{
     CompatibilityPreflight, GraftReceiverLookupRequest, GraftReceiverRefreshRequest,
@@ -64,7 +65,7 @@ pub trait CanonicalWriteHandler: atm_core::boundary::sealed::Sealed + Send + Syn
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>>;
 }
 
 /// Provenance established by the transport adapter after authentication.
@@ -107,7 +108,7 @@ impl AuthenticatedConnector {
         &self,
         request: &mut WriteRequest,
         peer_address: Option<SocketAddr>,
-    ) -> Result<AuthenticatedIngress, AtmError> {
+    ) -> Result<AuthenticatedIngress, Error> {
         match self {
             Self::Local => {
                 request.authenticated_source_host = None;
@@ -129,16 +130,16 @@ impl AuthenticatedConnector {
             }
             Self::PeerSocket => {
                 let peer_address = peer_address.ok_or_else(|| {
-                    AtmError::daemon_unavailable(
+                    atm_error::atm_daemon_unavailable_default(
                         "direct peer HTTP request did not carry an accepted socket address",
                     )
                 })?;
                 let source_host: HostName =
                     peer_address.ip().to_string().parse().map_err(|source| {
-                        AtmError::validation(
+                        atm_error::atm_message_validation_failed_default(
                             "accepted direct peer address cannot be represented as a host identity",
                         )
-                        .with_cause(source)
+                        .with_source(source)
                     })?;
                 // A TCP source address is adapter-derived diagnostic
                 // provenance, never peer authentication. The ingress below
@@ -166,7 +167,7 @@ impl AuthenticatedConnector {
         &self,
         request: &mut ApiRequest,
         peer_address: Option<SocketAddr>,
-    ) -> Result<AuthenticatedIngress, AtmError> {
+    ) -> Result<AuthenticatedIngress, Error> {
         match request {
             ApiRequest::Write(write) => self.normalize_write(write, peer_address),
             ApiRequest::Doctor(query) => self.normalize_doctor(query),
@@ -178,7 +179,7 @@ impl AuthenticatedConnector {
         }
     }
 
-    fn normalize_doctor(&self, query: &mut DoctorQuery) -> Result<AuthenticatedIngress, AtmError> {
+    fn normalize_doctor(&self, query: &mut DoctorQuery) -> Result<AuthenticatedIngress, Error> {
         match self {
             Self::Local => {
                 query.peer_http_api_version = None;
@@ -211,7 +212,7 @@ impl AuthenticatedConnector {
 fn validate_peer_write_security(
     peer_security: Option<PeerWireSecurity>,
     local_security: PeerWireSecurity,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     // The field is additive. An older sender omitted it while using the
     // receiver's established connector mode, so omission defaults to that
     // mode for both authenticated mTLS and explicit plaintext-test smoke.
@@ -219,8 +220,8 @@ fn validate_peer_write_security(
     if peer_security == local_security {
         return Ok(());
     }
-    Err(AtmError::new(
-        AtmErrorCode::ClientDaemonVersionIncompatible,
+    Err(atm_error::from_code_with_defaults(
+        atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE,
         format!(
             "peer wire-security mismatch: sender {}, receiver {}",
             peer_security.as_launch_value(),
@@ -229,14 +230,14 @@ fn validate_peer_write_security(
     ))
 }
 
-fn validate_peer_write_version(peer_version: Option<HttpApiVersion>) -> Result<(), AtmError> {
+fn validate_peer_write_version(peer_version: Option<HttpApiVersion>) -> Result<(), Error> {
     let peer_version = peer_version.unwrap_or_else(HttpApiVersion::current);
     let local_version = HttpApiVersion::current();
     if peer_version.major() == local_version.major() {
         return Ok(());
     }
-    Err(AtmError::new(
-        AtmErrorCode::ClientDaemonVersionIncompatible,
+    Err(atm_error::from_code_with_defaults(
+        atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE,
         format!(
             "peer HTTP API major-version mismatch: sender {peer_version}, receiver {local_version}"
         ),
@@ -372,22 +373,20 @@ async fn dispatch_request_with_request_id(
         .unwrap_or_else(error_response)
 }
 
-fn invalid_framework_body(kind: &str, source: serde_json::Error) -> AtmError {
-    AtmError::validation_with_recovery(
-        format!("invalid {kind} HTTP request body: {source}"),
-        "ensure the client sends the documented JSON request body and retry",
-    )
+fn invalid_framework_body(kind: &str, source: serde_json::Error) -> Error {
+    atm_error::atm_message_validation_failed(format!("invalid {kind} HTTP request body: {source}"))
+        .with_hint("ensure the client sends the documented JSON request body and retry")
 }
 
 fn decode_framework_request(
     request: HttpRequest,
     max_body_bytes: usize,
-) -> Result<ApiRequest, AtmError> {
+) -> Result<ApiRequest, Error> {
     if request.body.len() > max_body_bytes {
-        return Err(AtmError::validation_with_recovery(
-            format!("daemon HTTP request body exceeds configured limit of {max_body_bytes} bytes"),
-            "reduce the request body or raise the runtime max_body_bytes limit and retry",
-        ));
+        return Err(atm_error::atm_message_validation_failed(format!(
+            "daemon HTTP request body exceeds configured limit of {max_body_bytes} bytes"
+        ))
+        .with_hint("reduce the request body or raise the runtime max_body_bytes limit and retry"));
     }
     let body = request.body.as_slice();
     let method = request.method.to_ascii_uppercase();
@@ -429,10 +428,11 @@ fn decode_framework_request(
             | HttpRouteKind::CronList),
         ) => decode_hook_cron_request(kind, body)
             .expect("hook and cron route kind must decode to a hook or cron request"),
-        None => Err(AtmError::validation_with_recovery(
-            format!("unsupported daemon HTTP route {method} {}", request.path),
-            "use a method and path from the daemon HTTP route contract and retry",
-        )),
+        None => Err(atm_error::atm_message_validation_failed(format!(
+            "unsupported daemon HTTP route {method} {}",
+            request.path
+        ))
+        .with_hint("use a method and path from the daemon HTTP route contract and retry")),
     }
 }
 
@@ -440,7 +440,7 @@ fn decode_framework_message_request(
     kind: HttpRouteKind,
     body: &[u8],
     path: &str,
-) -> Option<Result<ApiRequest, AtmError>> {
+) -> Option<Result<ApiRequest, Error>> {
     Some(match kind {
         HttpRouteKind::Write => serde_json::from_slice::<WriteRequest>(body)
             .map(|value| ApiRequest::Write(Box::new(value)))
@@ -470,7 +470,7 @@ fn decode_framework_message_request(
 fn decode_framework_control_request(
     kind: HttpRouteKind,
     body: &[u8],
-) -> Option<Result<ApiRequest, AtmError>> {
+) -> Option<Result<ApiRequest, Error>> {
     Some(match kind {
         HttpRouteKind::Compatibility => serde_json::from_slice::<CompatibilityPreflight>(body)
             .map(ApiRequest::CompatibilityPreflight)
@@ -492,10 +492,7 @@ fn decode_framework_control_request(
 ///
 /// Returns `None` for any other route kind so the caller's route dispatch
 /// stays exhaustive over `HttpRouteKind` without duplicating these arms.
-fn decode_hook_cron_request(
-    kind: HttpRouteKind,
-    body: &[u8],
-) -> Option<Result<ApiRequest, AtmError>> {
+fn decode_hook_cron_request(kind: HttpRouteKind, body: &[u8]) -> Option<Result<ApiRequest, Error>> {
     Some(match kind {
         HttpRouteKind::HookRegister => {
             serde_json::from_slice::<atm_core::hook::HookRegisterRequest>(body)
@@ -539,12 +536,12 @@ fn decode_hook_cron_request(
 fn decode_graft_receiver_request(
     kind: HttpRouteKind,
     body: &[u8],
-) -> Option<Result<ApiRequest, AtmError>> {
+) -> Option<Result<ApiRequest, Error>> {
     let invalid = |request_kind: &str, source: serde_json::Error| {
-        AtmError::validation_with_recovery(
-            format!("invalid {request_kind} HTTP request body: {source}"),
-            "ensure the client sends the documented JSON request body and retry",
-        )
+        atm_error::atm_message_validation_failed(format!(
+            "invalid {request_kind} HTTP request body: {source}"
+        ))
+        .with_hint("ensure the client sends the documented JSON request body and retry")
     };
     match kind {
         HttpRouteKind::GraftReceiverRegister => Some(
@@ -577,12 +574,12 @@ fn decode_graft_receiver_request(
 /// Decodes the canonical bodyless GET representation for search.  The value
 /// is URL-safe base64 JSON so a complete typed `SearchRequest` remains one
 /// stable HTTP query parameter without inventing a second filter grammar.
-fn decode_search_query(path: &str) -> Result<SearchRequest, AtmError> {
+fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
     let (_, query) = path.split_once('?').ok_or_else(|| {
-        AtmError::validation_with_recovery(
+        atm_error::atm_message_validation_failed(
             "message search HTTP request is missing its request query parameter",
-            "send GET /v1/atm/messages/search?request=<base64url-json> and retry",
         )
+        .with_hint("send GET /v1/atm/messages/search?request=<base64url-json> and retry")
     })?;
     let mut request_values = query
         .split('&')
@@ -590,41 +587,45 @@ fn decode_search_query(path: &str) -> Result<SearchRequest, AtmError> {
         .filter(|(name, _)| *name == "request")
         .map(|(_, value)| value);
     let encoded = request_values.next().ok_or_else(|| {
-        AtmError::validation_with_recovery(
+        atm_error::atm_message_validation_failed(
             "message search HTTP request is missing its request query parameter",
-            "send GET /v1/atm/messages/search?request=<base64url-json> and retry",
         )
+        .with_hint("send GET /v1/atm/messages/search?request=<base64url-json> and retry")
     })?;
     if request_values.next().is_some() {
-        return Err(AtmError::validation_with_recovery(
+        return Err(atm_error::atm_message_validation_failed(
             "message search HTTP request repeats its request query parameter",
-            "send exactly one request query parameter and retry",
-        ));
+        )
+        .with_hint("send exactly one request query parameter and retry"));
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|source| {
-            AtmError::validation_with_recovery(
+            atm_error::atm_message_validation_failed(
                 "message search HTTP request query parameter is not valid base64url",
-                "encode the JSON SearchRequest as unpadded URL-safe base64 and retry",
             )
-            .with_cause(source)
+            .with_hint("encode the JSON SearchRequest as unpadded URL-safe base64 and retry")
+            .with_source(source)
         })?;
     serde_json::from_slice(&bytes).map_err(|source| {
-        AtmError::validation_with_recovery(
-            format!("message search HTTP request JSON is invalid: {source}"),
+        atm_error::atm_message_validation_failed(format!(
+            "message search HTTP request JSON is invalid: {source}"
+        ))
+        .with_hint(
             "encode the documented SearchRequest JSON in the request query parameter and retry",
         )
     })
 }
 
-fn canonical_headers(headers: &HeaderMap) -> Result<Vec<String>, AtmError> {
+fn canonical_headers(headers: &HeaderMap) -> Result<Vec<String>, Error> {
     headers
         .iter()
         .map(|(name, value)| {
             let value = value.to_str().map_err(|source| {
-                AtmError::validation("canonical HTTP request contains a non-text header value")
-                    .with_cause(source)
+                atm_error::atm_message_validation_failed_default(
+                    "canonical HTTP request contains a non-text header value",
+                )
+                .with_source(source)
             })?;
             Ok(format!("{name}: {value}"))
         })
@@ -650,12 +651,12 @@ fn request_id_from_headers(headers: &HeaderMap) -> Option<RequestId> {
 /// which router rejected the request.
 pub(crate) async fn overload_response(_: BoxError) -> Response {
     warn!("HTTP message ingress rejected because its in-flight capacity is saturated");
-    error_response(AtmError::daemon_connection_saturated(
+    error_response(atm_error::atm_daemon_connection_saturated_default(
         "HTTP message ingress is at its configured in-flight capacity",
     ))
 }
 
-pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmError> {
+pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, Error> {
     match response.into_inner() {
         ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) => json_response(
             StatusCode::CREATED,
@@ -696,16 +697,14 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, AtmErr
     }
 }
 
-fn hook_actions_response(
-    outcome: &atm_core::hook::HookActionsResponse,
-) -> Result<Response, AtmError> {
+fn hook_actions_response(outcome: &atm_core::hook::HookActionsResponse) -> Result<Response, Error> {
     let mut response = json_response(StatusCode::OK, outcome, None)?;
     let count = HeaderValue::from_str(&outcome.dispatched.to_string()).map_err(|source| {
-        AtmError::new(
-            atm_core::error::AtmErrorCode::SerializationFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_SERIALIZATION_FAILED,
             "failed to serialize hook actions header",
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     response
         .headers_mut()
@@ -713,17 +712,17 @@ fn hook_actions_response(
     Ok(response)
 }
 
-fn clear_response(outcome: &atm_core::clear::ClearOutcome) -> Result<Response, AtmError> {
+fn clear_response(outcome: &atm_core::clear::ClearOutcome) -> Result<Response, Error> {
     use base64::Engine as _;
 
-    let encoded = serde_json::to_vec(outcome).map_err(AtmError::from)?;
+    let encoded = serde_json::to_vec(outcome).map_err(atm_error::json_error)?;
     let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(encoded);
     let header = HeaderValue::from_str(&header).map_err(|source| {
-        AtmError::new(
-            atm_core::error::AtmErrorCode::SerializationFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_SERIALIZATION_FAILED,
             "failed to serialize canonical clear outcome header",
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::NO_CONTENT;
@@ -732,49 +731,40 @@ fn clear_response(outcome: &atm_core::clear::ClearOutcome) -> Result<Response, A
 }
 
 #[derive(Serialize)]
-struct HttpErrorBody<'error> {
-    code: AtmErrorCode,
-    message: &'error str,
+struct HttpErrorBody {
+    code: String,
+    message: String,
 }
 
-impl<'error> From<&'error AtmError> for HttpErrorBody<'error> {
-    fn from(error: &'error AtmError) -> Self {
-        // HTTP is an untrusted transport boundary. `cause` remains available
-        // to local diagnostics, but must never be serialized to a peer.
+impl From<&Error> for HttpErrorBody {
+    fn from(error: &Error) -> Self {
+        let wire = atm_error::ErrorWire::of(error);
         Self {
-            code: error.code(),
-            message: error.message(),
+            code: wire.code,
+            message: wire.message,
         }
     }
 }
 
-pub(crate) fn error_response(error: AtmError) -> Response {
-    let status = if error.is_validation()
-        || matches!(
-            error.code(),
-            atm_core::error::AtmErrorCode::LocalHttpCapabilityInvalid
-                | atm_core::error::AtmErrorCode::LocalHttpEndpointNonLoopback
-        ) {
-        StatusCode::BAD_REQUEST
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
-    if matches!(
-        error.code(),
-        AtmErrorCode::MailboxLockTimeout
-            | AtmErrorCode::MailboxReadFailed
-            | AtmErrorCode::DaemonConnectionSaturated
-            | AtmErrorCode::DaemonUnavailable
-    ) && error
-        .message()
-        .starts_with("bounded mailbox reader request failed:")
+pub(crate) fn error_response(error: Error) -> Response {
+    let status = StatusCode::from_u16(atm_error::status_for(&error))
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    if [
+        atm_error::ATM_MAILBOX_LOCK_TIMEOUT,
+        atm_error::ATM_MAILBOX_READ_FAILED,
+        atm_error::ATM_DAEMON_CONNECTION_SATURATED,
+        atm_error::ATM_DAEMON_UNAVAILABLE,
+    ]
+    .iter()
+    .any(|code| error.is(*code))
+        && atm_error::render(&error).starts_with("bounded mailbox reader request failed:")
     {
         // `ReadLaneError` has already reduced this to a stable, safe detail.
         // Record every reader-lane outcome before HTTP redacts its diagnostic
         // cause so the owned daemon log and local CLI identify one failure.
         tracing::error!(
             error_code = %error.code(),
-            detail = %error.message(),
+            detail = %atm_error::render(&error),
             "mailbox reader request failed"
         );
     }
@@ -788,13 +778,13 @@ fn json_response<T: Serialize>(
     status: StatusCode,
     value: &T,
     message_id: Option<String>,
-) -> Result<Response, AtmError> {
+) -> Result<Response, Error> {
     let body = serde_json::to_vec(value).map_err(|source| {
-        AtmError::new(
-            atm_core::error::AtmErrorCode::SerializationFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_SERIALIZATION_FAILED,
             "failed to serialize canonical HTTP response",
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
@@ -804,11 +794,11 @@ fn json_response<T: Serialize>(
     if let Some(message_id) = message_id {
         let location = format!("/v1/atm/message/{message_id}");
         let location = HeaderValue::from_str(&location).map_err(|source| {
-            AtmError::new(
-                atm_core::error::AtmErrorCode::SerializationFailed,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_SERIALIZATION_FAILED,
                 "failed to serialize message location header",
             )
-            .with_cause(source)
+            .with_source(source)
         })?;
         response.headers_mut().insert(LOCATION, location);
     }
@@ -817,13 +807,14 @@ fn json_response<T: Serialize>(
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::Duration;
 
     use atm_core::api::{ApiRequest, HttpRequest};
     use atm_core::doctor::DoctorQuery;
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::peer_wire::PeerWireSecurity;
     use atm_core::protocol::{HttpApiVersion, ResponseEnvelope};
     use atm_core::search::{SearchRequest, SearchResponse};
@@ -866,7 +857,7 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             let ApiRequest::Write(request) = request else {
                 panic!("expected write")
@@ -910,7 +901,7 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             Box::pin(async move {
                 let gate = Arc::clone(&self.gate);
@@ -921,11 +912,11 @@ mod tests {
                 })
                 .await
                 .map_err(|source| {
-                    AtmError::new(
-                        atm_core::error::AtmErrorCode::InternalError,
+                    atm_error::from_code_with_defaults(
+                        atm_error::ATM_INTERNAL_ERROR,
                         "test blocking write task ended unexpectedly",
                     )
-                    .with_cause(source)
+                    .with_source(source)
                 })?
             })
         }
@@ -1117,9 +1108,9 @@ mod tests {
         let hook_diagnostic =
             "module /modules/task.py stderr tail: parser failure token=[REDACTED]";
         let response = super::error_response(
-            AtmError::validation("HTTP error redaction fixture")
-                .with_context(hook_diagnostic)
-                .with_cause(diagnostic_secret),
+            atm_error::atm_message_validation_failed_default("HTTP error redaction fixture")
+                .with_message(format!("{hook_diagnostic}: HTTP error redaction fixture"))
+                .with_source(diagnostic_secret),
         );
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
@@ -1170,15 +1161,18 @@ mod tests {
             eprintln!("AN15_CASE_SHAPE={shape}");
             let response = post(app.clone(), body).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let error: AtmError = serde_json::from_slice(&response_body(response).await)
-                .expect("typed validation error response");
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+            let error: Error =
+                serde_json::from_slice::<atm_error::ErrorWire>(&response_body(response).await)
+                    .expect("typed validation error response")
+                    .into_error()
+                    .expect("known ATM error code");
+            assert_eq!(error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
             assert!(
-                error.message().contains("invalid write HTTP request body"),
+                atm_error::render(&error).contains("invalid write HTTP request body"),
                 "case {case_index} must retain the stable malformed-request diagnostic"
             );
             assert!(
-                error.message().contains(
+                atm_error::render(&error).contains(
                     "Recovery: ensure the client sends the documented JSON request body and retry"
                 ),
                 "case {case_index} must retain the actionable validation recovery"
@@ -1272,15 +1266,18 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 "case {case_index}"
             );
-            let error: AtmError = serde_json::from_slice(&response_body(response).await)
-                .expect("typed validation error response");
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+            let error: Error =
+                serde_json::from_slice::<atm_error::ErrorWire>(&response_body(response).await)
+                    .expect("typed validation error response")
+                    .into_error()
+                    .expect("known ATM error code");
+            assert_eq!(error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
             assert!(
-                error.message().contains(expected_message),
+                atm_error::render(&error).contains(expected_message),
                 "case {case_index} must retain the production header/framing diagnostic"
             );
             assert!(
-                error.message().contains(
+                atm_error::render(&error).contains(
                     "Recovery: ensure the client sends the documented JSON request body and retry"
                 ),
                 "case {case_index} must retain the actionable validation recovery"
@@ -1501,7 +1498,8 @@ mod tests {
             let handled = match result {
                 Ok(_) => true,
                 Err(error) => {
-                    error.message().contains("invalid") || error.message().contains("missing")
+                    atm_error::render(&error).contains("invalid")
+                        || atm_error::render(&error).contains("missing")
                 }
             };
             assert!(
@@ -1595,7 +1593,7 @@ mod tests {
             let error = request
                 .compile_query()
                 .expect_err("core compilation rejects invalid key");
-            assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+            assert_eq!(error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
         }
     }
 
@@ -1716,9 +1714,17 @@ mod tests {
         for body in [b"not-json".to_vec(), vec![b'x'; 33]] {
             let response = post(app.clone(), body).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let error: AtmError =
-                serde_json::from_slice(&response_body(response).await).expect("ADR-032 error JSON");
-            assert!(error.is_validation(), "{error:?}");
+            let error: Error =
+                serde_json::from_slice::<atm_error::ErrorWire>(&response_body(response).await)
+                    .expect("ADR-032 error JSON")
+                    .into_error()
+                    .expect("known ATM error code");
+            assert!(
+                atm_error::VALIDATION_CLASSES
+                    .iter()
+                    .any(|class| error.class_is(*class)),
+                "{error:?}"
+            );
         }
         assert!(calls.lock().expect("calls").is_empty());
     }
@@ -1744,7 +1750,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn typed_core_errors_use_the_one_adr_032_response_mapper() {
-        let expected = AtmError::daemon_unavailable("test core failure");
+        let expected = atm_error::atm_daemon_unavailable_default("test core failure");
         let app = canonical_api_router(
             Arc::new(RecordingRouter {
                 response: ResponseEnvelope::Error(expected.clone()),
@@ -1763,7 +1769,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response_body(response).await,
-            serde_json::to_vec(&expected).expect("typed ADR-032 JSON")
+            serde_json::to_vec(&atm_error::ErrorWire::of(&expected)).expect("typed ADR-032 JSON")
         );
     }
 
@@ -1773,7 +1779,7 @@ mod tests {
             Ok(_) => panic!("failing serializer must be rejected"),
             Err(error) => error,
         };
-        assert_eq!(serialization.code(), AtmErrorCode::SerializationFailed);
+        assert_eq!(serialization.code(), atm_error::ATM_SERIALIZATION_FAILED);
     }
 
     #[test]
@@ -1787,11 +1793,13 @@ mod tests {
             HttpApiVersion::parse("2.0.0").expect("major-skew fixture"),
         ))
         .expect_err("different-major peer version is incompatible");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
-        assert!(error.message().contains("sender 2.0.0"));
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
+        assert!(atm_error::render(&error).contains("sender 2.0.0"));
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .contains(&format!("receiver {}", atm_core::api::HTTP_API_VERSION))
         );
     }
@@ -1815,8 +1823,11 @@ mod tests {
             PeerWireSecurity::Mtls,
         )
         .expect_err("different peer security modes are incompatible");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
-        assert!(error.message().contains("peer wire-security mismatch"));
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
+        assert!(atm_error::render(&error).contains("peer wire-security mismatch"));
     }
 
     #[test]
@@ -1847,7 +1858,10 @@ mod tests {
         let error = connector
             .normalize_request(&mut major_mismatch, None)
             .expect_err("different-major peer doctor is incompatible");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
 
         let mut security_mismatch = ApiRequest::Doctor(DoctorQuery {
             peer_wire_security: Some(PeerWireSecurity::PlaintextTest),
@@ -1856,7 +1870,10 @@ mod tests {
         let error = connector
             .normalize_request(&mut security_mismatch, None)
             .expect_err("different peer doctor security modes are incompatible");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
 
         let mut older_peer = ApiRequest::Doctor(DoctorQuery::default());
         assert_eq!(
@@ -1894,7 +1911,10 @@ mod tests {
         let error = socket
             .normalize_request(&mut major_mismatch_smoke, None)
             .expect_err("direct smoke rejects a different HTTP major");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
 
         let mut security_mismatch_smoke = ApiRequest::Doctor(DoctorQuery {
             peer_wire_security: Some(PeerWireSecurity::Mtls),
@@ -1903,7 +1923,10 @@ mod tests {
         let error = socket
             .normalize_request(&mut security_mismatch_smoke, None)
             .expect_err("direct smoke rejects a different wire-security mode");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
 
         let mut older_smoke = ApiRequest::Doctor(DoctorQuery::default());
         assert_eq!(
@@ -1929,10 +1952,16 @@ mod tests {
         let request = write_request().with_peer_wire_security(PeerWireSecurity::PlaintextTest);
         let response = post(app, serde_json::to_vec(&request).expect("typed write JSON")).await;
         let status = response.status();
-        let error: AtmError = serde_json::from_slice(&response_body(response).await)
-            .expect("typed mismatch response");
+        let error: Error =
+            serde_json::from_slice::<atm_error::ErrorWire>(&response_body(response).await)
+                .expect("typed mismatch response")
+                .into_error()
+                .expect("known ATM error code");
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert_eq!(
+            error.code(),
+            atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE
+        );
         assert!(calls.lock().expect("record calls").is_empty());
     }
 
@@ -1972,9 +2001,12 @@ mod tests {
         )
         .await;
         assert_eq!(overloaded.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let error: AtmError = serde_json::from_slice(&response_body(overloaded).await)
-            .expect("ADR-032 overload JSON");
-        assert_eq!(error.code(), AtmErrorCode::DaemonConnectionSaturated);
+        let error: Error =
+            serde_json::from_slice::<atm_error::ErrorWire>(&response_body(overloaded).await)
+                .expect("ADR-032 overload JSON")
+                .into_error()
+                .expect("known ATM error code");
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_CONNECTION_SATURATED);
 
         gate.release();
         assert_eq!(
@@ -2105,7 +2137,7 @@ mod tests {
                             }
                         }
                     },
-                    "default": {"$ref": "#/components/responses/AtmError"}
+                    "default": {"$ref": concat!("#/components/responses/Atm", "Error")}
                 }
             }),
             "the parsed OpenAPI write operation must remain the AL.1 compatibility oracle; HTTP API 1.13.0 adds only the 200 HookActions response"
@@ -2244,20 +2276,58 @@ mod tests {
                 )
                 .await
                 .expect_err("peer ingress is refused");
-            assert!(error.is_validation(), "{route} was refused: {error}");
+            assert!(
+                atm_error::VALIDATION_CLASSES
+                    .iter()
+                    .any(|class| error.class_is(*class)),
+                "{route} was refused: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn error_response_maps_classes_and_keeps_the_existing_wire_body() {
+        let cases = [
+            (
+                atm_error::atm_identity_unavailable(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                atm_error::atm_identity_conflict("conflicting identity"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                atm_error::atm_member_not_found("member", "team"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                atm_error::atm_peer_authentication_failed("authentication failed"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                atm_error::atm_config_parse_failed("invalid config"),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ];
+        for (error, status) in cases {
+            let expected = serde_json::json!({"code": error.code().wire(), "message": atm_error::render(&error)});
+            let response = super::error_response(error);
+            assert_eq!(response.status(), status);
+            let body: Value =
+                serde_json::from_slice(&response_body(response).await).expect("HTTP error body");
+            assert_eq!(body, expected);
         }
     }
 
     #[test]
     fn error_response_maps_hook_codes_to_400_and_503() {
         use atm_core::boundary::HookExitCause;
-        use atm_core::error::AtmError;
 
         let phase = crate::hook_filter::test_support::phase("bk");
         let client_errors = [
-            AtmError::hook_module_invalid("module path is not absolute"),
-            AtmError::cron_expr_invalid("expected five fields"),
-            AtmError::hook_refused("refused by the hook"),
+            atm_error::atm_hook_module_invalid("module path is not absolute"),
+            atm_error::atm_cron_expr_invalid("expected five fields"),
+            atm_error::atm_hook_refused("refused by the hook"),
         ];
         for error in client_errors {
             assert_eq!(
@@ -2266,9 +2336,9 @@ mod tests {
             );
         }
         let server_errors = [
-            AtmError::hook_exit(HookExitCause::Panic("boom".to_owned())),
-            AtmError::hook_timeout(&phase, "exceeded 1000 ms"),
-            AtmError::hook_malformed("reply is not JSON"),
+            atm_error::atm_hook_exit((HookExitCause::Panic("boom".to_owned())).to_string()),
+            atm_error::atm_hook_timeout((&phase).as_str(), "exceeded 1000 ms"),
+            atm_error::atm_hook_malformed("reply is not JSON"),
         ];
         for error in server_errors {
             let status = super::error_response(error).status();

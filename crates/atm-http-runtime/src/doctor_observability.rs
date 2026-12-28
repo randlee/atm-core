@@ -1,7 +1,7 @@
 //! Retained-observability projection used by the daemon doctor response.
 
 use atm_core::doctor::{DoctorFinding, DoctorSeverity};
-use atm_core::error::AtmErrorCode;
+
 use atm_core::observability::AtmObservabilityHealth;
 use atm_core::observability_counters::{DiagnosticCounters, RetainedObservabilityHealth};
 
@@ -25,9 +25,9 @@ pub(crate) fn append_counter_finding(
         DoctorSeverity::Info
     };
     let code = if degraded {
-        AtmErrorCode::WarningRetainedDiagnosticsDegraded
+        atm_error::ATM_WARNING_RETAINED_DIAGNOSTICS_DEGRADED
     } else {
-        AtmErrorCode::RetainedDiagnosticsHealthOk
+        atm_error::ATM_RETAINED_DIAGNOSTICS_HEALTH_OK
     };
     findings.push(DoctorFinding {
         severity,
@@ -52,7 +52,7 @@ pub(crate) fn append_counter_finding(
 mod tests {
     use super::append_counter_finding;
     use atm_core::doctor::DoctorSeverity;
-    use atm_core::error::AtmErrorCode;
+
     use atm_core::observability_counters::DiagnosticCounters;
 
     #[test]
@@ -60,7 +60,10 @@ mod tests {
         let mut findings = Vec::new();
         append_counter_finding(&mut findings, DiagnosticCounters::default());
         assert_eq!(findings[0].severity, DoctorSeverity::Info);
-        assert_eq!(findings[0].code, AtmErrorCode::RetainedDiagnosticsHealthOk);
+        assert_eq!(
+            findings[0].code,
+            atm_error::ATM_RETAINED_DIAGNOSTICS_HEALTH_OK
+        );
 
         append_counter_finding(
             &mut findings,
@@ -72,7 +75,7 @@ mod tests {
         assert_eq!(findings[1].severity, DoctorSeverity::Warning);
         assert_eq!(
             findings[1].code,
-            AtmErrorCode::WarningRetainedDiagnosticsDegraded
+            atm_error::ATM_WARNING_RETAINED_DIAGNOSTICS_DEGRADED
         );
     }
 }

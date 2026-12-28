@@ -3,13 +3,14 @@
 //!
 //! A router built without these runs the un-hooked bodies unchanged.
 
+use sc_error::Error;
 use std::sync::{Arc, OnceLock};
 
 use atm_core::api::{ApiResponse, AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::{
     CronScheduler, HookActionDispatcher, HookRunner, TaskCallCtx, TaskCommand, TaskCommands,
 };
-use atm_core::error::AtmError;
+
 use atm_core::protocol::RequestId;
 use atm_core::types::HostName;
 
@@ -101,15 +102,10 @@ impl StorageAndNudgeRouter {
     }
 
     /// Installs the cron scheduler once; a second install is refused.
-    pub fn install_cron_scheduler(
-        &self,
-        scheduler: Arc<dyn CronScheduler>,
-    ) -> Result<(), AtmError> {
+    pub fn install_cron_scheduler(&self, scheduler: Arc<dyn CronScheduler>) -> Result<(), Error> {
         self.hooks.cron.set(scheduler).map_err(|_| {
-            AtmError::validation_with_recovery(
-                "cron scheduler is already installed",
-                "install the cron scheduler once during daemon startup",
-            )
+            atm_error::atm_message_validation_failed("cron scheduler is already installed")
+                .with_hint("install the cron scheduler once during daemon startup")
         })
     }
 
@@ -129,7 +125,7 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let (caller_identity, caller_team) = command.caller();
         let ctx = TaskCallCtx {
             caller_identity: caller_identity.clone(),

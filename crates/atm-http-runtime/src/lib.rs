@@ -6,7 +6,7 @@
 //! the [Phase AL/AM runtime boundary checklist](../../../docs/plans/phase-al-am-runtime-boundary-checklist.md).
 //!
 //! The only ATM dependency is `atm-core`, specifically its existing sealed
-//! canonical [`atm_core::AtmError`] and the existing core storage and hook
+//! canonical [`atm_core::Error`] and the existing core storage and hook
 //! contracts supplied by replacement composition.
 //! Runtime construction never accepts a storage backend, tmux, graft, CLI, or
 //! daemon-bootstrap type.
@@ -32,6 +32,7 @@
 //! }
 //! ```
 
+use sc_error::Error;
 use std::future::Future;
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -44,7 +45,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use atm_core::error::AtmError;
 use atm_core::local_http::LocalCapability;
 use atm_core::observability_counters::DiagnosticCountersSource;
 use tokio::net::TcpListener;
@@ -441,9 +441,9 @@ impl HttpRuntimeBuilder {
     /// # Errors
     ///
     /// Returns the existing configuration error with the invalid field and cause.
-    pub fn build(self) -> Result<HttpRuntime<Configured>, AtmError> {
+    pub fn build(self) -> Result<HttpRuntime<Configured>, Error> {
         if let Err(error) = validate_config(&self.config) {
-            self.health.mark_not_ready(error.to_string());
+            self.health.mark_not_ready(atm_error::render(&error));
             return Err(error);
         }
         Ok(HttpRuntime {
@@ -482,11 +482,11 @@ impl HttpRuntime<Configured> {
     ///
     /// # Errors
     ///
-    /// Returns `AtmError` when the configured loopback address cannot be bound,
+    /// Returns `Error` when the configured loopback address cannot be bound,
     /// endpoint publication fails, or its local address cannot be read. A
     /// configured Unix socket is bound additively and uses the same router as
     /// the authenticated loopback listener.
-    pub async fn start(self) -> Result<HttpRuntime<Running>, AtmError> {
+    pub async fn start(self) -> Result<HttpRuntime<Running>, Error> {
         ensure_process_descriptor_limit();
         let (listener, local_address) =
             runtime_listener::bind_loopback_listener(&self.state.config, &self.health).await?;
@@ -803,12 +803,12 @@ impl HttpRuntime<Draining> {
     ///
     /// # Errors
     ///
-    /// Returns `AtmError` when the server fails while draining, exceeds the
+    /// Returns `Error` when the server fails while draining, exceeds the
     /// shutdown deadline, or endpoint cleanup fails or is not finished by it.
     pub async fn finish(
         self,
         deadline: tokio::time::Instant,
-    ) -> Result<HttpRuntime<Stopped>, AtmError> {
+    ) -> Result<HttpRuntime<Stopped>, Error> {
         let Draining {
             mut server_task,
             mut maintenance_task,
@@ -844,15 +844,15 @@ impl HttpRuntime<Draining> {
         }
         let server_result = match finished {
             Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(source))) => Err(AtmError::daemon_unavailable(
+            Ok(Ok(Err(source))) => Err(atm_error::atm_daemon_unavailable_default(
                 "replacement HTTP runtime stopped with an I/O error",
             )
-            .with_cause(source)),
-            Ok(Err(source)) => Err(AtmError::daemon_unavailable(
+            .with_source(source)),
+            Ok(Err(source)) => Err(atm_error::atm_daemon_unavailable_default(
                 "replacement HTTP runtime task ended unexpectedly",
             )
-            .with_cause(source)),
-            Err(_) => Err(AtmError::daemon_unavailable(
+            .with_source(source)),
+            Err(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "replacement HTTP runtime exceeded its shutdown deadline",
             )),
         };
@@ -860,7 +860,7 @@ impl HttpRuntime<Draining> {
             tokio::time::timeout_at(deadline, cleanup_loopback_endpoint_record(endpoint_record))
                 .await
                 .unwrap_or_else(|_| {
-                    Err(AtmError::daemon_unavailable(
+                    Err(atm_error::atm_daemon_unavailable_default(
                         "replacement loopback endpoint cleanup missed the shutdown deadline; the blocking removal continues",
                     ))
                 });
@@ -876,6 +876,7 @@ impl HttpRuntime<Draining> {
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::num::{NonZeroU32, NonZeroUsize};
@@ -886,7 +887,7 @@ mod tests {
 
     use atm_core::api::ApiRequest;
     use atm_core::api::{ApiResponse, AuthenticatedIngress, RequestDeadline};
-    use atm_core::error::AtmError;
+
     use atm_core::home::HOST_RUNTIME_OWNER_LOCK_FILE;
     use atm_core::local_http::{LOCAL_CAPABILITY_HEADER, LocalCapability, LocalHttpEndpointRecord};
     use atm_core::protocol::{RequestEnvelope, ResponseEnvelope, RuntimeReadinessState};
@@ -918,9 +919,7 @@ mod tests {
             stream: TcpStream,
             _peer: &'a atm_core::types::HostName,
         ) -> Pin<
-            Box<
-                dyn Future<Output = Result<Box<dyn AuthenticatedPeerStream>, AtmError>> + Send + 'a,
-            >,
+            Box<dyn Future<Output = Result<Box<dyn AuthenticatedPeerStream>, Error>> + Send + 'a>,
         > {
             Box::pin(async move {
                 let stream: Box<dyn AuthenticatedPeerStream> = Box::new(stream);
@@ -931,8 +930,7 @@ mod tests {
         fn accept<'a>(
             &'a self,
             stream: TcpStream,
-        ) -> Pin<Box<dyn Future<Output = Result<AcceptedPeerStream, AtmError>> + Send + 'a>>
-        {
+        ) -> Pin<Box<dyn Future<Output = Result<AcceptedPeerStream, Error>> + Send + 'a>> {
             Box::pin(async move {
                 Ok(AcceptedPeerStream {
                     source_host: "trusted.example.test".parse().expect("test host"),
@@ -1004,12 +1002,14 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 Ok(ApiResponse::new(ResponseEnvelope::Error(
-                    AtmError::validation("immediate counting loopback handler reached"),
+                    atm_error::atm_message_validation_failed_default(
+                        "immediate counting loopback handler reached",
+                    ),
                 )))
             })
         }
@@ -1025,7 +1025,7 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             Box::pin(async move {
                 // The test releases immediately after observing entry; subscribe first.
@@ -1038,7 +1038,9 @@ mod tests {
                 self.entered_notify.notify_waiters();
                 released.await;
                 Ok(ApiResponse::new(ResponseEnvelope::Error(
-                    AtmError::validation("loopback test handler reached"),
+                    atm_error::atm_message_validation_failed_default(
+                        "loopback test handler reached",
+                    ),
                 )))
             })
         }
@@ -1056,7 +1058,7 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             let atm_core::api::ApiRequest::Write(request) = request else {
                 panic!("expected write")
@@ -1067,7 +1069,7 @@ mod tests {
                 .expect("recorded peer calls")
                 .push((request, ingress));
             Box::pin(async {
-                Err(AtmError::validation(
+                Err(atm_error::atm_message_validation_failed_default(
                     "peer provenance fixture deliberately returns a typed error",
                 ))
             })
@@ -1082,10 +1084,10 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             Box::pin(async {
-                Err(AtmError::validation(
+                Err(atm_error::atm_message_validation_failed_default(
                     "test handler is not invoked by the lifecycle contract",
                 ))
             })
@@ -1104,11 +1106,13 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             Box::pin(async {
                 Ok(ApiResponse::new(ResponseEnvelope::Error(
-                    AtmError::validation("canonical UDS test handler reached"),
+                    atm_error::atm_message_validation_failed_default(
+                        "canonical UDS test handler reached",
+                    ),
                 )))
             })
         }
@@ -1157,7 +1161,7 @@ mod tests {
             _deadline: RequestDeadline,
             _request_id: atm_core::protocol::RequestId,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<ApiResponse, AtmError>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<ApiResponse, Error>> + Send + '_>,
         > {
             Box::pin(async move {
                 // The test releases immediately after observing entry; subscribe first.
@@ -1169,7 +1173,7 @@ mod tests {
                 self.entered_notify.notify_waiters();
                 released.await;
                 Ok(ApiResponse::new(ResponseEnvelope::Error(
-                    AtmError::validation("UDS drain fixture released"),
+                    atm_error::atm_message_validation_failed_default("UDS drain fixture released"),
                 )))
             })
         }
@@ -1311,15 +1315,16 @@ mod tests {
             Ok(_) => panic!("invalid bind configuration must fail before any listener exists"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("endpoint_record_path"));
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
+        assert!(atm_error::render(&error).contains("endpoint_record_path"));
         assert!(
-            error
-                .message()
-                .contains("Repair the active ATM configuration and retry.")
+            atm_error::render(&error).contains("Repair the active ATM configuration and retry.")
         );
-        assert!(!error.message().contains("reinstall/restart daemon"));
-        assert_eq!(error.cause(), Some("must not be empty"));
+        assert!(!atm_error::render(&error).contains("reinstall/restart daemon"));
+        assert_eq!(
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
+            Some("must not be empty")
+        );
         assert_eq!(
             health.snapshot().readiness,
             RuntimeReadinessState::Unavailable,
@@ -1353,7 +1358,7 @@ mod tests {
             Err(error) => error,
         };
 
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_SERVING_STATE_REJECTED");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_SERVING_STATE_REJECTED");
         assert!(!endpoint_record.exists(), "no local endpoint is published");
         assert_eq!(
             health.snapshot().readiness,
@@ -1401,7 +1406,7 @@ mod tests {
         assert!(matches!(
             response.into_inner(),
             ResponseEnvelope::Error(ref error)
-                if error.code().as_str() == "ATM_MESSAGE_VALIDATION_FAILED"
+                if error.code().wire() == "ATM_MESSAGE_VALIDATION_FAILED"
         ));
 
         {
@@ -1498,7 +1503,7 @@ mod tests {
             Ok(_) => panic!("an opaque peer stream has no standalone listener"),
             Err(error) => error,
         };
-        assert!(error.message().contains("peer_stream_adapter"));
+        assert!(atm_error::render(&error).contains("peer_stream_adapter"));
     }
 
     #[test]
@@ -1521,11 +1526,12 @@ mod tests {
             Ok(_) => panic!("a non-loopback listener must be rejected before bind"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("loopback_tcp.bind_address"));
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
+        assert!(atm_error::render(&error).contains("loopback_tcp.bind_address"));
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .as_deref()
                 .is_some_and(|cause| cause.contains("loopback"))
         );
     }
@@ -1605,8 +1611,11 @@ mod tests {
             Ok(_) => panic!("invalid UDS configuration must be rejected"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("unix_socket.path"), "{error:?}");
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
+        assert!(
+            atm_error::render(&error).contains("unix_socket.path"),
+            "{error:?}"
+        );
 
         let group_access = HttpRuntimeConfig::new(
             loopback_tcp(
@@ -1626,11 +1635,15 @@ mod tests {
             Ok(_) => panic!("group-accessible UDS mode must be rejected"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("unix_socket.mode"), "{error:?}");
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
         assert!(
-            error
-                .cause()
+            atm_error::render(&error).contains("unix_socket.mode"),
+            "{error:?}"
+        );
+        assert!(
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .as_deref()
                 .is_some_and(|cause| cause.contains("only to the configured owner")),
             "owner-only UDS mode must reject group access"
         );
@@ -1714,7 +1727,7 @@ mod tests {
             .expect("canonical error remains a typed API response");
         assert!(matches!(
             response.into_inner(),
-            ResponseEnvelope::Error(error) if error.message().contains("canonical UDS test handler reached")
+            ResponseEnvelope::Error(error) if atm_error::render(&error).contains("canonical UDS test handler reached")
         ));
 
         running
@@ -1890,8 +1903,8 @@ mod tests {
             Ok(_) => panic!("runtime must reject a bound socket owned by another uid"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
-        assert!(error.message().contains("parent owner"));
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
+        assert!(atm_error::render(&error).contains("parent owner"));
         assert!(
             !socket_path.exists(),
             "failed UDS startup must not leave a reachable endpoint"
@@ -1929,9 +1942,9 @@ mod tests {
             Ok(_) => panic!("runtime must reject a UDS parent writable by others"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
         assert!(
-            error.message().contains("must not be writable"),
+            atm_error::render(&error).contains("must not be writable"),
             "unsafe endpoint publication must fail before a listener starts: {error}"
         );
         assert!(
@@ -1996,7 +2009,7 @@ mod tests {
             Ok(_) => panic!("an aborted server task reports a typed runtime failure"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_UNAVAILABLE");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_UNAVAILABLE");
         assert!(
             !endpoint_record.exists(),
             "the normal drain cleanup removes the stale endpoint record"
@@ -2117,20 +2130,22 @@ mod tests {
                 reqwest::StatusCode::BAD_REQUEST,
                 "case {case_index}"
             );
-            let error: atm_core::error::AtmError = serde_json::from_slice(
+            let error: Error = serde_json::from_slice::<atm_error::ErrorWire>(
                 &response
                     .bytes()
                     .await
                     .expect("read typed search-query validation response"),
             )
-            .expect("decode typed search-query validation response");
+            .expect("decode typed search-query validation response")
+            .into_error()
+            .expect("known ATM error code");
             assert_eq!(
                 error.code(),
-                atm_core::error::AtmErrorCode::MessageValidationFailed,
+                atm_error::ATM_MESSAGE_VALIDATION_FAILED,
                 "case {case_index}"
             );
             assert!(
-                error.message().contains(expected_message),
+                atm_error::render(&error).contains(expected_message),
                 "case {case_index} must reach its intended query-decoder branch: {error:?}"
             );
         }
@@ -2264,7 +2279,7 @@ mod tests {
             .execute(ApiRequest::new(write_request()))
             .await
             .expect_err("a second connection must not reach the router while the first is active");
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_MAY_HAVE_EXECUTED");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_MAY_HAVE_EXECUTED");
         assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
 
         handler.release.notify_waiters();
@@ -2313,7 +2328,7 @@ mod tests {
                 .expect("canonical error remains a typed API response");
             assert!(matches!(
                 response.into_inner(),
-                ResponseEnvelope::Error(error) if error.message().contains("canonical UDS test handler reached")
+                ResponseEnvelope::Error(error) if atm_error::render(&error).contains("canonical UDS test handler reached")
             ));
 
             running
@@ -2502,10 +2517,13 @@ mod tests {
             };
             let response = request.send().await.expect("loopback rejection response");
             assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-            let error: AtmError =
-                serde_json::from_slice(&response.bytes().await.expect("read ADR-032 error body"))
-                    .expect("decode ADR-032 error body");
-            assert_eq!(error.code().as_str(), "ATM_LOCAL_HTTP_CAPABILITY_INVALID");
+            let error: Error = serde_json::from_slice::<atm_error::ErrorWire>(
+                &response.bytes().await.expect("read ADR-032 error body"),
+            )
+            .expect("decode ADR-032 error body")
+            .into_error()
+            .expect("known ATM error code");
+            assert_eq!(error.code().wire(), "ATM_LOCAL_HTTP_CAPABILITY_INVALID");
             assert_eq!(
                 handler.calls.load(Ordering::SeqCst),
                 0,
@@ -2536,15 +2554,17 @@ mod tests {
             duplicate_capability_response.status(),
             reqwest::StatusCode::BAD_REQUEST
         );
-        let duplicate_error: AtmError = serde_json::from_slice(
+        let duplicate_error: Error = serde_json::from_slice::<atm_error::ErrorWire>(
             &duplicate_capability_response
                 .bytes()
                 .await
                 .expect("read duplicate-capability ADR-032 error body"),
         )
-        .expect("duplicate capability uses the ADR-032 error body");
+        .expect("duplicate capability uses the ADR-032 error body")
+        .into_error()
+        .expect("known ATM error code");
         assert_eq!(
-            duplicate_error.code().as_str(),
+            duplicate_error.code().wire(),
             "ATM_LOCAL_HTTP_CAPABILITY_INVALID"
         );
         assert_eq!(
@@ -2604,8 +2624,8 @@ mod tests {
             .execute(ApiRequest::new(write_request()))
             .await
             .expect_err("stale endpoint record must fail before connection");
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_UNAVAILABLE");
-        assert!(error.message().contains("different daemon instance"));
+        assert_eq!(error.code().wire(), "ATM_DAEMON_UNAVAILABLE");
+        assert!(atm_error::render(&error).contains("different daemon instance"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2633,11 +2653,8 @@ mod tests {
             .execute(ApiRequest::new(write_request()))
             .await
             .expect_err("a non-loopback record must fail before connection");
-        assert_eq!(
-            error.code().as_str(),
-            "ATM_LOCAL_HTTP_ENDPOINT_NON_LOOPBACK"
-        );
-        assert!(error.message().contains("non-loopback"));
+        assert_eq!(error.code().wire(), "ATM_LOCAL_HTTP_ENDPOINT_NON_LOOPBACK");
+        assert!(atm_error::render(&error).contains("non-loopback"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2650,8 +2667,8 @@ mod tests {
             .execute(ApiRequest::new(write_request()))
             .await
             .expect_err("missing endpoint record must report daemon unavailability");
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_UNAVAILABLE");
-        assert!(error.message().contains("could not connect"));
+        assert_eq!(error.code().wire(), "ATM_DAEMON_UNAVAILABLE");
+        assert!(atm_error::render(&error).contains("could not connect"));
     }
 
     #[cfg(unix)]
@@ -2743,14 +2760,16 @@ mod tests {
             .await
             .expect("body-limit response");
         assert!(response.status().is_client_error());
-        let error: AtmError = serde_json::from_slice(
+        let error: Error = serde_json::from_slice::<atm_error::ErrorWire>(
             &response
                 .bytes()
                 .await
                 .expect("read ADR-032 body-limit error"),
         )
-        .expect("decode ADR-032 body-limit error");
-        assert_eq!(error.code().as_str(), "ATM_MESSAGE_VALIDATION_FAILED");
+        .expect("decode ADR-032 body-limit error")
+        .into_error()
+        .expect("known ATM error code");
+        assert_eq!(error.code().wire(), "ATM_MESSAGE_VALIDATION_FAILED");
         assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
         running
             .begin_shutdown()
@@ -2860,7 +2879,7 @@ mod tests {
             Ok(_) => panic!("an in-flight request exceeds the configured shutdown deadline"),
             Err(error) => error,
         };
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_UNAVAILABLE");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_UNAVAILABLE");
         assert!(
             !record_path.exists(),
             "forced abort removes the endpoint record after owning the server task"
@@ -2997,12 +3016,11 @@ mod tests {
             .await
             .expect("shed health body")
             .to_bytes();
-        let error: AtmError =
-            serde_json::from_slice(&body).expect("ADR-032 overload JSON for /v1/health");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::DaemonConnectionSaturated
-        );
+        let error: Error = serde_json::from_slice::<atm_error::ErrorWire>(&body)
+            .expect("ADR-032 overload JSON for /v1/health")
+            .into_error()
+            .expect("known ATM error code");
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_CONNECTION_SATURATED);
 
         let shed_diagnostics = router
             .clone()
@@ -3024,12 +3042,11 @@ mod tests {
             .await
             .expect("shed diagnostics body")
             .to_bytes();
-        let error: AtmError =
-            serde_json::from_slice(&body).expect("ADR-032 overload JSON for /v1/diagnostics");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::DaemonConnectionSaturated
-        );
+        let error: Error = serde_json::from_slice::<atm_error::ErrorWire>(&body)
+            .expect("ADR-032 overload JSON for /v1/diagnostics")
+            .into_error()
+            .expect("known ATM error code");
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_CONNECTION_SATURATED);
 
         // Release the held permit and confirm both auxiliary routes recover.
         gate.release.notify_one();
@@ -3179,7 +3196,7 @@ mod tests {
             "shutdown including endpoint cleanup overran the deadline"
         );
         assert_eq!(
-            result.err().map(|error| error.code().as_str().to_owned()),
+            result.err().map(|error| error.code().wire().to_owned()),
             Some("ATM_DAEMON_UNAVAILABLE".to_owned()),
             "the held server is a typed shutdown failure"
         );

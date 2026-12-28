@@ -6,6 +6,7 @@
 //! one error finding and leaves the section empty; the router refreshes the
 //! summary when it appends that finding.
 
+use sc_error::Error;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use atm_core::boundary::{
 };
 use atm_core::doctor::hooks::{HookDoctorEntry, HookDoctorError, HookDoctorReply};
 use atm_core::doctor::{DoctorFinding, DoctorSeverity};
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::hook::HookTarget;
 use atm_core::types::TeamName;
 
@@ -74,11 +75,11 @@ pub(crate) async fn collect(
 
 /// The error finding for a failed hook-store read. The section stays empty,
 /// and this finding is the only signal that rows exist but were not reported.
-fn store_read_finding(error: &AtmError) -> DoctorFinding {
+fn store_read_finding(error: &Error) -> DoctorFinding {
     DoctorFinding {
         severity: DoctorSeverity::Error,
-        code: AtmErrorCode::StoreQueryFailed,
-        message: format!("hook registrations could not be read: {}", error.message()),
+        code: atm_error::ATM_STORE_QUERY_FAILED,
+        message: format!("hook registrations could not be read: {}", atm_error::render(error)),
         remediation: Some(
             "fix the store read failure and rerun atm doctor; hook rows are omitted until it succeeds"
                 .to_owned(),
@@ -90,7 +91,7 @@ async fn groups(
     router: &StorageAndNudgeRouter,
     team: Option<&TeamName>,
     deadline: RequestDeadline,
-) -> Result<Vec<Group>, AtmError> {
+) -> Result<Vec<Group>, Error> {
     let hooks = router.service_runtime.hook_registration_store()?;
     // A runtime without a cron store has no schedules; hook rows still report.
     let cron = router.service_runtime.cron_schedule_store().ok();
@@ -147,7 +148,7 @@ async fn groups(
 fn read_rows(
     hooks: &dyn HookRegistrationStore,
     cron: Option<&dyn CronScheduleStore>,
-) -> Result<(Vec<HookRegistration>, Vec<CronSchedule>), AtmError> {
+) -> Result<(Vec<HookRegistration>, Vec<CronSchedule>), Error> {
     let registrations = hooks.active_all()?;
     let cron_rows = match cron {
         Some(schedules) => schedules.active_all()?,
@@ -181,7 +182,7 @@ async fn run_groups(
             .map(|group| {
                 with_error(
                     group.entry,
-                    AtmErrorCode::DaemonUnavailable,
+                    atm_error::ATM_DAEMON_UNAVAILABLE,
                     "hook runner was not installed",
                 )
             })
@@ -194,7 +195,7 @@ async fn run_groups(
         let target = group.target.clone();
         calls.spawn(async move { (index, runner.doctor(&target, doctor_deadline).await) });
     }
-    let mut results: Vec<Option<Result<HookDoctorReply, AtmError>>> =
+    let mut results: Vec<Option<Result<HookDoctorReply, Error>>> =
         (0..groups.len()).map(|_| None).collect();
     while let Some(joined) = calls.join_next().await {
         if let Ok((index, result)) = joined {
@@ -211,17 +212,17 @@ async fn run_groups(
                 findings: reply.findings,
                 ..group.entry
             },
-            Some(Err(error)) => with_error(group.entry, error.code(), error.message()),
+            Some(Err(error)) => with_error(group.entry, error.code(), &atm_error::render(&error)),
             None => with_error(
                 group.entry,
-                AtmErrorCode::DaemonUnavailable,
+                atm_error::ATM_DAEMON_UNAVAILABLE,
                 "hook doctor call did not complete",
             ),
         })
         .collect()
 }
 
-fn with_error(entry: HookDoctorEntry, code: AtmErrorCode, message: &str) -> HookDoctorEntry {
+fn with_error(entry: HookDoctorEntry, code: sc_error::Code, message: &str) -> HookDoctorEntry {
     HookDoctorEntry {
         error: Some(HookDoctorError {
             code,
@@ -233,6 +234,7 @@ fn with_error(entry: HookDoctorEntry, code: AtmErrorCode, message: &str) -> Hook
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::sync::Arc;
 
     use atm_core::boundary::{CronScheduleStore, NewCronSchedule, StopCondition};
@@ -241,7 +243,7 @@ mod tests {
     };
     use atm_core::doctor::DoctorSeverity;
     use atm_core::doctor::hooks::HookDoctorReply;
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_runtime_test_support::{InMemoryCronScheduleStore, InMemoryHookRegistrationStore};
     use serde_json::{Map, Value, json};
     use std::sync::atomic::Ordering;
@@ -303,7 +305,7 @@ mod tests {
         }
     }
 
-    fn ok_reply() -> Result<HookDoctorReply, AtmError> {
+    fn ok_reply() -> Result<HookDoctorReply, Error> {
         HookDoctorReply::parse(br#"{"success":true,"message":"ok"}"#)
     }
 
@@ -438,7 +440,7 @@ mod tests {
         assert_eq!(collection.findings.len(), 1);
         let finding = &collection.findings[0];
         assert_eq!(finding.severity, DoctorSeverity::Error);
-        assert_eq!(finding.code, AtmErrorCode::StoreQueryFailed);
+        assert_eq!(finding.code, atm_error::ATM_STORE_QUERY_FAILED);
         assert!(
             finding
                 .message
@@ -514,7 +516,7 @@ mod tests {
             .doctor_replies
             .lock()
             .expect("replies")
-            .push_back(Err(AtmError::hook_malformed("doctor reply broken")));
+            .push_back(Err(atm_error::atm_hook_malformed("doctor reply broken")));
 
         let entries = collect(&setup.router, Some(&team()), deadline())
             .await
@@ -522,7 +524,7 @@ mod tests {
 
         assert_eq!(entries.len(), 1);
         let error = entries[0].error.as_ref().expect("error set on the entry");
-        assert_eq!(error.code, AtmErrorCode::HookMalformed);
+        assert_eq!(error.code, atm_error::ATM_HOOK_MALFORMED);
         assert!(
             entries[0].success.is_none(),
             "a failed call reports no success"
@@ -554,7 +556,7 @@ mod tests {
 
         assert_eq!(entries.len(), 1);
         let error = entries[0].error.as_ref().expect("error set on the entry");
-        assert_eq!(error.code, AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code, atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(error.message, "hook runner was not installed");
     }
 }

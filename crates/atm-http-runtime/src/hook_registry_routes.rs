@@ -5,12 +5,13 @@
 //! the same synchronous bridge call as the store write (design D-8). Cron
 //! routes pass the scheduler's own results and errors through unchanged.
 
+use sc_error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
 use atm_core::api::{ApiResponse, AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::{CronName, CronScheduler, HookName, HookRegistration};
-use atm_core::error::AtmError;
+
 use atm_core::hook::{
     CronEndRequest, CronListQuery, CronStartRequest, CronTriggerRequest, CronTriggerResponse,
     HookDisableRequest, HookListQuery, HookRegisterRequest,
@@ -25,40 +26,40 @@ use crate::storage_and_nudge_router::StorageAndNudgeRouter;
 const SNAPSHOT_REFRESH_FAILED: &str =
     "registration committed; snapshot refresh failed; the next hooked call reloads it";
 
-fn check_timeout(timeout_ms: u32, max: u32, name: &str) -> Result<(), AtmError> {
+fn check_timeout(timeout_ms: u32, max: u32, name: &str) -> Result<(), Error> {
     if timeout_ms == 0 || timeout_ms > max {
-        return Err(AtmError::hook_module_invalid(&format!(
+        return Err(atm_error::atm_hook_module_invalid(format!(
             "{name}={timeout_ms} is outside 1..={max} milliseconds; set it from 1 through {max} milliseconds and retry"
         )));
     }
     Ok(())
 }
 
-fn cron_scheduler_budget(deadline: RequestDeadline, operation: &str) -> Result<Duration, AtmError> {
+fn cron_scheduler_budget(deadline: RequestDeadline, operation: &str) -> Result<Duration, Error> {
     deadline.remaining().ok_or_else(|| {
-        AtmError::daemon_unavailable(format!("request deadline expired before {operation}"))
+        atm_error::atm_daemon_unavailable_default(format!(
+            "request deadline expired before {operation}"
+        ))
     })
 }
 
 /// Refreshes the snapshot after a committed write. A failure keeps the row and
 /// reports the refresh, since the next hooked call reloads from the store.
-fn refresh_after_commit(snapshot: &ActiveHookSnapshot) -> Result<(), AtmError> {
-    snapshot
-        .refresh()
-        .map_err(|cause| AtmError::daemon_unavailable_with_cause(SNAPSHOT_REFRESH_FAILED, cause))
+fn refresh_after_commit(snapshot: &ActiveHookSnapshot) -> Result<(), Error> {
+    snapshot.refresh().map_err(|cause| {
+        atm_error::atm_daemon_unavailable_default(SNAPSHOT_REFRESH_FAILED)
+            .with_source((cause).to_string())
+    })
 }
 
 impl StorageAndNudgeRouter {
-    fn snapshot(&self) -> Result<Arc<ActiveHookSnapshot>, AtmError> {
+    fn snapshot(&self) -> Result<Arc<ActiveHookSnapshot>, Error> {
         self.hooks
             .snapshot
             .clone()
             .ok_or_else(|| {
-                AtmError::daemon_unavailable_with_recovery(
-                    "hook snapshot is unavailable because hook-filter startup wiring was not installed",
-                    "Install the hook filter during daemon startup before serving hook registry routes, then retry.",
-                )
-                .with_cause("StorageAndNudgeRouter::with_hook_filter was not called")
+                atm_error::atm_daemon_unavailable("hook snapshot is unavailable because hook-filter startup wiring was not installed").with_hint("Install the hook filter during daemon startup before serving hook registry routes, then retry.")
+                .with_source("StorageAndNudgeRouter::with_hook_filter was not called")
             })
     }
 
@@ -67,7 +68,7 @@ impl StorageAndNudgeRouter {
         request: HookRegisterRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -116,7 +117,7 @@ impl StorageAndNudgeRouter {
         request: HookDisableRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -154,7 +155,7 @@ impl StorageAndNudgeRouter {
         request: HookListQuery,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -179,7 +180,7 @@ impl StorageAndNudgeRouter {
         request: CronStartRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -198,7 +199,9 @@ impl StorageAndNudgeRouter {
         )
         .await
         .map_err(|_| {
-            AtmError::daemon_unavailable("request deadline expired during cron schedule start")
+            atm_error::atm_daemon_unavailable_default(
+                "request deadline expired during cron schedule start",
+            )
         })??;
         Ok(ApiResponse::new(ResponseEnvelope::CronStarted(schedule)))
     }
@@ -208,7 +211,7 @@ impl StorageAndNudgeRouter {
         request: CronTriggerRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -226,7 +229,9 @@ impl StorageAndNudgeRouter {
         )
         .await
         .map_err(|_| {
-            AtmError::daemon_unavailable("request deadline expired during cron schedule trigger")
+            atm_error::atm_daemon_unavailable_default(
+                "request deadline expired during cron schedule trigger",
+            )
         })??;
         Ok(ApiResponse::new(ResponseEnvelope::CronTriggered(
             CronTriggerResponse { results: rows },
@@ -238,7 +243,7 @@ impl StorageAndNudgeRouter {
         request: CronEndRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -256,7 +261,9 @@ impl StorageAndNudgeRouter {
         )
         .await
         .map_err(|_| {
-            AtmError::daemon_unavailable("request deadline expired during cron schedule end")
+            atm_error::atm_daemon_unavailable_default(
+                "request deadline expired during cron schedule end",
+            )
         })??;
         Ok(ApiResponse::new(ResponseEnvelope::CronEnded(rows)))
     }
@@ -266,7 +273,7 @@ impl StorageAndNudgeRouter {
         request: CronListQuery,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "hook registry routes require authenticated local ingress",
@@ -283,28 +290,28 @@ impl StorageAndNudgeRouter {
         )
         .await
         .map_err(|_| {
-            AtmError::daemon_unavailable("request deadline expired during cron schedule list")
+            atm_error::atm_daemon_unavailable_default(
+                "request deadline expired during cron schedule list",
+            )
         })??;
         Ok(ApiResponse::new(ResponseEnvelope::CronList(rows)))
     }
 
-    fn cron_scheduler(&self) -> Result<Arc<dyn CronScheduler>, AtmError> {
+    fn cron_scheduler(&self) -> Result<Arc<dyn CronScheduler>, Error> {
         self.hooks
             .cron
             .get()
             .cloned()
             .ok_or_else(|| {
-                AtmError::daemon_unavailable_with_recovery(
-                    "cron scheduler is unavailable because daemon startup did not install it",
-                    "Install the cron scheduler once during daemon startup before serving cron routes, then retry.",
-                )
-                .with_cause("StorageAndNudgeRouter::install_cron_scheduler was not called")
+                atm_error::atm_daemon_unavailable("cron scheduler is unavailable because daemon startup did not install it").with_hint("Install the cron scheduler once during daemon startup before serving cron routes, then retry.")
+                .with_source("StorageAndNudgeRouter::install_cron_scheduler was not called")
             })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::collections::BTreeSet;
     use std::future::Future;
     use std::pin::Pin;
@@ -315,7 +322,7 @@ mod tests {
 
     use atm_core::api::{AuthenticatedIngress, RequestDeadline};
     use atm_core::boundary::{CronScheduler, HookRegistrationStore, RecordingCronScheduler};
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::hook::{
         CronEndRequest, CronListQuery, CronStartRequest, HookDisableRequest, HookListQuery,
         HookRegisterRequest,
@@ -409,10 +416,7 @@ mod tests {
         assert_eq!(keys, expected, "response must carry the full persisted row");
     }
 
-    async fn register(
-        routes: &Routes,
-        request: HookRegisterRequest,
-    ) -> Result<(), atm_core::error::AtmError> {
+    async fn register(routes: &Routes, request: HookRegisterRequest) -> Result<(), Error> {
         routes
             .router
             .hook_register(request, AuthenticatedIngress::Local, deadline())
@@ -436,18 +440,18 @@ mod tests {
         }
     }
 
-    fn assert_refusal(error: &AtmError, expected_code: AtmErrorCode, expected_message: &str) {
+    fn assert_refusal(error: &Error, expected_code: sc_error::Code, expected_message: &str) {
         assert_eq!(error.code(), expected_code);
         let expected_message = match expected_code {
-            AtmErrorCode::HookModuleInvalid => format!(
+            code if code == atm_error::ATM_HOOK_MODULE_INVALID => format!(
                 "HOOK.MODULE_INVALID: {expected_message}\n  Recovery: Register a task hook module path and name the hook from the supported list, then retry."
             ),
-            AtmErrorCode::AgentNotFound => format!(
+            code if code == atm_error::ATM_AGENT_NOT_FOUND => format!(
                 "{expected_message}\n  Recovery: Correct the ATM address or team selection and retry."
             ),
             _ => expected_message.to_owned(),
         };
-        assert_eq!(error.message(), expected_message);
+        assert_eq!(atm_error::render(&error), expected_message);
     }
 
     #[test]
@@ -457,13 +461,13 @@ mod tests {
             Ok(_) => panic!("snapshot unexpectedly installed"),
             Err(error) => error,
         };
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
-            error.message(),
+            atm_error::render(&error),
             "hook snapshot is unavailable because hook-filter startup wiring was not installed\n  Recovery: Install the hook filter during daemon startup before serving hook registry routes, then retry."
         );
         assert_eq!(
-            error.cause(),
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
             Some("StorageAndNudgeRouter::with_hook_filter was not called")
         );
     }
@@ -590,9 +594,9 @@ mod tests {
             .await
             .expect_err("a router without a hook filter has no snapshot to refresh");
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
-            error.message(),
+            atm_error::render(&error),
             "hook snapshot is unavailable because hook-filter startup wiring was not installed\n  Recovery: Install the hook filter during daemon startup before serving hook registry routes, then retry.",
         );
         assert_eq!(hooks.calls.load(Ordering::SeqCst), 0);
@@ -623,9 +627,9 @@ mod tests {
             .await
             .expect_err("a router without a hook filter has no snapshot to refresh");
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
-            error.message(),
+            atm_error::render(&error),
             "hook snapshot is unavailable because hook-filter startup wiring was not installed\n  Recovery: Install the hook filter during daemon startup before serving hook registry routes, then retry.",
         );
         assert_eq!(hooks.calls.load(Ordering::SeqCst), 0);
@@ -842,7 +846,7 @@ mod tests {
             let Err(err) = result else {
                 panic!("disable must refuse the non-task hook name {name}");
             };
-            assert_refusal(&err, AtmErrorCode::HookModuleInvalid, expected_message);
+            assert_refusal(&err, atm_error::ATM_HOOK_MODULE_INVALID, expected_message);
         }
         let active = routes.hooks.active_all().expect("rows");
         assert_eq!(active.len(), 1, "a refused disable changes no rows");
@@ -856,7 +860,7 @@ mod tests {
             .expect_err("cron.tick is not a task hook");
         assert_refusal(
             &tick,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             "cron.tick is not a task hook; expected one of task.assign, task.start, task.close, task.move, task.list, task.events",
         );
         let unknown = register(&routes, register_request("sender", "task.bogus", "bk"))
@@ -864,7 +868,7 @@ mod tests {
             .expect_err("unknown task hook");
         assert_refusal(
             &unknown,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             "unknown hook name task.bogus; expected one of task.assign, task.start, task.close, task.move, task.list, task.events, cron.tick, cron.stop",
         );
         let mut over = register_request("sender", "task.assign", "bk");
@@ -874,7 +878,7 @@ mod tests {
             .expect_err("over cap timeout is refused");
         assert_refusal(
             &refused,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             &format!(
                 "timeout_ms={} is outside 1..={} milliseconds; set it from 1 through {} milliseconds and retry",
                 atm_core::boundary::HOOK_TIMEOUT_MAX_MS + 1,
@@ -916,7 +920,7 @@ mod tests {
             .expect_err("off-roster caller");
         assert_refusal(
             &off,
-            AtmErrorCode::AgentNotFound,
+            atm_error::ATM_AGENT_NOT_FOUND,
             "agent 'stranger' was not found in team 'test-team'; add it with `atm teams add-member test-team stranger`",
         );
     }
@@ -1225,7 +1229,7 @@ mod tests {
         let error = register(&routes, register_request("sender", "task.assign", "bk"))
             .await
             .expect_err("refresh failure is reported");
-        assert!(error.message().contains(
+        assert!(atm_error::render(&error).contains(
             "registration committed; snapshot refresh failed; the next hooked call reloads it"
         ));
         routes.hooks.fail_active_all.store(false, Ordering::SeqCst);
@@ -1240,7 +1244,7 @@ mod tests {
         let error = register(&routes, register_request("sender", "task.assign", "bk"))
             .await
             .expect_err("refresh failure is reported");
-        assert!(error.message().contains(
+        assert!(atm_error::render(&error).contains(
             "registration committed; snapshot refresh failed; the next hooked call reloads it"
         ));
         routes.hooks.fail_active_all.store(false, Ordering::SeqCst);
@@ -1273,7 +1277,7 @@ mod tests {
                 .expect_err("timeout outside supported range is refused");
             assert_refusal(
                 &error,
-                AtmErrorCode::HookModuleInvalid,
+                atm_error::ATM_HOOK_MODULE_INVALID,
                 &format!(
                     "timeout_ms={timeout} is outside 1..={} milliseconds; set it from 1 through {} milliseconds and retry",
                     atm_core::boundary::CRON_TIMEOUT_MAX_MS,
@@ -1302,7 +1306,7 @@ mod tests {
         );
         assert_refusal(
             &non_object,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             &custom_message,
         );
         let oversize = json!({"x": "x".repeat(atm_core::hook::HOOK_CUSTOM_MAX_BYTES)});
@@ -1315,7 +1319,7 @@ mod tests {
         )
         .await
         .expect_err("over 64 KiB custom");
-        assert_refusal(&over, AtmErrorCode::HookModuleInvalid, &custom_message);
+        assert_refusal(&over, atm_error::ATM_HOOK_MODULE_INVALID, &custom_message);
         let cron = routes
             .router
             .cron_start(
@@ -1325,7 +1329,7 @@ mod tests {
             )
             .await
             .expect_err("cron over 64 KiB custom");
-        assert_refusal(&cron, AtmErrorCode::HookModuleInvalid, &custom_message);
+        assert_refusal(&cron, atm_error::ATM_HOOK_MODULE_INVALID, &custom_message);
         assert!(routes.hooks.active_all().expect("rows").is_empty());
         assert!(routes.cron.calls.lock().expect("calls").is_empty());
     }
@@ -1333,7 +1337,7 @@ mod tests {
     #[tokio::test]
     async fn oversize_name_args_and_paths_refused() {
         // Returns the refusal, failing the test if the call was accepted.
-        fn expect_refused<T>(result: Result<T, AtmError>, what: &str) -> AtmError {
+        fn expect_refused<T>(result: Result<T, Error>, what: &str) -> Error {
             match result {
                 Ok(_) => panic!("{what} must be refused"),
                 Err(error) => error,
@@ -1355,7 +1359,7 @@ mod tests {
         );
         assert_refusal(
             &error,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             &format!(
                 "name must contain 1..={} bytes",
                 atm_core::hook::CRON_NAME_MAX_BYTES
@@ -1372,7 +1376,7 @@ mod tests {
         );
         assert_refusal(
             &error,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             &format!(
                 "args must contain at most {} items",
                 atm_core::hook::CRON_ARGS_MAX
@@ -1386,7 +1390,7 @@ mod tests {
         );
         assert_refusal(
             &error,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             &format!(
                 "module_path must be at most {} bytes",
                 atm_core::hook::HOOK_PATH_MAX_BYTES
@@ -1403,7 +1407,7 @@ mod tests {
         );
         assert_refusal(
             &error,
-            AtmErrorCode::HookModuleInvalid,
+            atm_error::ATM_HOOK_MODULE_INVALID,
             &format!(
                 "module_path must be at most {} bytes",
                 atm_core::hook::HOOK_PATH_MAX_BYTES
@@ -1436,7 +1440,7 @@ mod tests {
                 .expect_err("invalid cron name is refused");
             assert_refusal(
                 &error,
-                AtmErrorCode::HookModuleInvalid,
+                atm_error::ATM_HOOK_MODULE_INVALID,
                 "name must contain 1..=64 bytes",
             );
         }
@@ -1556,7 +1560,9 @@ mod tests {
             .await
             .expect_err("an active schedule refuses a second start");
         assert!(
-            duplicate.is_validation(),
+            atm_error::VALIDATION_CLASSES
+                .iter()
+                .any(|class| duplicate.class_is(*class)),
             "the scheduler error keeps its class"
         );
         assert!(
@@ -1620,7 +1626,7 @@ mod tests {
                 )
                 .await
                 .expect_err("invalid delay");
-            assert_eq!(error.code(), AtmErrorCode::CronTriggerDelayInvalid);
+            assert_eq!(error.code(), atm_error::ATM_CRON_TRIGGER_DELAY_INVALID);
         }
         assert!(routes.cron.calls.lock().unwrap().is_empty());
         let response = routes
@@ -1655,7 +1661,7 @@ mod tests {
             )
             .await
             .expect_err("foreign team must be refused");
-        assert_eq!(error.code(), AtmErrorCode::AgentNotFound);
+        assert_eq!(error.code(), atm_error::ATM_AGENT_NOT_FOUND);
         assert_eq!(*routes.cron.calls.lock().unwrap(), vec!["trigger"]);
     }
 
@@ -1702,8 +1708,8 @@ mod tests {
                 .await
                 .expect_err("expired deadline refuses cron end"),
         ] {
-            assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
-            assert!(error.message().contains("request deadline expired"));
+            assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
+            assert!(atm_error::render(&error).contains("request deadline expired"));
         }
         assert!(routes.cron.calls.lock().expect("calls").is_empty());
     }
@@ -1725,9 +1731,9 @@ mod tests {
         .expect("cron route must enforce its request deadline");
         let error = result.expect_err("a stalled scheduler must time out");
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
-            error.message(),
+            atm_error::render(&error),
             "request deadline expired during cron schedule start\n  Recovery: Ensure atm-daemon binary is installed, then restore the single local daemon to a healthy serving state and retry."
         );
         assert_eq!(*routes.cron.calls.lock().expect("calls"), vec!["start"]);
@@ -1745,17 +1751,13 @@ mod tests {
             )
             .await
             .expect_err("no scheduler installed");
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
-        assert!(
-            error
-                .message()
-                .contains("daemon startup did not install it")
-        );
-        assert!(error.message().contains(
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
+        assert!(atm_error::render(&error).contains("daemon startup did not install it"));
+        assert!(atm_error::render(&error).contains(
             "Recovery: Install the cron scheduler once during daemon startup before serving cron routes, then retry."
         ));
         assert_eq!(
-            error.cause(),
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
             Some("StorageAndNudgeRouter::install_cron_scheduler was not called")
         );
     }

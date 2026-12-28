@@ -6,6 +6,7 @@ use crate::{
     drain_bare_cli_messages,
 };
 use atm_core::boundary::TaskStore;
+use sc_error::Error;
 use std::str::FromStr;
 use tracing::instrument::WithSubscriber;
 
@@ -87,7 +88,7 @@ impl AsyncMessageReceivedHookEmitter for BackendEmitter {
         &self,
         dispatch: BuiltInPostSendDispatch,
         _deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>> {
         let result = match dispatch.target {
             atm_core::boundary::PostSendBuiltInTarget::LocalSteer(
                 atm_core::boundary::LocalSteerTarget::Tmux(_),
@@ -107,8 +108,8 @@ impl AsyncMessageReceivedHookEmitter for BackendEmitter {
                     PostSendEmissionPath::QueuePull
                 })
             }
-            _ => Err(AtmError::new(
-                AtmErrorCode::InternalError,
+            _ => Err(atm_error::from_code_with_defaults(
+                atm_error::ATM_INTERNAL_ERROR,
                 "backend fixture received an unexpected dispatch",
             )),
         };

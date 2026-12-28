@@ -1,18 +1,19 @@
 //! Listener binding and endpoint publication for the replacement runtime.
 
 use super::*;
+use sc_error::Error;
 
 pub(crate) async fn bind_configured_direct_peer_listener(
     config: &HttpRuntimeConfig,
     _health: &RuntimeHealth,
-) -> Result<Option<TcpListener>, AtmError> {
+) -> Result<Option<TcpListener>, Error> {
     let Some(peer) = config.direct_peer_tcp.as_ref() else {
         return Ok(None);
     };
     let bind_address = SocketAddr::from(([0, 0, 0, 0], peer.port()));
     match TcpListener::bind(bind_address).await {
         Ok(listener) => Ok(Some(listener)),
-        Err(error) => Err(AtmError::daemon_serving_state_rejected(format!(
+        Err(error) => Err(atm_error::atm_daemon_serving_state_rejected(format!(
             "fixed ATM direct-peer endpoint {bind_address} is already bound: {error}"
         ))),
     }
@@ -21,29 +22,31 @@ pub(crate) async fn bind_configured_direct_peer_listener(
 pub(crate) async fn bind_loopback_listener(
     config: &HttpRuntimeConfig,
     health: &RuntimeHealth,
-) -> Result<(TcpListener, SocketAddr), AtmError> {
+) -> Result<(TcpListener, SocketAddr), Error> {
     let listener = TcpListener::bind(config.loopback_tcp.bind_address)
         .await
         .map_err(|source| {
-            let error = AtmError::daemon_unavailable(format!(
+            let error = atm_error::atm_daemon_unavailable_default(format!(
                 "failed to bind replacement HTTP runtime at {}",
                 config.loopback_tcp.bind_address
             ))
-            .with_cause(source);
-            health.mark_not_ready(error.to_string());
+            .with_source(source);
+            health.mark_not_ready(atm_error::render(&error));
             error
         })?;
     let local_address = listener.local_addr().map_err(|source| {
-        let error = AtmError::daemon_unavailable("failed to read replacement HTTP runtime address")
-            .with_cause(source);
-        health.mark_not_ready(error.to_string());
+        let error = atm_error::atm_daemon_unavailable_default(
+            "failed to read replacement HTTP runtime address",
+        )
+        .with_source(source);
+        health.mark_not_ready(atm_error::render(&error));
         error
     })?;
     if !local_address.ip().is_loopback() {
-        let error = AtmError::local_http_endpoint_non_loopback(
+        let error = atm_error::atm_local_http_endpoint_non_loopback(
             "replacement HTTP runtime bound a non-loopback TCP address",
         );
-        health.mark_not_ready(error.to_string());
+        health.mark_not_ready(atm_error::render(&error));
         return Err(error);
     }
     Ok((listener, local_address))
@@ -54,7 +57,7 @@ pub(crate) async fn bind_loopback_listener(
 pub(crate) async fn bind_configured_unix_listener(
     config: &HttpRuntimeConfig,
     health: &RuntimeHealth,
-) -> Result<Option<(UnixListener, UnixSocketPathGuard)>, AtmError> {
+) -> Result<Option<(UnixListener, UnixSocketPathGuard)>, Error> {
     let Some(socket) = config.unix_socket.clone() else {
         return Ok(None);
     };
@@ -65,34 +68,34 @@ pub(crate) async fn bind_configured_unix_listener(
         {
             Ok(Ok(lock)) => lock,
             Ok(Err(error)) => {
-                health.mark_not_ready(error.to_string());
+                health.mark_not_ready(atm_error::render(&error));
                 return Err(error);
             }
             Err(source) => {
-                let error = AtmError::daemon_unavailable(
+                let error = atm_error::atm_daemon_unavailable_default(
                     "replacement Unix HTTP socket lock task ended unexpectedly",
                 )
-                .with_cause(source);
-                health.mark_not_ready(error.to_string());
+                .with_source(source);
+                health.mark_not_ready(atm_error::render(&error));
                 return Err(error);
             }
         };
     if let Err(error) = reclaim_stale_unix_socket(&socket).await {
-        health.mark_not_ready(error.to_string());
+        health.mark_not_ready(atm_error::render(&error));
         return Err(error);
     }
     let result = match tokio::task::spawn_blocking(move || bind_unix_listener(&socket)).await {
         Ok(Ok(listener)) => Ok(Some(listener)),
         Ok(Err(error)) => {
-            health.mark_not_ready(error.to_string());
+            health.mark_not_ready(atm_error::render(&error));
             Err(error)
         }
         Err(source) => {
-            let error = AtmError::daemon_unavailable(
+            let error = atm_error::atm_daemon_unavailable_default(
                 "replacement Unix HTTP socket setup task ended unexpectedly",
             )
-            .with_cause(source);
-            health.mark_not_ready(error.to_string());
+            .with_source(source);
+            health.mark_not_ready(atm_error::render(&error));
             Err(error)
         }
     };
@@ -104,9 +107,9 @@ pub(crate) async fn publish_loopback_endpoint(
     config: &HttpRuntimeConfig,
     local_address: SocketAddr,
     health: &RuntimeHealth,
-) -> Result<(LocalCapability, LoopbackEndpointRecordGuard), AtmError> {
+) -> Result<(LocalCapability, LoopbackEndpointRecordGuard), Error> {
     let capability = LocalCapability::generate()
-        .inspect_err(|error| health.mark_not_ready(error.to_string()))?;
+        .inspect_err(|error| health.mark_not_ready(atm_error::render(error)))?;
     let record_config = config.loopback_tcp.clone();
     let record_capability = capability.clone();
     let publication = tokio::task::spawn_blocking(move || {
@@ -114,14 +117,14 @@ pub(crate) async fn publish_loopback_endpoint(
     })
     .await
     .map_err(|source| {
-        let error = AtmError::daemon_unavailable(
+        let error = atm_error::atm_daemon_unavailable_default(
             "replacement loopback endpoint publication task ended unexpectedly",
         )
-        .with_cause(source);
-        health.mark_not_ready(error.to_string());
+        .with_source(source);
+        health.mark_not_ready(atm_error::render(&error));
         error
     })?;
     let endpoint_record =
-        publication.inspect_err(|error| health.mark_not_ready(error.to_string()))?;
+        publication.inspect_err(|error| health.mark_not_ready(atm_error::render(error)))?;
     Ok((capability, endpoint_record))
 }

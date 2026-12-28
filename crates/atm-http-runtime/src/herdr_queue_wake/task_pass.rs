@@ -1,5 +1,6 @@
 //! Task-reminder and escalation pass for the Herdr queue wake pump.
 
+use sc_error::Error;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -7,7 +8,7 @@ use atm_core::boundary::{
     AsyncTaskLedgerReader, MemberKey, ReadDeadline, ReminderOutcome,
     TASK_CONSECUTIVE_REFUSAL_THRESHOLD, TASK_REMINDER_INTERVAL_MS, TaskRow,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::nudge_dispatch::build_task_reminder_dispatch;
 use atm_core::protocol::RuntimeMemberState;
 use atm_core::types::{IsoTimestamp, TaskId};
@@ -310,7 +311,7 @@ impl HerdrQueueWakePump {
         &self,
         reader: &(dyn AsyncTaskLedgerReader + Send + Sync),
         member: &MemberKey,
-    ) -> Result<(u32, Option<IsoTimestamp>), AtmError> {
+    ) -> Result<(u32, Option<IsoTimestamp>), Error> {
         let deadline = ReadDeadline::new(HERDR_REQUEST_BUDGET)?;
         reader
             .refusal_run(member.team().clone(), member.agent().clone(), deadline)
@@ -337,7 +338,7 @@ impl HerdrQueueWakePump {
                     action = "refusal_history_read",
                     outcome = "failed",
                     member = %member,
-                    error = %error,
+                    error = %atm_error::render(&error),
                     "Task disposition held because refusal history is unavailable"
                 );
                 return None;
@@ -372,7 +373,7 @@ impl HerdrQueueWakePump {
         let deadline = match ReadDeadline::new(HERDR_REQUEST_BUDGET) {
             Ok(deadline) => deadline,
             Err(error) => {
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_read", outcome = "deadline_invalid", error = %error, "Herdr task reminder read skipped");
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_read", outcome = "deadline_invalid", error = %atm_error::render(&error), "Herdr task reminder read skipped");
                 return open;
             }
         };
@@ -425,7 +426,7 @@ impl HerdrQueueWakePump {
                 return;
             }
             Err(error) => {
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_render", outcome = "unrenderable", error = %error, member = %candidate.member, "Herdr task reminder could not render");
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_render", outcome = "unrenderable", error = %atm_error::render(&error), member = %candidate.member, "Herdr task reminder could not render");
                 self.record_task_outcome(context, &row, now, ReminderOutcome::Unrenderable, stats)
                     .await;
                 return;
@@ -462,10 +463,12 @@ impl HerdrQueueWakePump {
                 )
                 .await;
             }
-            Err(error) if error.code() == AtmErrorCode::HerdrUnavailable => stats.breaker_open += 1,
+            Err(error) if error.code() == atm_error::ATM_HERDR_UNAVAILABLE => {
+                stats.breaker_open += 1
+            }
             Err(error) => {
                 stats.task_reminders_failed += 1;
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_emit", outcome = "failed", error = %error, error_code = ?error.code(), member = %candidate.member, "Herdr task reminder emission failed")
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_emit", outcome = "failed", error = %atm_error::render(&error), error_code = ?error.code(), member = %candidate.member, "Herdr task reminder emission failed")
             }
         }
     }
@@ -503,14 +506,14 @@ impl HerdrQueueWakePump {
         row: &TaskRow,
         now: IsoTimestamp,
         outcome: ReminderOutcome,
-    ) -> Result<TaskRow, AtmError> {
+    ) -> Result<TaskRow, Error> {
         match self
             .write_reminder(store, member, row, now, Some(outcome))
             .await
         {
             Ok(row) => Ok(row),
             Err(error) => {
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %error, member = %member, task_id = %row.task_id, "Herdr task reminder bookkeeping failed");
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %atm_error::render(&error), member = %member, task_id = %row.task_id, "Herdr task reminder bookkeeping failed");
                 Err(error)
             }
         }
@@ -546,7 +549,7 @@ impl HerdrQueueWakePump {
                     subsystem = "herdr_queue_wake",
                     action = "task_reminder_reset",
                     outcome = "failed",
-                    error = %error,
+                    error = %atm_error::render(&error),
                     member = %member,
                     task_id = %row.task_id,
                     "Herdr task reminder reset bookkeeping failed"
@@ -562,7 +565,7 @@ impl HerdrQueueWakePump {
         row: &TaskRow,
         now: IsoTimestamp,
         outcome: Option<ReminderOutcome>,
-    ) -> Result<TaskRow, AtmError> {
+    ) -> Result<TaskRow, Error> {
         let store = Arc::clone(store);
         let member = member.clone();
         let task_id = row.task_id.clone();
@@ -580,7 +583,7 @@ impl HerdrQueueWakePump {
         Ok(record.row)
     }
 
-    fn note_task_step_availability(&self, available: bool, error: Option<&AtmError>) {
+    fn note_task_step_availability(&self, available: bool, error: Option<&Error>) {
         let mut previous = self
             .task_step_available
             .lock()

@@ -1,5 +1,6 @@
 //! Tokio-owned polling pump for deferred Herdr queue nudges.
 
+use sc_error::Error;
 mod release_guard;
 mod task_pass;
 
@@ -18,7 +19,7 @@ use atm_core::boundary::{
     DurableRosterStore, MemberKey, MessageReceivedHookSelector, NudgeKind, PendingNudgeStore,
 };
 use atm_core::delivery_channel::{HerdrAgentName, HerdrSession, local_message_received_backend};
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::nudge_dispatch::{
     is_terminal_escalation_message, load_received_hook_dispatch_message,
     rebuild_received_hook_dispatch,
@@ -305,10 +306,10 @@ impl HerdrQueueWakePump {
         stats: &HerdrQueueWakeStats,
         action: &str,
         outcome: &str,
-        error: &AtmError,
+        error: &Error,
         reason: &str,
     ) {
-        tracing::warn!(subsystem = "herdr_queue_wake", action, outcome, error = %error, "{reason}");
+        tracing::warn!(subsystem = "herdr_queue_wake", action, outcome, error = %atm_error::render(error), "{reason}");
         self.save_stats(stats);
     }
 
@@ -595,7 +596,7 @@ impl HerdrQueueWakePump {
         &self,
         member: &HerdrCandidate,
         message_id: atm_core::schema::AtmMessageId,
-    ) -> Result<Option<QueuedDispatch>, AtmError> {
+    ) -> Result<Option<QueuedDispatch>, Error> {
         let runtime = self.service_runtime.clone();
         let member_key = member.key.clone();
         let message = self
@@ -659,21 +660,26 @@ impl HerdrQueueWakePump {
                 Some(message_id)
             }
             Err(error) => {
-                if terminal_after_handoff && error.code() == AtmErrorCode::PostSendHerdrPromptFailed
+                if terminal_after_handoff
+                    && error.code() == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED
                 {
                     self.restore_terminal_handoff(member, &claim).await;
                 }
-                if error.code() == AtmErrorCode::HerdrUnavailable {
+                if error.code() == atm_error::ATM_HERDR_UNAVAILABLE {
                     stats.breaker_open += 1;
                 }
-                let outcome = if error.code() == AtmErrorCode::HerdrPromptFailed {
+                let outcome = if error.code() == atm_error::ATM_HERDR_PROMPT_FAILED {
                     release.requeue().await;
                     "dispatch_failed_requeued"
                 } else {
                     release.release_without_input().await;
                     match error.code() {
-                        AtmErrorCode::HerdrAgentNotVisible => "held_target_not_present",
-                        AtmErrorCode::PostSendHerdrPromptFailed => "blocked_before_input_released",
+                        code if code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE => {
+                            "held_target_not_present"
+                        }
+                        code if code == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED => {
+                            "blocked_before_input_released"
+                        }
                         _ => "dispatch_failed_released",
                     }
                 };
@@ -717,7 +723,7 @@ impl HerdrQueueWakePump {
             outcome = "failed",
             member = %member.key,
             msg_id = %claim.msg,
-            error = %error,
+            error = %atm_error::render(&error),
             "terminal escalation was not prompted because its durable one-shot reservation failed"
         );
         false
@@ -737,7 +743,7 @@ impl HerdrQueueWakePump {
                 outcome = "failed",
                 member = %member.key,
                 msg_id = %claim.msg,
-                error = %error,
+                error = %atm_error::render(&error),
                 "rejected terminal escalation handoff could not restore its queue marker"
             );
         }
@@ -748,7 +754,7 @@ impl HerdrQueueWakePump {
         member: &HerdrCandidate,
         claim: &atm_core::boundary::NudgeClaim,
         reserve: bool,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         let runtime = self.service_runtime.clone();
         let member = member.key.clone();
         let claim = claim.clone();
@@ -875,7 +881,7 @@ async fn release_failed_claim(
 }
 
 fn log_herdr_list_failure(session: &Option<HerdrSession>, error: &atm_herdr::HerdrError) {
-    let code = AtmError::from(error.clone()).code();
+    let code = Error::from(error.clone()).code();
     tracing::warn!(
         subsystem = "herdr_queue_wake",
         action = "herdr_list",
@@ -930,7 +936,7 @@ struct MemberObservation {
 fn herdr_candidates(
     roster_store: &dyn DurableRosterStore,
     pending: &HashSet<MemberKey>,
-) -> Result<Vec<HerdrCandidate>, AtmError> {
+) -> Result<Vec<HerdrCandidate>, Error> {
     let mut candidates = Vec::new();
     let mut teams = roster_store.list_teams()?;
     teams.sort_by(|left, right| left.as_str().cmp(right.as_str()));

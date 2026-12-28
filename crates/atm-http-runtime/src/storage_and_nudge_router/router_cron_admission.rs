@@ -1,6 +1,7 @@
 //! Generation-fenced cron schedule admission for dispatched actions.
 
 use super::*;
+use sc_error::Error;
 
 impl StorageAndNudgeRouter {
     pub(crate) async fn dispatch_with_cron_permit(
@@ -10,7 +11,7 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
         request_id: RequestId,
         permit_context: CronPermitContext<'_>,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         self.admit_cron_run_permit(
             permit_context.permit,
             permit_context.team,
@@ -57,13 +58,13 @@ impl StorageAndNudgeRouter {
         &self,
         intent: &atm_core::boundary::CronModuleMailIntent,
         permit: &atm_core::boundary::CronRunPermit,
-    ) -> Result<atm_core::boundary::DeliveryReceipt, AtmError> {
+    ) -> Result<atm_core::boundary::DeliveryReceipt, Error> {
         use atm_core::boundary::CronModuleOutput;
 
         if let Err(error) =
             validate_roster_member(&self.service_runtime, &intent.team, &intent.recipient)
         {
-            if error.code() == atm_core::error::AtmErrorCode::AgentNotFound {
+            if error.code() == atm_error::ATM_AGENT_NOT_FOUND {
                 return Ok(atm_core::boundary::DeliveryReceipt::RecipientUnavailable);
             }
             return Err(error);
@@ -118,9 +119,9 @@ impl StorageAndNudgeRouter {
         team: &atm_core::types::TeamName,
         phase: &atm_core::boundary::PhaseId,
         deadline: RequestDeadline,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if deadline.expired() {
-            return Err(AtmError::daemon_unavailable(
+            return Err(atm_error::atm_daemon_unavailable_default(
                 "cron action deadline expired before permit admission",
             ));
         }
@@ -130,7 +131,9 @@ impl StorageAndNudgeRouter {
         let team = team.clone();
         let phase = phase.clone();
         let remaining = deadline.remaining().ok_or_else(|| {
-            AtmError::daemon_unavailable("cron action deadline expired before permit admission")
+            atm_error::atm_daemon_unavailable_default(
+                "cron action deadline expired before permit admission",
+            )
         })?;
         tokio::time::timeout(remaining, tokio::task::spawn_blocking(move || {
                 let schedules = store.active_all()?;
@@ -144,14 +147,11 @@ impl StorageAndNudgeRouter {
                 if admitted {
                     Ok(())
                 } else {
-                    Err(AtmError::validation_with_recovery(
-                        "cron action permit is stale or its schedule is no longer active",
-                        "allow the current cron run to stop and let the scheduler start a fresh generation",
-                    ))
+                    Err(atm_error::atm_message_validation_failed("cron action permit is stale or its schedule is no longer active").with_hint("allow the current cron run to stop and let the scheduler start a fresh generation"))
                 }
             }))
             .await
-            .map_err(|_| AtmError::daemon_unavailable("cron action permit admission timed out"))?
-            .map_err(|_| AtmError::daemon_unavailable("cron action permit admission task failed"))?
+            .map_err(|_| atm_error::atm_daemon_unavailable_default("cron action permit admission timed out"))?
+            .map_err(|_| atm_error::atm_daemon_unavailable_default("cron action permit admission task failed"))?
     }
 }

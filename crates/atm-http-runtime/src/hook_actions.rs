@@ -4,6 +4,7 @@
 //! filter installed, so an action never re-enters the chain that produced it
 //! (ANC-008). Every action is checked before the first one runs.
 
+use sc_error::Error;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -11,7 +12,7 @@ use atm_core::api::{AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::{
     DispatchSpec, DispatchedAction, HookActionDispatcher, SERVER_REQUEST_BUDGET, sealed,
 };
-use atm_core::error::AtmError;
+
 use atm_core::hook::{HookAction, HookActionCommand};
 use atm_core::protocol::next_request_id;
 
@@ -30,7 +31,7 @@ pub struct UnhookedRouter {
 fn cron_action_identity<'a>(
     action: &'a HookAction,
     spec: &'a DispatchSpec,
-) -> Result<(&'a atm_core::types::AgentName, bool), AtmError> {
+) -> Result<(&'a atm_core::types::AgentName, bool), Error> {
     if action.command == HookActionCommand::Send && action.from.is_some() {
         action.validate_cron_from(&spec.team, &spec.default_as)?;
         return Ok((&spec.default_as, false));
@@ -102,14 +103,14 @@ impl HookActionDispatcher for UnhookedRouter {
         &self,
         spec: DispatchSpec,
         actions: Vec<HookAction>,
-    ) -> Result<Vec<DispatchedAction>, AtmError> {
+    ) -> Result<Vec<DispatchedAction>, Error> {
         let mut requests = Vec::with_capacity(actions.len());
         for action in &actions {
             let request = action.into_api_request(&spec.team, &spec.default_as)?;
             let identity = action.run_as.as_ref().unwrap_or(&spec.default_as);
             validate_roster_member(&self.router.service_runtime, &spec.team, identity).map_err(
                 |_| {
-                    AtmError::hook_malformed(&format!(
+                    atm_error::atm_hook_malformed(format!(
                         "action {}: run_as {identity} is not on the roster",
                         action.command
                     ))
@@ -138,10 +139,12 @@ impl HookActionDispatcher for UnhookedRouter {
                 .await;
             log_action(&spec, command, &run_as, result.is_ok(), started);
             let response = result.map_err(|error| {
-                error.with_context(format!(
-                    "hook action {}/{total} ({command}) failed after {index} committed",
-                    index + 1
-                ))
+                let message = format!(
+                    "hook action {}/{total} ({command}) failed after {index} committed: {}",
+                    index + 1,
+                    atm_error::render(&error)
+                );
+                error.with_message(message)
             })?;
             done.push(DispatchedAction { command, response });
         }
@@ -153,14 +156,14 @@ impl HookActionDispatcher for UnhookedRouter {
         spec: DispatchSpec,
         permit: atm_core::boundary::CronRunPermit,
         actions: Vec<HookAction>,
-    ) -> Result<Vec<DispatchedAction>, AtmError> {
+    ) -> Result<Vec<DispatchedAction>, Error> {
         let mut requests = Vec::with_capacity(actions.len());
         for action in &actions {
             let (identity, cron_sender) = cron_action_identity(action, &spec)?;
             let request = action.into_cron_api_request(&spec.team, identity)?;
             validate_roster_member(&self.router.service_runtime, &spec.team, identity).map_err(
                 |_| {
-                    AtmError::hook_malformed(&format!(
+                    atm_error::atm_hook_malformed(format!(
                         "action {}: run_as {identity} is not on the roster",
                         action.command
                     ))
@@ -200,10 +203,12 @@ impl HookActionDispatcher for UnhookedRouter {
                 .await;
             log_action(&spec, command, &run_as, result.is_ok(), started);
             let response = result.map_err(|error| {
-                error.with_context(format!(
-                    "cron action {}/{total} ({command}) failed after {index} committed",
-                    index + 1
-                ))
+                let message = format!(
+                    "cron action {}/{total} ({command}) failed after {index} committed: {}",
+                    index + 1,
+                    atm_error::render(&error)
+                );
+                error.with_message(message)
             })?;
             done.push(DispatchedAction { command, response });
         }
@@ -243,7 +248,7 @@ mod tests {
     use atm_core::boundary::{
         DispatchSpec, HookActionDispatcher, TaskAssign, TaskCallCtx, TaskClose, TaskCommands,
     };
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::hook::{HookAction, HookActionCommand, HookActionsResponse, HookReply};
     use atm_core::protocol::ResponseEnvelope;
     use atm_core::send::WriteRequest;
@@ -547,7 +552,7 @@ mod tests {
                 .dispatch_actions(spec(deadline(), false), vec![action])
                 .await
                 .expect_err("invalid trigger delay");
-            assert_eq!(error.code(), AtmErrorCode::CronTriggerDelayInvalid);
+            assert_eq!(error.code(), atm_error::ATM_CRON_TRIGGER_DELAY_INVALID);
         }
     }
 
@@ -730,11 +735,10 @@ mod tests {
             .await
             .expect_err("the unroutable assign must fail");
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .starts_with("hook action 2/2 (task.assign) failed after 1 committed: "),
             "unexpected message: {}",
-            error.message()
+            atm_error::render(&error)
         );
         let row = fixture
             .task_store
@@ -763,7 +767,7 @@ mod tests {
             .dispatch_actions(spec(deadline(), false), actions)
             .await
             .expect_err("another team is refused");
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
         assert!(
             fixture
                 .task_store
@@ -784,7 +788,7 @@ mod tests {
             .dispatch_actions(spec(deadline(), false), actions)
             .await
             .expect_err("off-roster run_as is refused");
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
         assert!(
             fixture
                 .task_store
@@ -800,7 +804,7 @@ mod tests {
             br#"{"result":"handled","atm-action":[{"command":"hook.register","request":{}}]}"#,
         )
         .expect_err("hook.register is not an action");
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
     }
 
     #[tokio::test]
@@ -1139,8 +1143,8 @@ mod tests {
             .replies
             .lock()
             .expect("replies")
-            .push_back(Err(AtmError::hook_timeout(
-                &crate::hook_filter::test_support::phase("bk"),
+            .push_back(Err(atm_error::atm_hook_timeout(
+                (&crate::hook_filter::test_support::phase("bk")).as_str(),
                 "hook exceeded its deadline",
             )));
         let commands = hooked(&fixture.router, &store, runner.clone());
@@ -1155,7 +1159,7 @@ mod tests {
             panic!("a runner timeout fails the hooked assign");
         };
 
-        assert_eq!(error.code(), AtmErrorCode::HookTimeout);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_TIMEOUT);
         assert_eq!(
             hook_entries(capture.captured()),
             vec![run_entry("bk", "0", "timeout")]
