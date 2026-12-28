@@ -1,10 +1,11 @@
+use sc_error::Error;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::{
     AsyncGraftReceiverEndpointStore, AsyncMailboxReader, AsyncMessageSearchStore,
-    AsyncMessageStore, AsyncTaskLedgerReader, AtmError, CronScheduleStore, CronTransitionStore,
+    AsyncMessageStore, AsyncTaskLedgerReader, CronScheduleStore, CronTransitionStore,
     DiagnosticTimelineStore, HookRegistrationStore, MessageSearchStore, MessageStore,
     NudgeTemplateOverrideStore, PeerConfigStore, PendingNudgeStore, RosterRuntimeMirror,
     RosterStore, TaskStore, TemplateCatalogStore,
@@ -319,5 +320,5 @@ impl StorageHandles {
 
 /// Opens the durable storage backend selected by an executable composition root.
 pub trait StorageFactory: Send + Sync {
-    fn open(&self, durable_state_root: &Path) -> Result<StorageHandles, AtmError>;
+    fn open(&self, durable_state_root: &Path) -> Result<StorageHandles, Error>;
 }

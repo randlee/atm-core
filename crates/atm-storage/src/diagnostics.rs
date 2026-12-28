@@ -1,8 +1,7 @@
 //! Bounded, redacted diagnostic timeline contract shared by storage adapters.
 
+use sc_error::Error;
 use std::fmt;
-
-use crate::AtmError;
 
 /// Shared upper bound on `/v1/diagnostics` page size, enforced identically by
 /// every layer (HTTP route admission, storage query clamp, and CLI request
@@ -55,10 +54,11 @@ impl DiagnosticCursor {
     /// Decodes a previously-issued cursor token.
     ///
     /// # Errors
-    /// Returns [`AtmError::config`] when `token` is not a value this module
+    /// Returns [`Error::config`] when `token` is not a value this module
     /// previously produced.
-    pub fn decode(token: &str) -> Result<Self, AtmError> {
-        let invalid = || AtmError::config("diagnostic timeline cursor is invalid");
+    pub fn decode(token: &str) -> Result<Self, Error> {
+        let invalid =
+            || atm_error::atm_config_parse_failed("diagnostic timeline cursor is invalid");
         let raw = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, token)
             .map_err(|_| invalid())?;
         let raw = String::from_utf8(raw).map_err(|_| invalid())?;
@@ -87,11 +87,11 @@ pub struct DiagnosticQuery {
 /// Why a diagnostic batch offer was not durably recorded.
 ///
 /// Callers must match on this typed classification instead of inspecting
-/// [`AtmError`] message text: every implementation of
-/// [`DiagnosticTimelineStore::record_batch`] uses the same [`AtmError`] code
+/// [`Error`] message text: every implementation of
+/// [`DiagnosticTimelineStore::record_batch`] uses the same [`Error`] code
 /// for more than one of these outcomes, so string- or code-sniffing cannot
 /// reliably distinguish them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum DiagnosticRecordError {
     /// The lower-priority diagnostic lane is saturated; the batch was
     /// dropped without contending with mailbox durability.
@@ -101,7 +101,7 @@ pub enum DiagnosticRecordError {
     /// The batch violated the store's batch-size contract.
     InvalidBatch,
     /// Any other persistence failure (for example a SQLite I/O error).
-    PersistFailed(AtmError),
+    PersistFailed(Error),
 }
 
 impl fmt::Display for DiagnosticRecordError {
@@ -122,7 +122,11 @@ impl fmt::Display for DiagnosticRecordError {
                 "diagnostic timeline batch violated the store's size contract"
             ),
             Self::PersistFailed(error) => {
-                write!(formatter, "diagnostic timeline persistence failed: {error}")
+                write!(
+                    formatter,
+                    "diagnostic timeline persistence failed: {}",
+                    atm_error::render(error)
+                )
             }
         }
     }
@@ -133,8 +137,8 @@ impl std::error::Error for DiagnosticRecordError {}
 /// Lower-priority persistence boundary; failures here never alter mailbox work.
 pub trait DiagnosticTimelineStore: Send + Sync {
     fn record_batch(&self, events: &[DiagnosticEvent]) -> Result<(), DiagnosticRecordError>;
-    fn query(&self, query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, AtmError>;
-    fn prune(&self, now_unix_ms: i64) -> Result<u64, AtmError>;
+    fn query(&self, query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, Error>;
+    fn prune(&self, now_unix_ms: i64) -> Result<u64, Error>;
 }
 
 #[cfg(test)]

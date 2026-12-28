@@ -4,7 +4,7 @@ use crate::contract::{
     AsyncGraftReceiverEndpointStore, GraftEndpointStoreError, GraftReceiverEndpointStore,
     GraftReceiverLease, GraftReceiverRegistration, sealed,
 };
-use crate::{AgentName, AtmError, OwnerGeneration, TeamName};
+use crate::{AgentName, OwnerGeneration, TeamName};
 use chrono::{DateTime, Utc};
 use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 
@@ -15,7 +15,7 @@ pub struct InMemoryGraftReceiverEndpointStore(
 );
 
 fn unsupported() -> GraftEndpointStoreError {
-    GraftEndpointStoreError::storage(&AtmError::daemon_unavailable(
+    GraftEndpointStoreError::storage(&atm_error::atm_daemon_unavailable_default(
         "in-memory graft fixture supports register and lookup only",
     ))
 }

@@ -5,6 +5,7 @@
 //! fenced by `(id, generation)`, so a restarted schedule never receives a
 //! stale run's write.
 
+use sc_error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::contract::sealed;
-use crate::error::AtmError;
+
 use crate::hook_types::PhaseId;
 use crate::types::{AgentName, IsoTimestamp, TeamName};
 
@@ -50,12 +51,10 @@ pub struct CronGeneration(NonZeroU32);
 impl CronGeneration {
     pub const FIRST: Self = Self(NonZeroU32::MIN);
 
-    pub fn new(value: u32) -> Result<Self, AtmError> {
+    pub fn new(value: u32) -> Result<Self, Error> {
         NonZeroU32::new(value).map(Self).ok_or_else(|| {
-            AtmError::validation_with_recovery(
-                "cron generation must be at least 1",
-                "generations start at 1",
-            )
+            atm_error::atm_message_validation_failed("cron generation must be at least 1")
+                .with_hint("generations start at 1")
         })
     }
 
@@ -72,10 +71,10 @@ impl CronGeneration {
 }
 
 impl TryFrom<u32> for CronGeneration {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
-        Self::new(value)
+        Self::new(value).map_err(Into::into)
     }
 }
 
@@ -153,7 +152,7 @@ pub trait CronScheduleStore: sealed::Sealed + Send + Sync {
     /// every field from `schedule`, `active = 1`, and `ended_at`,
     /// `last_run_at` and `last_outcome` cleared (D-i). An active row is a
     /// validation error naming `atm cron end`.
-    fn start(&self, schedule: NewCronSchedule) -> Result<CronSchedule, AtmError>;
+    fn start(&self, schedule: NewCronSchedule) -> Result<CronSchedule, Error>;
 
     /// Ends the active rows of `(team, phase)`, or the one named schedule.
     /// Returns the rows it changed.
@@ -163,17 +162,17 @@ pub trait CronScheduleStore: sealed::Sealed + Send + Sync {
         phase: &PhaseId,
         name: Option<&str>,
         at: IsoTimestamp,
-    ) -> Result<Vec<CronSchedule>, AtmError>;
+    ) -> Result<Vec<CronSchedule>, Error>;
 
     /// Active rows first, then `created_at`, then phase, then name.
     fn list(
         &self,
         team: Option<&TeamName>,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<CronSchedule>, AtmError>;
+    ) -> Result<Vec<CronSchedule>, Error>;
 
     /// Every active row, for the daemon's start (ANC-020).
-    fn active_all(&self) -> Result<Vec<CronSchedule>, AtmError>;
+    fn active_all(&self) -> Result<Vec<CronSchedule>, Error>;
 }
 
 #[cfg(test)]

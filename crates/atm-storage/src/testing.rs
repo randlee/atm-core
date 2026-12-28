@@ -8,6 +8,7 @@
 //! cross-crate test-only surfaces are shared in this workspace.
 
 use chrono::{DateTime, Utc};
+use sc_error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,7 +18,7 @@ use crate::contract::{
     GraftReceiverRegistration, MailboxListQuery, MailboxScope, Message, MessageKey, MessageQuery,
     NudgeClaim, PendingNudgeStore, ReadDeadline, ReadLaneError, sealed,
 };
-use crate::error::AtmError;
+
 use crate::schema::{AtmMessageId, MessageEnvelope};
 use crate::task_state::{PromptHandoff, TaskEventRow, TaskRow};
 use crate::types::{AgentName, IsoTimestamp, MemberKey, OwnerGeneration, TaskId, TeamName};
@@ -864,9 +865,9 @@ impl AsyncTaskLedgerReader for InMemoryTaskLedgerReader {
 
 pub(crate) struct PendingStoreState {
     inner: Option<std::sync::Arc<dyn PendingNudgeStore + Send + Sync>>,
-    mark_failure: Option<AtmError>,
+    mark_failure: Option<Error>,
     mark_failures_remaining: std::sync::atomic::AtomicUsize,
-    rearm_failure: Option<AtmError>,
+    rearm_failure: Option<Error>,
     operation_calls: std::sync::atomic::AtomicUsize,
     rearm_calls: std::sync::atomic::AtomicUsize,
     rearm_arguments: std::sync::Mutex<Vec<(MemberKey, AtmMessageId, IsoTimestamp)>>,
@@ -898,14 +899,14 @@ impl DummyPendingNudgeStore {
     }
 
     #[must_use]
-    pub fn with_mark_failure(mut self, failure: AtmError, count: usize) -> Self {
+    pub fn with_mark_failure(mut self, failure: Error, count: usize) -> Self {
         self.0.mark_failure = Some(failure);
         self.0.mark_failures_remaining = std::sync::atomic::AtomicUsize::new(count);
         self
     }
 
     #[must_use]
-    pub fn with_rearm_failure(mut self, failure: AtmError) -> Self {
+    pub fn with_rearm_failure(mut self, failure: Error) -> Self {
         self.0.rearm_failure = Some(failure);
         self
     }
@@ -937,7 +938,7 @@ impl DummyPendingNudgeStore {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn next_mark_failure(&self) -> Option<AtmError> {
+    fn next_mark_failure(&self) -> Option<Error> {
         let previous = self
             .0
             .mark_failures_remaining
@@ -957,7 +958,7 @@ impl DummyPendingNudgeStore {
         member: &MemberKey,
         msg: &AtmMessageId,
         at: IsoTimestamp,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         self.record_operation();
         self.0
             .mark_pending_calls
@@ -973,7 +974,7 @@ impl DummyPendingNudgeStore {
             .map_or(Ok(true), |inner| inner.mark_pending(member, msg, at))
     }
 
-    pub(crate) fn claim(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, AtmError> {
+    pub(crate) fn claim(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, Error> {
         self.record_operation();
         self.0
             .inner
@@ -981,7 +982,7 @@ impl DummyPendingNudgeStore {
             .map_or(Ok(None), |inner| inner.claim_next_pending(member))
     }
 
-    pub(crate) fn requeue(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
+    pub(crate) fn requeue(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
         self.record_operation();
         self.0
             .inner
@@ -989,7 +990,7 @@ impl DummyPendingNudgeStore {
             .map_or(Ok(()), |inner| inner.requeue_pending(member, claim))
     }
 
-    pub(crate) fn release(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
+    pub(crate) fn release(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
         self.record_operation();
         self.0
             .inner
@@ -1011,7 +1012,7 @@ impl DummyPendingNudgeStore {
         member: &MemberKey,
         msg: &AtmMessageId,
         next_due: IsoTimestamp,
-    ) -> Option<AtmError> {
+    ) -> Option<Error> {
         self.0
             .rearm_arguments
             .lock()
@@ -1028,7 +1029,7 @@ impl DummyPendingNudgeStore {
         self.0.inner.as_ref()
     }
 
-    pub(crate) fn list(&self) -> Result<Vec<MemberKey>, AtmError> {
+    pub(crate) fn list(&self) -> Result<Vec<MemberKey>, Error> {
         self.record_operation();
         self.0
             .inner

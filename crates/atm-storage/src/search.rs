@@ -4,6 +4,7 @@
 //! HTTP DTO.  The concrete storage adapter owns compilation into its local
 //! search engine; callers can only construct validated data values.
 
+use sc_error::Error;
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{MessageKey, sealed};
-use crate::error::AtmError;
+
 use crate::schema::AtmMessageId;
 use crate::template_workflow::{
     EffectiveTag, MessageTagProvenance, WorkflowIteration, WorkflowScopeId, WorkflowScopeKind,
@@ -33,17 +34,17 @@ pub enum SearchAtom {
 }
 
 impl SearchAtom {
-    pub fn term(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn term(value: impl Into<String>) -> Result<Self, Error> {
         Self::validated(value.into()).map(Self::Term)
     }
 
-    pub fn phrase(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn phrase(value: impl Into<String>) -> Result<Self, Error> {
         Self::validated(value.into()).map(Self::Phrase)
     }
 
-    fn validated(value: String) -> Result<String, AtmError> {
+    fn validated(value: String) -> Result<String, Error> {
         if value.is_empty() || value.len() > 256 {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search atoms must contain 1 through 256 UTF-8 bytes",
             ));
         }
@@ -73,7 +74,7 @@ pub enum SearchExpression {
 }
 
 impl SearchExpression {
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         let mut nodes = 0_usize;
         self.validate_inner(1, &mut nodes, false)
     }
@@ -83,15 +84,15 @@ impl SearchExpression {
         depth: usize,
         nodes: &mut usize,
         inside_all_with_positive_sibling: bool,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if depth > 8 {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search expression exceeds depth limit of 8",
             ));
         }
         *nodes += 1;
         if *nodes > 64 {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search expression exceeds node limit of 64",
             ));
         }
@@ -101,7 +102,9 @@ impl SearchExpression {
             }
             Self::All(children) => {
                 if children.is_empty() {
-                    return Err(AtmError::validation("search All group must not be empty"));
+                    return Err(atm_error::atm_message_validation_failed_default(
+                        "search All group must not be empty",
+                    ));
                 }
                 let positives = children
                     .iter()
@@ -113,18 +116,22 @@ impl SearchExpression {
             }
             Self::Any(children) => {
                 if children.is_empty() {
-                    return Err(AtmError::validation("search Any group must not be empty"));
+                    return Err(atm_error::atm_message_validation_failed_default(
+                        "search Any group must not be empty",
+                    ));
                 }
                 for child in children {
                     if matches!(child, Self::Not(_)) {
-                        return Err(AtmError::validation("search Any group cannot contain Not"));
+                        return Err(atm_error::atm_message_validation_failed_default(
+                            "search Any group cannot contain Not",
+                        ));
                     }
                     child.validate_inner(depth + 1, nodes, false)?;
                 }
             }
             Self::Not(child) => {
                 if !inside_all_with_positive_sibling {
-                    return Err(AtmError::validation(
+                    return Err(atm_error::atm_message_validation_failed_default(
                         "search Not is valid only inside All with a positive sibling",
                     ));
                 }
@@ -135,12 +142,12 @@ impl SearchExpression {
                 max_distance,
             } => {
                 if !(2..=8).contains(&terms.len()) {
-                    return Err(AtmError::validation(
+                    return Err(atm_error::atm_message_validation_failed_default(
                         "search Near requires 2 through 8 atoms",
                     ));
                 }
                 if !(1..=16).contains(max_distance) {
-                    return Err(AtmError::validation(
+                    return Err(atm_error::atm_message_validation_failed_default(
                         "search Near distance must be in the inclusive range 1..=16",
                     ));
                 }
@@ -159,7 +166,7 @@ impl SearchExpression {
 pub struct SearchKey(String);
 
 impl SearchKey {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let bytes = value.as_bytes();
         let valid = (1..=64).contains(&bytes.len())
@@ -168,7 +175,7 @@ impl SearchKey {
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
         if !valid {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search key must match ASCII ^[A-Za-z_][A-Za-z0-9_-]{0,63}$",
             ));
         }
@@ -182,7 +189,7 @@ impl SearchKey {
 }
 
 impl FromStr for SearchKey {
-    type Err = AtmError;
+    type Err = Error;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
     }
@@ -195,7 +202,7 @@ impl<'de> Deserialize<'de> for SearchKey {
     {
         String::deserialize(deserializer)?
             .parse()
-            .map_err(serde::de::Error::custom)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -205,10 +212,12 @@ impl<'de> Deserialize<'de> for SearchKey {
 pub struct SearchValue(String);
 
 impl SearchValue {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.len() > 4096 {
-            return Err(AtmError::validation("search value exceeds the 4 KiB limit"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "search value exceeds the 4 KiB limit",
+            ));
         }
         Ok(Self(value))
     }
@@ -219,7 +228,7 @@ impl SearchValue {
 }
 
 impl FromStr for SearchValue {
-    type Err = AtmError;
+    type Err = Error;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
     }
@@ -230,7 +239,8 @@ impl<'de> Deserialize<'de> for SearchValue {
     where
         D: serde::Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        Self::new(String::deserialize(deserializer)?)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -246,14 +256,14 @@ pub enum SearchMetadataMatch {
 }
 
 impl SearchMetadataMatch {
-    pub fn exact(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn exact(value: impl Into<String>) -> Result<Self, Error> {
         Ok(Self::Exact(SearchValue::new(value)?))
     }
 
-    pub fn prefix(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn prefix(value: impl Into<String>) -> Result<Self, Error> {
         let value = SearchValue::new(value)?;
         if value.as_str().is_empty() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search metadata prefix must not be empty",
             ));
         }
@@ -274,9 +284,9 @@ pub struct SearchLimit(u32);
 
 impl SearchLimit {
     pub const DEFAULT: Self = Self(50);
-    pub fn new(value: u32) -> Result<Self, AtmError> {
+    pub fn new(value: u32) -> Result<Self, Error> {
         if !(1..=200).contains(&value) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search limit must be in the inclusive range 1..=200",
             ));
         }
@@ -293,7 +303,8 @@ impl<'de> Deserialize<'de> for SearchLimit {
     where
         D: serde::Deserializer<'de>,
     {
-        Self::new(u32::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        Self::new(u32::deserialize(deserializer)?)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -302,10 +313,10 @@ impl<'de> Deserialize<'de> for SearchLimit {
 pub struct SearchCursor(String);
 
 impl SearchCursor {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.is_empty() || value.len() > 2048 {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search cursor must contain 1 through 2048 bytes",
             ));
         }
@@ -322,7 +333,8 @@ impl<'de> Deserialize<'de> for SearchCursor {
     where
         D: serde::Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        Self::new(String::deserialize(deserializer)?)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -379,11 +391,11 @@ pub struct TimeRange {
 }
 
 impl TimeRange {
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         if let (Some(since), Some(until)) = (self.since, self.until)
             && since > until
         {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search time range since must not be after until",
             ));
         }
@@ -430,7 +442,7 @@ pub struct MessageSearchQuery {
 }
 
 impl MessageSearchQuery {
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         if let Some(expression) = &self.expression {
             expression.validate()?;
         }
@@ -463,7 +475,9 @@ impl MessageSearchQuery {
         }
         for tag in &self.filters.tags {
             if tag.len() > 4096 {
-                return Err(AtmError::validation("search tag exceeds the 4 KiB limit"));
+                return Err(atm_error::atm_message_validation_failed_default(
+                    "search tag exceeds the 4 KiB limit",
+                ));
             }
         }
         for tag in &self.filters.effective_tags {
@@ -496,9 +510,11 @@ pub struct SearchDeadline {
     remaining: Duration,
 }
 impl SearchDeadline {
-    pub fn new(remaining: Duration) -> Result<Self, AtmError> {
+    pub fn new(remaining: Duration) -> Result<Self, Error> {
         if remaining.is_zero() {
-            return Err(AtmError::validation("search deadline must be non-zero"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "search deadline must be non-zero",
+            ));
         }
         Ok(Self { remaining })
     }
@@ -584,7 +600,7 @@ pub struct MessageSearchPage {
 /// Fixed, backend-controlled search capability. `atm-storage-rusqlite` owns
 /// the production FTS implementation; test contracts use the allowlisted fake.
 pub trait MessageSearchStore: sealed::Sealed + Send + Sync {
-    fn search(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, AtmError>;
+    fn search(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, Error>;
 }
 
 /// Tokio-safe companion for the same semantic capability.
@@ -594,7 +610,7 @@ pub trait AsyncMessageSearchStore: MessageSearchStore {
         &self,
         query: MessageSearchQuery,
         deadline: SearchDeadline,
-    ) -> Result<MessageSearchPage, AtmError>;
+    ) -> Result<MessageSearchPage, Error>;
 }
 
 #[cfg(any(test, feature = "test-utils"))]

@@ -1,6 +1,7 @@
 //! Test-only in-memory search implementation.
 #[cfg(any(test, feature = "test-utils"))]
 mod implementation {
+    use sc_error::Error;
 
     use super::super::*;
     use std::collections::BTreeMap;
@@ -62,7 +63,7 @@ mod implementation {
     impl sealed::Sealed for InMemoryMessageSearchStore {}
 
     impl MessageSearchStore for InMemoryMessageSearchStore {
-        fn search(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, AtmError> {
+        fn search(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, Error> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             query.validate()?;
             let cursor = query
@@ -109,9 +110,11 @@ mod implementation {
             &self,
             query: MessageSearchQuery,
             deadline: SearchDeadline,
-        ) -> Result<MessageSearchPage, AtmError> {
+        ) -> Result<MessageSearchPage, Error> {
             if deadline.remaining().is_zero() {
-                return Err(AtmError::validation("search deadline must be non-zero"));
+                return Err(atm_error::atm_message_validation_failed_default(
+                    "search deadline must be non-zero",
+                ));
             }
             self.search(&query)
         }
@@ -457,7 +460,7 @@ mod implementation {
     fn encode_fake_cursor(
         record: &StoredSearchMatch,
         query: &MessageSearchQuery,
-    ) -> Result<SearchCursor, AtmError> {
+    ) -> Result<SearchCursor, Error> {
         SearchCursor::new(
             serde_json::to_string(&FakeCursorTuple(
                 query_signature(query),
@@ -473,12 +476,14 @@ mod implementation {
     fn decode_fake_cursor(
         cursor: &SearchCursor,
         query: &MessageSearchQuery,
-    ) -> Result<FakeCursorTuple, AtmError> {
+    ) -> Result<FakeCursorTuple, Error> {
         let tuple = serde_json::from_str::<FakeCursorTuple>(cursor.as_str()).map_err(|_| {
-            AtmError::validation("search cursor is malformed or belongs to a different query")
+            atm_error::atm_message_validation_failed_default(
+                "search cursor is malformed or belongs to a different query",
+            )
         })?;
         if tuple.0 != query_signature(query) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "search cursor is malformed or belongs to a different query",
             ));
         }

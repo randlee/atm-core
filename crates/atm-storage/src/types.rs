@@ -1,13 +1,13 @@
+use sc_error::Error;
 use std::fmt;
 use std::ops::Deref;
+use std::result::Result;
 use std::str::FromStr;
-use std::{error::Error, result::Result};
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::error::AtmError;
 use crate::template_workflow::TemplateVariableName;
 use crate::validation::{validate_agent_at_team, validate_path_segment};
 
@@ -43,11 +43,11 @@ impl fmt::Display for SessionIdError {
     }
 }
 
-impl Error for SessionIdError {}
+impl std::error::Error for SessionIdError {}
 
 impl SessionIdError {
-    pub const fn code(&self) -> crate::error_codes::AtmErrorCode {
-        crate::error_codes::AtmErrorCode::MessageValidationFailed
+    pub const fn code(&self) -> sc_error::Code {
+        atm_error::ATM_MESSAGE_VALIDATION_FAILED
     }
 }
 
@@ -136,10 +136,10 @@ impl fmt::Debug for LocalCapability {
 }
 
 impl LocalCapability {
-    pub fn generate() -> Result<Self, AtmError> {
+    pub fn generate() -> Result<Self, Error> {
         let mut bytes = [0; LOCAL_CAPABILITY_BYTES];
         getrandom::fill(&mut bytes).map_err(|source| {
-            AtmError::daemon_unavailable(format!(
+            atm_error::atm_daemon_unavailable_default(format!(
                 "failed to generate local HTTP capability: {source}"
             ))
         })?;
@@ -150,19 +150,21 @@ impl LocalCapability {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.0)
     }
 
-    pub fn parse_base64url(value: &str) -> Result<Self, AtmError> {
+    pub fn parse_base64url(value: &str) -> Result<Self, Error> {
         Self::decode_base64url(value)
     }
 
-    fn decode_base64url(value: &str) -> Result<Self, AtmError> {
+    fn decode_base64url(value: &str) -> Result<Self, Error> {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(value)
             .map_err(|source| {
-                AtmError::local_http_capability_invalid("local HTTP capability is not base64url")
-                    .with_cause(source)
+                atm_error::atm_local_http_capability_invalid(
+                    "local HTTP capability is not base64url",
+                )
+                .with_source(source)
             })?;
         let bytes: [u8; LOCAL_CAPABILITY_BYTES] = bytes.try_into().map_err(|_| {
-            AtmError::local_http_capability_invalid(
+            atm_error::atm_local_http_capability_invalid(
                 "local HTTP capability must decode to exactly 32 bytes",
             )
         })?;
@@ -198,7 +200,8 @@ impl<'de> Deserialize<'de> for LocalCapability {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::parse_base64url(&value).map_err(serde::de::Error::custom)
+        Self::parse_base64url(&value)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -208,10 +211,12 @@ impl<'de> Deserialize<'de> for LocalCapability {
 pub struct OwnerGeneration(String);
 
 impl OwnerGeneration {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         value.parse::<ulid::Ulid>().map_err(|_| {
-            AtmError::validation("graft receiver owner generation must be a valid ULID")
+            atm_error::atm_message_validation_failed_default(
+                "graft receiver owner generation must be a valid ULID",
+            )
         })?;
         Ok(Self(value))
     }
@@ -242,7 +247,8 @@ impl<'de> Deserialize<'de> for OwnerGeneration {
     where
         D: Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        Self::new(String::deserialize(deserializer)?)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -261,16 +267,16 @@ impl TemplateSha {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when `value` is not exactly 64 lowercase
+    /// Returns [`Error`] when `value` is not exactly 64 lowercase
     /// hexadecimal characters.
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let is_lower_hex = value.len() == 64
             && value
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
         if !is_lower_hex {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "template SHA must be exactly 64 lowercase hexadecimal characters",
             ));
         }
@@ -291,7 +297,7 @@ impl TemplateSha {
 }
 
 impl FromStr for TemplateSha {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
@@ -335,7 +341,7 @@ impl TemplateFrontmatter {
     ///
     /// The raw `metadata` map remains available for general template authoring
     /// data, while workflow-facing consumers use these validated fields.
-    pub fn with_normalized_workflow_metadata(mut self) -> Result<Self, AtmError> {
+    pub fn with_normalized_workflow_metadata(mut self) -> Result<Self, Error> {
         let declaration =
             crate::template_workflow::TemplateTagDeclaration::from_frontmatter(&self)?;
         self.template_tags = declaration.tags;
@@ -344,11 +350,10 @@ impl TemplateFrontmatter {
     }
 
     /// Ensures pre-parsed metadata still matches the immutable raw metadata.
-    pub fn validate_workflow_metadata(&self) -> Result<(), AtmError> {
+    pub fn validate_workflow_metadata(&self) -> Result<(), Error> {
         let declaration = crate::template_workflow::TemplateTagDeclaration::from_frontmatter(self)?;
         if self.template_tags != declaration.tags || self.workflow != declaration.workflow {
-            return Err(AtmError::new(
-                crate::AtmErrorCode::TemplateWorkflowInvalid,
+            return Err(atm_error::template_workflow_invalid(
                 "template workflow metadata must be normalized before catalog admission",
             ));
         }
@@ -414,7 +419,7 @@ impl AgentName {
 }
 
 impl FromStr for AgentName {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
@@ -429,7 +434,9 @@ impl<'de> Deserialize<'de> for AgentName {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -483,7 +490,7 @@ impl ChatId {
 }
 
 impl FromStr for ChatId {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
@@ -498,7 +505,9 @@ impl<'de> Deserialize<'de> for ChatId {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -539,12 +548,14 @@ impl HostName {
 }
 
 impl FromStr for HostName {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(AtmError::address_parse("host must not be empty"));
+            return Err(atm_error::atm_address_parse_failed(
+                "host must not be empty",
+            ));
         }
         for label in trimmed.split('.') {
             validate_path_segment(label, "host label")?;
@@ -559,7 +570,9 @@ impl<'de> Deserialize<'de> for HostName {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -585,17 +598,19 @@ impl AgentIdentity {
 }
 
 impl FromStr for AgentIdentity {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(AtmError::address_parse("agent identity must not be empty"));
+            return Err(atm_error::atm_address_parse_failed(
+                "agent identity must not be empty",
+            ));
         }
         let (agent, chat_id) = match trimmed.split_once(':') {
             Some((agent, chat_id)) => {
                 if chat_id.contains(':') {
-                    return Err(AtmError::address_parse(
+                    return Err(atm_error::atm_address_parse_failed(
                         "agent identity may contain only one ':'",
                     ));
                 }
@@ -622,7 +637,7 @@ impl fmt::Display for AgentIdentity {
 pub struct AgentId(String);
 
 impl AgentId {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let trimmed = value.trim();
         validate_agent_at_team(trimmed, "agent id")?;
@@ -643,7 +658,7 @@ impl AgentId {
 }
 
 impl FromStr for AgentId {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
@@ -656,7 +671,9 @@ impl<'de> Deserialize<'de> for AgentId {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -706,7 +723,7 @@ impl TeamName {
 }
 
 impl FromStr for TeamName {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
@@ -721,7 +738,9 @@ impl<'de> Deserialize<'de> for TeamName {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -772,12 +791,14 @@ impl TaskId {
 }
 
 impl FromStr for TaskId {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(AtmError::validation("task id must not be blank"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "task id must not be blank",
+            ));
         }
         Ok(Self(trimmed.to_string()))
     }
@@ -789,7 +810,9 @@ impl<'de> Deserialize<'de> for TaskId {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -827,10 +850,10 @@ const MAX_PANE_ID_BYTES: usize = 256;
 pub struct ModelName(String);
 
 impl ModelName {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.len() > MAX_MODEL_NAME_BYTES {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "model must be at most {MAX_MODEL_NAME_BYTES} bytes"
             )));
         }
@@ -856,7 +879,7 @@ impl<'de> Deserialize<'de> for ModelName {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
+        Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -891,24 +914,28 @@ impl fmt::Display for ModelName {
 pub struct PaneId(String);
 
 impl PaneId {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(AtmError::validation("pane id must not be blank"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "pane id must not be blank",
+            ));
         }
         if trimmed.len() > MAX_PANE_ID_BYTES {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "pane id must be at most {MAX_PANE_ID_BYTES} bytes"
             )));
         }
         Ok(Self(trimmed.to_string()))
     }
 
-    pub fn from_cli(value: &str) -> Result<Self, AtmError> {
+    pub fn from_cli(value: &str) -> Result<Self, Error> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(AtmError::validation("pane id must not be blank"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "pane id must not be blank",
+            ));
         }
         let normalized = if trimmed.starts_with('%') || trimmed.contains(':') {
             trimmed.to_string()
@@ -933,7 +960,7 @@ impl<'de> Deserialize<'de> for PaneId {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
+        Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
