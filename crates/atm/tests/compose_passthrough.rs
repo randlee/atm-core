@@ -96,9 +96,14 @@ fn compose_matches_validation_failure_status_and_diagnostic() {
     let passthrough = run_atm(&["compose", "--template", template]);
 
     assert_eq!(
-        passthrough.status.code(),
         direct.status.code(),
-        "validation failure must retain sc-compose's exit code"
+        Some(2),
+        "sc-compose validation exit code"
+    );
+    assert_eq!(
+        passthrough.status.code(),
+        Some(3),
+        "ADR-061 assigns ATM's missing-variable error to the argument class"
     );
     assert!(
         passthrough.stdout.is_empty(),
