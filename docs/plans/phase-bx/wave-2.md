@@ -4,7 +4,7 @@ Wave design for `plan.toml` wave 2 (`plan-wave-design`). Evidence: `error-classi
 
 Every module section below is cited by its bead (`Design: docs/plans/phase-bx/wave-2.md#<bead id>`). Sprint record lists are in `plan.toml` (`[[wave.sprint]]`).
 
-Common to every consumer bead: the `AtmError` to `sc_error::Error` rename is mechanical and compiler-checked. Replace `AtmError` with `sc_error::Error`, `AtmErrorCode::X` with the constant named by its wire string, for example `atm_error::ATM_MEMBER_NOT_FOUND` or `atm_error::REMOTE_DELIVERY_UNCONFIRMED` (rows whose name would collide use a `wire` clause), `e.code() == AtmErrorCode::X` with `e.is(<that constant>)`, `e.remediation()`/recovery text with `e.fields().hints`, `with_cause(c)` with `with_source(..)`. No `PartialEq` on `Error`: compare by `is(code)`. A dependent adds `sc-error` (floor `>= 0.2.2`) and `atm-error` to its own `Cargo.toml`. Net line budgets are production lines only; the rename itself is line-neutral.
+Common to every consumer bead: the `AtmError` to `sc_error::Error` rename is mechanical and compiler-checked. Replace `AtmError` with `sc_error::Error`, `AtmErrorCode::X` with the constant named by its wire string, for example `atm_error::ATM_MEMBER_NOT_FOUND` or `atm_error::REMOTE_DELIVERY_UNCONFIRMED` (rows whose name would collide use a `wire` clause), `e.code() == AtmErrorCode::X` with `e.is(<that constant>)`, `e.remediation()`/recovery text with `e.fields().hints`, `with_cause(c)` with `with_source(..)`. No `PartialEq` on `Error`: compare by `is(code)`. Net line budgets are production lines only; the rename itself is line-neutral.
 
 Not compiler-checked, so every consumer applies these exactly: AtmError Display, `to_string()`, `into_message()` and `message()` where the text reaches a user, a log field or stderr become `atm_error::render(&e)` (sc_error::Error's Display omits hints); `detail()` becomes `e.fields().message`; `remediation()` becomes `e.fields().hints.join("; ")`; a struct that holds `Error` or `Option<Error>` and derives PartialEq drops PartialEq and its tests compare with `is(code)`; a field typed `AtmErrorCode` becomes `sc_error::Code` with `#[serde(with = "atm_error::code_serde")]` (or `::option`); a `match`/`matches!` over codes becomes `is()` or an atm-error predicate. Tests that assert recovery text inside `.message()` port to `render()`. A dependent adds `sc-error` and `atm-error` to its own crate `Cargo.toml` only; the root `Cargo.toml` belongs to w2_codes.
 
@@ -71,15 +71,15 @@ impl ErrorWire {
 pub struct UnknownAtmErrorCode(pub String);
 ```
 
-Tests: `uncovered_classes(ATM_STATUS, CLASSES)` and `uncovered_classes(ATM_EXIT, CLASSES)` equal exactly the documented defaulting classes; wire strings equal `error-classification.json`; row count 154; class per row equals the json; for each hint shape (static row hint, placeholder hint, hint-free row, extra `with_hint`, context-prefixed message, with cause) `of -> JSON -> into_error -> of` is the identity, its JSON equals today's AtmError serialization, and `render` equals today's AtmError Display; `observability_bootstrap` renders exactly one `Recovery:` line for each of its four detail cases; `code_serde` round-trips every row and rejects an unknown string; `is_delivery_uncertain` matches today's DELIVERY_UNCERTAIN_CODES set; once the sc-error 0.2.2 gate closes, these tests run against the published crate before the bead closes; `duplicate_wires` and `empty_hints` are empty except rows documented as hint-free.
+Tests: `uncovered_classes(ATM_STATUS, CLASSES)` and `uncovered_classes(ATM_EXIT, CLASSES)` equal exactly the documented defaulting classes; wire strings equal `error-classification.json`; class per row equals the json; for each hint shape (static row hint, placeholder hint, hint-free row, extra `with_hint`, context-prefixed message, with cause) `of -> JSON -> into_error -> of` is the identity, its JSON equals today's AtmError serialization, and `render` equals today's AtmError Display; `observability_bootstrap` renders exactly one `Recovery:` line for each of its four detail cases; `code_serde` round-trips every row and rejects an unknown string; `is_delivery_uncertain` matches today's DELIVERY_UNCERTAIN_CODES set; `empty_hints` is empty except rows documented as hint-free.
 
-Docs: `docs/atm-error-codes.md` gains a class column and the exit/status per code. `docs/adr/ADR-061-governed-interface-schema-versioning.md` is amended with the 70 approved value changes (quote Rand, ANC-002) and the sentence that exit and status values now derive from class tables; the amendment must pass judge-jev before this bead merges. atm-core has no `.raptor` config: this bead adds the minimal config Raptor needs to load ADR-061 (it rejects the 3-digit id without it) so judge-jev can run; nothing else in `.raptor` is written.
+Docs: `docs/atm-error-codes.md` gains a class column. `docs/adr/ADR-061-governed-interface-schema-versioning.md` is amended with the 70 approved value changes (quote Rand, ANC-002) and the sentence that exit and status values now derive from class tables; the amendment must pass judge-jev before this bead merges. atm-core has no `.raptor` config: this bead adds the minimal config Raptor needs to load ADR-061 (it rejects the 3-digit id without it) so judge-jev can run; nothing else in `.raptor` is written.
 
 Closure: the dev bead closes at the pushed head of the `crates/atm-error` code, which is all the dependents wait for. judge-jev on the ADR-061 amendment, `docs/atm-error-codes.md` and `.raptor` runs against that head; its PASS is required before the wave PR merges, not before dependents start.
 
 Workspace `Cargo.toml` (and `Cargo.lock`) `[workspace.dependencies]` gains `sc-error`, `sc-error-cli`, `sc-error-http` floors `>= 0.2.2` (this bead is their only owner); `atm-error/Cargo.toml` uses them.
 
-Budget `-50`: removes ~640 lines (`error_codes.rs`, lib.rs match tables), adds ~590 (154 rows of 3 lines, tables, wire struct, four functions).
+Budget `-50`.
 
 ## w2_storage (atm-storage)
 
@@ -98,7 +98,7 @@ Constructors that were wrappers become the generated row constructors (`atm_erro
 
 Mechanical rename per the common rules, one crate per bead. Delivered signatures: none new; public fns now return `Result<_, sc_error::Error>`. Per-module specifics:
 
-- <a id="w2_core"></a>w2_core (atm-core): `atm_core::error` module (the `AtmError` re-export) is deleted; callers import `sc_error::Error`. `remediation()` users (doctor/mod.rs, doctor/report.rs findings, `read/render.rs`, `send_to.rs`) use `fields().hints.join("; ")`. Test: a doctor finding built from a local error and from the same error after `ErrorWire::of` + `into_error` has today's remediation string. Budget `0`.
+- <a id="w2_core"></a>w2_core (atm-core): `atm_core::error` module (the `AtmError` re-export) is deleted; callers import `sc_error::Error`. `remediation()` users (doctor/mod.rs, doctor/report.rs findings, `read/render.rs`, `send_to.rs`) use `fields().hints.join("; ")`. Budget `0`.
 - w2_rusqlite (atm-storage-rusqlite): `AtmError::...` conversions from rusqlite errors become the matching `atm_error` row constructors. Schema, migrations, `user_version` unchanged. Budget `0`.
 - w2_client (atm-daemon-client): deserialize `{code,message}` bodies with `atm_error::ErrorWire` then `into_error()`. Budget `0`.
 - w2_runtime, w2_cron, w2_minor (atm-graft), w2_herdr, w2_obs: `is()` comparisons and constructor imports only. Budget `0` each.
@@ -108,11 +108,10 @@ Mechanical rename per the common rules, one crate per bead. Delivered signatures
 ## w2_arch (atm-architecture)
 
 Source-text tests in `tests/boundary_enforcement.rs` read files this wave deletes; they fail at run time, not compile time. Each keeps its invariant with a new assertion:
-- the neutral registry test (reads `atm-error/src/error_codes.rs` for `pub enum AtmErrorCode`): `crates/atm-error/src/codes.rs` holds the only `error_codes!` invocation in the workspace.
-- the no-duplicate-registry tests (`atm-storage/src/error_codes.rs`, `atm-core/src/error_codes.rs` re-export checks): no crate other than atm-error contains `error_codes!` or a `pub use atm_error` code facade.
-- the single-literal test (`atm-storage/src/error.rs` as the only module defining an AtmError literal): no crate other than atm-error calls `Error::from_code`/`Error::new` with a code literal; consumers use the generated row constructors.
+- the registry tests (neutral registry, no-duplicate-registry, which read deleted `error_codes.rs` files): one assertion, `crates/atm-error/src/codes.rs` holds the only `error_codes!` invocation in the workspace.
+- the single-literal test is deleted with the `AtmError` type it guarded.
 - the peer-wire codes test: every peer-wire code string is a row in `codes.rs`.
-- the `AtmErrorKind` forbidden-name entry stays and gains `AtmError` and `AtmErrorCode`.
+- the `AtmErrorKind` forbidden-name entry stays unchanged (the compiler rejects the deleted names).
 These are workspace-wide scans that pass only once every consumer bead has landed, so the bead validates `cargo clippy -p atm-architecture --all-targets` and its grep; `cargo test -p atm-architecture` runs in the wave quality review's `cargo test --workspace`. The grep excludes the forbidden-name list itself. Budget `0`.
 
 ## w2_template (atm-template-sc-compose)
