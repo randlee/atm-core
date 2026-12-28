@@ -73,13 +73,15 @@ pub struct UnknownAtmErrorCode(pub String);
 
 Tests: `uncovered_classes(ATM_STATUS, CLASSES)` and `uncovered_classes(ATM_EXIT, CLASSES)` equal exactly the documented defaulting classes; wire strings equal `error-classification.json`; class per row equals the json; for each hint shape (static row hint, placeholder hint, hint-free row, extra `with_hint`, context-prefixed message, with cause) `of -> JSON -> into_error -> of` is the identity, its JSON equals today's AtmError serialization, and `render` equals today's AtmError Display; `observability_bootstrap` renders exactly one `Recovery:` line for each of its four detail cases; `code_serde` round-trips every row and rejects an unknown string; `is_delivery_uncertain` matches today's DELIVERY_UNCERTAIN_CODES set; `empty_hints` is empty except rows documented as hint-free.
 
+Value test (table-driven, deterministic, no timing): one test loads `error-classification.json` (`include_str!`) and for each of the 154 codes asserts `sc_error_cli::exit_code(&row_error, ATM_EXIT)` equals `exit_new` and `sc_error_http::status_or(&row_error, ATM_STATUS, 503)` equals `status_new`, so a wrong table entry fails here, and asserts the row count is exactly 154 (no code skipped).
+
 Docs: `docs/atm-error-codes.md` gains a class column. `docs/adr/ADR-061-governed-interface-schema-versioning.md` is amended with the 70 approved value changes (quote Rand, ANC-002) and the sentence that exit and status values now derive from class tables; the amendment must pass judge-jev before this bead merges. atm-core has no `.raptor` config: this bead adds the minimal config Raptor needs to load ADR-061 (it rejects the 3-digit id without it) so judge-jev can run; nothing else in `.raptor` is written.
 
 Closure: the dev bead closes at the pushed head of the `crates/atm-error` code, which is all the dependents wait for. judge-jev on the ADR-061 amendment, `docs/atm-error-codes.md` and `.raptor` runs against that head; its PASS is required before the wave PR merges, not before dependents start.
 
 Workspace `Cargo.toml` (and `Cargo.lock`) `[workspace.dependencies]` gains `sc-error`, `sc-error-cli`, `sc-error-http` floors `>= 0.2.2` (this bead is their only owner); `atm-error/Cargo.toml` uses them.
 
-Budget `-50`.
+Budget `-50` production; the value test (about 40 lines) is test code and counted separately.
 
 ## w2_storage (atm-storage)
 
@@ -137,7 +139,9 @@ fn error_response(error: &sc_error::Error) -> (StatusCode, HttpErrorBody) {
 }
 ```
 
-Delete `is_validation` and the `LocalHttp*` matches. Update `error_response_maps_hook_codes_to_400_and_503` to the table values. Never `sc_error_http::response` (it changes the body). Budget `-15`.
+Delete `is_validation` and the `LocalHttp*` matches. Update `error_response_maps_hook_codes_to_400_and_503` to the table values. Never `sc_error_http::response` (it changes the body).
+
+Changed-status tests call the real `error_response` (no mock, no server, no timing) and assert both the status and the unchanged `HttpErrorBody` `{code,message}` (code is the wire string, message is `render(error)`, no other field). One case per changed group, status old 503 and new 400: ARGUMENT `ATM_IDENTITY_UNAVAILABLE`, CONFLICT `ATM_IDENTITY_CONFLICT`, NOT_FOUND `ATM_MEMBER_NOT_FOUND`, PERMISSION `ATM_PEER_AUTHENTICATION_FAILED`; plus one unchanged case (a CONFIG code stays 503). The 154-code value assertions live in w2_codes. Budget `-15` production; about 50 test lines counted separately.
 
 ## w2_cli (atm)
 
