@@ -52,7 +52,7 @@ struct ImplVisitor {
 
 impl<'ast> Visit<'ast> for ImplVisitor {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if item.trait_.as_ref().is_some_and(|(_, path, _)| {
+        if item.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == TRAIT)

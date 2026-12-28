@@ -629,7 +629,7 @@ impl<'ast> Visit<'ast> for QueueMarkerClearVisitor {
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
         let previous = self.in_pending_nudge_store_impl;
-        self.in_pending_nudge_store_impl = node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        self.in_pending_nudge_store_impl = node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == "PendingNudgeStore")
@@ -903,7 +903,7 @@ struct IngressWriteSideEffectVisitor {
 
 impl<'ast> Visit<'ast> for IngressWriteSideEffectVisitor {
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        if node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        if node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments.last().is_some_and(|segment| {
                 matches!(
                     segment.ident.to_string().as_str(),
@@ -914,7 +914,7 @@ impl<'ast> Visit<'ast> for IngressWriteSideEffectVisitor {
             let trait_name = node
                 .trait_
                 .as_ref()
-                .and_then(|(_, path, _)| path.segments.last())
+                .and_then(|(path, _)| path.segments.last())
                 .expect("trait segment checked above")
                 .ident
                 .to_string();
@@ -979,12 +979,12 @@ enum FunctionBinding {
 
 impl<'ast> Visit<'ast> for HostRoutingVisitor {
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        let is_message_writer = node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        let is_message_writer = node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == "MessageWriter")
         });
-        let is_post_write_router = node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        let is_post_write_router = node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == "PostWriteRouter")
@@ -3947,7 +3947,7 @@ struct HerdrEndpointDoctorImplementationVisitor {
 impl<'ast> Visit<'ast> for HerdrEndpointDoctorImplementationVisitor {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         if !self.in_test_module
-            && item.trait_.as_ref().is_some_and(|(_, path, _)| {
+            && item.trait_.as_ref().is_some_and(|(path, _)| {
                 path.segments
                     .last()
                     .is_some_and(|segment| segment.ident == "HerdrEndpointDoctor")
@@ -3976,7 +3976,7 @@ struct HerdrBreakerDoctorImplementationVisitor {
 impl<'ast> Visit<'ast> for HerdrBreakerDoctorImplementationVisitor {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         if !self.in_test_module
-            && item.trait_.as_ref().is_some_and(|(_, path, _)| {
+            && item.trait_.as_ref().is_some_and(|(path, _)| {
                 path.segments
                     .last()
                     .is_some_and(|segment| segment.ident == "HerdrBreakerDoctor")
@@ -4660,7 +4660,7 @@ fn av3_async_mailbox_runtime_impl_region(source: &str) -> String {
                     .any(is_test_configuration_attribute)
                     && implementation.self_ty.to_token_stream().to_string()
                         == "StorageAsyncMailboxRuntime"
-                    && implementation.trait_.as_ref().is_some_and(|(_, path, _)| {
+                    && implementation.trait_.as_ref().is_some_and(|(path, _)| {
                         path.segments
                             .last()
                             .is_some_and(|segment| segment.ident == "AsyncMailboxRuntime")

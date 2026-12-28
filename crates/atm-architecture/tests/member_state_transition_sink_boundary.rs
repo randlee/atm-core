@@ -153,7 +153,7 @@ impl<'ast> Visit<'ast> for SinkImplVisitor {
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
         if !self.in_test_module
-            && node.trait_.as_ref().is_some_and(|(_, path, _)| {
+            && node.trait_.as_ref().is_some_and(|(path, _)| {
                 path.segments
                     .last()
                     .is_some_and(|segment| segment.ident == TRAIT_NAME)
