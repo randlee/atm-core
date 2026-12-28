@@ -322,7 +322,7 @@ fn defaults_preserve_existing_text_and_rendered_converts_both_ways() {
             format!("invalid\n  Recovery: {DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT}"),
         ),
         (
-            template_content_not_utf8_default(),
+            template_content_not_utf8(),
             "Correct the invalid ATM request or state before retrying.".to_owned(),
         ),
     ] {

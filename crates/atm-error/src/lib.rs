@@ -89,10 +89,6 @@ pub fn atm_daemon_connection_saturated_default(detail: impl std::fmt::Display) -
 pub fn atm_message_validation_failed_default(detail: impl std::fmt::Display) -> sc_error::Error {
     atm_message_validation_failed(detail).with_hint(DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT)
 }
-/// Construct the historical UTF-8 diagnostic without an extra recovery line.
-pub fn template_content_not_utf8_default() -> sc_error::Error {
-    template_content_not_utf8()
-}
 /// Display an error in ATM's established message and recovery format.
 #[derive(Debug, Clone)]
 pub struct Rendered(pub sc_error::Error);
