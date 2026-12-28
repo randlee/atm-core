@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use atm_core::atm_temp::EnvSource;
 use atm_core::boundary::{HookExitCause, HookTarget};
-use atm_core::error::AtmError;
 
 use super::{
     DaemonHookRunner, HookDeadlineSource, SpawnFailure, SpawnSpec, SpawnedOutput, hook_env,
     missing, spawn_with_deadline,
 };
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 use crate::process_deadline::spawn_until;
 
 struct CapturedEnv<'a>(&'a [(std::ffi::OsString, std::ffi::OsString)]);
@@ -30,27 +29,33 @@ impl DaemonHookRunner {
         &self,
         target: &HookTarget,
         hook: &str,
-    ) -> Result<SpawnSpec, AtmError> {
+    ) -> Result<SpawnSpec, sc_error::Error> {
         for (path, directory) in [
             (target.cwd.clone(), true),
             (target.cwd.join(&target.module_path), false),
         ] {
             let metadata = tokio::fs::metadata(&path).await.map_err(|error| {
-                AtmError::hook_exit(HookExitCause::Spawn {
-                    path: path.clone(),
-                    cause: error.to_string(),
-                })
+                atm_error::atm_hook_exit(
+                    (HookExitCause::Spawn {
+                        path: path.clone(),
+                        cause: error.to_string(),
+                    })
+                    .to_string(),
+                )
             })?;
             if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
-                return Err(AtmError::hook_exit(HookExitCause::Spawn {
-                    path,
-                    cause: if directory {
-                        "not a directory"
-                    } else {
-                        "not a regular file"
-                    }
-                    .into(),
-                }));
+                return Err(atm_error::atm_hook_exit(
+                    (HookExitCause::Spawn {
+                        path,
+                        cause: if directory {
+                            "not a directory"
+                        } else {
+                            "not a regular file"
+                        }
+                        .into(),
+                    })
+                    .to_string(),
+                ));
             }
         }
         let env = hook_env(
@@ -65,6 +70,8 @@ impl DaemonHookRunner {
             args: vec![target.module_path.as_os_str().into(), hook.into()],
             env,
             cwd: target.cwd.clone(),
+            #[cfg(test)]
+            stdin_pending: None,
         })
     }
 
@@ -74,7 +81,7 @@ impl DaemonHookRunner {
         hook: &str,
         budget: Duration,
         started: tokio::time::Instant,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, AtmError> {
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, sc_error::Error> {
         let permit = self.permits.clone().acquire_owned();
         match &self.deadline_source {
             HookDeadlineSource::System => tokio::time::timeout(budget, permit)
@@ -86,13 +93,16 @@ impl DaemonHookRunner {
                         elapsed_ms = started.elapsed().as_millis() as u64,
                         outcome = "permit_timeout", "hook concurrency limit reached"
                     );
-                    AtmError::hook_timeout(&target.phase, "hook concurrency limit reached")
+                    atm_error::atm_hook_timeout(
+                        target.phase.as_str(),
+                        "hook concurrency limit reached",
+                    )
                 })?
                 .map_err(|_| missing("hook semaphore closed")),
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             HookDeadlineSource::Controlled(deadline) => tokio::select! {
                 permit = permit => permit.map_err(|_| missing("hook semaphore closed")),
-                _ = deadline.wait_for_advance() => Err(AtmError::hook_timeout(&target.phase, "hook concurrency limit reached")),
+                _ = deadline.wait_for_advance() => Err(atm_error::atm_hook_timeout(target.phase.as_str(), "hook concurrency limit reached")),
             },
         }
     }
@@ -105,8 +115,13 @@ impl DaemonHookRunner {
     ) -> Result<SpawnedOutput, SpawnFailure> {
         match &self.deadline_source {
             HookDeadlineSource::System => spawn_with_deadline(spec, stdin, remaining).await,
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             HookDeadlineSource::Controlled(deadline) => {
+                #[cfg(test)]
+                let spec = SpawnSpec {
+                    stdin_pending: Some(deadline.stdin_observer()),
+                    ..spec
+                };
                 spawn_until(spec, stdin, deadline.wait_for_process_advance())
                     .await
                     .map_err(|failure| match failure {

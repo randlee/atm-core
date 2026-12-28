@@ -1,6 +1,5 @@
 //! Production SQLite diagnostics retained by the AW.1 tracing bridge.
 
-use atm_storage::AtmError;
 use atm_storage_rusqlite::{
     SqliteObservability, SqliteObservabilityEvent, SqliteObservabilityOutcome,
 };
@@ -9,7 +8,7 @@ use atm_storage_rusqlite::{
 pub(crate) struct DaemonSqliteObservability;
 
 impl SqliteObservability for DaemonSqliteObservability {
-    fn emit(&self, event: SqliteObservabilityEvent) -> Result<(), AtmError> {
+    fn emit(&self, event: SqliteObservabilityEvent) -> Result<(), sc_error::Error> {
         let code = diagnostic_code(event.action, event.outcome);
         match event.outcome {
             SqliteObservabilityOutcome::Timeout => tracing::warn!(

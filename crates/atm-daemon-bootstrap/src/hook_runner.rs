@@ -21,7 +21,7 @@ use atm_core::boundary::{
     PhaseId, sealed,
 };
 use atm_core::doctor::hooks::{HookDoctorReply, HookDoctorRequest};
-use atm_core::error::AtmError;
+
 use atm_core::hook::{
     CronHookOutcome, CronStopReply, HookReply, HookRequest, parse_cron_stop_reply,
     parse_cron_tick_reply,
@@ -34,10 +34,10 @@ use crate::process_deadline::{
     SpawnFailure, SpawnSpec, SpawnedOutput, spawn_with_deadline, stderr_tail,
 };
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "hook_runner/controlled_deadline.rs"]
 mod controlled_deadline;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use controlled_deadline::ControlledHookDeadline;
 #[path = "hook_runner/execution.rs"]
 mod execution;
@@ -45,7 +45,7 @@ mod execution;
 #[derive(Debug, Clone)]
 enum HookDeadlineSource {
     System,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     Controlled(Arc<ControlledHookDeadline>),
 }
 
@@ -59,14 +59,14 @@ pub const HOOK_CONCURRENCY_MAX: usize = 16;
 /// environment.
 #[derive(Debug)]
 pub struct DaemonHookRunner {
-    base_env: Result<Vec<(OsString, OsString)>, AtmError>,
-    python: Result<PathBuf, AtmError>,
+    base_env: Result<Vec<(OsString, OsString)>, sc_error::Error>,
+    python: Result<PathBuf, sc_error::Error>,
     permits: Arc<Semaphore>,
     deadline_source: HookDeadlineSource,
 }
 
-fn missing(detail: impl Into<String>) -> AtmError {
-    AtmError::hook_exit(HookExitCause::Missing(detail.into()))
+fn missing(detail: impl Into<String>) -> sc_error::Error {
+    atm_error::atm_hook_exit((HookExitCause::Missing(detail.into())).to_string())
 }
 
 // On Windows `ProcessEnvSource` (std::env::var) matches names case-insensitively, so `Path` satisfies `PATH`.
@@ -74,7 +74,7 @@ fn missing(detail: impl Into<String>) -> AtmError {
 fn base_environment(
     env: &dyn EnvSource,
     windows: bool,
-) -> Result<Vec<(OsString, OsString)>, AtmError> {
+) -> Result<Vec<(OsString, OsString)>, sc_error::Error> {
     let keys: &[&str] = if windows {
         &["PATH", "HOME", "SystemRoot", "USERPROFILE"]
     } else {
@@ -97,7 +97,7 @@ pub(crate) fn hook_env(
     phase: &PhaseId,
     windows: bool,
     cron: bool,
-) -> Result<Vec<(OsString, OsString)>, AtmError> {
+) -> Result<Vec<(OsString, OsString)>, sc_error::Error> {
     let mut values = base_environment(env, windows)?;
     if cron {
         values.push(("ATM_IDENTITY".into(), "cron".into()));
@@ -123,7 +123,10 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-fn resolve_python(base: &[(OsString, OsString)], env: &dyn EnvSource) -> Result<PathBuf, AtmError> {
+fn resolve_python(
+    base: &[(OsString, OsString)],
+    env: &dyn EnvSource,
+) -> Result<PathBuf, sc_error::Error> {
     let path = base
         .iter()
         .find(|(key, _)| key == "PATH")
@@ -164,7 +167,7 @@ impl DaemonHookRunner {
         Self::with_limit_and_deadline(env, permits, HookDeadlineSource::System)
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_controlled_deadline(
         env: &dyn EnvSource,
         deadline: Arc<ControlledHookDeadline>,
@@ -199,9 +202,9 @@ impl DaemonHookRunner {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<SpawnedOutput, AtmError> {
+    ) -> Result<SpawnedOutput, sc_error::Error> {
         let stdin = serde_json::to_vec(request)
-            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
+            .map_err(|error| atm_error::atm_hook_malformed(error.to_string()))?;
         self.execute(target, request.hook.as_str(), stdin, deadline, false)
             .await
     }
@@ -213,7 +216,7 @@ impl DaemonHookRunner {
         stdin: Vec<u8>,
         deadline: RequestDeadline,
         doctor: bool,
-    ) -> Result<SpawnedOutput, AtmError> {
+    ) -> Result<SpawnedOutput, sc_error::Error> {
         let started_at = tokio::time::Instant::now();
         let remaining = deadline.remaining().unwrap_or_default();
         let budget = if doctor {
@@ -222,8 +225,8 @@ impl DaemonHookRunner {
             runner_budget(target.timeout_ms, remaining)
         }
         .ok_or_else(|| {
-            let error = AtmError::hook_timeout(
-                &target.phase,
+            let error = atm_error::atm_hook_timeout(
+                target.phase.as_str(),
                 if doctor {
                     "doctor budget exhausted"
                 } else {
@@ -249,7 +252,7 @@ impl DaemonHookRunner {
             HookDeadlineSource::System => {
                 remaining_spawn_budget(&target.phase, budget, started.elapsed())?
             }
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             HookDeadlineSource::Controlled(_) => budget,
         };
         let output = self
@@ -262,17 +265,16 @@ impl DaemonHookRunner {
                     subsystem = "atm_hook", team = %target.team, phase = %target.phase, hook,
                     budget_ms = budget.as_millis() as u64,
                     elapsed_ms = started_at.elapsed().as_millis() as u64,
-                    outcome = "failed", %error, "hook execution failed"
+                    outcome = "failed", error = %atm_error::render(&error), "hook execution failed"
                 );
                 error
             })?;
-        check_status(&output).map_err(|error| {
+        check_status(&output).inspect_err(|error| {
             tracing::warn!(
                 subsystem = "atm_hook", team = %target.team, phase = %target.phase, hook,
                 budget_ms = budget.as_millis() as u64, elapsed_ms = output.elapsed_ms,
-                outcome = "nonzero_exit", %error, "hook execution exited unsuccessfully"
+                outcome = "nonzero_exit", error = %atm_error::render(error), "hook execution exited unsuccessfully"
             );
-            error
         })?;
         tracing::info!(
             subsystem = "atm_hook", team = %target.team, phase = %target.phase, hook,
@@ -298,7 +300,7 @@ fn spawn_failure_error(
     timeout_ms: u32,
     budget: Duration,
     failure: SpawnFailure,
-) -> AtmError {
+) -> sc_error::Error {
     match failure {
         SpawnFailure::TimedOut {
             after_ms,
@@ -309,9 +311,9 @@ fn spawn_failure_error(
             } else {
                 "configured timeout"
             };
-            let error = AtmError::hook_timeout(
-                phase,
-                &format!("no reply within {after_ms} ms (limited by {limit})"),
+            let error = atm_error::atm_hook_timeout(
+                (phase).as_str(),
+                format!("no reply within {after_ms} ms (limited by {limit})"),
             );
             with_stderr_tail(error, &stderr_tail)
         }
@@ -319,7 +321,7 @@ fn spawn_failure_error(
     }
 }
 
-fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
+fn check_status(output: &SpawnedOutput) -> Result<(), sc_error::Error> {
     if output.status.success() {
         return Ok(());
     }
@@ -327,26 +329,37 @@ fn check_status(output: &SpawnedOutput) -> Result<(), AtmError> {
     {
         if let Some(signal) = output.status.signal() {
             return Err(with_stderr_tail(
-                AtmError::hook_exit(HookExitCause::Signal(signal)),
+                atm_error::atm_hook_exit((HookExitCause::Signal(signal)).to_string()),
                 &output.stderr,
             ));
         }
     }
-    Err(AtmError::hook_exit(HookExitCause::Exit {
-        code: output.status.code().unwrap_or(-1),
-        stderr_tail: String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned(),
-    }))
+    Err(atm_error::atm_hook_exit(
+        (HookExitCause::Exit {
+            code: output.status.code().unwrap_or(-1),
+            stderr_tail: String::from_utf8_lossy(stderr_tail(&output.stderr)).into_owned(),
+        })
+        .to_string(),
+    ))
 }
 
-fn with_stderr_tail(error: AtmError, stderr: &[u8]) -> AtmError {
+fn with_stderr_tail(error: sc_error::Error, stderr: &[u8]) -> sc_error::Error {
     with_hook_diagnostics(error, stderr, None)
 }
 
-fn with_module_stderr(error: AtmError, stderr: &[u8], module_path: &Path) -> AtmError {
+fn with_module_stderr(
+    error: sc_error::Error,
+    stderr: &[u8],
+    module_path: &Path,
+) -> sc_error::Error {
     with_hook_diagnostics(error, stderr, Some(module_path))
 }
 
-fn with_hook_diagnostics(error: AtmError, stderr: &[u8], module_path: Option<&Path>) -> AtmError {
+fn with_hook_diagnostics(
+    error: sc_error::Error,
+    stderr: &[u8],
+    module_path: Option<&Path>,
+) -> sc_error::Error {
     let tail = stderr_tail(stderr);
     if module_path.is_none() && tail.is_empty() {
         return error;
@@ -357,11 +370,12 @@ fn with_hook_diagnostics(error: AtmError, stderr: &[u8], module_path: Option<&Pa
         None => format!("stderr tail: {tail}"),
     };
     let error = if module_path.is_some() {
-        error.with_context(&diagnostic)
+        let message = format!("{diagnostic}: {}", error.message());
+        error.with_message(message)
     } else {
         error
     };
-    error.with_cause(diagnostic)
+    error.with_source(diagnostic)
 }
 
 impl sealed::Sealed for DaemonHookRunner {}
@@ -373,9 +387,9 @@ impl HookRunner for DaemonHookRunner {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<HookOutcome, AtmError> {
+    ) -> Result<HookOutcome, sc_error::Error> {
         let stdin = serde_json::to_vec(request)
-            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
+            .map_err(|error| atm_error::atm_hook_malformed(error.to_string()))?;
         let output = self
             .execute(target, request.hook.as_str(), stdin, deadline, false)
             .await?;
@@ -392,9 +406,9 @@ impl HookRunner for DaemonHookRunner {
         &self,
         target: &HookTarget,
         deadline: RequestDeadline,
-    ) -> Result<HookDoctorReply, AtmError> {
+    ) -> Result<HookDoctorReply, sc_error::Error> {
         let stdin = serde_json::to_vec(&HookDoctorRequest::for_target(target))
-            .map_err(|error| AtmError::hook_malformed(&error.to_string()))?;
+            .map_err(|error| atm_error::atm_hook_malformed(error.to_string()))?;
         let output = self
             .execute(target, "doctor", stdin, deadline, true)
             .await?;
@@ -409,7 +423,7 @@ impl CronHookRunner for DaemonHookRunner {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<CronHookOutcome, AtmError> {
+    ) -> Result<CronHookOutcome, sc_error::Error> {
         let output = self.execute_cron(target, request, deadline).await?;
         let reply = parse_cron_tick_reply(&output.stdout)
             .map_err(|error| with_stderr_tail(error, &output.stderr))?;
@@ -425,7 +439,7 @@ impl CronHookRunner for DaemonHookRunner {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<CronStopReply, AtmError> {
+    ) -> Result<CronStopReply, sc_error::Error> {
         let output = self.execute_cron(target, request, deadline).await?;
         let mut reply = parse_cron_stop_reply(&output.stdout)
             .map_err(|error| with_stderr_tail(error, &output.stderr))?;
@@ -450,11 +464,13 @@ fn remaining_spawn_budget(
     phase: &PhaseId,
     budget: Duration,
     elapsed: Duration,
-) -> Result<Duration, AtmError> {
+) -> Result<Duration, sc_error::Error> {
     budget
         .checked_sub(elapsed)
         .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| AtmError::hook_timeout(phase, "budget exhausted before spawn"))
+        .ok_or_else(|| {
+            atm_error::atm_hook_timeout((phase).as_str(), "budget exhausted before spawn")
+        })
 }
 
 #[cfg(test)]
@@ -466,7 +482,7 @@ mod tests {
 
     use atm_core::atm_temp::ProcessEnvSource;
     use atm_core::boundary::{CronSchedule, HookName, HookRegistration};
-    use atm_core::error::AtmErrorCode;
+
     use atm_core::hook::{HOOK_SCHEMA_VERSION, HookCaller};
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -660,7 +676,7 @@ mod tests {
         fn no_spawn(&self) {
             assert!(!self.target.cwd.join("fixture_request.json").exists());
         }
-        async fn run(&self) -> Result<HookOutcome, AtmError> {
+        async fn run(&self) -> Result<HookOutcome, sc_error::Error> {
             self.runner()
                 .run(
                     &self.target,
@@ -677,7 +693,6 @@ mod tests {
         assert!(format!("{:?}", fixture.runner()).starts_with("DaemonHookRunner"));
     }
 
-    #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn controlled_deadline_expires_only_after_explicit_advance() {
         let fixture = Fixture::new();
@@ -702,7 +717,7 @@ mod tests {
             .await
             .expect("runner task joins")
             .expect_err("controlled expiry");
-        assert_eq!(error.code(), AtmErrorCode::HookTimeout);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_TIMEOUT);
         fixture.no_spawn();
     }
 
@@ -743,8 +758,11 @@ mod tests {
             remaining_spawn_budget(&phase, Duration::from_millis(1), Duration::from_millis(1))
                 .unwrap_err();
         assert_eq!(
-            error.message(),
-            AtmError::hook_timeout(&phase, "budget exhausted before spawn").message()
+            atm_error::render(&error),
+            atm_error::render(&atm_error::atm_hook_timeout(
+                phase.as_str(),
+                "budget exhausted before spawn"
+            ))
         );
     }
 
@@ -782,8 +800,8 @@ mod tests {
             let mut values = unix.clone();
             values.remove(key);
             let error = hook_env(&TestEnv(values), &team, &phase, false, false).unwrap_err();
-            assert_eq!(error.code(), AtmErrorCode::HookExit);
-            assert!(error.message().contains(key));
+            assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
+            assert!(atm_error::render(&error).contains(key));
         }
         let windows = BTreeMap::from([
             ("Path".into(), "C:\\Python".into()),
@@ -807,7 +825,7 @@ mod tests {
                 hook_env(&WindowsEnv(values), &team, &phase, true, false)
                     .unwrap_err()
                     .code(),
-                AtmErrorCode::HookExit
+                atm_error::ATM_HOOK_EXIT
             );
         }
     }
@@ -935,6 +953,7 @@ mod tests {
                 ],
                 env,
                 cwd: std::env::current_dir().unwrap(),
+                stdin_pending: None,
             },
             &[],
             Duration::from_secs(60),
@@ -1004,17 +1023,19 @@ mod tests {
         fixture
             .script("import sys\nsys.stderr.write('prefix' + 'x' * 600 + 'TAIL')\nsys.exit(3)\n");
         let error = fixture.run().await.unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
-        assert!(error.message().starts_with("HOOK.EXIT: exit 3: "));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
+        assert!(atm_error::render(&error).starts_with("HOOK.EXIT: exit 3: "));
         assert_eq!(
-            error.message(),
-            AtmError::hook_exit(HookExitCause::Exit {
-                code: 3,
-                stderr_tail: format!("{}TAIL", "x".repeat(508)),
-            })
-            .message()
+            atm_error::render(&error),
+            atm_error::render(&atm_error::atm_hook_exit(
+                (HookExitCause::Exit {
+                    code: 3,
+                    stderr_tail: format!("{}TAIL", "x".repeat(508)),
+                })
+                .to_string()
+            ))
         );
-        assert!(!error.message().contains("prefix"));
+        assert!(!atm_error::render(&error).contains("prefix"));
     }
 
     #[cfg(unix)]
@@ -1024,11 +1045,13 @@ mod tests {
         fixture.script("import os,signal,sys\nsys.stderr.write('x' * 600 + 'signal-tail')\nsys.stderr.flush()\nos.kill(os.getpid(),signal.SIGKILL)\n");
         let error = fixture.run().await.unwrap_err();
         assert_eq!(
-            error.message(),
-            AtmError::hook_exit(HookExitCause::Signal(9)).message()
+            atm_error::render(&error),
+            atm_error::render(&atm_error::atm_hook_exit(
+                (HookExitCause::Signal(9)).to_string()
+            ))
         );
         assert_eq!(
-            error.cause(),
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
             Some(format!("stderr tail: {}signal-tail", "x".repeat(501)).as_str())
         );
     }
@@ -1038,8 +1061,8 @@ mod tests {
         let fixture = Fixture::new();
         fixture.script("raise ValueError('boom')\n");
         let error = fixture.run().await.unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
-        assert!(error.message().contains("ValueError: boom"));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
+        assert!(atm_error::render(&error).contains("ValueError: boom"));
     }
 
     #[tokio::test]
@@ -1048,7 +1071,7 @@ mod tests {
         fixture.script("print('not json')\n");
         assert_eq!(
             fixture.run().await.unwrap_err().code(),
-            AtmErrorCode::HookMalformed
+            atm_error::ATM_HOOK_MALFORMED
         );
     }
 
@@ -1057,18 +1080,19 @@ mod tests {
         let fixture = Fixture::new();
         fixture.script("import sys\nsys.stderr.write('task-hook-diagnostic token=planted-secret')\nprint('{')\n");
         let error = fixture.run().await.unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
-        let display = error.to_string();
-        assert_eq!(display, error.message());
-        for displayed in [error.message(), display.as_str()] {
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
+        let display = atm_error::render(&error);
+        assert_eq!(display, atm_error::ErrorWire::of(&error).message);
+        for displayed in [atm_error::render(&error), display.clone()] {
             assert!(displayed.contains(&fixture.target.module_path.display().to_string()));
             assert!(displayed.contains("task-hook-diagnostic"));
             assert!(displayed.contains("token=[REDACTED]"));
             assert!(!displayed.contains("planted-secret"));
         }
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .as_deref()
                 .expect("structured diagnostic cause")
                 .contains("task-hook-diagnostic")
         );
@@ -1088,9 +1112,9 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
         assert_eq!(
-            error.cause(),
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
             Some("stderr tail: controlled-parser-diagnostic")
         );
     }
@@ -1131,8 +1155,8 @@ mod tests {
             .0
             .insert("PATH".into(), fixture.target.cwd.to_str().unwrap().into());
         let error = fixture.run().await.unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
-        assert!(error.message().contains(if cfg!(windows) {
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
+        assert!(atm_error::render(&error).contains(if cfg!(windows) {
             "python not found on PATH"
         } else {
             "python3 not found on PATH"
@@ -1145,7 +1169,7 @@ mod tests {
         let fixture = Fixture::new();
         fs::remove_file(&fixture.target.module_path).unwrap();
         let error = fixture.run().await.unwrap_err();
-        assert!(error.message().starts_with(&format!(
+        assert!(atm_error::render(&error).starts_with(&format!(
             "HOOK.EXIT: cannot run {}: ",
             fixture.target.module_path.display()
         )));
@@ -1183,12 +1207,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(
-            error.message(),
-            AtmError::hook_timeout(
-                &fixture.target.phase,
+            atm_error::render(&error),
+            atm_error::render(&atm_error::atm_hook_timeout(
+                fixture.target.phase.as_str(),
                 "request budget exhausted before the hook ran"
-            )
-            .message()
+            ))
         );
         fixture.no_spawn();
     }
@@ -1202,8 +1225,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(
-            error.message(),
-            AtmError::hook_timeout(&fixture.target.phase, "doctor budget exhausted").message()
+            atm_error::render(&error),
+            atm_error::render(&atm_error::atm_hook_timeout(
+                fixture.target.phase.as_str(),
+                "doctor budget exhausted"
+            ))
         );
         fixture.no_spawn();
     }
@@ -1221,9 +1247,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(
-            error.message(),
-            AtmError::hook_timeout(&fixture.target.phase, "hook concurrency limit reached")
-                .message()
+            atm_error::render(&error),
+            atm_error::render(&atm_error::atm_hook_timeout(
+                fixture.target.phase.as_str(),
+                "hook concurrency limit reached"
+            ))
         );
         fixture.no_spawn();
     }
@@ -1231,27 +1259,37 @@ mod tests {
     #[tokio::test]
     async fn runner_timeout_returns_hook_timeout() {
         let mut fixture = Fixture::new();
-        // Leave about 1.1 s of runner budget after the 500 ms action reserve.
-        // This is deliberately smaller than the configured timeout so the
-        // real process failure proves execute passed its effective budget
-        // through, with enough startup headroom for the child process.
-        fixture.target.timeout_ms = 5_000;
+        fixture.target.timeout_ms = 172_800_000;
         fixture.script("import threading\nthreading.Event().wait()\n");
-        let error = fixture
-            .runner()
-            .run(
-                &fixture.target,
-                &fixture.request("task.close"),
-                RequestDeadline::after(Duration::from_millis(1_600)),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookTimeout);
-        assert!(error.message().starts_with("HOOK.TIMEOUT: phase bk: "));
+        let deadline = Arc::new(ControlledHookDeadline::new());
+        let runner = DaemonHookRunner::with_controlled_deadline(&fixture.env, deadline.clone());
+        let target = fixture.target.clone();
+        let request = fixture.request("task.close");
+        let run = tokio::spawn(async move {
+            runner
+                .run(
+                    &target,
+                    &request,
+                    RequestDeadline::after(Duration::from_secs(86_400)),
+                )
+                .await
+        });
+        deadline.wait_for_process_registration().await;
         assert!(
-            error.message().contains("(limited by request deadline)"),
-            "expected the effective request budget to limit the process timeout, got: {}",
-            error.message()
+            !run.is_finished(),
+            "the controlled deadline has not advanced"
+        );
+        deadline.advance();
+        let error = run
+            .await
+            .expect("runner task joins")
+            .expect_err("controlled timeout");
+        assert_eq!(error.code(), atm_error::ATM_HOOK_TIMEOUT);
+        let message = atm_error::render(&error);
+        assert!(message.starts_with("HOOK.TIMEOUT: phase bk: "));
+        assert!(
+            message.contains("(limited by request deadline)"),
+            "expected the effective request budget to limit the process timeout, got: {message}"
         );
     }
 
@@ -1270,7 +1308,7 @@ mod tests {
             },
         );
         assert_eq!(
-            configured_timeout_error.message(),
+            atm_error::render(&configured_timeout_error),
             concat!(
                 "HOOK.TIMEOUT: phase bk: no reply within 200 ms (limited by configured timeout)\n",
                 "  Recovery: Make the hook reply within its timeout or raise the timeout within the budget, then retry."
@@ -1289,7 +1327,7 @@ mod tests {
             },
         );
         assert_eq!(
-            request_deadline_error.message(),
+            atm_error::render(&request_deadline_error),
             concat!(
                 "HOOK.TIMEOUT: phase bk: no reply within 75 ms (limited by request deadline)\n",
                 "  Recovery: Make the hook reply within its timeout or raise the timeout within the budget, then retry."
@@ -1300,7 +1338,7 @@ mod tests {
     #[test]
     fn spawn_failure_keeps_non_timeout_error_unchanged() {
         let phase = PhaseId::parse("bk").unwrap();
-        let expected = AtmError::hook_malformed("invalid reply");
+        let expected = atm_error::atm_hook_malformed("invalid reply");
         let actual = spawn_failure_error(
             &phase,
             30000,
@@ -1308,7 +1346,10 @@ mod tests {
             SpawnFailure::Failed(expected.clone()),
         );
         assert_eq!(actual.code(), expected.code());
-        assert_eq!(actual.message(), expected.message());
+        assert_eq!(
+            atm_error::ErrorWire::of(&actual),
+            atm_error::ErrorWire::of(&expected)
+        );
     }
 
     #[tokio::test]
@@ -1332,16 +1373,33 @@ mod tests {
     #[tokio::test]
     async fn module_never_reading_stdin_times_out() {
         let mut fixture = Fixture::new();
-        fixture.target.timeout_ms = 200;
+        fixture.target.timeout_ms = 30_000;
         fixture
             .target
             .custom
-            .insert("padding".into(), Value::String("x".repeat(128 * 1024)));
+            .insert("padding".into(), Value::String("x".repeat(8 * 1024 * 1024)));
         fixture.script("import threading\nthreading.Event().wait()\n");
-        assert_eq!(
-            fixture.run().await.unwrap_err().code(),
-            AtmErrorCode::HookTimeout
-        );
+        let deadline = Arc::new(ControlledHookDeadline::new());
+        let runner = DaemonHookRunner::with_controlled_deadline(&fixture.env, deadline.clone());
+        let target = fixture.target.clone();
+        let request = fixture.request("task.close");
+        let run = tokio::spawn(async move {
+            runner
+                .run(
+                    &target,
+                    &request,
+                    RequestDeadline::after(Duration::from_secs(86_400)),
+                )
+                .await
+        });
+        deadline.wait_for_stdin_pending().await;
+        assert!(!run.is_finished(), "the child stdin write is blocked");
+        deadline.advance();
+        let error = run
+            .await
+            .expect("runner task joins")
+            .expect_err("controlled timeout");
+        assert_eq!(error.code(), atm_error::ATM_HOOK_TIMEOUT);
     }
 
     #[tokio::test]
@@ -1349,8 +1407,8 @@ mod tests {
         let fixture = Fixture::new();
         fixture.script("import sys,threading\nsys.stdout.write('x' * ((1 << 20) + 1))\nsys.stdout.flush()\nthreading.Event().wait()\n");
         let error = fixture.run().await.unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
-        assert!(error.message().contains("stdout exceeds"));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
+        assert!(atm_error::render(&error).contains("stdout exceeds"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1362,7 +1420,7 @@ mod tests {
             .run()
             .await
             .expect_err("oversized output kills the hook");
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
     }
 
     #[test]
@@ -1426,7 +1484,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .code(),
-            AtmErrorCode::HookMalformed
+            atm_error::ATM_HOOK_MALFORMED
         );
     }
 

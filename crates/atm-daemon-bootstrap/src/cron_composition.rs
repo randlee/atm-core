@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
+use atm_core::api::RequestDeadline;
 use atm_core::types::HostName;
-use atm_core::{api::RequestDeadline, error::AtmError};
 use atm_cron::{AtmCron, AtmCronDeps, Clock, JitterSource};
 use atm_http_runtime::{
     CronLifecycleNudgerAdapter, CronModuleMailDeliveryAdapter, StorageAndNudgeRouter,
@@ -23,7 +23,7 @@ pub(crate) struct RuntimeCronComposition<'a> {
 
 pub(crate) fn compose_system(
     composition: RuntimeCronComposition<'_>,
-) -> Result<Arc<AtmCron>, AtmError> {
+) -> Result<Arc<AtmCron>, sc_error::Error> {
     compose_runtime_cron(
         composition,
         Arc::new(atm_cron::SystemClock),
@@ -35,7 +35,7 @@ fn compose_runtime_cron(
     composition: RuntimeCronComposition<'_>,
     clock: Arc<dyn Clock>,
     jitter: Arc<dyn JitterSource>,
-) -> Result<Arc<AtmCron>, AtmError> {
+) -> Result<Arc<AtmCron>, sc_error::Error> {
     let lifecycle_delivery = Arc::new(CronLifecycleNudgerAdapter::new(
         composition.handler.clone(),
         composition.lifecycle_nudge_emitter,
@@ -68,7 +68,7 @@ fn compose_runtime_cron(
 pub(crate) fn compose_controlled(
     composition: RuntimeCronComposition<'_>,
     clock: Arc<atm_cron::ManualClock>,
-) -> Result<Arc<AtmCron>, AtmError> {
+) -> Result<Arc<AtmCron>, sc_error::Error> {
     compose_runtime_cron(composition, clock, Arc::new(atm_cron::SeqJitter::default()))
 }
 
@@ -76,7 +76,7 @@ pub(crate) fn compose_controlled(
 pub(crate) fn compose_cron(
     handler: &StorageAndNudgeRouter,
     deps: AtmCronDeps,
-) -> Result<Arc<AtmCron>, AtmError> {
+) -> Result<Arc<AtmCron>, sc_error::Error> {
     let cron = Arc::new(AtmCron::new(
         deps,
         atm_cron::CronEngineDeps {
@@ -97,17 +97,17 @@ pub(crate) fn compose_cron(
 pub(crate) async fn start_cron_worker(
     cron: &Arc<AtmCron>,
     workers: &mut DaemonWorkers,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     workers.cron = Some(cron.start_worker().await?);
     Ok(())
 }
 
 pub(crate) async fn run_shutdown_steps(
-    listener: impl Future<Output = Result<(), AtmError>>,
+    listener: impl Future<Output = Result<(), sc_error::Error>>,
     handler: &StorageAndNudgeRouter,
     mut workers: DaemonWorkers,
     deadline: Instant,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let cron_deadline = deadline.min(Instant::now() + CRON_WORKER_SHUTDOWN_GRACE);
     shutdown_probe::step("cron_worker", cron_deadline, async {
         if let Some(cron) = workers.cron.take() {

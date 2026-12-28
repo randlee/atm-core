@@ -11,7 +11,7 @@ use atm_core::LocalFileNonClaudeOutbound;
 use atm_core::atm_temp::{ProcessEnvSource, is_atm_temp_unset};
 use atm_core::boundary::SERVER_REQUEST_BUDGET;
 use atm_core::boundary::{NonClaudeOutbound, TemplateComposer};
-use atm_core::error::{AtmError, AtmErrorCode};
+
 #[cfg(unix)]
 use atm_core::home::HOST_RUNTIME_SOCKET_FILE;
 use atm_core::home::current_host_runtime_scope;
@@ -156,7 +156,7 @@ fn assemble_host_runtime_with_storage_factory(
     template_composer: Option<Arc<dyn TemplateComposer>>,
     storage_factory: SqliteStorageFactory,
     task_telemetry: Option<atm_runtime::TaskTelemetrySetup>,
-) -> Result<RuntimeAssembly, AtmError> {
+) -> Result<RuntimeAssembly, sc_error::Error> {
     assemble_runtime(RuntimeAssemblyInputs {
         host_runtime_scope: current_host_runtime_scope()?,
         storage_factory: Arc::new(storage_factory),
@@ -168,9 +168,11 @@ fn assemble_host_runtime_with_storage_factory(
 }
 
 /// Assemble the default local runtime for retained bootstrap consumers.
-pub fn assemble_default_runtime() -> Result<RuntimeAssembly, AtmError> {
+pub fn assemble_default_runtime() -> Result<RuntimeAssembly, sc_error::Error> {
     let config_current_dir = std::env::current_dir().map_err(|_source| {
-        AtmError::config("failed to resolve current directory for runtime assembly")
+        atm_error::atm_config_parse_failed(
+            "failed to resolve current directory for runtime assembly",
+        )
     })?;
     assemble_host_runtime_with_storage_factory(
         config_current_dir,
@@ -192,7 +194,7 @@ pub fn assemble_default_runtime() -> Result<RuntimeAssembly, AtmError> {
 /// once; without an owner (or without an endpoint) the runtime is inert.
 pub(crate) fn assemble_daemon_runtime(
     owner: Option<&DaemonObservability>,
-) -> Result<RuntimeAssembly, AtmError> {
+) -> Result<RuntimeAssembly, sc_error::Error> {
     let storage_factory = SqliteStorageFactory::host_scoped()
         .with_observability(Arc::new(sqlite_observability::DaemonSqliteObservability))
         .with_timeline_observer(Arc::new(diagnostic_timeline::attach_timeline));
@@ -204,7 +206,7 @@ pub(crate) fn assemble_daemon_runtime(
 fn compose_daemon_assembly(
     storage_factory: SqliteStorageFactory,
     owner: Option<&DaemonObservability>,
-) -> Result<RuntimeAssembly, AtmError> {
+) -> Result<RuntimeAssembly, sc_error::Error> {
     let telemetry = owner.and_then(DaemonObservability::take_telemetry_setup);
     let assembly = assemble_host_runtime_with_storage_factory(
         PathBuf::new(),
@@ -226,7 +228,7 @@ fn compose_daemon_assembly(
 /// owns its listener lifecycle; this bootstrap owns only concrete backend and
 /// harness selection. No legacy daemon server, dispatcher, worker, or framing
 /// module is referenced from this path.
-pub async fn run_replacement_daemon() -> Result<(), AtmError> {
+pub async fn run_replacement_daemon() -> Result<(), sc_error::Error> {
     let observability = DaemonObservability::bootstrap().await?;
     observability.install_tracing_bridge()?;
     observability.report_export_config();
@@ -252,7 +254,7 @@ pub async fn run_replacement_daemon() -> Result<(), AtmError> {
 /// exists only behind the `benchmark-harness` feature. It retains the same
 /// explicit peer-wire launch mode as the production Tokio/Axum daemon.
 #[cfg(feature = "benchmark-harness")]
-pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), AtmError> {
+pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), sc_error::Error> {
     run_replacement_daemon_with_selector(
         None,
         move |service_runtime, herdr_process, runtime_health, bare_cli| {
@@ -278,8 +280,8 @@ pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), At
 /// intact without a stream wrapper.
 fn peer_stream_adapter_for_mode(
     peer_wire_mode: PeerWireMode,
-    build_mtls_adapter: impl FnOnce() -> Result<Arc<dyn PeerStreamAdapter>, AtmError>,
-) -> Result<Option<Arc<dyn PeerStreamAdapter>>, AtmError> {
+    build_mtls_adapter: impl FnOnce() -> Result<Arc<dyn PeerStreamAdapter>, sc_error::Error>,
+) -> Result<Option<Arc<dyn PeerStreamAdapter>>, sc_error::Error> {
     match peer_wire_mode.security() {
         PeerWireSecurity::Mtls => build_mtls_adapter().map(Some),
         PeerWireSecurity::PlaintextTest => Ok(None),
@@ -292,7 +294,7 @@ fn replacement_runtime_config(
     direct_peer_tcp: DirectPeerTcpConfig,
     peer_stream_adapter: &Option<Arc<dyn PeerStreamAdapter>>,
     peer_pool_config: PeerPoolConfig,
-) -> Result<HttpRuntimeConfig, AtmError> {
+) -> Result<HttpRuntimeConfig, sc_error::Error> {
     let loopback = LoopbackTcpConfig::new(
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         scope.runtime_root.as_ref().join(LOCAL_HTTP_RECORD_FILENAME),
@@ -306,10 +308,10 @@ fn replacement_runtime_config(
             use std::os::unix::fs::MetadataExt;
             let uid = std::fs::metadata(scope.runtime_root.as_ref())
                 .map_err(|source| {
-                    AtmError::daemon_unavailable(
+                    atm_error::atm_daemon_unavailable_default(
                         "failed to inspect daemon runtime directory ownership",
                     )
-                    .with_cause(source)
+                    .with_source(source)
                 })?
                 .uid();
             unix_socket_config_for_uid(scope.runtime_root.as_ref(), uid)
@@ -388,7 +390,7 @@ fn record_peer_wire_mode_selection(
         error_code: None,
         error_message: None,
     }) {
-        tracing::warn!(%error, "failed to retain peer-wire mode startup observability event");
+        tracing::warn!(error = %atm_error::render(&error), "failed to retain peer-wire mode startup observability event");
     }
 }
 
@@ -401,7 +403,7 @@ async fn run_replacement_daemon_with_selector(
         BareCliRuntime,
     ) -> received_hook_selector::ReceivedHookTransports,
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let peer_wire_mode = parse_peer_wire_mode(std::env::args_os())?;
     let peer_pool_config = parse_peer_pool_config(std::env::args_os())?;
     let daemon_launch_identity = resolve_daemon_launch_identity();
@@ -481,7 +483,7 @@ fn replacement_handler_config<F>(
     bare_cli: BareCliRuntime,
     herdr_config: DaemonHerdrConfig,
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
-) -> Result<ReplacementHandlerConfig<F>, AtmError> {
+) -> Result<ReplacementHandlerConfig<F>, sc_error::Error> {
     Ok(ReplacementHandlerConfig {
         observability: Arc::clone(observability),
         selector_factory,
@@ -519,7 +521,7 @@ fn compose_replacement_handler_and_cron(
         queue_drain::RecoverySweepHandle,
         Arc<atm_cron::AtmCron>,
     ),
-    AtmError,
+    sc_error::Error,
 > {
     let crate::replacement_handler::ReplacementHandler {
         handler,
@@ -582,7 +584,7 @@ impl DaemonWorkers {
 }
 
 fn acquire_verified_singleton_scope()
--> Result<(atm_core::home::HostRuntimeScope, DaemonOwnerGuard), AtmError> {
+-> Result<(atm_core::home::HostRuntimeScope, DaemonOwnerGuard), sc_error::Error> {
     install_sqlite_retained_runtime_factory();
     let scope = current_host_runtime_scope()?;
     let owner = acquire_singleton_owner(scope.owner_lock.clone());
@@ -608,7 +610,7 @@ async fn start_replacement_runtime_or_abort(
     diagnostic_counters: Option<
         Arc<dyn atm_core::observability_counters::DiagnosticCountersSource>,
     >,
-) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, AtmError> {
+) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, sc_error::Error> {
     match start_replacement_runtime_with_diagnostics(
         config,
         handler,
@@ -619,7 +621,7 @@ async fn start_replacement_runtime_or_abort(
     .await
     {
         Ok(running) => Ok(running),
-        Err(error) if error.code() == AtmErrorCode::DaemonServingStateRejected => {
+        Err(error) if error.code() == atm_error::ATM_DAEMON_SERVING_STATE_REJECTED => {
             singleton_guard::abort_for_singleton_violation(format!(
                 "ATM daemon singleton violation while binding a fixed endpoint: {error}"
             ));
@@ -637,7 +639,7 @@ async fn run_until_shutdown(
     handler: Arc<StorageAndNudgeRouter>,
     workers: DaemonWorkers,
     owner: DaemonOwnerGuard,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     if let Err(error) = emit_ready_signal_if_requested() {
         // The process has not advertised readiness, so it must not retain an
         // otherwise-live listener when its supervisor handshake fails.
@@ -652,7 +654,7 @@ async fn start_replacement_runtime_for_test(
     config: HttpRuntimeConfig,
     handler: Arc<StorageAndNudgeRouter>,
     runtime_health: RuntimeHealth,
-) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, AtmError> {
+) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, sc_error::Error> {
     start_replacement_runtime(config, handler, runtime_health, None, None).await
 }
 
@@ -664,7 +666,7 @@ async fn start_replacement_runtime_with_diagnostics(
     diagnostic_counters: Option<
         Arc<dyn atm_core::observability_counters::DiagnosticCountersSource>,
     >,
-) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, AtmError> {
+) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, sc_error::Error> {
     start_replacement_runtime(
         config,
         handler,
@@ -683,7 +685,7 @@ async fn start_replacement_runtime(
     diagnostic_counters: Option<
         Arc<dyn atm_core::observability_counters::DiagnosticCountersSource>,
     >,
-) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, AtmError> {
+) -> Result<atm_http_runtime::HttpRuntime<atm_http_runtime::Running>, sc_error::Error> {
     // `StorageAndNudgeRouter` forwards `RuntimeMaintenance::start` to the
     // `HerdrQueueWakePump` composed in `build_replacement_handler`. Without
     // registering the router itself as the runtime's maintenance object
@@ -708,7 +710,7 @@ async fn await_runtime_or_shutdown(
     handler: &StorageAndNudgeRouter,
     workers: DaemonWorkers,
     owner: &DaemonOwnerGuard,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let mut singleton_recheck = tokio::time::interval(Duration::from_secs(1));
     singleton_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -727,7 +729,7 @@ async fn await_runtime_or_shutdown(
                 tracing::error!(target: "atm_daemon_bootstrap::lifecycle", code = "ATM_RUNTIME_UNEXPECTED_STOP", "replacement ATM HTTP runtime server stopped unexpectedly; beginning cleanup");
                 let result = shutdown_replacement_daemon(running, handler, workers).await;
                 return match result {
-                    Ok(()) => Err(AtmError::daemon_unavailable(
+                    Ok(()) => Err(atm_error::atm_daemon_unavailable_default(
                         "replacement HTTP runtime server stopped unexpectedly",
                     )),
                     Err(error) => Err(error),
@@ -747,10 +749,10 @@ async fn await_runtime_or_shutdown(
 fn start_atm_temp_sweeper(
     observability: Arc<dyn ObservabilityPort + Send + Sync>,
     daemon_launch_identity: DaemonLaunchIdentity,
-) -> Result<AtmTempSweeperRuntime, AtmError> {
+) -> Result<AtmTempSweeperRuntime, sc_error::Error> {
     let env = ProcessEnvSource;
-    let atm_temp =
-        resolve_atm_temp(&env).map_err(|error| AtmError::config(format!("ATM_TEMP: {error}")))?;
+    let atm_temp = resolve_atm_temp(&env)
+        .map_err(|error| atm_error::atm_config_parse_failed(format!("ATM_TEMP: {error}")))?;
     if is_atm_temp_unset(&env) {
         tracing::warn!(
             default_path = %atm_temp.path().display(),
@@ -760,7 +762,9 @@ fn start_atm_temp_sweeper(
     }
     let config = daemon_atm_config(&env).unwrap_or_default();
     let sweep_config = validate_sweep_config(config.sweep_interval_seconds, config.sweep_ttl_days)
-        .map_err(|error| AtmError::config(format!("$ATM_TEMP sweep config: {error}")))?;
+        .map_err(|error| {
+            atm_error::atm_config_parse_failed(format!("$ATM_TEMP sweep config: {error}"))
+        })?;
     Ok(AtmTempSweeperRuntime::start(
         atm_temp.path().to_path_buf(),
         sweep_config,
@@ -772,7 +776,7 @@ fn start_atm_temp_sweeper(
 fn bootstrap_peer_stream_adapter(
     assembly: &RuntimeAssembly,
     peer_wire_mode: PeerWireMode,
-) -> Result<Option<Arc<dyn PeerStreamAdapter>>, AtmError> {
+) -> Result<Option<Arc<dyn PeerStreamAdapter>>, sc_error::Error> {
     let policy = legacy_literal_ip_policy_from_env();
     peer_stream_adapter_for_mode(peer_wire_mode, || {
         Ok(Arc::new(BootstrapMtlsStreamAdapter {
@@ -816,7 +820,7 @@ async fn shutdown_replacement_daemon(
     running: atm_http_runtime::HttpRuntime<atm_http_runtime::Running>,
     handler: &StorageAndNudgeRouter,
     workers: DaemonWorkers,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let entered = tokio::time::Instant::now();
     let deadline = entered + REPLACEMENT_DRAIN_DEADLINE;
     shutdown_probe::record("entry", entered, deadline);
@@ -830,11 +834,11 @@ async fn shutdown_replacement_daemon(
 }
 
 async fn shutdown_remaining_steps(
-    listener: impl std::future::Future<Output = Result<(), AtmError>>,
+    listener: impl std::future::Future<Output = Result<(), sc_error::Error>>,
     handler: &StorageAndNudgeRouter,
     workers: DaemonWorkers,
     deadline: tokio::time::Instant,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     // The runtime bounds its own drain, cancellation and cleanup by
     // `deadline`, so it is awaited to completion rather than dropped.
     let stopped = shutdown_probe::step("listener", deadline, listener).await;
@@ -890,7 +894,7 @@ async fn shutdown_remaining_steps(
 
 /// Emit the benchmark/supervisor marker only after every enabled replacement
 /// listener has been bound and the runtime has marked itself ready.
-fn emit_ready_signal_if_requested() -> Result<(), AtmError> {
+fn emit_ready_signal_if_requested() -> Result<(), sc_error::Error> {
     let requested = std::env::var_os("ATM_DAEMON_READY_STDOUT").is_some();
     let mut stdout = std::io::stdout().lock();
     write_ready_signal_if_requested(&mut stdout, requested)
@@ -899,15 +903,17 @@ fn emit_ready_signal_if_requested() -> Result<(), AtmError> {
 fn write_ready_signal_if_requested(
     output: &mut impl Write,
     requested: bool,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     if !requested {
         return Ok(());
     }
     writeln!(output, "ATM_DAEMON_READY").map_err(|source| {
-        AtmError::daemon_unavailable_with_cause("failed to emit daemon ready signal", source)
+        atm_error::atm_daemon_unavailable_default("failed to emit daemon ready signal")
+            .with_source((source).to_string())
     })?;
     output.flush().map_err(|source| {
-        AtmError::daemon_unavailable_with_cause("failed to flush daemon ready signal", source)
+        atm_error::atm_daemon_unavailable_default("failed to flush daemon ready signal")
+            .with_source((source).to_string())
     })
 }
 
@@ -947,7 +953,7 @@ impl ShutdownSignal {
     }
 }
 
-async fn wait_for_shutdown_signal() -> Result<ShutdownSignal, AtmError> {
+async fn wait_for_shutdown_signal() -> Result<ShutdownSignal, sc_error::Error> {
     // AL.8 uses Tokio's process signal facility so the replacement process has
     // no dedicated signal thread or blocking shutdown worker.
     #[cfg(unix)]
@@ -955,8 +961,10 @@ async fn wait_for_shutdown_signal() -> Result<ShutdownSignal, AtmError> {
         use tokio::signal::unix::{SignalKind, signal};
 
         let mut terminate = signal(SignalKind::terminate()).map_err(|source| {
-            AtmError::daemon_unavailable("failed to install replacement daemon SIGTERM handler")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to install replacement daemon SIGTERM handler",
+            )
+            .with_source(source)
         })?;
         Ok(tokio::select! {
             _ = tokio::signal::ctrl_c() => ShutdownSignal::Interrupt,
@@ -970,7 +978,7 @@ async fn wait_for_shutdown_signal() -> Result<ShutdownSignal, AtmError> {
     }
 }
 
-fn default_local_runtime() -> Result<atm_core::LocalServiceRuntime, AtmError> {
+fn default_local_runtime() -> Result<atm_core::LocalServiceRuntime, sc_error::Error> {
     assemble_default_runtime().map(|assembly| assembly.service_runtime)
 }
 
@@ -978,11 +986,11 @@ fn default_local_runtime() -> Result<atm_core::LocalServiceRuntime, AtmError> {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the default SQLite-backed retained runtime cannot
+/// Returns [`sc_error::Error`] when the default SQLite-backed retained runtime cannot
 /// assemble its canonical boundary state.
 pub fn with_default_roster_store<T>(
-    f: impl FnOnce(&(dyn RosterStore + Send + Sync)) -> Result<T, AtmError>,
-) -> Result<T, AtmError> {
+    f: impl FnOnce(&(dyn RosterStore + Send + Sync)) -> Result<T, sc_error::Error>,
+) -> Result<T, sc_error::Error> {
     atm_core::with_default_local_service_runtime(|runtime| {
         let roster_store = runtime.shared_roster_store_arc();
         f(roster_store.as_ref())
@@ -994,13 +1002,13 @@ pub fn with_default_roster_store<T>(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the default SQLite-backed retained runtime cannot
+/// Returns [`sc_error::Error`] when the default SQLite-backed retained runtime cannot
 /// assemble its canonical override-store boundary state.
 pub fn with_default_nudge_template_override_store<T>(
     f: impl FnOnce(
         &(dyn atm_core::boundary::NudgeTemplateOverrideStore + Send + Sync),
-    ) -> Result<T, AtmError>,
-) -> Result<T, AtmError> {
+    ) -> Result<T, sc_error::Error>,
+) -> Result<T, sc_error::Error> {
     let assembly = assemble_default_runtime()?;
     f(assembly.nudge_template_override_store.as_ref())
 }
@@ -1010,8 +1018,8 @@ pub fn with_default_nudge_template_override_store<T>(
 /// The returned trait owns only listener, certificate-reference, and exact
 /// trusted-peer configuration; it exposes no transport or mailbox state.
 pub fn with_default_peer_config_store<T>(
-    f: impl FnOnce(&(dyn atm_storage::PeerConfigStore + Send + Sync)) -> Result<T, AtmError>,
-) -> Result<T, AtmError> {
+    f: impl FnOnce(&(dyn atm_storage::PeerConfigStore + Send + Sync)) -> Result<T, sc_error::Error>,
+) -> Result<T, sc_error::Error> {
     let assembly = assemble_default_runtime()?;
     f(assembly.peer_config_store().as_ref())
 }
@@ -1026,14 +1034,14 @@ pub fn with_default_peer_config_store<T>(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the default SQLite-backed retained runtime cannot
+/// Returns [`sc_error::Error`] when the default SQLite-backed retained runtime cannot
 /// assemble its canonical boundary state.
 pub fn with_default_peer_address_stores<T>(
     f: impl FnOnce(
         &(dyn atm_storage::RosterStore + Send + Sync),
         &(dyn atm_storage::PeerConfigStore + Send + Sync),
-    ) -> Result<T, AtmError>,
-) -> Result<T, AtmError> {
+    ) -> Result<T, sc_error::Error>,
+) -> Result<T, sc_error::Error> {
     let assembly = assemble_default_runtime()?;
     let roster_store = assembly.shared_roster_store_arc();
     let peer_config_store = assembly.peer_config_store();
@@ -1227,7 +1235,7 @@ mod replacement_runtime_tests {
     fn plaintext_test_release_mode_never_reads_invalid_tls_configuration() {
         let adapter = peer_stream_adapter_for_mode(
             atm_core::peer_wire::PeerWireMode::plaintext_test(),
-            || -> Result<_, atm_core::error::AtmError> {
+            || -> Result<_, sc_error::Error> {
                 panic!("plaintext-test must not inspect TLS peer configuration")
             },
         )

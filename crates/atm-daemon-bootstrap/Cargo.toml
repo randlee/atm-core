@@ -26,6 +26,8 @@ path = "src/bin/atm-daemon-benchmark.rs"
 required-features = ["benchmark-harness"]
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 sc-lint-attributes = { workspace = true }
 async-trait.workspace = true
 atm-core.workspace = true

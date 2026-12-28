@@ -25,7 +25,7 @@ use atm_core::boundary::{
     AsyncMessageReceivedHookEmitter, BuiltInPostSendDispatch, MessageReceivedHookSelector,
     PostSendEmissionPath,
 };
-use atm_core::error::AtmError;
+
 use atm_core::observability::{
     AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, CommandEvent, LogTailSession,
     NullObservability, ObservabilityPort,
@@ -57,8 +57,9 @@ impl AsyncMessageReceivedHookEmitter for StallingHook {
         &self,
         _dispatch: BuiltInPostSendDispatch,
         _deadline: RequestDeadline,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>,
+    > {
         let _ = self.0.send(());
         Box::pin(std::future::pending())
     }
@@ -113,21 +114,21 @@ struct Release {
 impl atm_core::boundary::sealed::Sealed for BlockingEmit {}
 
 impl ObservabilityPort for BlockingEmit {
-    fn emit(&self, _event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, _event: CommandEvent) -> Result<(), sc_error::Error> {
         let _ = self.entered.send(());
         block_until_released(&self.release);
         Ok(())
     }
 
-    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, sc_error::Error> {
         NullObservability.query(req)
     }
 
-    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, sc_error::Error> {
         NullObservability.follow(req)
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
         NullObservability.health()
     }
 }

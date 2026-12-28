@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use atm_core::atm_temp::EnvSource;
 use atm_core::doctor::HerdrTransportKind;
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_herdr::HerdrClientConfig;
 use serde::Deserialize;
 
@@ -26,10 +26,12 @@ pub(crate) struct DaemonHerdrConfig {
     pub(crate) client: HerdrClientConfig,
 }
 
-pub(crate) fn daemon_herdr_config(env: &dyn EnvSource) -> Result<DaemonHerdrConfig, AtmError> {
+pub(crate) fn daemon_herdr_config(
+    env: &dyn EnvSource,
+) -> Result<DaemonHerdrConfig, sc_error::Error> {
     let home = atm_core::home::resolve_user_home_via(env).ok_or_else(|| {
-        AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             "cannot resolve home directory for .atm.toml [herdr] configuration",
         )
     })?;
@@ -40,24 +42,24 @@ pub(crate) fn daemon_herdr_config(env: &dyn EnvSource) -> Result<DaemonHerdrConf
             return Ok(DaemonHerdrConfig::default());
         }
         Err(source) => {
-            return Err(AtmError::new(
-                AtmErrorCode::ConfigParseFailed,
+            return Err(atm_error::from_code_with_defaults(
+                atm_error::ATM_CONFIG_PARSE_FAILED,
                 format!("failed to read {}", path.display()),
             )
-            .with_cause(source));
+            .with_source(source));
         }
     };
     let raw: RawConfig = toml::from_str(&text).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!("failed to parse {}: {error}", path.display()),
         )
-        .with_cause(error)
+        .with_source(error)
     })?;
     let herdr = raw.herdr.unwrap_or_default();
     for key in herdr.unknown.keys() {
         tracing::warn!(
-            code = AtmErrorCode::WarningMalformedAtmFieldIgnored.as_str(),
+            code = atm_error::ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED.wire(),
             action = "herdr_config_load",
             outcome = "ignored",
             path = %path.display(), key,
@@ -70,11 +72,11 @@ pub(crate) fn daemon_herdr_config(env: &dyn EnvSource) -> Result<DaemonHerdrConf
         herdr.socket_path,
     )
     .map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::ConfigParseFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_CONFIG_PARSE_FAILED,
             format!("failed to validate {} [herdr]: {error}", path.display()),
         )
-        .with_cause(error)
+        .with_source(error)
     })?;
     Ok(DaemonHerdrConfig { client })
 }
@@ -83,7 +85,7 @@ pub(crate) fn daemon_herdr_config(env: &dyn EnvSource) -> Result<DaemonHerdrConf
 mod tests {
     use super::daemon_herdr_config;
     use atm_core::doctor::HerdrTransportKind;
-    use atm_core::error_codes::AtmErrorCode;
+
     use atm_core::test_support::FakeEnvSource;
 
     fn env_for(home: &tempfile::TempDir) -> FakeEnvSource {
@@ -162,19 +164,24 @@ mod tests {
 
         let error = daemon_herdr_config(&env_for(&home)).expect_err("must reject transport");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(error.detail().contains(path.to_str().expect("utf8 path")));
-        assert!(error.detail().contains("transport"));
-        assert!(error.detail().contains("other"));
-        assert!(error.cause().is_some());
+        assert_eq!(error.code(), atm_error::ATM_CONFIG_PARSE_FAILED);
+        assert!(
+            error
+                .fields()
+                .message
+                .contains(path.to_str().expect("utf8 path"))
+        );
+        assert!(error.fields().message.contains("transport"));
+        assert!(error.fields().message.contains("other"));
+        assert!(atm_error::ErrorWire::of(&error).cause.as_deref().is_some());
     }
 
     #[test]
     fn rejects_unresolvable_home_with_config_parse_failed() {
         let error = daemon_herdr_config(&FakeEnvSource::empty()).expect_err("must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(error.detail().contains(".atm.toml [herdr]"));
+        assert_eq!(error.code(), atm_error::ATM_CONFIG_PARSE_FAILED);
+        assert!(error.fields().message.contains(".atm.toml [herdr]"));
     }
 
     #[test]
@@ -185,9 +192,14 @@ mod tests {
 
         let error = daemon_herdr_config(&env_for(&home)).expect_err("directory is unreadable");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(error.detail().contains(path.to_str().expect("utf8 path")));
-        assert!(error.cause().is_some());
+        assert_eq!(error.code(), atm_error::ATM_CONFIG_PARSE_FAILED);
+        assert!(
+            error
+                .fields()
+                .message
+                .contains(path.to_str().expect("utf8 path"))
+        );
+        assert!(atm_error::ErrorWire::of(&error).cause.as_deref().is_some());
     }
 
     #[test]
@@ -199,9 +211,14 @@ mod tests {
 
         let error = daemon_herdr_config(&env_for(&home)).expect_err("must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(error.detail().contains(path.to_str().expect("utf8 path")));
-        assert!(error.cause().is_some());
+        assert_eq!(error.code(), atm_error::ATM_CONFIG_PARSE_FAILED);
+        assert!(
+            error
+                .fields()
+                .message
+                .contains(path.to_str().expect("utf8 path"))
+        );
+        assert!(atm_error::ErrorWire::of(&error).cause.as_deref().is_some());
     }
 
     #[test]
@@ -212,9 +229,14 @@ mod tests {
 
         let error = daemon_herdr_config(&env_for(&home)).expect_err("must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::ConfigParseFailed);
-        assert!(error.detail().contains(path.to_str().expect("utf8 path")));
-        assert!(error.detail().contains("binary_path"));
-        assert!(error.cause().is_some());
+        assert_eq!(error.code(), atm_error::ATM_CONFIG_PARSE_FAILED);
+        assert!(
+            error
+                .fields()
+                .message
+                .contains(path.to_str().expect("utf8 path"))
+        );
+        assert!(error.fields().message.contains("binary_path"));
+        assert!(atm_error::ErrorWire::of(&error).cause.as_deref().is_some());
     }
 }
