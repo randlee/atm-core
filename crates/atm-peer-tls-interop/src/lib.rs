@@ -18,7 +18,6 @@ use std::time::Duration;
 
 #[cfg(test)]
 use atm_core::api::RequestDeadline;
-use atm_core::error::AtmError;
 use atm_storage::{LocalCertificate, TlsIdentity, TrustedPeer};
 #[cfg(test)]
 use atm_storage::{PinnedClientVerifier, install_tls_provider};
@@ -43,7 +42,7 @@ impl TlsInteropConfig {
     pub fn from_provisioning(
         local_certificate: LocalCertificate,
         trusted_peers: Vec<TrustedPeer>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         TlsIdentity::load(&local_certificate)?;
         Ok(Self {
             local_certificate,
@@ -71,47 +70,50 @@ pub struct CurlMtlsReceiverFixture {
 impl CurlMtlsReceiverFixture {
     /// Bind an ephemeral loopback fixture and retain its listener for the
     /// one-shot exchange. Retaining the listener avoids a probe/rebind race.
-    pub(crate) fn new(config: TlsInteropConfig) -> Result<(Self, SocketAddr), AtmError> {
+    pub(crate) fn new(config: TlsInteropConfig) -> Result<(Self, SocketAddr), sc_error::Error> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to bind the curl mTLS interoperability fixture",
-                source,
             )
+            .with_source(source)
         })?;
         let address = listener.local_addr().map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to inspect the curl mTLS interoperability fixture address",
-                source,
             )
+            .with_source(source)
         })?;
         Ok((Self { listener, config }, address))
     }
 
     /// Accept exactly one connection and prove configured client-certificate
     /// acceptance or rejection before returning.
-    pub fn serve_one(&self, deadline: RequestDeadline) -> Result<CurlMtlsFixtureOutcome, AtmError> {
+    pub fn serve_one(
+        &self,
+        deadline: RequestDeadline,
+    ) -> Result<CurlMtlsFixtureOutcome, sc_error::Error> {
         self.listener.set_nonblocking(true).map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to configure the curl mTLS interoperability fixture",
-                source,
             )
+            .with_source(source)
         })?;
         let stream = accept_with_deadline(&self.listener, deadline)?;
         stream.set_nonblocking(false).map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to configure the curl mTLS fixture connection",
-                source,
             )
+            .with_source(source)
         })?;
         apply_deadline(&stream, remaining_budget(deadline)?)?;
 
         let identity = TlsIdentity::load(&self.config.local_certificate)?;
         let server_config = server_config(&identity, &self.config.trusted_peers)?;
         let connection = ServerConnection::new(Arc::new(server_config)).map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to initialize the curl mTLS interoperability fixture",
-                source,
             )
+            .with_source(source)
         })?;
         let mut tls = StreamOwned::new(connection, stream);
 
@@ -119,28 +121,28 @@ impl CurlMtlsReceiverFixture {
             Ok(()) => {
                 drain_request(&mut tls, deadline)?;
                 tls.write_all(CURL_HTTP_RESPONSE).map_err(|source| {
-                    AtmError::daemon_unavailable_with_cause(
+                    atm_error::atm_daemon_unavailable_default(
                         "failed to write the curl mTLS fixture response",
-                        source,
                     )
+                    .with_source(source)
                 })?;
                 tls.flush().map_err(|source| {
-                    AtmError::daemon_unavailable_with_cause(
+                    atm_error::atm_daemon_unavailable_default(
                         "failed to flush the curl mTLS fixture response",
-                        source,
                     )
+                    .with_source(source)
                 })?;
                 tls.conn.send_close_notify();
                 tls.flush().map_err(|source| {
-                    AtmError::daemon_unavailable_with_cause(
+                    atm_error::atm_daemon_unavailable_default(
                         "failed to flush the curl mTLS fixture close notification",
-                        source,
                     )
+                    .with_source(source)
                 })?;
                 let _ = tls.sock.shutdown(Shutdown::Both);
                 Ok(CurlMtlsFixtureOutcome::Accepted)
             }
-            Err(HandshakeFailure::Deadline) => Err(AtmError::daemon_unavailable(
+            Err(HandshakeFailure::Deadline) => Err(atm_error::atm_daemon_unavailable_default(
                 "curl mTLS interoperability fixture deadline expired",
             )),
             Err(HandshakeFailure::RejectedClientCertificate) => {
@@ -154,16 +156,16 @@ impl CurlMtlsReceiverFixture {
 fn drain_request(
     stream: &mut StreamOwned<ServerConnection, TcpStream>,
     deadline: RequestDeadline,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let mut request = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
     while request.len() < MAX_CURL_REQUEST_BYTES {
         remaining_budget(deadline)?;
         let read = stream.read(&mut chunk).map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to read the curl mTLS fixture request",
-                source,
             )
+            .with_source(source)
         })?;
         if read == 0 {
             break;
@@ -174,7 +176,7 @@ fn drain_request(
         }
     }
     if request.len() >= MAX_CURL_REQUEST_BYTES {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "curl mTLS fixture request headers exceeded the bounded size",
         ));
     }
@@ -185,12 +187,15 @@ fn drain_request(
 fn server_config(
     identity: &TlsIdentity,
     trusted_peers: &[TrustedPeer],
-) -> Result<ServerConfig, AtmError> {
+) -> Result<ServerConfig, sc_error::Error> {
     install_tls_provider();
     ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|source| {
-            AtmError::validation("default TLS protocol versions are invalid").with_cause(source)
+            atm_error::atm_message_validation_failed_default(
+                "default TLS protocol versions are invalid",
+            )
+            .with_source(source)
         })?
         .with_client_cert_verifier(Arc::new(PinnedClientVerifier::new(trusted_peers.to_vec())))
         .with_single_cert(
@@ -198,8 +203,10 @@ fn server_config(
             identity.private_key().clone_key(),
         )
         .map_err(|source| {
-            AtmError::validation("configured TLS certificate/key pair is invalid")
-                .with_cause(source)
+            atm_error::atm_message_validation_failed_default(
+                "configured TLS certificate/key pair is invalid",
+            )
+            .with_source(source)
         })
 }
 
@@ -207,23 +214,23 @@ fn server_config(
 fn accept_with_deadline(
     listener: &TcpListener,
     deadline: RequestDeadline,
-) -> Result<TcpStream, AtmError> {
+) -> Result<TcpStream, sc_error::Error> {
     loop {
         match listener.accept() {
             Ok((stream, _)) => return Ok(stream),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if deadline.expired() {
-                    return Err(AtmError::daemon_unavailable(
+                    return Err(atm_error::atm_daemon_unavailable_default(
                         "curl mTLS interoperability fixture accept deadline expired",
                     ));
                 }
                 std::thread::yield_now();
             }
             Err(source) => {
-                return Err(AtmError::daemon_unavailable_with_cause(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "curl mTLS interoperability fixture accept failed",
-                    source,
-                ));
+                )
+                .with_source(source));
             }
         }
     }
@@ -254,27 +261,25 @@ fn complete_server_handshake(
 }
 
 #[cfg(test)]
-fn apply_deadline(stream: &TcpStream, deadline: Duration) -> Result<(), AtmError> {
+fn apply_deadline(stream: &TcpStream, deadline: Duration) -> Result<(), sc_error::Error> {
     stream.set_read_timeout(Some(deadline)).map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
-            "failed to set curl mTLS fixture read deadline",
-            source,
-        )
+        atm_error::atm_daemon_unavailable_default("failed to set curl mTLS fixture read deadline")
+            .with_source(source)
     })?;
     stream.set_write_timeout(Some(deadline)).map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
-            "failed to set curl mTLS fixture write deadline",
-            source,
-        )
+        atm_error::atm_daemon_unavailable_default("failed to set curl mTLS fixture write deadline")
+            .with_source(source)
     })
 }
 
 #[cfg(test)]
-fn remaining_budget(deadline: RequestDeadline) -> Result<Duration, AtmError> {
+fn remaining_budget(deadline: RequestDeadline) -> Result<Duration, sc_error::Error> {
     deadline
         .remaining()
         .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| AtmError::daemon_unavailable("curl mTLS fixture deadline expired"))
+        .ok_or_else(|| {
+            atm_error::atm_daemon_unavailable_default("curl mTLS fixture deadline expired")
+        })
 }
 
 #[cfg(test)]
