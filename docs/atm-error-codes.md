@@ -57,7 +57,7 @@ HTTP statuses follow the class tables approved in ADR-061. The rows
 `ATM_MESSAGE_VALIDATION_FAILED` have no built-in hint: default callers attach
 their `DEFAULT_*_HINT`, while callers with a specific recovery attach only that
 recovery. `ATM_OBSERVABILITY_BOOTSTRAP_FAILED` selects one hint from its detail;
-`ATM_HOOK_REFUSED` carries no recovery hint.
+`ATM_HOOK_REFUSED` and `TEMPLATE_CONTENT_NOT_UTF8` carry no recovery hint.
 
 | Wire code | Class |
 |---|---|

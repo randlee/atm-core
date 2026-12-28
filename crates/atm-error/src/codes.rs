@@ -71,7 +71,7 @@ sc_error::error_codes! {
     ATM_SELF_ADDRESSED_SEND_INVALID(detail) => ARGUMENT, Error, "{detail}", "Correct the invalid ATM request or state before retrying.";
     ATM_NUDGE_TEMPLATE_BODY_EMPTY() => ARGUMENT, Error, "built-in nudge template body must be non-empty", "Correct the invalid ATM request or state before retrying.";
     ATM_CALLER_CONTEXT_REQUEST_INVALID(detail) => ARGUMENT, Error, "{detail}", "Correct the invalid ATM request or state before retrying.";
-    TEMPLATE_CONTENT_NOT_UTF8(detail) => CONFIG, Error, "{detail}", "Correct the invalid ATM request or state before retrying.";
+    TEMPLATE_CONTENT_NOT_UTF8 => CONFIG, Error, "Correct the invalid ATM request or state before retrying.", "";
     DECOMPOSED_TEMPLATE_INCLUDE_FORBIDDEN() => CONFIG, Error, "template dependencies are forbidden for the decomposed render operation", "Remove template dependencies or use the confined render operation before retrying.";
     TEMPLATE_LOAD_FAILED(detail) => CONFIG, Error, "{detail}", "Correct the template source or its supplied variables before retrying.";
     TEMPLATE_HASH_API_FAILED(detail) => INTERNAL, Error, "{detail}", "Correct the template source or its supplied variables before retrying.";
@@ -137,13 +137,13 @@ sc_error::error_codes! {
     ATM_POST_SEND_ADVISORY_DELIVERY_FAILED(detail) => DEPENDENCY, Error, "{detail}", "Repair the configured post-send target and retry if delivery is required.";
     ATM_TEST_FAKE_TRANSPORT_INJECTION_FAILED(detail) => CONFIG, Error, "{detail}", "Repair the test transport fixture before retrying.";
     ATM_HELP_TOPIC_NOT_FOUND(detail) => NOT_FOUND, Error, "{detail}", "Use `atm help --list` to inspect available topics.";
-    ATM_HOOK_MODULE_INVALID(detail) => ARGUMENT, Error, "{detail}", "Register a task hook module path and name the hook from the supported list, then retry.";
-    ATM_CRON_EXPR_INVALID(detail) => ARGUMENT, Error, "{detail}", "Use a five-field cron expression or an --until time later than now, then retry.";
+    ATM_HOOK_MODULE_INVALID(detail) => ARGUMENT, Error, "HOOK.MODULE_INVALID: {detail}", "Register a task hook module path and name the hook from the supported list, then retry.";
+    ATM_CRON_EXPR_INVALID(detail) => ARGUMENT, Error, "CRON.EXPR_INVALID: {detail}", "Use a five-field cron expression or an --until time later than now, then retry.";
     ATM_CRON_TRIGGER_DELAY_INVALID(detail) => ARGUMENT, Error, "{detail}", "Choose a delay between 0 and 60 seconds, then retry.";
     ATM_HOOK_REFUSED(detail) => PERMISSION, Error, "{detail}", "";
-    ATM_HOOK_EXIT(detail) => DEPENDENCY, Error, "{detail}", "Fix the hook module so it starts and exits with a valid reply, then retry.";
-    ATM_HOOK_TIMEOUT(detail) => TIMEOUT, Error, "{detail}", "Make the hook reply within its timeout or raise the timeout within the budget, then retry.";
-    ATM_HOOK_MALFORMED(detail) => DEPENDENCY, Error, "{detail}", "Make the hook reply match the JSON reply contract, then retry.";
+    ATM_HOOK_EXIT(detail) => DEPENDENCY, Error, "HOOK.EXIT: {detail}", "Fix the hook module so it starts and exits with a valid reply, then retry.";
+    ATM_HOOK_TIMEOUT(phase, detail) => TIMEOUT, Error, "HOOK.TIMEOUT: phase {phase}: {detail}", "Make the hook reply within its timeout or raise the timeout within the budget, then retry.";
+    ATM_HOOK_MALFORMED(detail) => DEPENDENCY, Error, "HOOK.MALFORMED: {detail}", "Make the hook reply match the JSON reply contract, then retry.";
     ATM_STORE_QUERY_FAILED(detail) => STORE, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_SENDER_UNREGISTERED(detail) => NOT_FOUND, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_SENDER_RESERVED(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
@@ -167,4 +167,8 @@ pub const DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT: &str =
 
 /// Default recovery for ATM_MESSAGE_VALIDATION_FAILED.
 pub const DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT: &str =
+    "Correct the invalid ATM request or state before retrying.";
+
+/// Default recovery for runtime construction of TEMPLATE_CONTENT_NOT_UTF8.
+pub const DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT: &str =
     "Correct the invalid ATM request or state before retrying.";

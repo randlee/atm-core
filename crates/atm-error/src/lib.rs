@@ -55,6 +55,28 @@ pub const DAEMON_USAGE_EXIT_CODES: &[sc_error::Code] = &[
 pub fn code_from_wire(wire: &str) -> Option<sc_error::Code> {
     ALL.iter().copied().find(|code| code.wire() == wire)
 }
+/// Construct an error from a runtime code with its established default recovery.
+pub fn from_code_with_defaults(
+    code: sc_error::Code,
+    message: impl std::fmt::Display,
+) -> sc_error::Error {
+    let error = sc_error::Error::from_code(code, message);
+    let hint = if code == ATM_DAEMON_UNAVAILABLE {
+        Some(DEFAULT_ATM_DAEMON_UNAVAILABLE_HINT)
+    } else if code == ATM_DAEMON_CONNECTION_SATURATED {
+        Some(DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT)
+    } else if code == ATM_MESSAGE_VALIDATION_FAILED {
+        Some(DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT)
+    } else if code == TEMPLATE_CONTENT_NOT_UTF8 {
+        Some(DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT)
+    } else {
+        None
+    };
+    match hint {
+        Some(hint) => error.with_hint(hint),
+        None => error,
+    }
+}
 /// Render the existing ATM message and recovery-line format.
 pub fn render(error: &sc_error::Error) -> String {
     let fields = error.fields();

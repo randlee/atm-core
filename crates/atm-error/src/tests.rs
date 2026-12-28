@@ -68,6 +68,7 @@ fn every_classification_has_its_wire_class_exit_and_status() {
             "ATM_DAEMON_UNAVAILABLE",
             "ATM_DAEMON_CONNECTION_SATURATED",
             "ATM_MESSAGE_VALIDATION_FAILED",
+            "TEMPLATE_CONTENT_NOT_UTF8",
             "ATM_OBSERVABILITY_BOOTSTRAP_FAILED",
             "ATM_HOOK_REFUSED"
         ]
@@ -228,4 +229,79 @@ fn uncertain_delivery_set_is_exact() {
             .contains(&code)
         );
     }
+}
+
+#[test]
+fn hook_and_cron_rows_preserve_existing_rendered_text() {
+    for (error, expected) in [
+        (
+            atm_hook_exit("exit 2: boom"),
+            "HOOK.EXIT: exit 2: boom\n  Recovery: Fix the hook module so it starts and exits with a valid reply, then retry.",
+        ),
+        (
+            atm_hook_timeout("bk", "no reply within 2500 ms"),
+            "HOOK.TIMEOUT: phase bk: no reply within 2500 ms\n  Recovery: Make the hook reply within its timeout or raise the timeout within the budget, then retry.",
+        ),
+        (
+            atm_hook_malformed("empty atm-action list"),
+            "HOOK.MALFORMED: empty atm-action list\n  Recovery: Make the hook reply match the JSON reply contract, then retry.",
+        ),
+        (
+            atm_hook_module_invalid("cron.tick is not a task hook"),
+            "HOOK.MODULE_INVALID: cron.tick is not a task hook\n  Recovery: Register a task hook module path and name the hook from the supported list, then retry.",
+        ),
+        (
+            atm_cron_expr_invalid("bad field"),
+            "CRON.EXPR_INVALID: bad field\n  Recovery: Use a five-field cron expression or an --until time later than now, then retry.",
+        ),
+        (
+            template_content_not_utf8(),
+            "Correct the invalid ATM request or state before retrying.",
+        ),
+    ] {
+        assert_eq!(render(&error), expected);
+        let wire = ErrorWire::of(&error);
+        assert_eq!(ErrorWire::of(&wire.clone().into_error().unwrap()), wire);
+    }
+}
+
+#[test]
+fn runtime_code_defaults_and_wire_recovery_are_not_duplicated() {
+    for (code, hint) in [
+        (ATM_DAEMON_UNAVAILABLE, DEFAULT_ATM_DAEMON_UNAVAILABLE_HINT),
+        (
+            ATM_DAEMON_CONNECTION_SATURATED,
+            DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT,
+        ),
+        (
+            ATM_MESSAGE_VALIDATION_FAILED,
+            DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT,
+        ),
+        (
+            TEMPLATE_CONTENT_NOT_UTF8,
+            DEFAULT_TEMPLATE_CONTENT_NOT_UTF8_HINT,
+        ),
+    ] {
+        let original = from_code_with_defaults(code, "failure");
+        assert_eq!(render(&original), format!("failure\n  Recovery: {hint}"));
+        let wire = ErrorWire::of(&original);
+        assert_eq!(ErrorWire::of(&wire.clone().into_error().unwrap()), wire);
+        let custom = ErrorWire {
+            code: code.wire().to_owned(),
+            message: "failure\n  Recovery: caller hint".to_owned(),
+            cause: None,
+        };
+        assert_eq!(
+            render(&custom.into_error().unwrap()),
+            "failure\n  Recovery: caller hint"
+        );
+    }
+    assert_eq!(
+        render(&from_code_with_defaults(ATM_CONFIG_PARSE_FAILED, "bad")),
+        render(&sc_error::Error::from_code(ATM_CONFIG_PARSE_FAILED, "bad"))
+    );
+    assert_eq!(
+        render(&from_code_with_defaults(ATM_HOOK_REFUSED, "no")),
+        "no"
+    );
 }
