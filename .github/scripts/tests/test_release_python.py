@@ -57,7 +57,9 @@ def test_workflow_reuses_maturin_zig_and_declares_all_build_dependencies():
     release = yaml.safe_load((root / "workflows/release.yml").read_text())
     wheels = release["jobs"]["build-python-wheels"]
     assert wheels["runs-on"] == "${{ matrix.os }}"
-    assert all("maturin-action" not in step.get("uses", "") for step in wheels["steps"])
+    container = next(step for step in wheels["steps"] if step.get("name") == "Build Linux wheel in policy container")
+    assert container["with"]["manylinux"] == "${{ matrix.container_policy }}"
+    assert container["with"]["rust-toolchain"] == "${{ needs.release-plan.outputs.rust_toolchain }}"
     declared = next(step for step in wheels["steps"] if step.get("name") == "Build declared wheel target (maturin)")
     assert '--compatibility "manylinux_${WHEEL_MANYLINUX}" --zig' in declared["run"]
     assert '--target "$WHEEL_TARGET"' in declared["run"]

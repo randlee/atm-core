@@ -207,14 +207,26 @@ source = "crates/atm-graft-python"
 cargo_manifest = "crates/atm-graft-python/Cargo.toml"
 module_path = "crates/atm-graft-python/python/atm_graft"
 sdist = true
-wheels = ["ubuntu-latest", "macos-latest", "windows-latest"]
+wheels = [
+  { id = "linux-x86_64", os = "ubuntu-latest", target = "x86_64-unknown-linux-gnu", platform = "manylinux_2_17_x86_64.manylinux2014_x86_64", manylinux = "2_17", container_policy = "2014" },
+  { id = "linux-aarch64", os = "ubuntu-24.04-arm", target = "aarch64-unknown-linux-gnu", platform = "manylinux_2_17_aarch64.manylinux2014_aarch64", manylinux = "2_17", container_policy = "2014" },
+  { id = "linux-musl-x86_64", os = "ubuntu-latest", target = "x86_64-unknown-linux-musl", platform = "musllinux_1_2_x86_64", manylinux = "musllinux_1_2", container_policy = "musllinux_1_2" },
+  { id = "macos-aarch64", os = "macos-latest", target = "aarch64-apple-darwin", platform = "macosx_11_0_arm64", deployment_target = "11.0" },
+  { id = "windows-x86_64", os = "windows-latest", target = "x86_64-pc-windows-msvc", platform = "win_amd64" },
+]
 [[python_distributions]]
 name = "atm-query"
 source = "crates/atm-query-python"
 cargo_manifest = "crates/atm-query-python/Cargo.toml"
 module_path = "crates/atm-query-python"
 sdist = true
-wheels = ["ubuntu-latest", "macos-latest", "windows-latest"]
+wheels = [
+  { id = "linux-x86_64", os = "ubuntu-latest", target = "x86_64-unknown-linux-gnu", platform = "manylinux_2_17_x86_64.manylinux2014_x86_64", manylinux = "2_17", container_policy = "2014" },
+  { id = "linux-aarch64", os = "ubuntu-24.04-arm", target = "aarch64-unknown-linux-gnu", platform = "manylinux_2_17_aarch64.manylinux2014_aarch64", manylinux = "2_17", container_policy = "2014" },
+  { id = "linux-musl-x86_64", os = "ubuntu-latest", target = "x86_64-unknown-linux-musl", platform = "musllinux_1_2_x86_64", manylinux = "musllinux_1_2", container_policy = "musllinux_1_2" },
+  { id = "macos-aarch64", os = "macos-latest", target = "aarch64-apple-darwin", platform = "macosx_11_0_arm64", deployment_target = "11.0" },
+  { id = "windows-x86_64", os = "windows-latest", target = "x86_64-pc-windows-msvc", platform = "win_amd64" },
+]
 [[python_distributions]]
 name = "hermes-atm"
 source = "crates/hermes-atm"

@@ -426,8 +426,15 @@ class PrereleaseArchiveWorkflowTests(unittest.TestCase):
         manifest = tomllib.loads((root / "release/publish-artifacts.toml").read_text(encoding="utf-8"))
         distributions = {entry["name"]: entry for entry in manifest["python_distributions"]}
         self.assertEqual(set(distributions), {"atm-graft", "atm-query", "hermes-atm"})
-        self.assertEqual(distributions["atm-graft"]["wheels"], ["ubuntu-latest", "macos-latest", "windows-latest"])
-        self.assertEqual(distributions["atm-query"]["wheels"], ["ubuntu-latest", "macos-latest", "windows-latest"])
+        expected = {
+            "manylinux_2_17_x86_64.manylinux2014_x86_64",
+            "manylinux_2_17_aarch64.manylinux2014_aarch64",
+            "musllinux_1_2_x86_64", "macosx_11_0_arm64", "win_amd64",
+        }
+        for name in ("atm-graft", "atm-query"):
+            wheels = distributions[name]["wheels"]
+            self.assertEqual(len(wheels), len(expected))
+            self.assertEqual({wheel["platform"] for wheel in wheels}, expected)
         self.assertEqual(distributions["hermes-atm"]["wheels"], ["ubuntu-latest"])
 
     def test_checksums_are_an_explicit_github_release_asset(self) -> None:
