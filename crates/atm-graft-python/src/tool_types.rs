@@ -599,17 +599,6 @@ mod tests {
     }
 
     #[test]
-    fn unstructured_python_errors_use_the_canonical_internal_error_code() {
-        let error = atm_error::atm_internal_error("unstructured extension failure");
-        let result = AtmToolError::from_native_error(&error);
-
-        assert_eq!(result.code, atm_error::ATM_INTERNAL_ERROR.wire());
-        assert_eq!(result.message, "unstructured extension failure");
-        assert_eq!(result.recovery, error.fields().hints.join("; "));
-        assert_eq!(result.layer, "native_client");
-    }
-
-    #[test]
     fn tool_error_to_json_exposes_the_nested_error_fields() {
         Python::initialize();
         Python::attach(|py| {

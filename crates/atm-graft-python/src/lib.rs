@@ -24,6 +24,10 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use sc_error::Error;
 
+fn python_error(error: impl ToString, make: fn(String) -> PyErr) -> PyErr {
+    make(error.to_string())
+}
+
 mod message;
 mod observability;
 mod query;
@@ -133,10 +137,10 @@ impl PyGraftSessionOptions {
         }
         let typed_team = team
             .parse::<TeamName>()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| python_error(error, PyValueError::new_err))?;
         let typed_agent = agent
             .parse::<AgentName>()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| python_error(error, PyValueError::new_err))?;
         Ok(Self {
             workspace_root,
             agent,
@@ -158,14 +162,14 @@ impl PyAgentAddress {
         };
         address
             .to_typed()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| python_error(error, PyValueError::new_err))?;
         Ok(address)
     }
 
     fn __str__(&self) -> PyResult<String> {
         self.to_typed()
             .map(|address| address.to_string())
-            .map_err(|error| PyValueError::new_err(error.to_string()))
+            .map_err(|error| python_error(error, PyValueError::new_err))
     }
 }
 
@@ -207,7 +211,7 @@ impl PyNudge {
     pub fn from_post_send(event: &PostSendHookEvent) -> PyResult<Self> {
         let body = event.description.clone();
         let source = PyAgentAddress::from_typed(event.source_address())
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+            .map_err(|error| python_error(error, PyRuntimeError::new_err))?;
         Ok(Self {
             message_id: event.message_id.to_string(),
             source,
@@ -219,7 +223,7 @@ impl PyNudge {
 
     pub fn from_host_nudge(nudge: &HostNudge) -> PyResult<Self> {
         let source = PyAgentAddress::from_typed(nudge.event.source_address())
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+            .map_err(|error| python_error(error, PyRuntimeError::new_err))?;
         Ok(Self {
             message_id: nudge.event.message_id.to_string(),
             source,
@@ -278,7 +282,12 @@ impl PyNudge {
     fn new(message_id: String, source: PyAgentAddress, body: String, kind: &str) -> PyResult<Self> {
         message_id
             .parse::<atm_core::schema::AtmMessageId>()
-            .map_err(|error| PyValueError::new_err(format!("invalid message id: {error}")))?;
+            .map_err(|e| {
+                python_error(
+                    format_args!("invalid message id: {e}"),
+                    PyValueError::new_err,
+                )
+            })?;
         if body.trim().is_empty() {
             return Err(PyValueError::new_err("nudge body must not be blank"));
         }
@@ -641,17 +650,17 @@ impl PyGraftSession {
 impl PyGraftSession {
     #[new]
     fn new(caller: PyAgentAddress) -> PyResult<Self> {
-        let (log_dir, _) =
-            observability_log_dir().map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        let (log_dir, _) = observability_log_dir()
+            .map_err(|error| python_error(error, PyRuntimeError::new_err))?;
         Ok(Self {
             caller: caller
                 .to_typed()
-                .map_err(|error| PyValueError::new_err(error.to_string()))?,
+                .map_err(|error| python_error(error, PyValueError::new_err))?,
             // A Python-embedded host must attach to the one runtime already
             // selected for this machine; it must never auto-start another one.
             client: Mutex::new(Some(
                 GraftClient::connect_existing()
-                    .map_err(|error| PyRuntimeError::new_err(error.to_string()))?,
+                    .map_err(|error| python_error(error, PyRuntimeError::new_err))?,
             )),
             receiver: Mutex::new(None),
             fallback_logger: Arc::new(observability::GraftFallbackLogger::new(
