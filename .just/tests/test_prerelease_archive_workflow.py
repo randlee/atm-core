@@ -57,6 +57,20 @@ def packaging_script(workflow: str, step_name: str) -> str:
 
 
 class PrereleaseArchiveWorkflowTests(unittest.TestCase):
+    def test_prerelease_accepts_compressed_platform_tags_in_either_order(self) -> None:
+        script = prerelease_script()
+        declared = "manylinux_2_17_x86_64.manylinux2014_x86_64"
+        manifest = {"python_distributions": [{"name": "atm-graft", "sdist": False,
+                                                "wheels": [{"platform": declared}]}]}
+        for platform_tag in (declared, "manylinux2014_x86_64.manylinux_2_17_x86_64"):
+            wheel = f"atm_graft-1.7.4-cp311-abi3-{platform_tag}.whl"
+            with self.subTest(platform=platform_tag):
+                self.assertEqual(script.require_python_assets({wheel}, manifest, "1.7.4"), {wheel})
+        for platform_tag in ("manylinux_2_17_x86_64", "manylinux2014_aarch64.manylinux_2_17_aarch64"):
+            wheel = f"atm_graft-1.7.4-cp311-abi3-{platform_tag}.whl"
+            with self.subTest(platform=platform_tag), self.assertRaisesRegex(SystemExit, "no unique"):
+                script.require_python_assets({wheel}, manifest, "1.7.4")
+
     def test_replace_version_occurrences_rejects_adjacent_version_component(self) -> None:
         self.assertEqual(
             prerelease_tag.replace_version_occurrences(

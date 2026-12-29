@@ -232,7 +232,7 @@ def require_python_assets(names: set[str], manifest: dict[str, Any], version: st
                 f"the manifest declares {expected_wheels}"
             )
         for declared in declared_wheel_platforms(distribution):
-            matches = [name for name in wheels if declared in parse_wheel(name)["platform"]]
+            matches = [name for name in wheels if set(declared.split(".")) <= set(parse_wheel(name)["platform"])]
             if len(matches) != 1:
                 raise SystemExit(f"GitHub prerelease has no unique {declared} wheel for {label} {version}")
         expected_sdists = 1 if distribution.get("sdist") else 0
