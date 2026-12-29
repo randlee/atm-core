@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "mail.db"
     with sqlite3.connect(path) as connection:
         connection.execute("CREATE VIEW decomposed_messages AS SELECT 'fixture' AS value")
+    connection.close()
     database = atm_query.open_readonly(str(path))
     assert not isinstance(database, atm_query.ScError), database
     assert database.query("SELECT value FROM decomposed_messages") == [{"value": "fixture"}]
@@ -32,3 +33,4 @@ with tempfile.TemporaryDirectory() as directory:
     failure = missing.query("SELECT 1")
     assert isinstance(failure, atm_query.ScError)
     assert (failure.code, failure.class_) == ("ATM_MAILBOX_READ_FAILED", "STORE")
+    del database, missing
