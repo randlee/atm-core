@@ -8,18 +8,12 @@ use std::time::Duration;
 
 use atm_storage::{AnalystQueryStore, AnalystQueryValue};
 use atm_storage_rusqlite::open_analyst_query_store;
-use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 const MAX_ROWS: usize = 10_000;
 const MAX_RESULT_BYTES: usize = 8 * 1024 * 1024;
 const QUERY_BUDGET: Duration = Duration::from_secs(3);
-
-// Keep the canonical ATM error contract machine-readable for Python callers.
-// Callers may inspect its stable code and optional cause without parsing
-// traceback text, while the exception message remains useful to humans.
-pyo3::create_exception!(atm_query, AtmQueryError, PyException);
 
 #[pyclass]
 struct ReadonlyDatabase {
@@ -28,30 +22,35 @@ struct ReadonlyDatabase {
 
 #[pymethods]
 impl ReadonlyDatabase {
+    #[pyo3(signature = (sql, parameters=None))]
     fn query(
         &self,
         py: Python<'_>,
         sql: &str,
         parameters: Option<Bound<'_, PyTuple>>,
     ) -> PyResult<Py<PyAny>> {
-        let parameters = python_parameters(parameters)?;
-        let rows = self
-            .store
-            .query(sql, &parameters, QUERY_BUDGET, MAX_ROWS, MAX_RESULT_BYTES)
-            .map_err(storage_error)?;
-        rows_to_python(py, rows)
+        let result = python_parameters(parameters).and_then(|parameters| {
+            self.store
+                .query(sql, &parameters, QUERY_BUDGET, MAX_ROWS, MAX_RESULT_BYTES)
+        });
+        let result = match result {
+            Ok(rows) => Ok(rows_to_python(py, rows)?),
+            Err(error) => Err(error),
+        };
+        sc_error_py::into_py_return(result, py)
     }
 }
 
 #[pyfunction]
 #[pyo3(signature = (database_path=None))]
-fn open_readonly(database_path: Option<String>) -> PyResult<ReadonlyDatabase> {
+fn open_readonly(py: Python<'_>, database_path: Option<String>) -> PyResult<Py<PyAny>> {
     let path = database_path
         .map(PathBuf::from)
         .unwrap_or_else(default_database_path);
-    Ok(ReadonlyDatabase {
-        store: open_analyst_query_store(path).map_err(storage_error)?,
-    })
+    sc_error_py::into_py_return(
+        open_analyst_query_store(path).map(|store| ReadonlyDatabase { store }),
+        py,
+    )
 }
 
 fn default_database_path() -> PathBuf {
@@ -64,14 +63,30 @@ fn default_database_path() -> PathBuf {
         .join("mail.db")
 }
 
-fn python_parameters(parameters: Option<Bound<'_, PyTuple>>) -> PyResult<Vec<AnalystQueryValue>> {
-    parameters
-        .map(|values| values.iter().map(python_value).collect())
-        .transpose()
-        .map(|parameters| parameters.unwrap_or_default())
+fn python_parameters(
+    parameters: Option<Bound<'_, PyTuple>>,
+) -> Result<Vec<AnalystQueryValue>, sc_error::Error> {
+    let Some(values) = parameters else {
+        return Ok(Vec::new());
+    };
+    let iterator = values.as_any().try_iter().map_err(|error| {
+        atm_error::atm_message_validation_failed_default("ATM analyst parameters could not be read")
+            .with_source(error)
+    })?;
+    iterator
+        .map(|value| {
+            let value = value.map_err(|error| {
+                atm_error::atm_message_validation_failed_default(
+                    "ATM analyst parameters could not be read",
+                )
+                .with_source(error)
+            })?;
+            python_value(value)
+        })
+        .collect()
 }
 
-fn python_value(value: Bound<'_, PyAny>) -> PyResult<AnalystQueryValue> {
+fn python_value(value: Bound<'_, PyAny>) -> Result<AnalystQueryValue, sc_error::Error> {
     if value.is_none() {
         return Ok(AnalystQueryValue::Null);
     }
@@ -87,7 +102,7 @@ fn python_value(value: Bound<'_, PyAny>) -> PyResult<AnalystQueryValue> {
     if let Ok(value) = value.extract::<Vec<u8>>() {
         return Ok(AnalystQueryValue::Blob(value));
     }
-    Err(PyValueError::new_err(
+    Err(atm_error::atm_message_validation_failed_default(
         "ATM analyst parameters must be null, int, float, str, or bytes",
     ))
 }
@@ -117,35 +132,9 @@ fn value_to_python(py: Python<'_>, value: AnalystQueryValue) -> PyResult<Py<PyAn
     }
 }
 
-fn storage_error(error: sc_error::Error) -> PyErr {
-    Python::attach(|py| {
-        let fields = error.fields();
-        let code = fields.code.wire();
-        let message = atm_error::render(&error);
-        let cause = fields.cause.first().map(|cause| match cause {
-            sc_error::Cause::Error { message, .. }
-            | sc_error::Cause::Io { message, .. }
-            | sc_error::Cause::Other { message } => message.clone(),
-            cause => format!("{cause:?}"),
-        });
-        let py_error = AtmQueryError::new_err(message.clone());
-        let value = py_error.value(py);
-        value
-            .setattr("code", code)
-            .expect("ATM query exception accepts a code field");
-        value
-            .setattr("message", message)
-            .expect("ATM query exception accepts a message field");
-        value
-            .setattr("cause", cause)
-            .expect("ATM query exception accepts a cause field");
-        py_error
-    })
-}
-
 #[pymodule]
 fn atm_query(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("AtmQueryError", module.py().get_type::<AtmQueryError>())?;
+    sc_error_py::register(module)?;
     module.add_class::<ReadonlyDatabase>()?;
     module.add_function(wrap_pyfunction!(open_readonly, module)?)?;
     Ok(())
@@ -153,7 +142,7 @@ fn atm_query(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtmQueryError, MAX_ROWS, ReadonlyDatabase, default_database_path, storage_error};
+    use super::{MAX_ROWS, ReadonlyDatabase, default_database_path};
     use atm_storage_rusqlite::{
         create_an8_analyst_query_fixture_for_test, create_an12_workflow_query_fixture_for_test,
         create_analyst_query_fixture_for_test, open_analyst_query_store,
@@ -169,36 +158,28 @@ mod tests {
     fn storage_errors_preserve_structured_fields_for_python() {
         Python::initialize();
         Python::attach(|py| {
-            let error = storage_error(
-                atm_error::atm_mailbox_read_failed("analyst query failed")
-                    .with_source(std::io::Error::other("database is locked")),
-            );
-            let value = error.value(py);
-            assert!(value.is_instance_of::<AtmQueryError>());
-            assert_eq!(
-                value
-                    .getattr("code")
-                    .expect("code field")
-                    .extract::<String>()
-                    .expect("string code"),
-                "ATM_MAILBOX_READ_FAILED"
-            );
-            assert!(
-                value
-                    .getattr("message")
-                    .expect("message field")
-                    .extract::<String>()
-                    .expect("string message")
-                    .starts_with("analyst query failed")
-            );
-            assert_eq!(
-                value
-                    .getattr("cause")
-                    .expect("cause field")
-                    .extract::<Option<String>>()
-                    .expect("optional cause"),
-                Some("database is locked".to_owned())
-            );
+            let error = atm_error::atm_mailbox_read_failed("analyst query failed")
+                .with_source(std::io::Error::other("database is locked"));
+            let value = sc_error_py::into_py_return::<(), _>(Err(error), py).unwrap();
+            sc_error_py::assert_sc_error(value.bind(py), "ATM_MAILBOX_READ_FAILED", "STORE")
+                .unwrap();
+            let document = py
+                .import("json")
+                .unwrap()
+                .call_method1("loads", (value.bind(py).call_method0("to_json").unwrap(),))
+                .unwrap();
+            let message: String = document.get_item("message").unwrap().extract().unwrap();
+            let cause: String = document
+                .get_item("cause")
+                .unwrap()
+                .get_item(0)
+                .unwrap()
+                .get_item("message")
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert!(message.starts_with("analyst query failed"));
+            assert_eq!(cause, "database is locked");
         });
     }
 
@@ -294,23 +275,48 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let database = database(fixture());
-            for sql in [
-                "DELETE FROM decomposed_messages",
-                "CREATE TABLE pwned (value TEXT)",
-                "BEGIN",
-                "ATTACH DATABASE ':memory:' AS other",
-                "SELECT 1; SELECT 2",
-                "SELECT * FROM hidden_mail_messages",
-                "PRAGMA database_list",
+            for (sql, code, class_) in [
+                (
+                    "DELETE FROM decomposed_messages",
+                    "ATM_MAILBOX_READ_FAILED",
+                    "STORE",
+                ),
+                (
+                    "CREATE TABLE pwned (value TEXT)",
+                    "ATM_MAILBOX_READ_FAILED",
+                    "STORE",
+                ),
+                ("BEGIN", "ATM_MAILBOX_READ_FAILED", "STORE"),
+                (
+                    "ATTACH DATABASE ':memory:' AS other",
+                    "ATM_MAILBOX_READ_FAILED",
+                    "STORE",
+                ),
+                (
+                    "SELECT 1; SELECT 2",
+                    "ATM_MESSAGE_VALIDATION_FAILED",
+                    "ARGUMENT",
+                ),
+                (
+                    "SELECT * FROM hidden_mail_messages",
+                    "ATM_MAILBOX_READ_FAILED",
+                    "STORE",
+                ),
+                ("PRAGMA database_list", "ATM_MAILBOX_READ_FAILED", "STORE"),
             ] {
-                assert!(database.query(py, sql, None).is_err(), "{sql}");
+                let result = database
+                    .query(py, sql, None)
+                    .expect("error is returned as a value");
+                sc_error_py::assert_sc_error(result.bind(py), code, class_)
+                    .unwrap_or_else(|error| panic!("{sql}: {error}"));
             }
-            assert!(database.query(py, "SELECT ';' AS literal;", None).is_ok());
-            assert!(
-                database
-                    .query(py, "SELECT 'it''s; still one statement'; -- note\n", None)
-                    .is_ok()
-            );
+            for sql in [
+                "SELECT ';' AS literal;",
+                "SELECT 'it''s; still one statement'; -- note\n",
+            ] {
+                let result = database.query(py, sql, None).expect("query");
+                assert!(result.bind(py).is_instance_of::<PyList>(), "{sql}");
+            }
         });
     }
 
@@ -354,6 +360,35 @@ mod tests {
                     .expect("list")
                     .is_empty()
             );
+        });
+    }
+
+    #[test]
+    fn python_query_defaults_the_parameters_to_none() {
+        Python::initialize();
+        Python::attach(|py| {
+            let database = Py::new(py, database(fixture())).unwrap();
+            let rows = database
+                .bind(py)
+                .call_method1("query", ("SELECT 1",))
+                .unwrap();
+            assert!(rows.is_instance_of::<PyList>());
+        });
+    }
+
+    #[test]
+    fn unsupported_parameter_is_a_validation_error_value() {
+        Python::initialize();
+        Python::attach(|py| {
+            let database = database(fixture());
+            let parameters = PyTuple::new(py, [PyDict::new(py)]).unwrap();
+            let result = database.query(py, "SELECT ?", Some(parameters)).unwrap();
+            sc_error_py::assert_sc_error(
+                result.bind(py),
+                "ATM_MESSAGE_VALIDATION_FAILED",
+                "ARGUMENT",
+            )
+            .unwrap();
         });
     }
 
@@ -625,20 +660,26 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let database = database(fixture());
-            assert!(database
-                .query(
-                    py,
-                    "WITH RECURSIVE counter(value) AS (VALUES(1) UNION ALL SELECT value + 1 FROM counter) SELECT value FROM counter",
-                    None,
-                )
-                .is_err());
-            assert!(database
-                .query(
-                    py,
-                    "SELECT printf('%0*d', 8388609, 0) AS oversized FROM decomposed_messages LIMIT 1",
-                    None,
-                )
-                .is_err());
+            for sql in [
+                "WITH RECURSIVE counter(value) AS (VALUES(1) UNION ALL SELECT value + 1 FROM counter) SELECT value FROM counter",
+                "SELECT printf('%0*d', 8388609, 0) AS oversized FROM decomposed_messages LIMIT 1",
+            ] {
+                let result = database
+                    .query(py, sql, None)
+                    .expect("budget failure is returned as a value");
+                let value = result.bind(py);
+                let code: String = value
+                    .getattr("code")
+                    .expect("error code")
+                    .extract()
+                    .expect("string code");
+                let class_ = match code.as_str() {
+                    "ATM_MESSAGE_VALIDATION_FAILED" => "ARGUMENT",
+                    "ATM_MAILBOX_READ_FAILED" => "STORE",
+                    _ => panic!("unexpected budget error code: {code}"),
+                };
+                sc_error_py::assert_sc_error(value, &code, class_).unwrap();
+            }
             let rows = database
                 .query(py, "SELECT 1", None)
                 .expect("normal query after budget failures");
@@ -655,28 +696,26 @@ mod tests {
     fn storage_errors_preserve_the_canonical_atm_fields_for_python() {
         Python::initialize();
         Python::attach(|py| {
-            let error = storage_error(
-                atm_error::atm_daemon_unavailable("analyst database is unavailable")
-                    .with_source(std::io::Error::other("permission denied")),
-            );
-            let value = error.value(py);
-            assert!(value.is_instance_of::<AtmQueryError>());
-            assert_eq!(
-                value
-                    .getattr("code")
-                    .expect("code field")
-                    .extract::<String>()
-                    .expect("string code"),
-                "ATM_DAEMON_UNAVAILABLE"
-            );
-            assert_eq!(
-                value
-                    .getattr("cause")
-                    .expect("cause field")
-                    .extract::<Option<String>>()
-                    .expect("optional cause"),
-                Some("permission denied".to_owned())
-            );
+            let error = atm_error::atm_daemon_unavailable("analyst database is unavailable")
+                .with_source(std::io::Error::other("permission denied"));
+            let value = sc_error_py::into_py_return::<(), _>(Err(error), py).unwrap();
+            sc_error_py::assert_sc_error(value.bind(py), "ATM_DAEMON_UNAVAILABLE", "RUNTIME")
+                .unwrap();
+            let document = py
+                .import("json")
+                .unwrap()
+                .call_method1("loads", (value.bind(py).call_method0("to_json").unwrap(),))
+                .unwrap();
+            let cause: String = document
+                .get_item("cause")
+                .unwrap()
+                .get_item(0)
+                .unwrap()
+                .get_item("message")
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert_eq!(cause, "permission denied");
         });
     }
 }

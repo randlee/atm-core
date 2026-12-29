@@ -439,6 +439,7 @@ dependencies = [
  "atm-storage-rusqlite",
  "pyo3",
  "sc-error",
+ "sc-error-py",
  "tempfile",
 ]
 
@@ -2551,9 +2552,9 @@ dependencies = [
 
 [[package]]
 name = "sc-error"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a37aff77542c390fe68c2471eed3fbcdc44b6823f55f0cd600919a114387005"
+checksum = "caa71feea19b7bf0da156f848395656703ecc81706ae615225d7581f8ce29a7b"
 dependencies = [
  "sc-error-macros",
  "serde",
@@ -2561,18 +2562,18 @@ dependencies = [
 
 [[package]]
 name = "sc-error-cli"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29c1282ad4b3d0a8aab1c4b5b2fd93c1fc5d65351259815e0252c45066051950"
+checksum = "9ad8f0dbf9560e6d530847d9b4d86bd4e7cd4fa2841fcff3a41e39f975be52e1"
 dependencies = [
  "sc-error",
 ]
 
 [[package]]
 name = "sc-error-http"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49d2b02741b073c0a67147330317d7d8ef7c337b6cc56ed5b53eec9f16ac2130"
+checksum = "de1080160681611ef52ef1c5750a4683e04901865b59185853a50759380f1a2a"
 dependencies = [
  "http",
  "sc-error",
@@ -2582,9 +2583,21 @@ dependencies = [
 
 [[package]]
 name = "sc-error-macros"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8372d6c7a0a39a20760ba098461f179be6999da8f4eca38fddd5d3f96795d3e0"
+checksum = "da1de906adf1a2c5d8a7a6fd8a89373219360342fcd057978fdbd3498696e437"
+
+[[package]]
+name = "sc-error-py"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a67d1600a87b302129d2acbe355806bc00b2eb166597a9df3d6d7f32efcd5c3a"
+dependencies = [
+ "pyo3",
+ "sc-error",
+ "sc-error-http",
+ "serde_json",
+]
 
 [[package]]
 name = "sc-lint-attributes"
