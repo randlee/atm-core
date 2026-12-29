@@ -7,9 +7,8 @@ pub mod contract;
 pub mod cron_schedule_store;
 pub mod cron_transition_store;
 pub mod diagnostics;
-pub mod error;
-mod error_catalog;
-pub mod error_codes;
+#[cfg(test)]
+mod error_contract_tests;
 pub mod factory;
 pub mod hook_error;
 pub mod hook_registration_store;
@@ -77,8 +76,6 @@ pub use diagnostics::{
     DIAGNOSTIC_QUERY_DEFAULT_LIMIT, DIAGNOSTIC_QUERY_MAX_LIMIT, DiagnosticCursor, DiagnosticEvent,
     DiagnosticQuery, DiagnosticRecordError, DiagnosticTimelineStore,
 };
-pub use error::AtmError;
-pub use error_codes::AtmErrorCode;
 pub use factory::{
     EffectiveReaderPool, EffectiveReaderPoolMetrics, StorageFactory, StorageHandleParts,
     StorageHandles, WriteThroughRosterStore,

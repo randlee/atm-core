@@ -4,12 +4,12 @@ use tracing::{error, info};
 
 use crate::boundary;
 use crate::delivery_policy::DeliveryRecipientSnapshot;
-use crate::error::AtmError;
 use crate::schema::{InboxMessage, clear_transport_delivery_metadata, peer_delivery_target};
 use crate::service_runtime::LocalServiceRuntime;
 use crate::service_runtime::RetainedServiceRuntime;
 use crate::service_runtime_store::RetainedMailboxRuntime;
 use crate::types::{AgentName, HostName, TeamName};
+use sc_error::Error;
 
 use super::{DeliveryPersistenceResult, DuplicateWriteDisposition, prepare_threaded_message};
 
@@ -19,13 +19,13 @@ struct MessageAdmissionSnapshot {
     task_assignee: Option<AgentName>,
     queued_position: Option<u32>,
     reassign_notice: Option<atm_storage::Message>,
-    task_rejection: Option<AtmError>,
-    operation: Result<(), AtmError>,
+    task_rejection: Option<Error>,
+    operation: Result<(), Error>,
     task_events: Vec<atm_storage::TaskEventRow>,
 }
 
 impl MessageAdmissionSnapshot {
-    fn rejected(error: AtmError, task_events: Vec<atm_storage::TaskEventRow>) -> Self {
+    fn rejected(error: Error, task_events: Vec<atm_storage::TaskEventRow>) -> Self {
         Self {
             operation: Err(error),
             task_events,
@@ -69,7 +69,7 @@ pub(crate) fn persist_message(
     envelope: &InboxMessage,
     require_existing_inbox: bool,
     same_store_peer_receipt: Option<(&HostName, &HostName)>,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     persist_message_with_ack_update(
         runtime,
         home_dir,
@@ -97,7 +97,7 @@ pub(crate) fn persist_message_with_ack_update(
     same_store_peer_receipt: Option<(&HostName, &HostName)>,
     acknowledgement_source_update: Option<boundary::Message>,
     provenance: atm_storage::MessageWriteOrigin,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     if require_existing_inbox && !inbox_path.exists() {
         return Ok(DeliveryPersistenceResult::persisted(envelope.clone()));
     }
@@ -153,7 +153,7 @@ async fn load_store_backed_mailbox_projection_async(
     runtime: &LocalServiceRuntime,
     team: &TeamName,
     agent: &AgentName,
-) -> Result<Vec<InboxMessage>, AtmError> {
+) -> Result<Vec<InboxMessage>, Error> {
     let mut records = runtime
         .list_messages_async(atm_storage::MessageQuery {
             team: team.clone(),
@@ -197,7 +197,7 @@ pub(crate) async fn persist_message_with_async_admission(
     require_existing_inbox: bool,
     same_store_peer_receipt: Option<(&HostName, &HostName)>,
     provenance: atm_storage::MessageWriteOrigin,
-) -> Result<DeliveryPersistenceResult, AtmError> {
+) -> Result<DeliveryPersistenceResult, Error> {
     if require_existing_inbox && !inbox_path.exists() {
         return Ok(DeliveryPersistenceResult::persisted(envelope.clone()));
     }
@@ -251,7 +251,7 @@ fn load_store_backed_mailbox_projection(
     home_dir: &Path,
     team: &TeamName,
     agent: &AgentName,
-) -> Result<Vec<InboxMessage>, AtmError> {
+) -> Result<Vec<InboxMessage>, Error> {
     let mut metadata_rows = runtime.query_mailbox_metadata_rows(home_dir, team, agent, None)?;
     metadata_rows.sort_by(|left, right| {
         left.message_at
@@ -289,7 +289,7 @@ fn mirror_message_to_store(
     same_store_peer_receipt: Option<(&HostName, &HostName)>,
     acknowledgement_source_update: Option<boundary::Message>,
     provenance: atm_storage::MessageWriteOrigin,
-) -> Result<MessageAdmissionSnapshot, AtmError> {
+) -> Result<MessageAdmissionSnapshot, Error> {
     let Some(message_id) = envelope.message_id else {
         return Ok(MessageAdmissionSnapshot::passive(
             DuplicateWriteDisposition::NotDuplicate,
@@ -351,7 +351,7 @@ async fn mirror_message_to_store_async(
     envelope: &InboxMessage,
     same_store_peer_receipt: Option<(&HostName, &HostName)>,
     provenance: atm_storage::MessageWriteOrigin,
-) -> Result<MessageAdmissionSnapshot, AtmError> {
+) -> Result<MessageAdmissionSnapshot, Error> {
     let Some(message_id) = envelope.message_id else {
         return Ok(MessageAdmissionSnapshot::passive(
             DuplicateWriteDisposition::NotDuplicate,
@@ -397,7 +397,7 @@ fn classify_existing_message(
     team: &TeamName,
     agent: &AgentName,
     same_store_peer_receipt: Option<(&HostName, &HostName)>,
-) -> Result<DuplicateWriteDisposition, AtmError> {
+) -> Result<DuplicateWriteDisposition, Error> {
     if immutable_envelopes_match(&existing.envelope, envelope) {
         if let Some((source_host, destination_host)) = same_store_peer_receipt
             && peer_delivery_target(&existing.envelope)?.as_ref() == Some(destination_host)
@@ -423,13 +423,13 @@ fn classify_existing_message(
         return Ok(DuplicateWriteDisposition::AlreadyDeliveredRemote);
     }
     error!(
-        code = %crate::error_codes::AtmErrorCode::MessageIdConflict,
+        code = %atm_error::ATM_MESSAGE_ID_CONFLICT,
         message_id = %message_id,
         team = %team,
         agent = %agent,
         "duplicate message ULID carried different immutable data; retaining original record"
     );
-    Err(AtmError::message_id_conflict(format!(
+    Err(atm_error::atm_message_id_conflict(format!(
         "message {message_id} already exists for {agent}@{team} with different immutable data"
     )))
 }

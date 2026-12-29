@@ -2,8 +2,8 @@
 
 use crate::delivery_plan::LogicalMessage;
 use crate::delivery_policy::{DeliveryPolicyCoordinator, DeliveryRecipientSnapshot};
-use crate::error::AtmError;
 use crate::service_runtime::RetainedServiceRuntime;
+use sc_error::Error;
 
 use super::{
     DeliveryPersistenceResult, ResolvedRecipient, SendExecutionContext, build_send_delivery_plan,
@@ -30,7 +30,7 @@ pub(crate) fn prepare_received_hook<R: RetainedServiceRuntime + ?Sized>(
     persistence: &DeliveryPersistenceResult,
     requires_ack: bool,
     is_ack: bool,
-) -> Result<Option<PreparedReceivedHook>, AtmError> {
+) -> Result<Option<PreparedReceivedHook>, Error> {
     if !persistence.requires_post_write() {
         return Ok(None);
     }
@@ -70,11 +70,13 @@ pub(crate) fn prepare_received_hook<R: RetainedServiceRuntime + ?Sized>(
                 let delivery_snapshot = DeliveryPolicyCoordinator::new()
                     .resolve_recipient_snapshot(runtime, &recipient.team, &recipient.agent)?;
                 let message = LogicalMessage::new(notice.envelope.clone(), false, false, None)
-                    .map_err(|error| AtmError::validation(error.to_string()))?
+                    .map_err(|error| {
+                        atm_error::atm_message_validation_failed_default(error.to_string())
+                    })?
                     .with_task_transition(crate::boundary::TaskTransition::Closed {
                         outcome: crate::boundary::TaskClosedOutcome::Reassigned,
                     });
-                Ok::<PreparedReassignNotice, AtmError>(PreparedReassignNotice {
+                Ok::<PreparedReassignNotice, Error>(PreparedReassignNotice {
                     recipient,
                     delivery_snapshot,
                     message,

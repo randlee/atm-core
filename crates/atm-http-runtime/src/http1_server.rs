@@ -386,7 +386,7 @@ mod tests {
         async fn accept_connection(&self) -> io::Result<(Self::Stream, Self::Peer)> {
             let fail_now = self
                 .pending_failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |pending| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |pending| {
                     pending.checked_sub(1)
                 })
                 .is_ok();
@@ -397,6 +397,113 @@ mod tests {
             }
             self.inner.accept().await
         }
+    }
+
+    struct ControlledAcceptor {
+        streams: std::sync::Mutex<std::collections::VecDeque<tokio::io::DuplexStream>>,
+        polls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Http1Acceptor for ControlledAcceptor {
+        type Stream = tokio::io::DuplexStream;
+        type Peer = SocketAddr;
+
+        async fn accept_connection(&self) -> io::Result<(Self::Stream, Self::Peer)> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            let stream = self.streams.lock().expect("accept queue lock").pop_front();
+            match stream {
+                Some(stream) => Ok((stream, "127.0.0.1:12345".parse().expect("peer address"))),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn loopback_connection_admission_stops_before_router_work() {
+        let (mut first_client, first_stream) = tokio::io::duplex(4096);
+        let (mut second_client, second_stream) = tokio::io::duplex(4096);
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let acceptor = ControlledAcceptor {
+            streams: std::sync::Mutex::new([first_stream, second_stream].into()),
+            polls: Arc::clone(&polls),
+        };
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let releases = Arc::new(tokio::sync::Semaphore::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let router = Router::new().route(
+            "/messages",
+            post({
+                let releases = Arc::clone(&releases);
+                let calls = Arc::clone(&calls);
+                move || {
+                    let releases = Arc::clone(&releases);
+                    let calls = Arc::clone(&calls);
+                    let entered_tx = entered_tx.clone();
+                    async move {
+                        let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        entered_tx.send(call).expect("observe router dispatch");
+                        releases.acquire().await.expect("release router").forget();
+                        StatusCode::CREATED
+                    }
+                }
+            }),
+        );
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let server =
+            serve_loopback_http1(acceptor, router, 1, Duration::from_secs(3600), shutdown_rx);
+        tokio::pin!(server);
+        let request = b"POST /messages HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        first_client
+            .write_all(request)
+            .await
+            .expect("write first request");
+        second_client
+            .write_all(request)
+            .await
+            .expect("write second request");
+        let first = tokio::select! {
+            result = &mut server => panic!("server stopped before first dispatch: {result:?}"),
+            entered = entered_rx.recv() => entered,
+        };
+        assert_eq!(first, Some(1));
+        let progress = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(server.as_mut(), cx))
+        })
+        .await;
+        assert!(progress.is_pending(), "server waits for the held permit");
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            1,
+            "second accept must not be polled while the permit is held"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "second request must not reach the router"
+        );
+        releases.add_permits(1);
+        let second = tokio::select! {
+            result = &mut server => panic!("server stopped before second dispatch: {result:?}"),
+            entered = entered_rx.recv() => entered,
+        };
+        assert_eq!(
+            second,
+            Some(2),
+            "second request enters after the first connection releases its permit"
+        );
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        releases.add_permits(1);
+        for mut client in [first_client, second_client] {
+            let mut response = Vec::new();
+            client
+                .read_to_end(&mut response)
+                .await
+                .expect("read response");
+            assert!(response.starts_with(b"HTTP/1.1 201 Created"));
+        }
+        shutdown_tx.send(()).expect("signal shutdown");
+        server.await.expect("server succeeds");
     }
 
     #[tokio::test]

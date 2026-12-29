@@ -1,5 +1,3 @@
-use atm_storage::AtmError;
-
 /// Chosen same-host daemon transport.
 ///
 /// Unix defaults to UDS. `ATM_LOCAL_TRANSPORT=tcp` is an explicit diagnostic
@@ -13,7 +11,7 @@ pub enum LocalDaemonTransport {
 }
 
 impl LocalDaemonTransport {
-    pub(crate) fn resolve(value: Option<&str>) -> Result<Self, AtmError> {
+    pub(crate) fn resolve(value: Option<&str>) -> Result<Self, sc_error::Error> {
         match value {
             None | Some("") => {
                 #[cfg(unix)]
@@ -29,11 +27,11 @@ impl LocalDaemonTransport {
             Some("uds") => Ok(Self::UnixDomainSocket),
             Some("tcp") => Ok(Self::TcpLoopback),
             #[cfg(unix)]
-            Some(value) => Err(AtmError::validation(format!(
+            Some(value) => Err(atm_error::atm_message_validation_failed(format!(
                 "ATM_LOCAL_TRANSPORT must be `uds` or `tcp`; received `{value}`"
             ))),
             #[cfg(not(unix))]
-            Some(value) => Err(AtmError::validation(format!(
+            Some(value) => Err(atm_error::atm_message_validation_failed(format!(
                 "ATM_LOCAL_TRANSPORT must be `tcp` on this platform; received `{value}`"
             ))),
         }
@@ -51,7 +49,7 @@ impl LocalDaemonTransport {
 /// Resolves the selected same-host client transport without attempting a
 /// connection. This makes the selected transport inspectable by CLI and graft
 /// callers and keeps the explicit TCP diagnostic mode deterministic.
-pub fn local_daemon_transport() -> Result<LocalDaemonTransport, AtmError> {
+pub fn local_daemon_transport() -> Result<LocalDaemonTransport, sc_error::Error> {
     let value = std::env::var("ATM_LOCAL_TRANSPORT").ok();
     let transport = LocalDaemonTransport::resolve(value.as_deref())?;
     let override_state = match value.as_deref() {

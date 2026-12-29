@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use sc_error::Error;
 mod bb5_closure;
 mod bd3_task_telemetry;
 mod herdr_nudge_invariant;
@@ -21,7 +22,7 @@ use atm_core::boundary::{
     PostSendEmissionPath, PostSendHookEvent, PromptHandoff, PromptTrigger, ReadDeadline,
     RosterEntry, RosterHarness, RosterMemberKind, TaskTransition,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::observability::NullObservability;
 use atm_core::protocol::{RuntimeMemberState, RuntimeObservationAvailability};
 use atm_core::schema::AtmMessageId;
@@ -177,8 +178,11 @@ async fn blocking_work_is_bounded_by_the_existing_request_deadline() {
         .expect_err("blocking work must time out");
     drop(release_guard);
 
-    assert_eq!(error.code(), AtmErrorCode::BlockingBridgeDeadlineAfterStart);
-    assert!(error.detail().contains("timed out"));
+    assert_eq!(
+        error.code(),
+        atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START
+    );
+    assert!(error.fields().message.contains("timed out"));
 }
 
 #[test]
@@ -240,7 +244,7 @@ impl AsyncMessageReceivedHookEmitter for FakeEmitter {
         &self,
         dispatch: BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>> {
         let process = Arc::clone(&self.process);
         Box::pin(async move {
             let target = match dispatch.target {
@@ -248,8 +252,8 @@ impl AsyncMessageReceivedHookEmitter for FakeEmitter {
                     atm_core::boundary::LocalSteerTarget::Herdr(target),
                 ) => target,
                 _ => {
-                    return Err(AtmError::new(
-                        AtmErrorCode::InternalError,
+                    return Err(atm_error::from_code_with_defaults(
+                        atm_error::ATM_INTERNAL_ERROR,
                         "test dispatch was not Herdr",
                     ));
                 }
@@ -2104,10 +2108,7 @@ fn public_writes_cannot_supply_terminal_escalation_facts() {
         &runtime,
     )
     .expect_err("core derives its task admission and rejects a member without one");
-    assert_eq!(
-        error.code(),
-        atm_core::error::AtmErrorCode::MessageValidationFailed
-    );
+    assert_eq!(error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
 
     let ordinary = queue_spoofed_daemon_escalation_message(
         root.path(),
@@ -2882,7 +2883,7 @@ fn dormant_blocked_episode_is_not_consumed_before_a_task_arrives() {
 struct UnusedMailStore;
 impl atm_storage::contract::sealed::Sealed for UnusedMailStore {}
 impl atm_storage::MessageStore for UnusedMailStore {
-    fn save_message(&self, _message: &atm_storage::Message) -> Result<(), AtmError> {
+    fn save_message(&self, _message: &atm_storage::Message) -> Result<(), Error> {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 
@@ -2890,30 +2891,29 @@ impl atm_storage::MessageStore for UnusedMailStore {
         &self,
         _message: &atm_storage::Message,
         _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 
-    fn save_messages_atomically(&self, _messages: &[atm_storage::Message]) -> Result<(), AtmError> {
+    fn save_messages_atomically(&self, _messages: &[atm_storage::Message]) -> Result<(), Error> {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 
     fn load_message(
         &self,
         _key: &atm_storage::MessageKey,
-    ) -> Result<Option<atm_storage::Message>, AtmError> {
+    ) -> Result<Option<atm_storage::Message>, Error> {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 
     fn list_messages(
         &self,
         _query: &atm_storage::MessageQuery,
-    ) -> Result<Vec<atm_storage::Message>, AtmError> {
+    ) -> Result<Vec<atm_storage::Message>, Error> {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 
-    fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), AtmError> {
+    fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), Error> {
         unreachable!("herdr candidate test never touches the mail store boundary")
     }
 }
@@ -2925,7 +2925,7 @@ struct CountingMessageStore {
 
 impl atm_storage::contract::sealed::Sealed for CountingMessageStore {}
 impl atm_storage::MessageStore for CountingMessageStore {
-    fn save_message(&self, message: &atm_storage::Message) -> Result<(), AtmError> {
+    fn save_message(&self, message: &atm_storage::Message) -> Result<(), Error> {
         self.inner.save_message(message)
     }
 
@@ -2933,32 +2933,31 @@ impl atm_storage::MessageStore for CountingMessageStore {
         &self,
         message: &atm_storage::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         self.inner
             .admit_message_with_provenance(message, provenance)
     }
 
-    fn save_messages_atomically(&self, messages: &[atm_storage::Message]) -> Result<(), AtmError> {
+    fn save_messages_atomically(&self, messages: &[atm_storage::Message]) -> Result<(), Error> {
         self.inner.save_messages_atomically(messages)
     }
 
     fn load_message(
         &self,
         key: &atm_storage::MessageKey,
-    ) -> Result<Option<atm_storage::Message>, AtmError> {
+    ) -> Result<Option<atm_storage::Message>, Error> {
         self.inner.load_message(key)
     }
 
     fn list_messages(
         &self,
         query: &atm_storage::MessageQuery,
-    ) -> Result<Vec<atm_storage::Message>, AtmError> {
+    ) -> Result<Vec<atm_storage::Message>, Error> {
         self.list_messages_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.list_messages(query)
     }
 
-    fn delete_message(&self, key: &atm_storage::MessageKey) -> Result<(), AtmError> {
+    fn delete_message(&self, key: &atm_storage::MessageKey) -> Result<(), Error> {
         self.inner.delete_message(key)
     }
 }
@@ -2969,14 +2968,14 @@ impl atm_core::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrid
     fn list_stale_template_override_kinds(
         &self,
         _team: &TeamName,
-    ) -> Result<Vec<atm_core::boundary::StaleNudgeTemplateOverrideKind>, AtmError> {
+    ) -> Result<Vec<atm_core::boundary::StaleNudgeTemplateOverrideKind>, Error> {
         Ok(Vec::new())
     }
 
     fn list_template_overrides(
         &self,
         _team: &TeamName,
-    ) -> Result<Vec<atm_core::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Vec<atm_core::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         Ok(Vec::new())
     }
 
@@ -2984,7 +2983,7 @@ impl atm_core::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrid
         &self,
         _team: &TeamName,
         _kind: atm_core::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<Option<atm_core::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Option<atm_core::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         Ok(None)
     }
 
@@ -2993,7 +2992,7 @@ impl atm_core::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrid
         _team: &TeamName,
         _kind: atm_core::boundary::BuiltInNudgeTemplateKind,
         _template_body: &str,
-    ) -> Result<atm_core::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+    ) -> Result<atm_core::boundary::TeamNudgeTemplateOverrideRow, Error> {
         unreachable!("herdr candidate test never touches the override-store boundary")
     }
 
@@ -3001,11 +3000,11 @@ impl atm_core::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrid
         &self,
         _team: &TeamName,
         _kind: atm_core::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<atm_core::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+    ) -> Result<atm_core::boundary::TeamNudgeTemplateOverrideRow, Error> {
         unreachable!("herdr candidate test never touches the override-store boundary")
     }
 
-    fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, AtmError> {
+    fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, Error> {
         unreachable!("herdr candidate test never touches the override-store boundary")
     }
 }
@@ -3016,7 +3015,7 @@ impl atm_core::boundary::NonClaudeOutbound for UnusedNonClaudeOutbound {
     fn deliver_payloads(
         &self,
         _request: atm_core::boundary::NonClaudeOutboundDeliveryRequest,
-    ) -> Result<atm_core::boundary::NonClaudeOutboundDeliveryResponse, AtmError> {
+    ) -> Result<atm_core::boundary::NonClaudeOutboundDeliveryResponse, Error> {
         unreachable!("herdr candidate test never touches the non-Claude outbound boundary")
     }
 }
@@ -3032,18 +3031,18 @@ struct CountingRosterStore {
 
 impl atm_storage::contract::sealed::Sealed for CountingRosterStore {}
 impl atm_storage::contract::RosterStore for CountingRosterStore {
-    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError> {
+    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error> {
         self.load_roster_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(team, &self.roster.team_name, "unexpected team requested");
         Ok(self.roster.clone())
     }
 
-    fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), AtmError> {
+    fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), Error> {
         unreachable!("herdr candidate test never mutates the durable roster")
     }
 
-    fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+    fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
         self.list_teams_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(vec![self.roster.team_name.clone()])

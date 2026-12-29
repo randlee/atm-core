@@ -21,8 +21,8 @@ io_owns = ["stable_error_code_registry"]
 io_forbidden = ["socket_io", "tls_adapter", "sqlite", "process_spawn", "daemon_lifecycle"]
 
 [dependencies]
-allowed_dependents = ["atm-storage", "atm-core"]
-allowed_dependencies = ["serde", "serde_json"]
+allowed_dependents = ["agent-team-mail", "atm-cron", "atm-daemon-bootstrap", "atm-daemon-client", "atm-daemon", "atm-graft-python", "atm-graft", "atm-herdr", "atm-http-runtime", "atm-observability", "atm-peer-tls-interop", "atm-query-python", "atm-runtime-test-support", "atm-runtime", "atm-storage-rusqlite", "atm-storage-sqlserver-proof", "atm-template-sc-compose", "peer-tls", "atm-storage", "atm-core"]
+allowed_dependencies = ["sc-error", "sc-error-cli", "sc-error-http", "serde", "serde_json"]
 forbidden_edges = ["atm-error -> atm-core", "atm-error -> atm-storage-rusqlite"]
 
 [references]

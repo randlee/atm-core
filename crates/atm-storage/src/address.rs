@@ -1,11 +1,11 @@
 //! Canonical validated ATM agent address.
 
+use sc_error::Error;
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::error::AtmError;
 use crate::types::{AgentIdentity, AgentName, ChatId, HostName, TeamName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,9 +34,9 @@ impl AgentAddress {
         chat_id: Option<ChatId>,
         team: Option<TeamName>,
         host: Option<HostName>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         if host.is_some() && team.is_none() {
-            return Err(AtmError::address_parse(
+            return Err(atm_error::atm_address_parse_failed(
                 "a host-qualified address must also specify a team",
             ));
         }
@@ -91,23 +91,28 @@ impl Serialize for AgentAddress {
 impl<'de> Deserialize<'de> for AgentAddress {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = AgentAddressWire::deserialize(deserializer)?;
-        Self::new(wire.agent, wire.chat_id, wire.team, wire.host).map_err(serde::de::Error::custom)
+        Self::new(wire.agent, wire.chat_id, wire.team, wire.host)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
 impl FromStr for AgentAddress {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(AtmError::address_parse("agent name must not be empty"));
+            return Err(atm_error::atm_address_parse_failed(
+                "agent name must not be empty",
+            ));
         }
 
         match trimmed.split_once('@') {
             Some((identity, destination)) => {
                 if destination.contains('@') {
-                    return Err(AtmError::address_parse("address may contain only one '@'"));
+                    return Err(atm_error::atm_address_parse_failed(
+                        "address may contain only one '@'",
+                    ));
                 }
                 let identity: AgentIdentity = identity.parse()?;
                 let (team, host) = match destination.split_once('.') {

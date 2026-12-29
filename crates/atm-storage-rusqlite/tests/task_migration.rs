@@ -123,9 +123,7 @@ fn unrecognized_assignee_primary_key_state_fails_migration() {
 
     let error = SqliteStorageBackend::new(&path).expect_err("schema must fail closed");
     assert!(
-        error
-            .message()
-            .contains("assignee primary-key position is 2; expected 0 or 3")
+        atm_error::render(&error).contains("assignee primary-key position is 2; expected 0 or 3")
     );
 }
 

@@ -531,11 +531,11 @@ mod tests {
                 .build_request()
                 .expect_err("invalid public key must reject at the core boundary");
             let typed = error
-                .downcast_ref::<atm_storage::AtmError>()
+                .downcast_ref::<sc_error::Error>()
                 .expect("CLI must preserve the typed core validation error");
             assert_eq!(
                 typed.code(),
-                atm_storage::AtmErrorCode::MessageValidationFailed,
+                atm_error::ATM_MESSAGE_VALIDATION_FAILED,
                 "CLI query-key rejection must use the shared validation code"
             );
         }

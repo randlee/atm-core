@@ -4,7 +4,8 @@
 
 use atm_core::api::{ApiRequest, ApiResponse, AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::TaskCommand;
-use atm_core::error::AtmError;
+use sc_error::Error;
+
 use atm_core::protocol::{RequestId, ResponseEnvelope};
 
 use super::{StorageAndNudgeRouter, compatibility_verdict};
@@ -16,9 +17,9 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         if deadline.expired() {
-            return Err(AtmError::daemon_unavailable(
+            return Err(atm_error::atm_daemon_unavailable_default(
                 "request deadline expired before replacement route dispatch",
             ));
         }
@@ -42,7 +43,7 @@ impl StorageAndNudgeRouter {
         request: ApiRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         match request {
             ApiRequest::Write(_) => unreachable!("writes use the canonical write path"),
             ApiRequest::List(query) => self.list_messages(query, deadline).await,
@@ -101,7 +102,7 @@ impl StorageAndNudgeRouter {
     pub(super) fn reload_runtime_view(
         &self,
         ingress: AuthenticatedIngress,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         crate::router_support::require_local_ingress(
             ingress,
             "runtime reload is available only through authenticated local HTTP adapters",

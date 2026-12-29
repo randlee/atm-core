@@ -1,5 +1,5 @@
 use atm_core::caller_context::{CallerContextOverrides, resolve_cli_caller_context};
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::observability::{
     AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, CommandEvent, LogTailSession,
     ObservabilityPort, action_name, outcome_label,
@@ -47,10 +47,10 @@ impl CliObservability {
         stage: &'static str,
         error: &(dyn std::error::Error + 'static),
     ) {
-        let (code, message) = if let Some(atm_error) = error.downcast_ref::<AtmError>() {
+        let (code, message) = if let Some(atm_error) = error.downcast_ref::<sc_error::Error>() {
             (atm_error.code(), retained_error_message(atm_error))
         } else {
-            (AtmErrorCode::InternalError, error.to_string())
+            (atm_error::ATM_INTERNAL_ERROR, error.to_string())
         };
 
         let fallback_agent: AgentName = match "unknown".parse() {
@@ -111,7 +111,7 @@ impl CliObservability {
     pub fn new(
         home_dir: &std::path::Path,
         options: CliObservabilityOptions,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         Ok(Self::from_boxed_port(crate::new_adapter_port(
             home_dir,
             options.stderr_logs,
@@ -120,19 +120,19 @@ impl CliObservability {
 }
 
 impl ObservabilityPort for CliObservability {
-    fn emit(&self, event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, event: CommandEvent) -> Result<(), sc_error::Error> {
         self.inner.emit(event)
     }
 
-    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, sc_error::Error> {
         self.inner.query(req)
     }
 
-    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, sc_error::Error> {
         self.inner.follow(req)
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
         self.inner.health()
     }
 }
@@ -149,32 +149,44 @@ impl ObservabilityPort for CliObservability {
 //   future sprint unless a concrete testing or feature need appears.
 impl atm_core::boundary::sealed::Sealed for CliObservability {}
 
-/// Retained-log diagnostic for a fatal `AtmError`.
+/// Retained-log diagnostic for a fatal `sc_error::Error`.
 ///
 /// The public stderr line stays the stable `Display` message so
 /// machine-preserved causes (which may carry absolute paths or upstream
 /// tool output) never leak onto the public surface. The retained
 /// observability record is operator-owned, so it carries the cause too;
 /// `--stderr-logs` routes that record to the console for live diagnosis.
-fn retained_error_message(error: &AtmError) -> String {
-    match error.cause() {
-        Some(cause) if !cause.is_empty() => format!("{error}\n  Cause: {cause}"),
-        _ => error.to_string(),
+fn retained_error_message(error: &sc_error::Error) -> String {
+    match atm_error::ErrorWire::of(error).cause.as_deref() {
+        Some(cause) if !cause.is_empty() => {
+            format!("{}\n  Cause: {cause}", atm_error::render(error))
+        }
+        _ => atm_error::render(error),
     }
 }
 
-fn fatal_emit_failure_message(stage: &str, emit_error: &AtmError) -> String {
-    format!("ATM fatal diagnostic emission failed during {stage}: {emit_error}")
+fn fatal_emit_failure_message(stage: &str, emit_error: &sc_error::Error) -> String {
+    format!(
+        "ATM fatal diagnostic emission failed during {stage}: {}",
+        atm_error::render(emit_error)
+    )
 }
 
-fn command_emit_failure_message(command: &str, action: &str, emit_error: &AtmError) -> String {
-    format!("ATM command observability emit failed for {command}/{action}: {emit_error}")
+fn command_emit_failure_message(
+    command: &str,
+    action: &str,
+    emit_error: &sc_error::Error,
+) -> String {
+    format!(
+        "ATM command observability emit failed for {command}/{action}: {}",
+        atm_error::render(emit_error)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::retained_error_message;
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::observability::{
         AtmLogQuery, AtmObservabilityHealth, AtmObservabilityHealthState, CommandEvent,
         LogLevelFilter, LogMode, LogOrder, LogTailSession, ObservabilityPort,
@@ -193,22 +205,24 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for FailingEmitObservability {}
 
     impl ObservabilityPort for FailingEmitObservability {
-        fn emit(&self, _event: CommandEvent) -> Result<(), AtmError> {
-            Err(AtmError::observability_emit("synthetic emit failure"))
+        fn emit(&self, _event: CommandEvent) -> Result<(), sc_error::Error> {
+            Err(atm_error::atm_observability_emit_failed(
+                "synthetic emit failure",
+            ))
         }
 
         fn query(
             &self,
             _req: AtmLogQuery,
-        ) -> Result<atm_core::observability::AtmLogSnapshot, AtmError> {
+        ) -> Result<atm_core::observability::AtmLogSnapshot, sc_error::Error> {
             Ok(atm_core::observability::AtmLogSnapshot::default())
         }
 
-        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, sc_error::Error> {
             Ok(LogTailSession::empty())
         }
 
-        fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+        fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
             Ok(AtmObservabilityHealth {
                 active_log_path: None,
                 logging_state: AtmObservabilityHealthState::Unavailable,
@@ -338,7 +352,7 @@ mod tests {
             })
             .expect("follow");
         let mut followed_event = event(Some("01KRFK5QTF2R6NRS3Q0F8Z9K0T"));
-        followed_event.error_code = Some(AtmErrorCode::MessageValidationFailed);
+        followed_event.error_code = Some(atm_error::ATM_MESSAGE_VALIDATION_FAILED);
         observability.emit(followed_event).expect("emit followed");
 
         let followed = follow.poll().expect("follow poll");
@@ -378,7 +392,7 @@ mod tests {
 
         let error = CliObservability::new(tempdir.path(), CliObservabilityOptions::default())
             .expect_err("invalid ATM_LOG_DIR should fail closed");
-        assert!(error.is_config());
+        assert!(error.class_is(atm_error::CONFIG));
         assert!(error.message().contains("absolute path"));
     }
 
@@ -393,8 +407,10 @@ mod tests {
     #[test]
     fn retained_error_message_carries_the_cause_but_display_does_not() {
         let cause = "NOT NULL constraint failed: mail_messages.message_text";
-        let error =
-            AtmError::validation("failed to persist decomposed message columns").with_cause(cause);
+        let error = atm_error::atm_message_validation_failed_default(
+            "failed to persist decomposed message columns",
+        )
+        .with_source(cause);
         let retained = retained_error_message(&error);
         assert!(retained.starts_with(&error.to_string()));
         assert!(retained.ends_with(&format!("\n  Cause: {cause}")));
@@ -402,15 +418,15 @@ mod tests {
             !error.to_string().contains(cause),
             "the public Display surface must stay cause-free"
         );
-        let plain = AtmError::validation("plain failure");
-        assert_eq!(retained_error_message(&plain), plain.to_string());
+        let plain = atm_error::atm_message_validation_failed_default("plain failure");
+        assert_eq!(retained_error_message(&plain), atm_error::render(&plain));
     }
 
     #[test]
     fn fatal_emit_failure_message_mentions_stage_and_error() {
         let message = fatal_emit_failure_message(
             "service",
-            &AtmError::observability_emit("synthetic emit failure"),
+            &atm_error::atm_observability_emit_failed("synthetic emit failure"),
         );
         assert!(message.contains("ATM fatal diagnostic emission failed during service"));
         assert!(message.contains("synthetic emit failure"));
@@ -421,7 +437,7 @@ mod tests {
         let message = command_emit_failure_message(
             "send",
             "send",
-            &AtmError::observability_emit("synthetic emit failure"),
+            &atm_error::atm_observability_emit_failed("synthetic emit failure"),
         );
         assert!(message.contains("send/send"));
         assert!(message.contains("synthetic emit failure"));
@@ -430,6 +446,9 @@ mod tests {
     #[test]
     fn emit_fatal_error_executes_secondary_failure_path_without_panicking() {
         let observability = CliObservability::from_test_port(FailingEmitObservability);
-        observability.report_fatal_error("service", &AtmError::validation("boom"));
+        observability.report_fatal_error(
+            "service",
+            &atm_error::atm_message_validation_failed_default("boom"),
+        );
     }
 }

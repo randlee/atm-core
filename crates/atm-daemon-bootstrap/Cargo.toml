@@ -26,6 +26,8 @@ path = "src/bin/atm-daemon-benchmark.rs"
 required-features = ["benchmark-harness"]
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 sc-lint-attributes = { workspace = true }
 async-trait.workspace = true
 atm-core.workspace = true
@@ -44,13 +46,12 @@ opentelemetry_sdk.workspace = true
 peer-tls.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
-fs4 = "0.13"
+chrono = { version = "0.4.46", features = ["serde"] }
 serde_json.workspace = true
 serde.workspace = true
-toml = "0.8"
+toml = "1.2.3"
 ulid.workspace = true
-tempfile = { version = "3", optional = true }
+tempfile = { version = "3.27.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
@@ -63,10 +64,10 @@ atm-http-runtime = { workspace = true, features = ["test-support"] }
 atm-runtime-test-support.workspace = true
 atm-storage-rusqlite = { workspace = true, features = ["test-support"] }
 # In-process OTLP gRPC collector for the BD6 lifecycle proofs.
-opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic", "trace", "logs", "metrics"] }
-serial_test = "3"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "trace", "logs", "metrics"] }
+serial_test = "4.0.1"
 serde_json.workspace = true
-tempfile = "3"
-tokio-stream = { version = "0.1", features = ["net"] }
+tempfile = "3.27.0"
+tokio-stream = { version = "0.1.19", features = ["net"] }
 tonic = { workspace = true, features = ["router"] }
 tracing-subscriber.workspace = true

@@ -5,13 +5,13 @@
 
 use serde_json::Value;
 
-use crate::error::AtmError;
+use sc_error::Error;
 
 /// Resolves declared variable names into an immutable workflow snapshot.
 pub fn resolve_template_workflow(
     declaration: &atm_storage::TemplateWorkflowDeclaration,
     variables: &atm_storage::MergedVarsJson,
-) -> Result<atm_storage::WorkflowSnapshot, AtmError> {
+) -> Result<atm_storage::WorkflowSnapshot, Error> {
     let scope_id = resolve_scalar(variables, &declaration.scope_variable)?;
     let iteration = declaration
         .iteration_variable
@@ -38,10 +38,10 @@ pub fn resolve_template_workflow(
 fn resolve_scalar(
     variables: &atm_storage::MergedVarsJson,
     variable: &atm_storage::TemplateVariableName,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     let value = variables.as_map().get(variable.as_str()).ok_or_else(|| {
-        AtmError::new(
-            atm_storage::AtmErrorCode::TemplateWorkflowValueInvalid,
+        atm_error::from_code_with_defaults(
+            atm_error::TEMPLATE_WORKFLOW_VALUE_INVALID,
             format!("workflow variable '{}' is missing", variable.as_str()),
         )
     })?;
@@ -49,13 +49,15 @@ fn resolve_scalar(
         Value::String(value) => Ok(value.clone()),
         Value::Number(value) => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
-        Value::Null | Value::Array(_) | Value::Object(_) => Err(AtmError::new(
-            atm_storage::AtmErrorCode::TemplateWorkflowValueInvalid,
-            format!(
-                "workflow variable '{}' must resolve to a scalar",
-                variable.as_str()
-            ),
-        )),
+        Value::Null | Value::Array(_) | Value::Object(_) => {
+            Err(atm_error::from_code_with_defaults(
+                atm_error::TEMPLATE_WORKFLOW_VALUE_INVALID,
+                format!(
+                    "workflow variable '{}' must resolve to a scalar",
+                    variable.as_str()
+                ),
+            ))
+        }
     }
 }
 

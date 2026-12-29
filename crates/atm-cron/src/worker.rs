@@ -9,7 +9,6 @@ use atm_core::{
     boundary::{
         CronSchedule, CronScheduleId, CronTriggerResult, PhaseId, StopCondition, TriggerDelay,
     },
-    error::AtmError,
     types::TeamName,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -96,7 +95,7 @@ pub(crate) struct Step {
 fn next_time(
     schedule: &CronSchedule,
     now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, AtmError> {
+) -> Result<Option<DateTime<Utc>>, sc_error::Error> {
     let jitter = Duration::seconds(i64::from(schedule.jitter_s));
     let Some(base) = now.checked_sub_signed(jitter) else {
         return Ok(None);
@@ -157,7 +156,7 @@ async fn stop_exhausted(cron: &AtmCron, schedule: &CronSchedule) {
     tick::log(schedule, "tick", &transition, 0);
 }
 
-fn log_next_time_error(schedule: &CronSchedule, error: &AtmError) {
+fn log_next_time_error(schedule: &CronSchedule, error: &sc_error::Error) {
     tracing::error!(
         subsystem = "atm_cron",
         action = "schedule_next_failed",
@@ -700,7 +699,7 @@ mod tests {
         let (shutdown_tx, shutdown) = oneshot::channel();
         shutdown_tx.send(()).unwrap();
         let (running, _) = watch::channel(0);
-        let mut worker = Box::pin(run(
+        let mut worker = std::pin::pin!(run(
             cron.clone(),
             vec![schedule.clone()],
             reload,
@@ -732,7 +731,7 @@ mod tests {
         let (_reload_tx, reload) = watch::channel(0);
         let (_shutdown_tx, shutdown) = oneshot::channel();
         let (running, _) = watch::channel(0);
-        let mut worker = Box::pin(run(
+        let mut worker = std::pin::pin!(run(
             cron,
             vec![schedule.clone()],
             reload,
@@ -867,7 +866,7 @@ mod tests {
 
         let error = next_time(&row, row.created_at.into_inner()).unwrap_err();
 
-        assert_eq!(error.code().as_str(), "ATM_CRON_EXPR_INVALID");
+        assert_eq!(error.code(), atm_error::ATM_CRON_EXPR_INVALID);
     }
 
     #[test]

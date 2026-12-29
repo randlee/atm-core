@@ -13,7 +13,6 @@ use atm_core::{
         CronName, CronSchedule, CronScheduleStore, CronScheduler, CronStartSpec, PhaseId,
         StopCondition,
     },
-    error::AtmErrorCode,
     test_support::{HANG_GUARD, TEST_SENDER},
 };
 use atm_cron::{
@@ -395,7 +394,8 @@ async fn start_refuses_until_in_the_past() {
                 .start(spec)
                 .await
                 .unwrap_err()
-                .message()
+                .fields()
+                .message
                 .contains("until is not in the future")
         );
     }
@@ -471,19 +471,19 @@ async fn stopped_worker_refuses_start_end_and_list() {
     let spec = fixture.spec("stopped");
     assert_eq!(
         fixture.cron.list(None, None).await.unwrap_err().code(),
-        AtmErrorCode::DaemonUnavailable
+        atm_error::ATM_DAEMON_UNAVAILABLE
     );
     let start_error = fixture.cron.start(spec.clone()).await.unwrap_err();
-    assert_eq!(start_error.code(), AtmErrorCode::DaemonUnavailable);
-    assert!(start_error.message().contains("cron worker stopped"));
+    assert_eq!(start_error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
+    assert!(start_error.fields().message.contains("cron worker stopped"));
 
     let end_error = fixture
         .cron
         .end(&spec.team, &spec.phase, None)
         .await
         .unwrap_err();
-    assert_eq!(end_error.code(), AtmErrorCode::DaemonUnavailable);
-    assert!(end_error.message().contains("cron worker stopped"));
+    assert_eq!(end_error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
+    assert!(end_error.fields().message.contains("cron worker stopped"));
 
     assert!(
         fixture
@@ -491,7 +491,8 @@ async fn stopped_worker_refuses_start_end_and_list() {
             .list(None, None)
             .await
             .unwrap_err()
-            .message()
+            .fields()
+            .message
             .contains("cron worker stopped")
     );
 }
@@ -507,8 +508,13 @@ async fn starting_worker_twice_returns_lifecycle_error_code() {
         .err()
         .expect("second worker start must be rejected");
 
-    assert_eq!(error.code(), AtmErrorCode::DaemonLifecycleWedge);
-    assert!(error.message().contains("cron worker already started"));
+    assert_eq!(error.code(), atm_error::ATM_DAEMON_LIFECYCLE_WEDGE);
+    assert!(
+        error
+            .fields()
+            .message
+            .contains("cron worker already started")
+    );
     shutdown(&worker).await;
 }
 
@@ -528,7 +534,8 @@ async fn shutdown_before_first_worker_poll_refuses_commands() {
             .list(None, None)
             .await
             .unwrap_err()
-            .message()
+            .fields()
+            .message
             .contains("cron worker stopped")
     );
 }

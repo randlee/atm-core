@@ -5,10 +5,10 @@
 //! storage/hooks: after capability authentication it delegates every request
 //! to the canonical AL.2 Axum router.
 
+use sc_error::Error;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use atm_core::error::AtmError;
 use atm_core::local_http::{LOCAL_CAPABILITY_HEADER, LocalCapability, LocalHttpEndpointRecord};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
@@ -45,7 +45,7 @@ impl LoopbackTcpConfig {
     }
 }
 
-pub(crate) fn validate_loopback_config(config: &LoopbackTcpConfig) -> Result<(), AtmError> {
+pub(crate) fn validate_loopback_config(config: &LoopbackTcpConfig) -> Result<(), Error> {
     if !config.bind_address.ip().is_loopback() {
         return Err(preflight(
             "loopback_tcp.bind_address",
@@ -61,9 +61,9 @@ pub(crate) fn validate_loopback_config(config: &LoopbackTcpConfig) -> Result<(),
     Ok(())
 }
 
-fn preflight(field: &str, requirement: &str) -> AtmError {
-    AtmError::config(format!("invalid runtime configuration field `{field}`"))
-        .with_cause(requirement)
+fn preflight(field: &str, requirement: &str) -> Error {
+    atm_error::atm_config_parse_failed(format!("invalid runtime configuration field `{field}`"))
+        .with_source(requirement)
 }
 
 /// Adds only loopback peer and capability authentication to the canonical
@@ -87,9 +87,11 @@ async fn authenticate_loopback_request(
     next: Next,
 ) -> Response {
     if !peer.ip().is_loopback() {
-        return crate::message_handler::error_response(AtmError::local_http_endpoint_non_loopback(
-            "local HTTP request did not originate from a loopback peer",
-        ));
+        return crate::message_handler::error_response(
+            atm_error::atm_local_http_endpoint_non_loopback(
+                "local HTTP request did not originate from a loopback peer",
+            ),
+        );
     }
 
     let header_count = request
@@ -103,9 +105,11 @@ async fn authenticate_loopback_request(
             .and_then(|value| value.to_str().ok().map(str::to_owned))
             .is_some_and(|value| capability.matches_header(&value));
     if !is_valid {
-        return crate::message_handler::error_response(AtmError::local_http_capability_invalid(
-            "local HTTP request must present the active loopback capability",
-        ));
+        return crate::message_handler::error_response(
+            atm_error::atm_local_http_capability_invalid(
+                "local HTTP request must present the active loopback capability",
+            ),
+        );
     }
 
     next.run(request).await
@@ -126,27 +130,27 @@ pub(crate) struct LoopbackEndpointRecordGuard {
 /// on a runtime worker.
 pub(crate) async fn cleanup_loopback_endpoint_record(
     record: LoopbackEndpointRecordGuard,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || record.cleanup_blocking())
         .await
         .map_err(|source| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "replacement loopback endpoint cleanup task ended unexpectedly",
             )
-            .with_cause(source)
+            .with_source(source)
         })?
 }
 
 impl LoopbackEndpointRecordGuard {
-    fn cleanup_blocking(self) -> Result<(), AtmError> {
+    fn cleanup_blocking(self) -> Result<(), Error> {
         let contents = match std::fs::read(&self.path) {
             Ok(contents) => contents,
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(source) => {
-                return Err(AtmError::daemon_unavailable(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "failed to read local HTTP endpoint record during cleanup",
                 )
-                .with_cause(source));
+                .with_source(source));
             }
         };
         let Ok(current) = serde_json::from_slice::<LocalHttpEndpointRecord>(&contents) else {
@@ -154,8 +158,10 @@ impl LoopbackEndpointRecordGuard {
         };
         if current == self.expected {
             std::fs::remove_file(&self.path).map_err(|source| {
-                AtmError::daemon_unavailable("failed to remove local HTTP endpoint record")
-                    .with_cause(source)
+                atm_error::atm_daemon_unavailable_default(
+                    "failed to remove local HTTP endpoint record",
+                )
+                .with_source(source)
             })?;
         }
         Ok(())
@@ -166,7 +172,7 @@ pub(crate) fn publish_loopback_endpoint_record(
     config: &LoopbackTcpConfig,
     endpoint: SocketAddr,
     capability: &LocalCapability,
-) -> Result<LoopbackEndpointRecordGuard, AtmError> {
+) -> Result<LoopbackEndpointRecordGuard, Error> {
     let parent = prepare_endpoint_record_parent(config, endpoint)?;
     let record = active_endpoint_record(config.daemon_instance_id, endpoint, capability);
     let bytes = serialize_endpoint_record(&record)?;
@@ -180,9 +186,9 @@ pub(crate) fn publish_loopback_endpoint_record(
 fn prepare_endpoint_record_parent(
     config: &LoopbackTcpConfig,
     endpoint: SocketAddr,
-) -> Result<&Path, AtmError> {
+) -> Result<&Path, Error> {
     if !endpoint.ip().is_loopback() {
-        return Err(AtmError::local_http_endpoint_non_loopback(
+        return Err(atm_error::atm_local_http_endpoint_non_loopback(
             "local HTTP listener must bind only a loopback address",
         ));
     }
@@ -191,25 +197,27 @@ fn prepare_endpoint_record_parent(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .ok_or_else(|| {
-            AtmError::local_http_runtime_directory_missing(
+            atm_error::atm_local_http_runtime_directory_missing(
                 "local HTTP endpoint record must have a runtime-directory parent",
             )
         })?;
     std::fs::create_dir_all(parent).map_err(|source| {
-        AtmError::daemon_unavailable("failed to create local HTTP endpoint record directory")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to create local HTTP endpoint record directory",
+        )
+        .with_source(source)
     })?;
     validate_record_parent(parent)?;
     Ok(parent)
 }
 
-fn serialize_endpoint_record(record: &LocalHttpEndpointRecord) -> Result<Vec<u8>, AtmError> {
+fn serialize_endpoint_record(record: &LocalHttpEndpointRecord) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(record).map_err(|source| {
-        AtmError::new(
-            atm_core::error::AtmErrorCode::SerializationFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_SERIALIZATION_FAILED,
             "failed to serialize local HTTP endpoint record",
         )
-        .with_cause(source)
+        .with_source(source)
     })
 }
 
@@ -217,14 +225,16 @@ fn publish_private_endpoint_record(
     destination: &Path,
     parent: &Path,
     bytes: &[u8],
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     use std::fs;
 
     let (staging_path, file) =
         crate::private_staging::allocate(parent, "loopback", create_private_record_file).map_err(
             |source| {
-                AtmError::daemon_unavailable("failed to create private local HTTP endpoint record")
-                    .with_cause(source)
+                atm_error::atm_daemon_unavailable_default(
+                    "failed to create private local HTTP endpoint record",
+                )
+                .with_source(source)
             },
         )?;
     if let Err(error) = write_and_publish_endpoint_record(file, &staging_path, destination, bytes) {
@@ -239,20 +249,21 @@ fn write_and_publish_endpoint_record(
     staging_path: &Path,
     destination: &Path,
     bytes: &[u8],
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     use std::io::Write;
 
     file.write_all(bytes).map_err(|source| {
-        AtmError::daemon_unavailable("failed to write local HTTP endpoint record")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to write local HTTP endpoint record")
+            .with_source(source)
     })?;
     file.sync_all().map_err(|source| {
-        AtmError::daemon_unavailable("failed to sync local HTTP endpoint record").with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to sync local HTTP endpoint record")
+            .with_source(source)
     })?;
     restrict_record_to_owner(staging_path)?;
     std::fs::rename(staging_path, destination).map_err(|source| {
-        AtmError::daemon_unavailable("failed to publish local HTTP endpoint record")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to publish local HTTP endpoint record")
+            .with_source(source)
     })
 }
 
@@ -289,13 +300,15 @@ fn create_private_record_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(unix)]
-fn validate_record_parent(parent: &Path) -> Result<(), AtmError> {
+fn validate_record_parent(parent: &Path) -> Result<(), Error> {
     let metadata = std::fs::metadata(parent).map_err(|source| {
-        AtmError::daemon_unavailable("failed to inspect local HTTP endpoint record directory")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to inspect local HTTP endpoint record directory",
+        )
+        .with_source(source)
     })?;
     if crate::unix_socket::parent_is_writable_by_others(&metadata) {
-        return Err(AtmError::config(
+        return Err(atm_error::atm_config_parse_failed(
             "local HTTP endpoint record directory must not be writable by others",
         ));
     }
@@ -303,23 +316,25 @@ fn validate_record_parent(parent: &Path) -> Result<(), AtmError> {
 }
 
 #[cfg(not(unix))]
-fn validate_record_parent(_parent: &Path) -> Result<(), AtmError> {
+fn validate_record_parent(_parent: &Path) -> Result<(), Error> {
     Ok(())
 }
 
 #[cfg(unix)]
-fn restrict_record_to_owner(path: &Path) -> Result<(), AtmError> {
+fn restrict_record_to_owner(path: &Path) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt;
 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|source| {
-        AtmError::daemon_unavailable("failed to restrict local HTTP endpoint record to owner")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to restrict local HTTP endpoint record to owner",
+        )
+        .with_source(source)
     })
 }
 
 #[cfg(not(unix))]
 #[cfg(not(windows))]
-fn restrict_record_to_owner(_path: &Path) -> Result<(), AtmError> {
+fn restrict_record_to_owner(_path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
@@ -328,7 +343,7 @@ fn restrict_record_to_owner(_path: &Path) -> Result<(), AtmError> {
     unsafe_code,
     reason = "Windows owner-only ACL FFI is confined to loopback endpoint-record publication"
 )]
-fn restrict_record_to_owner(path: &Path) -> Result<(), AtmError> {
+fn restrict_record_to_owner(path: &Path) -> Result<(), Error> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
@@ -354,7 +369,7 @@ fn restrict_record_to_owner(path: &Path) -> Result<(), AtmError> {
         )
     };
     if converted == 0 {
-        return Err(AtmError::daemon_unavailable(
+        return Err(atm_error::atm_daemon_unavailable_default(
             "failed to create Windows owner-only local HTTP endpoint record ACL",
         ));
     }
@@ -367,7 +382,7 @@ fn restrict_record_to_owner(path: &Path) -> Result<(), AtmError> {
     };
     unsafe { LocalFree(descriptor) };
     if applied == 0 {
-        return Err(AtmError::daemon_unavailable(
+        return Err(atm_error::atm_daemon_unavailable_default(
             "failed to restrict local HTTP endpoint record to its Windows owner",
         ));
     }
@@ -386,7 +401,7 @@ mod tests {
     #[test]
     fn endpoint_record_preserves_its_loopback_address_family() {
         let capability = LocalCapability::generate().expect("capability");
-        let daemon_instance_id = Ulid::new();
+        let daemon_instance_id = Ulid::generate();
         let ipv4 = active_endpoint_record(
             daemon_instance_id,
             SocketAddr::from((Ipv4Addr::LOCALHOST, 43101)),

@@ -24,7 +24,6 @@ use crate::boundary::MessageReceivedHookEmitter;
 use crate::boundary::{self, BuiltInPostSendDispatch};
 use crate::caller_context::ActivityObservation;
 use crate::delivery_policy::DeliveryPolicyCoordinator;
-use crate::error::AtmError;
 use crate::observability::{CommandEvent, ObservabilityPort, action_name, outcome_label};
 use crate::provenance::{
     ValidatedWriteProvenance, WriteIngress, WriteProvenance, validate_write_provenance,
@@ -44,6 +43,7 @@ use crate::types::{AgentName, ChatId, CommandAction, HostName, IsoTimestamp, Tas
 use atm_storage::contract::{
     AcknowledgementReplyBuilder, AcknowledgementSource, Message as StoredMessage, MessageKey,
 };
+use sc_error::Error;
 
 /// Parameters for acknowledging one pending-ack mailbox message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,14 +97,16 @@ impl AckRequest {
         }
     }
 
-    pub fn from_unresolved_write(request: SendRequest) -> Result<Self, AtmError> {
+    pub fn from_unresolved_write(request: SendRequest) -> Result<Self, Error> {
         let message_id = request.acknowledges_message_id.ok_or_else(|| {
-            AtmError::validation("acknowledgement write is missing acknowledges_message_id")
+            atm_error::atm_message_validation_failed_default(
+                "acknowledgement write is missing acknowledges_message_id",
+            )
         })?;
         let reply_body = match request.message_source {
             SendMessageSource::Inline(reply_body) => reply_body,
             SendMessageSource::File { .. } | SendMessageSource::Template(_) => {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "acknowledgement reply body must be inline",
                 ));
             }
@@ -184,8 +186,9 @@ impl<'de> Deserialize<'de> for ReplyTarget {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        let address: crate::address::AgentAddress =
-            value.parse().map_err(serde::de::Error::custom)?;
+        let address: crate::address::AgentAddress = value
+            .parse()
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))?;
         let team = address
             .team()
             .cloned()

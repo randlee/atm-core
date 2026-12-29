@@ -9,10 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use atm_storage::{
-    AtmError, DIAGNOSTIC_QUERY_DEFAULT_LIMIT, DIAGNOSTIC_QUERY_MAX_LIMIT, DiagnosticEvent,
-    DiagnosticQuery, DiagnosticRecordError, DiagnosticTimelineStore,
+    DIAGNOSTIC_QUERY_DEFAULT_LIMIT, DIAGNOSTIC_QUERY_MAX_LIMIT, DiagnosticEvent, DiagnosticQuery,
+    DiagnosticRecordError, DiagnosticTimelineStore,
 };
+
 use rusqlite::params;
+use sc_error::Error;
 
 #[cfg(test)]
 use crate::observability::PassiveSqliteObservability;
@@ -62,7 +64,7 @@ impl SqliteDiagnosticTimeline {
     /// storage backend. Production callers should use the backend accessor so
     /// the timeline shares that backend's writer worker.
     #[cfg(test)]
-    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, AtmError> {
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let db = Arc::new(SharedDb::open_with_observability(
             path,
             Arc::new(PassiveSqliteObservability),
@@ -101,7 +103,7 @@ impl DiagnosticTimelineStore for SqliteDiagnosticTimeline {
         self.offer_batch(events)
     }
 
-    fn query(&self, query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, AtmError> {
+    fn query(&self, query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, Error> {
         self.db.with_connection(|connection| {
             // The route layer requests up to `DIAGNOSTIC_QUERY_MAX_LIMIT + 1`
             // rows (one extra "peek" row) to detect truncation without a
@@ -119,8 +121,9 @@ impl DiagnosticTimelineStore for SqliteDiagnosticTimeline {
                 .level_at_least
                 .as_deref()
                 .map(|level| {
-                    diagnostic_level_rank(level)
-                        .ok_or_else(|| AtmError::mailbox_read("unknown diagnostic level filter"))
+                    diagnostic_level_rank(level).ok_or_else(|| {
+                        atm_error::atm_mailbox_read_failed("unknown diagnostic level filter")
+                    })
                 })
                 .transpose()?;
             let component_prefix = query.component_prefix.as_deref().map(escape_like_prefix);
@@ -137,7 +140,7 @@ impl DiagnosticTimelineStore for SqliteDiagnosticTimeline {
                      AND (?5 IS NULL OR ts_unix_ms < ?5 OR (ts_unix_ms = ?5 AND id < ?6)) \
                      ORDER BY ts_unix_ms DESC, id DESC LIMIT ?7",
                 )
-                .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
             statement
                 .query_map(
                     params![
@@ -163,13 +166,13 @@ impl DiagnosticTimelineStore for SqliteDiagnosticTimeline {
                         })
                     },
                 )
-                .map_err(|error| AtmError::mailbox_read(error.to_string()))?
+                .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| AtmError::mailbox_read(error.to_string()))
+                .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))
         })
     }
 
-    fn prune(&self, now_unix_ms: i64) -> Result<u64, AtmError> {
+    fn prune(&self, now_unix_ms: i64) -> Result<u64, Error> {
         self.db.writer.prune_diagnostics(now_unix_ms)
     }
 }
@@ -194,8 +197,9 @@ mod tests {
     use super::{
         DIAGNOSTIC_DETAIL_MAX_BYTES, DIAGNOSTIC_MAX_ROWS, SqliteDiagnosticTimeline, truncate_detail,
     };
-    use atm_storage::{AtmError, DiagnosticEvent, DiagnosticQuery, DiagnosticTimelineStore};
+    use atm_storage::{DiagnosticEvent, DiagnosticQuery, DiagnosticTimelineStore};
     use rusqlite::params;
+    use sc_error::Error;
     use tempfile::tempdir;
 
     #[test]
@@ -264,17 +268,17 @@ mod tests {
 
         let failure = timeline
             .db
-            .with_transaction(|transaction| -> Result<(), AtmError> {
+            .with_transaction(|transaction| -> Result<(), Error> {
                 transaction
                     .execute(
                         "INSERT INTO diagnostic_events (ts_unix_ms, level, component, origin, message) VALUES (43, 'error', 'timeline-test', 'test', 'rolled back')",
                         [],
                     )
-                    .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
-                Err(AtmError::mailbox_write("force diagnostic rollback"))
+                    .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
+                Err(atm_error::atm_mailbox_write_failed("force diagnostic rollback"))
             })
             .expect_err("the deliberately failed transaction must roll back");
-        assert!(failure.message().contains("force diagnostic rollback"));
+        assert!(atm_error::render(&failure).contains("force diagnostic rollback"));
 
         let rows = timeline
             .query(&DiagnosticQuery::default())
@@ -305,7 +309,7 @@ mod tests {
                             "INSERT INTO diagnostic_events (ts_unix_ms, level, component, origin, message) VALUES (?1, 'info', 'fixture', 'test', 'fixture')",
                             params![index as i64],
                         )
-                        .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                        .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 }
                 Ok(())
             })
@@ -330,7 +334,7 @@ mod tests {
                         [],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))
             })
             .expect("count retained diagnostics");
 
@@ -354,7 +358,7 @@ mod tests {
                             "INSERT INTO diagnostic_events (ts_unix_ms, level, component, origin, message) VALUES (?1, 'info', 'fixture', 'test', 'fixture')",
                             params![index as i64],
                         )
-                        .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                        .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 }
                 Ok(())
             })
@@ -390,7 +394,7 @@ mod tests {
                             "INSERT INTO diagnostic_events (ts_unix_ms, level, component, origin, message) VALUES (?1, 'info', 'fixture', 'test', 'fixture')",
                             params![ts],
                         )
-                        .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                        .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 }
                 Ok(())
             })
@@ -447,7 +451,7 @@ mod tests {
                             "INSERT INTO diagnostic_events (ts_unix_ms, level, component, origin, message) VALUES (?1, ?2, 'level-test', 'test', 'fixture')",
                             params![timestamp, level],
                         )
-                        .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                        .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 }
                 Ok(())
             })
@@ -499,7 +503,7 @@ mod tests {
                             "INSERT INTO diagnostic_events (ts_unix_ms, level, component, origin, message) VALUES (?1, 'info', ?2, 'test', 'fixture')",
                             params![timestamp, component],
                         )
-                        .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                        .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 }
                 Ok(())
             })

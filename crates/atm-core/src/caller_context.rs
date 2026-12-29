@@ -3,10 +3,10 @@ use std::env;
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::RosterEntry;
-use crate::error::AtmError;
 use crate::types::{
     AgentIdentity, AgentName, ChatId, SessionId, TeamName, deserialize_optional_session_id,
 };
+use sc_error::Error;
 
 /// Environment-attested, transient metadata about the caller's local activity.
 ///
@@ -109,9 +109,9 @@ pub fn resolve_roster_alias_with_owner(
 
 pub fn resolve_cli_inspection_caller_context(
     overrides: CallerContextOverrides<'_>,
-) -> Result<CallerContext, AtmError> {
+) -> Result<CallerContext, Error> {
     if overrides.identity_override.is_some() && overrides.chat_id_override.is_some() {
-        return Err(AtmError::caller_context_request_invalid(
+        return Err(atm_error::atm_caller_context_request_invalid(
             "--as and --chat-id are mutually exclusive",
         ));
     }
@@ -144,7 +144,7 @@ pub fn resolve_caller_chat_id(
     explicit_chat_id: Option<&ChatId>,
     ambient_chat_id: Option<&str>,
     ambient_identity: &AgentIdentity,
-) -> Result<Option<ChatId>, AtmError> {
+) -> Result<Option<ChatId>, Error> {
     if let Some(identity) = explicit_as {
         return Ok(identity.chat_id.clone());
     }
@@ -164,7 +164,7 @@ pub fn resolve_caller_chat_id(
 
 pub fn resolve_cli_mutation_caller_context(
     team_override: Option<CallerTeamOverride<'_>>,
-) -> Result<CallerContext, AtmError> {
+) -> Result<CallerContext, Error> {
     resolve_cli_mutation_caller_context_with_overrides(CallerContextOverrides {
         identity_override: None,
         chat_id_override: None,
@@ -175,11 +175,11 @@ pub fn resolve_cli_mutation_caller_context(
 /// Resolves a caller for a mutating command without allowing impersonation.
 pub fn resolve_cli_mutation_caller_context_with_overrides(
     overrides: CallerContextOverrides<'_>,
-) -> Result<CallerContext, AtmError> {
-    let ambient = read_cli_identity_from_env()?.ok_or_else(AtmError::identity_unavailable)?;
+) -> Result<CallerContext, Error> {
+    let ambient = read_cli_identity_from_env()?.ok_or_else(atm_error::atm_identity_unavailable)?;
     let caller = resolve_cli_inspection_caller_context(overrides)?;
     if overrides.identity_override.is_some() && caller.caller_identity != ambient.agent {
-        return Err(AtmError::caller_context_request_invalid(format!(
+        return Err(atm_error::atm_caller_context_request_invalid(format!(
             "--as ({}) must use the same base agent as ATM_IDENTITY ({}) for mutating commands",
             caller.caller_identity, ambient.agent
         )));
@@ -189,23 +189,23 @@ pub fn resolve_cli_mutation_caller_context_with_overrides(
 
 pub fn resolve_cli_caller_context(
     overrides: CallerContextOverrides<'_>,
-) -> Result<CallerContext, AtmError> {
+) -> Result<CallerContext, Error> {
     resolve_cli_inspection_caller_context(overrides)
 }
 
 /// Reads the complete ambient identity so callers retain an optional chat id.
-pub fn read_cli_identity_from_env() -> Result<Option<AgentIdentity>, AtmError> {
+pub fn read_cli_identity_from_env() -> Result<Option<AgentIdentity>, Error> {
     read_env_raw("ATM_IDENTITY")?
         .map(parse_identity)
         .transpose()
 }
 
 /// Reads only the ambient base agent for legacy callers that cannot carry chat identity.
-pub fn read_cli_agent_name_from_env() -> Result<Option<AgentName>, AtmError> {
+pub fn read_cli_agent_name_from_env() -> Result<Option<AgentName>, Error> {
     Ok(read_cli_identity_from_env()?.map(|identity| identity.agent))
 }
 
-pub fn read_cli_team_from_env() -> Result<Option<TeamName>, AtmError> {
+pub fn read_cli_team_from_env() -> Result<Option<TeamName>, Error> {
     read_env_raw("ATM_TEAM")?.map(parse_team).transpose()
 }
 
@@ -255,7 +255,7 @@ pub fn activity_observation_for_resolved_caller(
     })
 }
 
-fn read_cli_chat_id_from_env() -> Result<Option<String>, AtmError> {
+fn read_cli_chat_id_from_env() -> Result<Option<String>, Error> {
     read_env_raw("ATM_CHAT_ID")
 }
 
@@ -264,7 +264,7 @@ pub fn read_cli_identity_from_env_or_warn(warning_site: &'static str) -> Option<
         Ok(identity) => identity,
         Err(error) => {
             tracing::warn!(
-                %error,
+                error = %atm_error::render(&error),
                 warning_site,
                 env_var = "ATM_IDENTITY",
                 "ignoring malformed caller identity environment variable during doctor context capture"
@@ -279,7 +279,7 @@ pub fn read_cli_team_from_env_or_warn(warning_site: &'static str) -> Option<Team
         Ok(team) => team,
         Err(error) => {
             tracing::warn!(
-                %error,
+                error = %atm_error::render(&error),
                 warning_site,
                 env_var = "ATM_TEAM",
                 "ignoring malformed caller team environment variable during doctor context capture"
@@ -289,40 +289,41 @@ pub fn read_cli_team_from_env_or_warn(warning_site: &'static str) -> Option<Team
     }
 }
 
-fn resolve_identity_component(explicit: Option<&str>) -> Result<AgentIdentity, AtmError> {
+fn resolve_identity_component(explicit: Option<&str>) -> Result<AgentIdentity, Error> {
     let raw = match explicit {
         Some(value) => value.to_string(),
         None => match read_cli_identity_from_env()? {
             Some(value) => return Ok(value),
-            None => return Err(AtmError::identity_unavailable()),
+            None => return Err(atm_error::atm_identity_unavailable()),
         },
     };
     parse_identity(raw)
 }
 
-fn resolve_team_component(explicit: Option<&str>) -> Result<TeamName, AtmError> {
+fn resolve_team_component(explicit: Option<&str>) -> Result<TeamName, Error> {
     let raw = match explicit {
         Some(value) => value.to_string(),
         None => match read_cli_team_from_env()? {
             Some(value) => return Ok(value),
-            None => return Err(AtmError::team_unavailable()),
+            None => return Err(atm_error::atm_team_unavailable()),
         },
     };
     parse_team(raw)
 }
 
-fn read_env_raw(key: &str) -> Result<Option<String>, AtmError> {
+fn read_env_raw(key: &str) -> Result<Option<String>, Error> {
     match env::var_os(key) {
         None => Ok(None),
         Some(value) => value.into_string().map(Some).map_err(|value| match key {
-            "ATM_IDENTITY" => AtmError::identity_invalid(format!(
+            "ATM_IDENTITY" => atm_error::atm_identity_invalid(format!(
                 "{key} must be valid UTF-8 text, got {:?}",
                 value
             )),
-            "ATM_TEAM" => {
-                AtmError::team_invalid(format!("{key} must be valid UTF-8 text, got {:?}", value))
-            }
-            "ATM_CHAT_ID" => AtmError::caller_context_request_invalid(format!(
+            "ATM_TEAM" => atm_error::atm_team_invalid(format!(
+                "{key} must be valid UTF-8 text, got {:?}",
+                value
+            )),
+            "ATM_CHAT_ID" => atm_error::atm_caller_context_request_invalid(format!(
                 "{key} must be valid UTF-8 text, got {:?}",
                 value
             )),
@@ -331,35 +332,35 @@ fn read_env_raw(key: &str) -> Result<Option<String>, AtmError> {
     }
 }
 
-fn parse_identity(raw: String) -> Result<AgentIdentity, AtmError> {
+fn parse_identity(raw: String) -> Result<AgentIdentity, Error> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AtmError::identity_invalid(
+        return Err(atm_error::atm_identity_invalid(
             "caller identity must not be blank".to_string(),
         ));
     }
 
     trimmed
         .parse::<AgentIdentity>()
-        .map_err(|error| AtmError::identity_invalid(error.detail()))
+        .map_err(|error| atm_error::atm_identity_invalid(error.fields().message))
 }
 
-fn parse_team(raw: String) -> Result<TeamName, AtmError> {
+fn parse_team(raw: String) -> Result<TeamName, Error> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AtmError::team_invalid(
+        return Err(atm_error::atm_team_invalid(
             "caller team must not be blank".to_string(),
         ));
     }
 
     trimmed
         .parse::<TeamName>()
-        .map_err(|error| AtmError::team_invalid(error.detail()))
+        .map_err(|error| atm_error::atm_team_invalid(error.fields().message))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::error_codes::AtmErrorCode;
+
     use crate::roles::ROLE_TEAM_LEAD;
     use crate::test_support::{EnvGuard, TEST_SENDER, TEST_TEAM};
     use crate::types::{AgentIdentity, ChatId, SESSION_ID_MAX_BYTES};
@@ -451,7 +452,7 @@ mod tests {
         let error = resolve_cli_inspection_caller_context(CallerContextOverrides::default())
             .expect_err("missing inspection identity");
 
-        assert_eq!(error.code(), AtmErrorCode::IdentityUnavailable);
+        assert!(error.is(atm_error::ATM_IDENTITY_UNAVAILABLE));
     }
 
     #[test]
@@ -462,7 +463,7 @@ mod tests {
         let error = resolve_cli_mutation_caller_context(Some(CallerTeamOverride(TEST_TEAM)))
             .expect_err("missing identity");
 
-        assert_eq!(error.code(), AtmErrorCode::IdentityUnavailable);
+        assert!(error.is(atm_error::ATM_IDENTITY_UNAVAILABLE));
     }
 
     #[test]
@@ -480,7 +481,7 @@ mod tests {
         })
         .expect_err("invalid team");
 
-        assert_eq!(error.code(), AtmErrorCode::TeamInvalid);
+        assert!(error.is(atm_error::ATM_TEAM_INVALID));
     }
 
     #[test]
@@ -775,7 +776,7 @@ mod tests {
         })
         .expect_err("mutually exclusive overrides");
 
-        assert_eq!(error.code(), AtmErrorCode::CallerContextRequestInvalid);
+        assert!(error.is(atm_error::ATM_CALLER_CONTEXT_REQUEST_INVALID));
     }
 
     #[test]
@@ -790,6 +791,6 @@ mod tests {
         let error = resolve_cli_inspection_caller_context(CallerContextOverrides::default())
             .expect_err("invalid ATM_CHAT_ID");
 
-        assert_eq!(error.code(), AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 }

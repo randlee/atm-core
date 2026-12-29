@@ -19,7 +19,7 @@ use atm_core::boundary::{
     CronLifecycleNudgeEmitter, CronLifecycleNudgeTarget, MessageReceivedHookSelector, NudgeKind,
     PostSendBuiltInTarget, PostSendEmissionPath, TMUX_DOUBLE_ENTER_DELAY, TMUX_NUDGE_CONFIRM_KEY,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 #[cfg(feature = "benchmark-harness")]
 use atm_herdr::{AgentSnapshot, HerdrAgentStatus, HerdrError};
 use atm_herdr::{HerdrProcessAdapter, HerdrPromptOutcome};
@@ -86,7 +86,7 @@ impl CronLifecycleNudgeEmitter for TestNoopReceivedHookSelector {
         &self,
         _nudge: &CronLifecycleNudge,
         _target: &CronLifecycleNudgeTarget,
-    ) -> Result<atm_storage::DeliveryReceipt, AtmError> {
+    ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
         Ok(atm_storage::DeliveryReceipt::Suppressed)
     }
 }
@@ -120,11 +120,11 @@ pub enum BenchmarkHookMode {
 #[cfg(feature = "benchmark-harness")]
 impl BenchmarkHookMode {
     /// Parses only the benchmark binary's explicit `--hook-mode` argument.
-    pub fn parse(value: &str) -> Result<Self, AtmError> {
+    pub fn parse(value: &str) -> Result<Self, sc_error::Error> {
         match value {
             "active" => Ok(Self::Active),
             "disabled" => Ok(Self::Disabled),
-            _ => Err(AtmError::config(
+            _ => Err(atm_error::atm_config_parse_failed(
                 "benchmark hook mode must be `active` or `disabled`",
             )),
         }
@@ -325,7 +325,7 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
         &self,
         nudge: &CronLifecycleNudge,
         target: &CronLifecycleNudgeTarget,
-    ) -> Result<atm_storage::DeliveryReceipt, AtmError> {
+    ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
         let receipt_id = format!(
             "cron-lifecycle:{}:{}:{}",
             nudge.key.schedule_id,
@@ -367,7 +367,7 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
                     .run(
                         RequestDeadline::after(std::time::Duration::from_secs(30)),
                         move || {
-                            Ok::<_, AtmError>(
+                            Ok::<_, sc_error::Error>(
                                 atm_core::graft::deliver_published_cron_lifecycle_from_local_runtime(
                                     &runtime,
                                     key,
@@ -423,7 +423,7 @@ impl CronLifecycleNudgeEmitter for DisabledReceivedHookSelector {
         &self,
         _nudge: &CronLifecycleNudge,
         _target: &CronLifecycleNudgeTarget,
-    ) -> Result<atm_storage::DeliveryReceipt, AtmError> {
+    ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
         Ok(atm_storage::DeliveryReceipt::Suppressed)
     }
 }
@@ -440,12 +440,13 @@ impl AsyncMessageReceivedHookEmitter for TokioTmuxReceivedHook {
         &self,
         dispatch: BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+    {
         Box::pin(async move {
             let PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(target)) =
                 dispatch.target
             else {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "tmux receiver hook received a non-tmux dispatch",
                 ));
             };
@@ -460,7 +461,7 @@ impl TokioTmuxReceivedHook {
     async fn emit_nudge(
         target: &boundary::LocalTmuxNudgeTarget,
         deadline: RequestDeadline,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         run_tmux(
             [
                 "send-keys",
@@ -514,12 +515,13 @@ impl AsyncMessageReceivedHookEmitter for HerdrReceivedHook {
         &self,
         dispatch: BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+    {
         Box::pin(async move {
             let PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(target)) =
                 dispatch.target
             else {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "Herdr receiver hook received a non-Herdr dispatch",
                 ));
             };
@@ -535,7 +537,7 @@ impl HerdrReceivedHook {
         &self,
         target: &boundary::HerdrNudgeTarget,
         deadline: RequestDeadline,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         self.process
             .prompt(
                 &target.agent,
@@ -552,7 +554,7 @@ impl HerdrReceivedHook {
 async fn run_tmux<const N: usize>(
     arguments: [&str; N],
     deadline: RequestDeadline,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let remaining = deadline
         .remaining()
         .ok_or_else(|| hook_deadline_error("before tmux command start"))?;
@@ -561,20 +563,20 @@ async fn run_tmux<const N: usize>(
         .kill_on_drop(true)
         .spawn()
         .map_err(|source| {
-            AtmError::new(
-                AtmErrorCode::PostSendTmuxSendFailed,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
                 "failed to start tmux received-message hook command",
             )
-            .with_cause(source)
+            .with_source(source)
         })?;
     let status = match tokio::time::timeout(remaining, child.wait()).await {
         Ok(Ok(status)) => status,
         Ok(Err(source)) => {
-            return Err(AtmError::new(
-                AtmErrorCode::PostSendTmuxSendFailed,
+            return Err(atm_error::from_code_with_defaults(
+                atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
                 "tmux received-message hook command failed",
             )
-            .with_cause(source));
+            .with_source(source));
         }
         Err(_) => {
             let _ = child.kill().await;
@@ -583,16 +585,16 @@ async fn run_tmux<const N: usize>(
         }
     };
     status.success().then_some(()).ok_or_else(|| {
-        AtmError::new(
-            AtmErrorCode::PostSendTmuxSendFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
             "tmux received-message hook command failed",
         )
     })
 }
 
-fn hook_deadline_error(stage: &'static str) -> AtmError {
-    AtmError::new(
-        AtmErrorCode::PostSendTmuxSendFailed,
+fn hook_deadline_error(stage: &'static str) -> sc_error::Error {
+    atm_error::from_code_with_defaults(
+        atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
         format!("received-message hook deadline expired {stage}"),
     )
 }
@@ -609,7 +611,7 @@ struct PublishedGraftReceivedHook {
         &LocalServiceRuntime,
         &BuiltInPostSendDispatch,
         RequestDeadline,
-    ) -> Result<PostSendEmissionPath, AtmError>,
+    ) -> Result<PostSendEmissionPath, sc_error::Error>,
 }
 
 #[cfg(test)]
@@ -628,8 +630,8 @@ impl PublishedGraftReceivedHook {
             runtime_health,
             blocking_bridge,
             delivery: |_, _, _| {
-                Err(AtmError::new(
-                    AtmErrorCode::PostSendGraftUnavailable,
+                Err(atm_error::from_code_with_defaults(
+                    atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
                     "injected graft handoff failure",
                 ))
             },
@@ -644,7 +646,8 @@ impl AsyncMessageReceivedHookEmitter for PublishedGraftReceivedHook {
         &self,
         dispatch: BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+    {
         let service_runtime = self.service_runtime.clone();
         let runtime_health = self.runtime_health.clone();
         let blocking_bridge = self.blocking_bridge.clone();
@@ -677,7 +680,7 @@ impl AsyncMessageReceivedHookEmitter for PublishedGraftReceivedHook {
                     member = %member,
                     msg_id = %message_id,
                     error_code = %error.code(),
-                    error_message = %error.message(),
+                    error_message = %atm_error::render(error),
                     "queue-kind graft handoff failed"
                 );
             }
@@ -696,8 +699,8 @@ async fn deliver_published_graft_hook(
         &LocalServiceRuntime,
         &BuiltInPostSendDispatch,
         RequestDeadline,
-    ) -> Result<PostSendEmissionPath, AtmError>,
-) -> Result<PostSendEmissionPath, AtmError> {
+    ) -> Result<PostSendEmissionPath, sc_error::Error>,
+) -> Result<PostSendEmissionPath, sc_error::Error> {
     let work = move || {
         let kind = dispatch.kind;
         let member = atm_core::boundary::MemberKey::new(
@@ -749,7 +752,8 @@ impl AsyncMessageReceivedHookEmitter for PullPendingReceivedHook {
         &self,
         dispatch: BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+    {
         let service_runtime = self.service_runtime.clone();
         let runtime_health = self.runtime_health.clone();
         let blocking_bridge = self.blocking_bridge.clone();
@@ -759,8 +763,8 @@ impl AsyncMessageReceivedHookEmitter for PullPendingReceivedHook {
             PostSendBuiltInTarget::QueuePull(target) => target,
             _ => {
                 return Box::pin(async {
-                    Err(AtmError::new(
-                        AtmErrorCode::InternalError,
+                    Err(atm_error::from_code_with_defaults(
+                        atm_error::ATM_INTERNAL_ERROR,
                         "queue-pull emitter received a non-queue-pull target",
                     ))
                 });
@@ -816,7 +820,7 @@ mod tests {
         PostSendEmissionPath, PostSendHookEvent, QueuePullTarget, RosterEntry, RosterHarness,
         RosterMemberKind,
     };
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::nudge_dispatch::{
         load_received_hook_dispatch_message, rebuild_received_hook_dispatch,
     };
@@ -1224,8 +1228,9 @@ mod tests {
         let (base_runtime, _endpoint_store, team, recipient) = queue_graft_runtime(root.path());
         let base_pending_store = base_runtime.pending_nudge_store().expect("pending store");
         let failing_store = Arc::new(
-            DummyPendingNudgeStore::delegating(base_pending_store)
-                .with_rearm_failure(AtmError::mailbox_write("rearm marker test failure")),
+            DummyPendingNudgeStore::delegating(base_pending_store).with_rearm_failure(
+                atm_error::atm_mailbox_write_failed("rearm marker test failure"),
+            ),
         );
         let runtime = base_runtime.with_pending_nudge_store(failing_store.clone());
         let message_id = queue_write(root.path(), &runtime, &team);
@@ -1317,7 +1322,7 @@ mod tests {
         _: &atm_core::LocalServiceRuntime,
         dispatch: &BuiltInPostSendDispatch,
         _: RequestDeadline,
-    ) -> Result<PostSendEmissionPath, AtmError> {
+    ) -> Result<PostSendEmissionPath, sc_error::Error> {
         GRAFT_CALLS
             .lock()
             .expect("transport capture")
@@ -1454,8 +1459,9 @@ mod tests {
         register_test_graft(&endpoint_store, &team, &recipient);
         let base_pending_store = base_runtime.pending_nudge_store().expect("pending store");
         let failing_store = Arc::new(
-            DummyPendingNudgeStore::delegating(base_pending_store)
-                .with_rearm_failure(AtmError::mailbox_write("rearm marker test failure")),
+            DummyPendingNudgeStore::delegating(base_pending_store).with_rearm_failure(
+                atm_error::atm_mailbox_write_failed("rearm marker test failure"),
+            ),
         );
         let runtime = base_runtime.with_pending_nudge_store(failing_store.clone());
         let message_id = queue_write(root.path(), &runtime, &team);
@@ -1522,7 +1528,7 @@ mod tests {
             )
             .await
             .expect_err("unavailable graft must fail");
-        assert_eq!(error.code(), AtmErrorCode::PostSendGraftUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE);
         assert_eq!(health.snapshot().graft_queue_handoff_failures_total, 1);
         let store = runtime.pending_nudge_store().expect("pending store");
         assert!(
@@ -1580,7 +1586,7 @@ mod tests {
             .emit_received_message(dispatch, RequestDeadline::after(Duration::from_secs(1)))
             .await
             .expect_err("unavailable graft must be reported to sweep caller");
-        assert_eq!(error.code(), AtmErrorCode::PostSendGraftUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE);
         assert_eq!(health.snapshot().graft_queue_handoff_failures_total, 1);
         runtime
             .pending_nudge_store()

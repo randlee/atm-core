@@ -1,10 +1,10 @@
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::error::AtmError;
 use crate::schema::{AtmMessageId, InboxMessage, MessageEnvelope};
 use crate::task_state::TaskCloseOutcome;
 use crate::types::{AgentName, IsoTimestamp, MemberKey, TaskId, TeamName};
@@ -14,9 +14,11 @@ pub mod sealed {
     pub trait Sealed {}
 }
 
-pub(crate) fn require_non_blank(value: String, subject: &str) -> Result<String, AtmError> {
+pub(crate) fn require_non_blank(value: String, subject: &str) -> Result<String, Error> {
     if value.trim().is_empty() {
-        return Err(AtmError::validation(format!("{subject} must not be blank")));
+        return Err(atm_error::atm_message_validation_failed_default(format!(
+            "{subject} must not be blank"
+        )));
     }
     Ok(value)
 }
@@ -26,7 +28,7 @@ pub(crate) fn require_non_blank(value: String, subject: &str) -> Result<String, 
 pub struct MessageKey(String);
 
 impl MessageKey {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         require_non_blank(value.into(), "message key").map(Self)
     }
 
@@ -38,10 +40,13 @@ impl MessageKey {
         &self.0
     }
 
-    pub fn as_atm_message_id(&self) -> Result<AtmMessageId, AtmError> {
+    pub fn as_atm_message_id(&self) -> Result<AtmMessageId, Error> {
         let raw = self.as_str().strip_prefix("atm:").unwrap_or(self.as_str());
-        raw.parse::<AtmMessageId>()
-            .map_err(|error| AtmError::validation(format!("message key parse failed: {error}")))
+        raw.parse::<AtmMessageId>().map_err(|error| {
+            atm_error::atm_message_validation_failed_default(format!(
+                "message key parse failed: {error}"
+            ))
+        })
     }
 
     fn from_atm_message_id(value: AtmMessageId) -> Self {
@@ -59,7 +64,7 @@ impl From<AtmMessageId> for MessageKey {
 }
 
 impl FromStr for MessageKey {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
@@ -127,7 +132,7 @@ impl fmt::Display for BuiltInNudgeTemplateKind {
 }
 
 impl FromStr for BuiltInNudgeTemplateKind {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         crate::validation::parse_built_in_template_kind(value)
@@ -196,7 +201,7 @@ pub struct Message {
 
 /// Result of admitting one immutable message and applying any governed task
 /// operation carried by that newly inserted local message.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct MessageAdmissionOutcome {
     pub existing: Option<Message>,
     pub already_closed: Option<TaskCloseOutcome>,
@@ -209,7 +214,7 @@ pub struct MessageAdmissionOutcome {
     /// A governed task operation rejected after its report was retained as
     /// ordinary mail. Callers must complete ordinary post-write handling
     /// before surfacing this error to the sender.
-    pub task_rejection: Option<AtmError>,
+    pub task_rejection: Option<Error>,
     /// Task-ledger rows appended atomically with this successful admission.
     /// The enclosing `CommittedTaskWrite::task_events` is then empty; it holds
     /// rows only for a rejected operation.
@@ -311,9 +316,9 @@ pub struct ReadDeadline {
 }
 
 impl ReadDeadline {
-    pub fn new(remaining: Duration) -> Result<Self, AtmError> {
+    pub fn new(remaining: Duration) -> Result<Self, Error> {
         if remaining.is_zero() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "mailbox read deadline must be non-zero",
             ));
         }
@@ -343,7 +348,7 @@ pub struct AcknowledgementSource {
 /// deliberately receives no storage handle: it may derive the reply from the
 /// source but cannot perform a second application-layer source read.
 pub trait AcknowledgementReplyBuilder: Send + Sync {
-    fn build_reply(&self, source: &Message) -> Result<Message, AtmError>;
+    fn build_reply(&self, source: &Message) -> Result<Message, Error>;
 }
 
 /// The records made durable by one acknowledgement admission transaction.
@@ -354,12 +359,12 @@ pub struct AcknowledgementCommit {
 }
 
 pub trait MessageStore: sealed::Sealed + Send + Sync {
-    fn save_message(&self, message: &Message) -> Result<(), AtmError>;
+    fn save_message(&self, message: &Message) -> Result<(), Error>;
     /// Makes one immutable message durable, or returns the record that already
     /// owns its key. Production stores should override this so the normal
     /// insert path does not perform a separate reader round trip before the
     /// writer transaction.
-    fn save_message_if_absent(&self, message: &Message) -> Result<Option<Message>, AtmError> {
+    fn save_message_if_absent(&self, message: &Message) -> Result<Option<Message>, Error> {
         if let Some(existing) = self.load_message(&message.message_key)? {
             return Ok(Some(existing));
         }
@@ -372,12 +377,12 @@ pub trait MessageStore: sealed::Sealed + Send + Sync {
         &self,
         message: &Message,
         provenance: MessageWriteOrigin,
-    ) -> Result<crate::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError>;
+    ) -> Result<crate::CommittedTaskWrite<MessageAdmissionOutcome>, Error>;
     /// Commits related immutable mailbox records as one durable unit.
     ///
     /// AI.31 uses this for an acknowledgement reply plus the acknowledged
     /// source record; adapters must not expose a partially committed pair.
-    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), AtmError>;
+    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), Error>;
     /// Resolves a pending source, builds its immutable reply, and transitions
     /// the source in one writer transaction.  The default preserves backward
     /// compatibility for narrow test doubles; production stores must override
@@ -386,34 +391,34 @@ pub trait MessageStore: sealed::Sealed + Send + Sync {
         &self,
         _source: &AcknowledgementSource,
         _builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
-        Err(AtmError::daemon_unavailable(
+    ) -> Result<AcknowledgementCommit, Error> {
+        Err(atm_error::atm_daemon_unavailable_default(
             "message store does not implement atomic acknowledgement admission",
         ))
     }
-    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, AtmError>;
-    fn list_messages(&self, query: &MessageQuery) -> Result<Vec<Message>, AtmError>;
+    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, Error>;
+    fn list_messages(&self, query: &MessageQuery) -> Result<Vec<Message>, Error>;
     /// Returns mailbox display counts when the backend can aggregate them
     /// without materializing every immutable message record.
     fn mailbox_bucket_counts(
         &self,
         _team: &TeamName,
         _agent: &AgentName,
-    ) -> Result<Option<MailboxBucketCounts>, AtmError> {
+    ) -> Result<Option<MailboxBucketCounts>, Error> {
         Ok(None)
     }
-    fn delete_message(&self, key: &MessageKey) -> Result<(), AtmError>;
+    fn delete_message(&self, key: &MessageKey) -> Result<(), Error>;
     /// Deletes a message while preserving its scheduler generation fence in
     /// the durable writer transaction. Compatibility stores accept only Local.
     fn delete_message_with_origin(
         &self,
         key: &MessageKey,
         origin: MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if origin == MessageWriteOrigin::Local {
             self.delete_message(key)
         } else {
-            Err(AtmError::validation(
+            Err(atm_error::atm_message_validation_failed_default(
                 "message store does not implement fenced message deletion",
             ))
         }
@@ -440,8 +445,8 @@ pub trait AsyncMessageStore: MessageStore {
         _scope: MailboxScope,
         _message_ids: Vec<MessageKey>,
         _seen_watermark: Option<IsoTimestamp>,
-    ) -> Result<(), AtmError> {
-        Err(AtmError::daemon_unavailable(
+    ) -> Result<(), Error> {
+        Err(atm_error::atm_daemon_unavailable_default(
             "message store does not implement async mailbox read-state transition",
         ))
     }
@@ -454,12 +459,12 @@ pub trait AsyncMessageStore: MessageStore {
         message_ids: Vec<MessageKey>,
         seen_watermark: Option<IsoTimestamp>,
         origin: MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if origin == MessageWriteOrigin::Local {
             self.apply_read_display_state_async(scope, message_ids, seen_watermark)
                 .await
         } else {
-            Err(AtmError::validation(
+            Err(atm_error::atm_message_validation_failed_default(
                 "message store does not implement fenced mailbox read-state transition",
             ))
         }
@@ -470,7 +475,7 @@ pub trait AsyncMessageStore: MessageStore {
     async fn save_message_if_absent_async(
         &self,
         message: Message,
-    ) -> Result<Option<Message>, AtmError> {
+    ) -> Result<Option<Message>, Error> {
         self.save_message_if_absent(&message)
     }
 
@@ -479,15 +484,15 @@ pub trait AsyncMessageStore: MessageStore {
         &self,
         message: Message,
         provenance: MessageWriteOrigin,
-    ) -> Result<crate::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError>;
+    ) -> Result<crate::CommittedTaskWrite<MessageAdmissionOutcome>, Error>;
 
     /// Atomically admits a mailbox record and its template decomposition on
     /// the backend-owned async writer lane.
     async fn admit_template_message_async(
         &self,
         _admission: crate::TemplateMessageAdmission,
-    ) -> Result<crate::CommittedTaskWrite<MessageAdmissionOutcome>, AtmError> {
-        Err(AtmError::daemon_unavailable(
+    ) -> Result<crate::CommittedTaskWrite<MessageAdmissionOutcome>, Error> {
+        Err(atm_error::atm_daemon_unavailable_default(
             "message store does not implement async template-message admission",
         ))
     }
@@ -499,7 +504,7 @@ pub trait AsyncMessageStore: MessageStore {
         &self,
         source: AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<crate::CommittedTaskWrite<AcknowledgementCommit>, AtmError> {
+    ) -> Result<crate::CommittedTaskWrite<AcknowledgementCommit>, Error> {
         self.acknowledge_message_atomically(&source, builder)
             .map(|commit| crate::CommittedTaskWrite {
                 operation: Ok(commit),
@@ -515,12 +520,12 @@ pub trait AsyncMessageStore: MessageStore {
         source: AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
         origin: MessageWriteOrigin,
-    ) -> Result<crate::CommittedTaskWrite<AcknowledgementCommit>, AtmError> {
+    ) -> Result<crate::CommittedTaskWrite<AcknowledgementCommit>, Error> {
         if origin == MessageWriteOrigin::Local {
             self.acknowledge_message_atomically_async(source, builder)
                 .await
         } else {
-            Err(AtmError::validation(
+            Err(atm_error::atm_message_validation_failed_default(
                 "message store does not implement fenced acknowledgement admission",
             ))
         }
@@ -602,15 +607,15 @@ pub trait AsyncMailboxReader: sealed::Sealed + Send + Sync {
 }
 
 pub trait RosterStore: sealed::Sealed + Send + Sync {
-    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError>;
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), AtmError>;
-    fn list_teams(&self) -> Result<Vec<TeamName>, AtmError>;
+    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error>;
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error>;
+    fn list_teams(&self) -> Result<Vec<TeamName>, Error>;
 
     /// Lists every effective roster name across the durable database.
     ///
     /// Backends with a native projection should override this with one query.
     /// The fallback preserves the contract for narrow test doubles.
-    fn unique_names(&self) -> Result<Vec<RosterUniqueName>, AtmError> {
+    fn unique_names(&self) -> Result<Vec<RosterUniqueName>, Error> {
         let mut names = Vec::new();
         for team in self.list_teams()? {
             names.extend(
@@ -849,8 +854,8 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
         &self,
         team: &TeamName,
         agent: &AgentName,
-        operation: &mut dyn FnMut(Option<RosterMemberEphemeralState>) -> Result<(), AtmError>,
-    ) -> Result<(), AtmError>;
+        operation: &mut dyn FnMut(Option<RosterMemberEphemeralState>) -> Result<(), Error>,
+    ) -> Result<(), Error>;
     /// Applies one accepted-order batch of runtime observations under the
     /// team's roster lock. Missing members produce no outcome.
     fn apply_runtime_observations(
@@ -879,40 +884,40 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
     /// # Errors
     /// Returns an error if the durable roster store cannot be read; RAM is
     /// left unchanged on failure.
-    fn reload_from_durable(&self) -> Result<(), AtmError>;
+    fn reload_from_durable(&self) -> Result<(), Error>;
 }
 
 pub trait NudgeTemplateOverrideStore: sealed::Sealed + Send + Sync {
     fn list_stale_template_override_kinds(
         &self,
         team: &TeamName,
-    ) -> Result<Vec<StaleNudgeTemplateOverrideKind>, AtmError>;
+    ) -> Result<Vec<StaleNudgeTemplateOverrideKind>, Error>;
 
     fn list_template_overrides(
         &self,
         team: &TeamName,
-    ) -> Result<Vec<TeamNudgeTemplateOverrideRow>, AtmError>;
+    ) -> Result<Vec<TeamNudgeTemplateOverrideRow>, Error>;
 
     fn load_template_override(
         &self,
         team: &TeamName,
         kind: BuiltInNudgeTemplateKind,
-    ) -> Result<Option<TeamNudgeTemplateOverrideRow>, AtmError>;
+    ) -> Result<Option<TeamNudgeTemplateOverrideRow>, Error>;
 
     fn save_template_override(
         &self,
         team: &TeamName,
         kind: BuiltInNudgeTemplateKind,
         template_body: &str,
-    ) -> Result<TeamNudgeTemplateOverrideRow, AtmError>;
+    ) -> Result<TeamNudgeTemplateOverrideRow, Error>;
 
     fn disable_template_override(
         &self,
         team: &TeamName,
         kind: BuiltInNudgeTemplateKind,
-    ) -> Result<TeamNudgeTemplateOverrideRow, AtmError>;
+    ) -> Result<TeamNudgeTemplateOverrideRow, Error>;
 
-    fn clear_template_override(&self, team: &TeamName, kind: &str) -> Result<bool, AtmError>;
+    fn clear_template_override(&self, team: &TeamName, kind: &str) -> Result<bool, Error>;
 }
 
 /// Maximum automatic delivery attempts for one deferred (queue-kind) nudge.
@@ -943,13 +948,13 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if the underlying storage operation fails.
+    /// Returns [`Error`] if the underlying storage operation fails.
     fn mark_pending(
         &self,
         member: &MemberKey,
         msg: &AtmMessageId,
         at: IsoTimestamp,
-    ) -> Result<bool, AtmError>;
+    ) -> Result<bool, Error>;
 
     /// Atomically selects and claims the oldest eligible pending message.
     ///
@@ -961,8 +966,8 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if the underlying storage operation fails.
-    fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, AtmError>;
+    /// Returns [`Error`] if the underlying storage operation fails.
+    fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, Error>;
 
     /// Restores the marker after a failed dispatch.
     ///
@@ -970,8 +975,8 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if the underlying storage operation fails.
-    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError>;
+    /// Returns [`Error`] if the underlying storage operation fails.
+    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error>;
 
     /// Restores a claim refused for a lifecycle reason (AQ2.7 `agent_blocked`).
     ///
@@ -980,21 +985,21 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if the underlying storage operation fails.
-    fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError>;
+    /// Returns [`Error`] if the underlying storage operation fails.
+    fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error>;
 
     /// Re-arms one just-handed-off message at its next due time while it is
     /// still open. A message read between claim and handoff is not re-armed.
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if the underlying storage operation fails.
+    /// Returns [`Error`] if the underlying storage operation fails.
     fn rearm_pending_after_handoff(
         &self,
         member: &MemberKey,
         msg: &AtmMessageId,
         next_due: IsoTimestamp,
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), Error>;
 
     /// Reserves a terminal queue item before its one-shot handoff by clearing
     /// its marker while leaving the mailbox item visible and unread. The
@@ -1003,7 +1008,7 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
         &self,
         member: &MemberKey,
         claim: &NudgeClaim,
-    ) -> Result<bool, AtmError>;
+    ) -> Result<bool, Error>;
 
     /// Restores a terminal queue item's marker after the handoff reports a
     /// failure whose contract guarantees that no input was accepted.
@@ -1011,14 +1016,14 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
         &self,
         member: &MemberKey,
         claim: &NudgeClaim,
-    ) -> Result<bool, AtmError>;
+    ) -> Result<bool, Error>;
 
     /// Enumerates members holding at least one eligible pending marker.
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] if the underlying storage operation fails.
-    fn list_pending_members(&self) -> Result<Vec<MemberKey>, AtmError>;
+    /// Returns [`Error`] if the underlying storage operation fails.
+    fn list_pending_members(&self) -> Result<Vec<MemberKey>, Error>;
 }
 
 /// One configurable pending-store double shared across workspace tests.
@@ -1036,19 +1041,19 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
         member: &MemberKey,
         msg: &AtmMessageId,
         at: IsoTimestamp,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         self.mark(member, msg, at)
     }
 
-    fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, AtmError> {
+    fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, Error> {
         self.claim(member)
     }
 
-    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
+    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
         self.requeue(member, claim)
     }
 
-    fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
+    fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
         self.release(member, claim)
     }
 
@@ -1057,7 +1062,7 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
         member: &MemberKey,
         msg: &AtmMessageId,
         next_due: IsoTimestamp,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if let Some(failure) = self.rearm_failure(member, msg, next_due) {
             return Err(failure);
         }
@@ -1070,7 +1075,7 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
         &self,
         member: &MemberKey,
         claim: &NudgeClaim,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         self.inner().map_or(Ok(true), |inner| {
             inner.complete_pending_before_terminal_handoff(member, claim)
         })
@@ -1080,13 +1085,13 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
         &self,
         member: &MemberKey,
         claim: &NudgeClaim,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         self.inner().map_or(Ok(true), |inner| {
             inner.restore_pending_after_failed_terminal_handoff(member, claim)
         })
     }
 
-    fn list_pending_members(&self) -> Result<Vec<MemberKey>, AtmError> {
+    fn list_pending_members(&self) -> Result<Vec<MemberKey>, Error> {
         self.list()
     }
 }
@@ -1102,7 +1107,8 @@ mod tests {
         TeamNudgeTemplateOverrideRow, derive_ack_requirement, roster_write_delta, sealed,
     };
     use crate::ROLE_WORKER;
-    use crate::error::AtmError;
+    use sc_error::Error;
+
     use crate::schema::MessageEnvelope;
     use crate::types::{
         AgentName, IsoTimestamp, LocalCapability, MemberKey, ModelName, OwnerGeneration, TeamName,
@@ -1151,7 +1157,7 @@ mod tests {
     impl sealed::Sealed for DummyStore {}
 
     impl MessageStore for DummyStore {
-        fn save_message(&self, _message: &Message) -> Result<(), AtmError> {
+        fn save_message(&self, _message: &Message) -> Result<(), Error> {
             Ok(())
         }
 
@@ -1159,29 +1165,29 @@ mod tests {
             &self,
             _message: &Message,
             _provenance: crate::MessageWriteOrigin,
-        ) -> Result<crate::CommittedTaskWrite<crate::MessageAdmissionOutcome>, AtmError> {
+        ) -> Result<crate::CommittedTaskWrite<crate::MessageAdmissionOutcome>, Error> {
             unreachable!("contract test double does not admit messages")
         }
 
-        fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), AtmError> {
+        fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), Error> {
             Ok(())
         }
 
-        fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, AtmError> {
+        fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, Error> {
             Ok(None)
         }
 
-        fn list_messages(&self, _query: &MessageQuery) -> Result<Vec<Message>, AtmError> {
+        fn list_messages(&self, _query: &MessageQuery) -> Result<Vec<Message>, Error> {
             Ok(Vec::new())
         }
 
-        fn delete_message(&self, _key: &MessageKey) -> Result<(), AtmError> {
+        fn delete_message(&self, _key: &MessageKey) -> Result<(), Error> {
             Ok(())
         }
     }
 
     impl RosterStore for DummyStore {
-        fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error> {
             Ok(RosterSnapshot {
                 team_name: team.clone(),
                 members: Vec::new(),
@@ -1189,11 +1195,11 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), AtmError> {
+        fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), Error> {
             Ok(())
         }
 
-        fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             Ok(Vec::new())
         }
     }
@@ -1204,14 +1210,14 @@ mod tests {
         fn list_stale_template_override_kinds(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<StaleNudgeTemplateOverrideKind>, AtmError> {
+        ) -> Result<Vec<StaleNudgeTemplateOverrideKind>, Error> {
             Ok(Vec::new())
         }
 
         fn list_template_overrides(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<TeamNudgeTemplateOverrideRow>, AtmError> {
+        ) -> Result<Vec<TeamNudgeTemplateOverrideRow>, Error> {
             Ok(Vec::new())
         }
 
@@ -1219,7 +1225,7 @@ mod tests {
             &self,
             _team: &TeamName,
             _kind: BuiltInNudgeTemplateKind,
-        ) -> Result<Option<TeamNudgeTemplateOverrideRow>, AtmError> {
+        ) -> Result<Option<TeamNudgeTemplateOverrideRow>, Error> {
             Ok(None)
         }
 
@@ -1228,7 +1234,7 @@ mod tests {
             team: &TeamName,
             kind: BuiltInNudgeTemplateKind,
             template_body: &str,
-        ) -> Result<TeamNudgeTemplateOverrideRow, AtmError> {
+        ) -> Result<TeamNudgeTemplateOverrideRow, Error> {
             Ok(TeamNudgeTemplateOverrideRow {
                 team_name: team.clone(),
                 kind,
@@ -1243,7 +1249,7 @@ mod tests {
             &self,
             team: &TeamName,
             kind: BuiltInNudgeTemplateKind,
-        ) -> Result<TeamNudgeTemplateOverrideRow, AtmError> {
+        ) -> Result<TeamNudgeTemplateOverrideRow, Error> {
             Ok(TeamNudgeTemplateOverrideRow {
                 team_name: team.clone(),
                 kind,
@@ -1252,7 +1258,7 @@ mod tests {
             })
         }
 
-        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, AtmError> {
+        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, Error> {
             Ok(true)
         }
     }
@@ -1437,7 +1443,12 @@ mod tests {
             BuiltInNudgeTemplateKind::Cron,
         ];
         for kind in kinds {
-            assert_eq!(kind.as_str().parse::<BuiltInNudgeTemplateKind>(), Ok(kind));
+            assert_eq!(
+                kind.as_str()
+                    .parse::<BuiltInNudgeTemplateKind>()
+                    .expect("kind"),
+                kind
+            );
         }
     }
 
@@ -1453,11 +1464,10 @@ mod tests {
                 .parse::<BuiltInNudgeTemplateKind>()
                 .expect_err("retired kind");
             assert_eq!(
-                error.message(),
-                crate::AtmError::validation(format!(
+                atm_error::render(&error),
+                atm_error::render(&atm_error::atm_message_validation_failed_default(format!(
                     "unsupported built-in nudge template kind `{retired}`"
-                ))
-                .message()
+                )))
             );
         }
     }
@@ -1467,11 +1477,7 @@ mod tests {
         let error = "future_unregistered_kind"
             .parse::<BuiltInNudgeTemplateKind>()
             .expect_err("unknown kind");
-        assert!(
-            error
-                .message()
-                .contains("unsupported built-in nudge template kind")
-        );
+        assert!(atm_error::render(&error).contains("unsupported built-in nudge template kind"));
     }
 
     #[test]

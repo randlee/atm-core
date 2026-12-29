@@ -33,7 +33,6 @@ impl SchedulePermitIssuer {
 
 fn outcome_text(transition: &atm_core::boundary::CronRunTransition) -> String {
     use atm_core::boundary::{CronFailureKind, CronRunTransition, CronSuccess};
-    use atm_core::error_codes::AtmErrorCode;
     match transition {
         CronRunTransition::Success {
             outcome: CronSuccess::Ok,
@@ -54,15 +53,15 @@ fn outcome_text(transition: &atm_core::boundary::CronRunTransition) -> String {
             CronFailureKind::Refused => format!("refused: {}", failure.detail.as_str()),
             CronFailureKind::ActionFailed => format!(
                 "action_err: {}",
-                failure.code.unwrap_or(AtmErrorCode::InternalError)
+                failure.code.unwrap_or(atm_error::ATM_INTERNAL_ERROR)
             ),
             CronFailureKind::TransitionCommitFailed => format!(
                 "transition_failed: {}",
-                failure.code.unwrap_or(AtmErrorCode::InternalError)
+                failure.code.unwrap_or(atm_error::ATM_INTERNAL_ERROR)
             ),
             CronFailureKind::StopCheckFailed => format!(
                 "stop_check_failed: {}",
-                failure.code.unwrap_or(AtmErrorCode::InternalError)
+                failure.code.unwrap_or(atm_error::ATM_INTERNAL_ERROR)
             ),
         },
     }

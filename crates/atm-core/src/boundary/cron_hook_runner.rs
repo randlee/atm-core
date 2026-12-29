@@ -2,8 +2,8 @@ use async_trait::async_trait;
 
 use super::sealed;
 use crate::api::RequestDeadline;
-use crate::error::AtmError;
 use crate::hook::{CronHookOutcome, CronStopReply, HookRequest, HookTarget};
+use sc_error::Error;
 
 /// Cron-only daemon runner.  It intentionally does not widen `HookRunner`,
 /// preserving the exact task-hook reply grammar.
@@ -14,12 +14,12 @@ pub trait CronHookRunner: sealed::Sealed + Send + Sync {
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<CronHookOutcome, AtmError>;
+    ) -> Result<CronHookOutcome, Error>;
 
     async fn stop_cron(
         &self,
         target: &HookTarget,
         request: &HookRequest,
         deadline: RequestDeadline,
-    ) -> Result<CronStopReply, AtmError>;
+    ) -> Result<CronStopReply, Error>;
 }

@@ -8,7 +8,7 @@ use atm_core::boundary::{
     BuiltInNudgeSinkTarget, InternalNudgeEnvelope, PostSendHookEvent, ResolvedBuiltInNudgeTemplate,
     TMUX_DOUBLE_ENTER_DELAY, TMUX_NUDGE_CONFIRM_KEY,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::graft::{
     GraftPostSendRequest, GraftPostSendResponse, deliver_graft_post_send,
     graft_receiver_not_registered_error,
@@ -31,6 +31,8 @@ const GRAFT_POST_SEND_IO_DEADLINE: Duration = Duration::from_secs(3);
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+const POST_SEND_FAILURE_MESSAGE: &str =
+    "Repair the configured post-send target and retry if delivery is required.";
 const INTERNAL_NUDGE_ENV: &str = "ATM_INTERNAL_NUDGE";
 const TMUX_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -69,15 +71,17 @@ struct InternalNudgeInput {
 impl InternalNudgeInput {
     fn from_env() -> Result<Self> {
         let raw_payload = std::env::var(INTERNAL_NUDGE_ENV).map_err(|source| {
-            AtmError::validation("missing ATM_INTERNAL_NUDGE payload for built-in post-send nudge")
-                .with_cause(source)
+            atm_error::atm_message_validation_failed_default(
+                "missing ATM_INTERNAL_NUDGE payload for built-in post-send nudge",
+            )
+            .with_source(source)
         })?;
         let payload: InternalNudgeEnvelope =
             serde_json::from_str(&raw_payload).map_err(|source| {
-                AtmError::validation(
+                atm_error::atm_message_validation_failed_default(
                     "failed to decode ATM_INTERNAL_NUDGE payload for built-in nudge",
                 )
-                .with_cause(source)
+                .with_source(source)
             })?;
         Ok(Self {
             event: payload.event,
@@ -108,7 +112,7 @@ impl InternalNudgeInput {
 #[cfg(test)]
 fn render_template(template: &str, values: &BTreeMap<&'static str, String>) -> Result<String> {
     if template.contains("{%") || template.contains("%}") {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "built-in nudge templates do not support Jinja or conditional blocks",
         )
         .into());
@@ -119,11 +123,14 @@ fn render_template(template: &str, values: &BTreeMap<&'static str, String>) -> R
         output.push_str(&rest[..start]);
         let after_start = &rest[start + 2..];
         let Some(end) = after_start.find("}}") else {
-            return Err(AtmError::validation("unterminated built-in nudge placeholder").into());
+            return Err(atm_error::atm_message_validation_failed_default(
+                "unterminated built-in nudge placeholder",
+            )
+            .into());
         };
         let key = after_start[..end].trim();
         let Some(value) = values.get(key) else {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "unsupported built-in nudge placeholder `{{{{{key}}}}}`"
             ))
             .into());
@@ -143,7 +150,7 @@ impl TmuxNudgeSink {
         let pane_id = event
             .recipient_pane_id
             .as_ref()
-            .ok_or_else(|| AtmError::for_code(AtmErrorCode::PostSendPaneMissing))?;
+            .ok_or_else(|| atm_error::atm_post_send_pane_missing(POST_SEND_FAILURE_MESSAGE))?;
         run_tmux_command(
             {
                 let mut command = tmux_command();
@@ -191,10 +198,11 @@ impl GraftNudgeSink {
             GRAFT_POST_SEND_IO_DEADLINE,
         )
         .map_err(|error| {
-            if error.code() == AtmErrorCode::PostSendGraftUnavailable {
+            if error.code() == atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE {
                 error
             } else {
-                AtmError::for_code(AtmErrorCode::PostSendGraftUnavailable).with_cause(error)
+                atm_error::atm_post_send_graft_unavailable(POST_SEND_FAILURE_MESSAGE)
+                    .with_source(error)
             }
         })?;
         match response {
@@ -207,7 +215,7 @@ impl GraftNudgeSink {
 async fn lookup_receiver(
     team: &atm_core::types::TeamName,
     agent: &atm_core::types::AgentName,
-) -> Result<atm_storage::GraftReceiverLease, AtmError> {
+) -> Result<atm_storage::GraftReceiverLease, sc_error::Error> {
     let endpoint = resolve_daemon_local_ipc_endpoint()?;
     let transport =
         atm_http_runtime::preferred_local_client(endpoint.as_ref(), SAME_HOST_REQUEST_DEADLINE)?;
@@ -222,7 +230,7 @@ async fn lookup_receiver_via(
     transport: &dyn DaemonApiClient,
     team: &atm_core::types::TeamName,
     agent: &atm_core::types::AgentName,
-) -> Result<atm_storage::GraftReceiverLease, AtmError> {
+) -> Result<atm_storage::GraftReceiverLease, sc_error::Error> {
     let response = transport
         .execute(ApiRequest::new(RequestEnvelope::GraftReceiverLookup {
             team: team.clone(),
@@ -251,7 +259,7 @@ fn tmux_command() -> Command {
 fn run_tmux_command(mut command: Command, action: &'static str) -> Result<()> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = command.spawn().map_err(|source| {
-        AtmError::for_code(AtmErrorCode::PostSendTmuxSendFailed).with_cause(source)
+        atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE).with_source(source)
     })?;
     let output = wait_for_tmux_output(child, action)?;
     ensure_tmux_success(output, action).map_err(Into::into)
@@ -264,8 +272,8 @@ fn wait_for_tmux_output(mut child: Child, _action: &'static str) -> Result<Outpu
         match child.try_wait() {
             Ok(Some(_)) => {
                 return child.wait_with_output().map_err(|source| {
-                    AtmError::for_code(AtmErrorCode::PostSendTmuxSendFailed)
-                        .with_cause(source)
+                    atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE)
+                        .with_source(source)
                         .into()
                 });
             }
@@ -275,20 +283,24 @@ fn wait_for_tmux_output(mut child: Child, _action: &'static str) -> Result<Outpu
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(AtmError::for_code(AtmErrorCode::PostSendTmuxSendFailed).into());
+                return Err(
+                    atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE).into(),
+                );
             }
             Err(source) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(AtmError::for_code(AtmErrorCode::PostSendTmuxSendFailed)
-                    .with_cause(source)
-                    .into());
+                return Err(
+                    atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE)
+                        .with_source(source)
+                        .into(),
+                );
             }
         }
     }
 }
 
-fn ensure_tmux_success(output: Output, action: &'static str) -> Result<(), AtmError> {
+fn ensure_tmux_success(output: Output, action: &'static str) -> Result<(), sc_error::Error> {
     if output.status.success() {
         return Ok(());
     }
@@ -298,7 +310,7 @@ fn ensure_tmux_success(output: Output, action: &'static str) -> Result<(), AtmEr
     } else {
         format!("tmux exited unsuccessfully while trying to {action}: {stderr}")
     };
-    Err(AtmError::for_code(AtmErrorCode::PostSendTmuxSendFailed).with_cause(detail))
+    Err(atm_error::atm_post_send_tmux_send_failed(POST_SEND_FAILURE_MESSAGE).with_source(detail))
 }
 
 #[cfg(test)]
@@ -340,6 +352,57 @@ mod tests {
             task_id: None,
             task_transition: None,
             recipient_pane_id: Some(atm_core::types::PaneId::from_cli("%9").expect("pane")),
+        }
+    }
+
+    #[test]
+    fn missing_tmux_pane_keeps_the_original_error_text() {
+        let mut event = base_event();
+        event.recipient_pane_id = None;
+        let error = super::TmuxNudgeSink
+            .deliver(&event, "nudge")
+            .expect_err("missing pane");
+        let typed = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("typed error");
+        assert!(typed.is(atm_error::ATM_POST_SEND_PANE_MISSING));
+        assert_eq!(
+            atm_error::render(typed),
+            "Repair the configured post-send target and retry if delivery is required."
+        );
+    }
+
+    #[test]
+    fn post_send_failure_messages_preserve_their_codes_and_wire_text() {
+        for (error, code) in [
+            (
+                atm_error::atm_post_send_pane_missing(super::POST_SEND_FAILURE_MESSAGE),
+                atm_error::ATM_POST_SEND_PANE_MISSING,
+            ),
+            (
+                atm_error::atm_post_send_tmux_send_failed(super::POST_SEND_FAILURE_MESSAGE),
+                atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
+            ),
+            (
+                atm_error::atm_post_send_graft_unavailable(super::POST_SEND_FAILURE_MESSAGE),
+                atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert!(error.fields().hints.is_empty());
+            assert_eq!(
+                atm_error::render(&error),
+                "Repair the configured post-send target and retry if delivery is required."
+            );
+            let wire = atm_error::ErrorWire::of(&error);
+            assert_eq!(
+                atm_error::ErrorWire::of(&wire.clone().into_error().unwrap()),
+                wire
+            );
+            assert_eq!(
+                atm_error::render(&sc_error::Error::from_code(code, "custom detail")),
+                "custom detail"
+            );
         }
     }
 

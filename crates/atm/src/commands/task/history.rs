@@ -100,7 +100,7 @@ const fn close_event_outcome(event: TaskEventKind) -> Option<&'static str> {
 }
 
 impl TaskHistoryCommand {
-    fn resolved_limit(&self) -> Result<usize, atm_core::error::AtmError> {
+    fn resolved_limit(&self) -> Result<usize, sc_error::Error> {
         let limit = self.limit.unwrap_or(DEFAULT_HISTORY_LIMIT);
         // Client-side pre-check only: reject an obviously bad `--limit`
         // before a round trip. `list_task_ledger_with_runtime_async`'s

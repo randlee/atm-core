@@ -22,7 +22,7 @@ io_forbidden = ["socket_io", "process_spawn"]
 
 [dependencies]
 allowed_dependents = ["atm-daemon-bootstrap", "atm-runtime-test-support"]
-allowed_dependencies = ["atm-storage", "rusqlite"]
+allowed_dependencies = ["atm-error", "atm-storage", "rusqlite"]
 forbidden_edges = ["atm -> atm-storage-rusqlite", "atm-daemon -> atm-storage-rusqlite", "atm-graft -> atm-storage-rusqlite", "atm-runtime -> atm-storage-rusqlite", "atm-storage-rusqlite -> atm-runtime"]
 
 [references]

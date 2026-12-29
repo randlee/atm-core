@@ -1,28 +1,27 @@
 use std::path::{Path, PathBuf};
 
-use atm_core::error::AtmError;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 /// Read the module's declared timeout without importing or executing it.
-pub fn read_timeout_ms(module: &Path) -> Result<u32, AtmError> {
+pub fn read_timeout_ms(module: &Path) -> Result<u32, sc_error::Error> {
     read_constant(module, "TIMEOUT_MS")?
         .ok_or_else(|| invalid(module, "expected exactly one TIMEOUT_MS assignment"))
 }
 
 /// Read the cron timeout, falling back only when its declaration is absent.
-pub fn read_cron_timeout_ms(module: &Path) -> Result<u32, AtmError> {
+pub fn read_cron_timeout_ms(module: &Path) -> Result<u32, sc_error::Error> {
     match read_constant(module, "CRON_TIMEOUT_MS")? {
         Some(timeout) => Ok(timeout),
         None => read_timeout_ms(module),
     }
 }
 
-fn invalid(module: &Path, rule: &str) -> AtmError {
-    AtmError::hook_module_invalid(&format!("{}: {rule}", module.display()))
+fn invalid(module: &Path, rule: &str) -> sc_error::Error {
+    atm_error::atm_hook_module_invalid(format!("{}: {rule}", module.display()))
 }
 
-fn read_constant(module: &Path, name: &str) -> Result<Option<u32>, AtmError> {
+fn read_constant(module: &Path, name: &str) -> Result<Option<u32>, sc_error::Error> {
     let source = std::fs::read_to_string(module)
         .map_err(|error| invalid(module, &format!("cannot read module: {error}")))?;
     let mut result = None;
@@ -76,7 +75,7 @@ pub fn parse_rfc3339_utc(raw: &str) -> Result<DateTime<Utc>, String> {
 pub(super) fn canonical_paths(
     module: &Path,
     cwd: Option<&Path>,
-) -> Result<(PathBuf, PathBuf), AtmError> {
+) -> Result<(PathBuf, PathBuf), sc_error::Error> {
     let canonical_module = module
         .canonicalize()
         .map_err(|error| invalid(module, &format!("module does not exist: {error}")))?;

@@ -3,7 +3,7 @@ use std::pin::Pin;
 
 use super::{BuiltInPostSendDispatch, PostSendEmissionPath, sealed};
 use crate::api::RequestDeadline;
-use crate::error::AtmError;
+use sc_error::Error;
 
 /// BOUNDARY-MessageReceivedHookEmitter — see docs/atm-core/boundaries.md.
 ///
@@ -15,13 +15,13 @@ pub trait MessageReceivedHookEmitter: sealed::Sealed + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns `AtmError` when the receiver-side emission fails after durable
+    /// Returns `Error` when the receiver-side emission fails after durable
     /// message persistence has already succeeded.
     fn emit_received_message(
         &self,
         dispatch: &BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Result<PostSendEmissionPath, AtmError>;
+    ) -> Result<PostSendEmissionPath, Error>;
 }
 
 /// Replacement-runtime boundary for one cancellable receiver-side emission.
@@ -40,7 +40,7 @@ pub trait AsyncMessageReceivedHookEmitter: sealed::Sealed + Send + Sync {
         &self,
         dispatch: BuiltInPostSendDispatch,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>>;
 }
 
 /// Composition-owned selection of the receiver implementation for one hook.

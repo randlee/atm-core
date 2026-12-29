@@ -16,7 +16,7 @@ The public surface includes:
 - `PyGraftSession`, `PyGraftSessionOptions`, `PyGraftSessionSnapshot` and
   `PyMailboxWorkCounts`;
 - `PyNudge`, `PyCronNudge` and `PyObservability`;
-- `AtmGraftError` for failures.
+- Fallible graft-session operations and module functions return an `sc_error.ScError` value instead of raising; inspect its `code`, `class_`, `message`, and `hints` fields. PyO3 type and constructor errors still raise Python exceptions.
 
 [hermes-atm](https://pypi.org/project/hermes-atm/) is the reference consumer:
 the Hermes gateway integration built on this package.

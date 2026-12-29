@@ -14,7 +14,7 @@ use atm_core::boundary::{MemberKey, MessageReceivedHookSelector, NudgeClaim, Nud
 use atm_core::delivery_channel::{
     DeliveryChannel, classify_delivery_channel, graft_lease_state, local_message_received_backend,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::nudge_dispatch::{
     load_received_hook_dispatch_message, rebuild_received_hook_dispatch,
 };
@@ -35,7 +35,7 @@ const QUEUE_DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 pub(crate) fn queue_drain_channel_allowed(
     runtime: &LocalServiceRuntime,
     member: &MemberKey,
-) -> Result<bool, AtmError> {
+) -> Result<bool, sc_error::Error> {
     let Some(roster) = runtime.load_roster_member(member.team(), member.agent()) else {
         return Ok(false);
     };
@@ -123,7 +123,7 @@ impl MemberStateTransitionSink for DrainOnTransitionSink {
                             action = "idle_transition_drain",
                             outcome = "failed",
                             member = %member,
-                            %error,
+                            error = %atm_error::render(&error),
                             "idle-transition queue drain failed"
                         );
                     }
@@ -241,7 +241,7 @@ pub(crate) fn spawn_recovery_sweep(
                             subsystem = "atm_core.queue",
                             action = "recovery_sweep",
                             outcome = "failed",
-                            %error,
+                            error = %atm_error::render(&error),
                             "queue recovery sweep failed"
                         );
                     }
@@ -271,7 +271,7 @@ pub(crate) async fn run_recovery_sweep_once(
     selector: &Arc<dyn MessageReceivedHookSelector>,
     runtime_health: &RuntimeHealth,
     blocking_bridge: &BoundedBlockingBridge,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let runtime_for_list = runtime.clone();
     let members = blocking_bridge
         .run(RequestDeadline::after(QUEUE_DRAIN_DEADLINE), move || {
@@ -293,7 +293,7 @@ pub(crate) async fn run_recovery_sweep_once(
                     action = "recovery_sweep_member",
                     outcome = "failed",
                     member = %member,
-                    %error,
+                    error = %atm_error::render(&error),
                     "queue recovery sweep member failed; continuing"
                 );
             }
@@ -316,7 +316,7 @@ async fn drain_one(
     runtime_health: &RuntimeHealth,
     blocking_bridge: &BoundedBlockingBridge,
     member: &MemberKey,
-) -> Result<bool, AtmError> {
+) -> Result<bool, sc_error::Error> {
     let Some((mut claim_guard, dispatch)) =
         claim_next_dispatch(runtime, blocking_bridge, member).await?
     else {
@@ -334,8 +334,8 @@ async fn drain_one(
             .emit_received_message(dispatch, RequestDeadline::after(QUEUE_DRAIN_DEADLINE))
             .await
             .map(|_| ()),
-        None => Err(AtmError::new(
-            AtmErrorCode::InternalError,
+        None => Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "queue claim rebuilt without a selected receiver emitter",
         )),
     };
@@ -348,7 +348,7 @@ async fn drain_one(
             outcome = "requeued",
             member = %member,
             msg_id = %message_id,
-            %error,
+            error = %atm_error::render(&error),
             "queue dispatch failed and was requeued"
         );
         return Err(error);
@@ -378,7 +378,7 @@ async fn claim_next_dispatch(
         ClaimedPendingMessage,
         atm_core::boundary::BuiltInPostSendDispatch,
     )>,
-    AtmError,
+    sc_error::Error,
 > {
     let runtime_for_channel = runtime.clone();
     let member_for_channel = member.clone();
@@ -439,7 +439,7 @@ async fn requeue_claim(
     blocking_bridge: &BoundedBlockingBridge,
     member: &MemberKey,
     claim_guard: &ClaimedPendingMessage,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let runtime_for_requeue = runtime.clone();
     let member_for_requeue = member.clone();
     let claim_for_requeue = claim_guard.claim().clone();
@@ -483,7 +483,7 @@ fn clear_delivered_marker<'a>(
                 outcome = "failed",
                 member = %member,
                 msg_id = %message_id,
-                %error,
+                error = %atm_error::render(&error),
                 "tmux queue delivery succeeded but marker clear task failed"
             );
         }
@@ -573,7 +573,7 @@ mod tests {
         MessageReceivedHookSelector, PostSendEmissionPath, RosterEntry, RosterHarness,
         RosterMemberKind, sealed,
     };
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::observability::NullObservability;
     use atm_core::protocol::RuntimeMemberState;
     use atm_core::schema::AgentType;
@@ -1006,7 +1006,7 @@ mod tests {
             &self,
             dispatch: BuiltInPostSendDispatch,
             _deadline: RequestDeadline,
-        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
         {
             self.seen
                 .lock()
@@ -1043,7 +1043,7 @@ mod tests {
             &self,
             dispatch: BuiltInPostSendDispatch,
             _deadline: RequestDeadline,
-        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
         {
             if MemberKey::new(
                 dispatch.event.recipient_team.clone(),
@@ -1051,8 +1051,8 @@ mod tests {
             ) == self.failed_member
             {
                 return Box::pin(async {
-                    Err(AtmError::new(
-                        AtmErrorCode::InternalError,
+                    Err(atm_error::from_code_with_defaults(
+                        atm_error::ATM_INTERNAL_ERROR,
                         "induced member dispatch failure",
                     ))
                 });
@@ -1091,7 +1091,7 @@ mod tests {
             &self,
             _dispatch: BuiltInPostSendDispatch,
             _deadline: RequestDeadline,
-        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
         {
             self.started.notify_one();
             Box::pin(std::future::pending())

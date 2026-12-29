@@ -11,8 +11,7 @@ use atm_storage::{
 use serde::{Deserialize, Serialize};
 
 use crate::EnvSource;
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
 
 const ATM_OTEL_ENDPOINT: &str = "ATM_OTEL_ENDPOINT";
 const ATM_OTEL_PROTOCOL: &str = "ATM_OTEL_PROTOCOL";
@@ -156,13 +155,13 @@ impl TelemetryExportConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmErrorCode::TelemetryExportConfigInvalid`] when the
+    /// Returns [`atm_error::ATM_TELEMETRY_EXPORT_CONFIG_INVALID`] when the
     /// endpoint is empty, not `http`/`https`, has no authority or embeds
     /// credentials; when the protocol is not `grpc`; when the auth header is
     /// malformed or longer than 8192 bytes; when an auth header would be sent
     /// over plain `http` to a non-loopback host; or when the service name is
     /// empty.
-    pub fn from_env(env: &dyn EnvSource) -> Result<Option<Self>, AtmError> {
+    pub fn from_env(env: &dyn EnvSource) -> Result<Option<Self>, Error> {
         let Some(endpoint) = env.var(ATM_OTEL_ENDPOINT) else {
             return Ok(None);
         };
@@ -248,10 +247,10 @@ impl LogDestination {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmErrorCode::TelemetryExportConfigInvalid`] for an unknown
+    /// Returns [`atm_error::ATM_TELEMETRY_EXPORT_CONFIG_INVALID`] for an unknown
     /// value, when `otel` or `both` is selected without `ATM_OTEL_ENDPOINT`, or
     /// when the export configuration itself is invalid.
-    pub fn from_env(env: &dyn EnvSource) -> Result<Self, AtmError> {
+    pub fn from_env(env: &dyn EnvSource) -> Result<Self, Error> {
         let destination = match env.var(ATM_LOG_DESTINATION).as_deref().map(str::trim) {
             None | Some("file") => return Ok(Self::File),
             Some("otel") => Self::Otel,
@@ -277,7 +276,7 @@ struct EndpointTarget {
     loopback: bool,
 }
 
-fn parse_endpoint(endpoint: &str) -> Result<EndpointTarget, AtmError> {
+fn parse_endpoint(endpoint: &str) -> Result<EndpointTarget, Error> {
     if endpoint.is_empty() {
         return Err(config_invalid("ATM_OTEL_ENDPOINT must not be empty"));
     }
@@ -323,7 +322,7 @@ fn parse_endpoint(endpoint: &str) -> Result<EndpointTarget, AtmError> {
     Ok(EndpointTarget { https, loopback })
 }
 
-fn validate_auth_header(header: &str) -> Result<(), AtmError> {
+fn validate_auth_header(header: &str) -> Result<(), Error> {
     if header.len() > MAX_AUTH_HEADER_BYTES {
         return Err(config_invalid(format!(
             "ATM_OTEL_AUTH_HEADER is {} bytes; the maximum is {MAX_AUTH_HEADER_BYTES}",
@@ -343,8 +342,11 @@ fn validate_auth_header(header: &str) -> Result<(), AtmError> {
     Ok(())
 }
 
-fn config_invalid(detail: impl Into<String>) -> AtmError {
-    AtmError::new(AtmErrorCode::TelemetryExportConfigInvalid, detail)
+fn config_invalid(detail: impl Into<String>) -> Error {
+    atm_error::from_code_with_defaults(
+        atm_error::ATM_TELEMETRY_EXPORT_CONFIG_INVALID,
+        detail.into(),
+    )
 }
 
 #[cfg(test)]
@@ -496,7 +498,7 @@ mod tests {
 
     fn rejects(pairs: &[(&'static str, &str)]) -> String {
         let error = TelemetryExportConfig::from_env(&env(pairs)).unwrap_err();
-        assert_eq!(error.code(), AtmErrorCode::TelemetryExportConfigInvalid);
+        assert!(error.is(atm_error::ATM_TELEMETRY_EXPORT_CONFIG_INVALID));
         error.to_string()
     }
 
@@ -664,7 +666,7 @@ mod tests {
             ],
         ] {
             let error = LogDestination::from_env(&env(&pairs)).unwrap_err();
-            assert_eq!(error.code(), AtmErrorCode::TelemetryExportConfigInvalid);
+            assert!(error.is(atm_error::ATM_TELEMETRY_EXPORT_CONFIG_INVALID));
         }
     }
 }

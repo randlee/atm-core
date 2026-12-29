@@ -3,9 +3,9 @@ use super::stmt_cache::WriterStatementCache;
 use crate::shared_db::{SharedDbTarget, sqlite_error};
 use atm_storage::MessageWriteOrigin;
 use atm_storage::contract::{MailboxScope, MessageKey};
-use atm_storage::error::AtmError;
 use atm_storage::types::IsoTimestamp;
 use rusqlite::{Connection, params};
+use sc_error::Error;
 
 pub(super) fn execute_read_display_state(
     mailbox: &MailboxScope,
@@ -15,7 +15,7 @@ pub(super) fn execute_read_display_state(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     super::message_admission::validate_cron_generation_fence(provenance, connection)?;
     let now = IsoTimestamp::now();
     let updated_at = now.to_string();
@@ -34,7 +34,7 @@ pub(super) fn execute_read_display_state(
             )
             .map_err(|error| sqlite_error(target, "failed to mark mailbox message read", error))?;
         if updated != 1 {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "message {} was not found for {}@{} while applying read display state",
                 message_key.as_str(),
                 mailbox.agent.as_str(),

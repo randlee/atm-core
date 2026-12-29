@@ -4,11 +4,12 @@
 //! schedules `spawn_blocking` work for ordinary mailbox reads.
 
 use atm_storage::{
-    AsyncMailboxReader, AtmError, IsoTimestamp, MailboxListQuery, MailboxScope, Message,
-    MessageKey, MessageQuery, ReadDeadline, ReadLaneError, SearchCount, SearchCountGroupBy,
-    SearchFilters,
+    AsyncMailboxReader, IsoTimestamp, MailboxListQuery, MailboxScope, Message, MessageKey,
+    MessageQuery, ReadDeadline, ReadLaneError, SearchCount, SearchCountGroupBy, SearchFilters,
 };
+
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use sc_error::Error;
 
 use crate::reader_pool::ReaderPool;
 use crate::shared_db::{SharedDbTarget, deserialize_json, sqlite_error};
@@ -174,7 +175,7 @@ fn list_matching_messages(
     target: &SharedDbTarget,
     scope: &MailboxScope,
     query: &MailboxListQuery,
-) -> Result<Vec<Message>, AtmError> {
+) -> Result<Vec<Message>, Error> {
     let compiled = compile_sql_filters_for(&query.filters, SqlFilterAliases::MAILBOX);
     let limit = query
         .limit
@@ -223,7 +224,7 @@ fn list_matching_messages(
         })?;
     let messages = rows
         .map(|row| decode_matching_message(row, target, scope))
-        .collect::<Result<Vec<_>, AtmError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     drop(statement);
     close_reader_transaction(transaction, target)?;
     Ok(messages)
@@ -243,12 +244,12 @@ fn decode_matching_message(
     row: rusqlite::Result<MatchingRow>,
     target: &SharedDbTarget,
     scope: &MailboxScope,
-) -> Result<Message, AtmError> {
+) -> Result<Message, Error> {
     let (key, envelope_json, state_key, read, pending_ack_at, acknowledged_at, expires_at) =
         row.map_err(|error| sqlite_error(target, "failed to decode criteria mailbox row", error))?;
     let state = state_key
         .map(|_| {
-            Ok::<StoredState, AtmError>(StoredState {
+            Ok::<StoredState, Error>(StoredState {
                 read: read.unwrap_or_default() != 0,
                 pending_ack_at: parse_timestamp(pending_ack_at, "pending_ack_at")?,
                 acknowledged_at: parse_timestamp(acknowledged_at, "acknowledged_at")?,
@@ -342,15 +343,16 @@ impl AsyncMailboxReader for MailboxReader {
 
 impl atm_storage::contract::sealed::Sealed for MailboxReader {}
 
-pub(crate) fn read_lane_storage_error(error: AtmError) -> ReadLaneError {
+pub(crate) fn read_lane_storage_error(error: Error) -> ReadLaneError {
+    let wire = atm_error::ErrorWire::of(&error);
     ReadLaneError::Storage {
         code: error.code(),
-        message: error.message().to_owned(),
-        cause: error.cause().map(str::to_owned),
+        message: wire.message,
+        cause: wire.cause,
     }
 }
 
-fn storage_error(error: AtmError) -> ReadLaneError {
+fn storage_error(error: Error) -> ReadLaneError {
     read_lane_storage_error(error)
 }
 
@@ -359,9 +361,9 @@ fn list_messages(
     target: &SharedDbTarget,
     scope: &MailboxScope,
     query: &MessageQuery,
-) -> Result<Vec<Message>, AtmError> {
+) -> Result<Vec<Message>, Error> {
     if !scope.permits(query) {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "mailbox scope does not authorize this query",
         ));
     }
@@ -403,7 +405,7 @@ fn list_messages(
 fn open_reader_transaction<'connection>(
     connection: &'connection Connection,
     target: &SharedDbTarget,
-) -> Result<rusqlite::Transaction<'connection>, AtmError> {
+) -> Result<rusqlite::Transaction<'connection>, Error> {
     connection.unchecked_transaction().map_err(|error| {
         sqlite_error(
             target,
@@ -418,7 +420,7 @@ fn decode_list_messages(
     query: &MessageQuery,
     limit: i64,
     statement: &mut rusqlite::Statement<'_>,
-) -> Result<Vec<Message>, AtmError> {
+) -> Result<Vec<Message>, Error> {
     let rows = statement
         .query_map(
             params![
@@ -451,7 +453,7 @@ fn decode_list_messages(
         let key = MessageKey::new(key)?;
         let state = state_key
             .map(|_| {
-                Ok::<StoredState, AtmError>(StoredState {
+                Ok::<StoredState, Error>(StoredState {
                     read: read.unwrap_or_default() != 0,
                     pending_ack_at: parse_timestamp(pending_ack_at, "pending_ack_at")?,
                     acknowledged_at: parse_timestamp(acknowledged_at, "acknowledged_at")?,
@@ -475,7 +477,7 @@ fn decode_list_messages(
 fn close_reader_transaction(
     transaction: rusqlite::Transaction<'_>,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction
         .commit()
         .map_err(|error| sqlite_error(target, "failed to close mailbox reader transaction", error))
@@ -511,13 +513,15 @@ fn load_message(
     let message = row
         .map(|(team, agent, envelope_json)| {
             let team = team.parse().map_err(|error| {
-                storage_error(AtmError::validation(format!(
-                    "failed to parse sqlite team: {error}"
+                storage_error(atm_error::atm_message_validation_failed_default(format!(
+                    "failed to parse sqlite team: {}",
+                    atm_error::render(&error)
                 )))
             })?;
             let agent = agent.parse().map_err(|error| {
-                storage_error(AtmError::validation(format!(
-                    "failed to parse sqlite agent: {error}"
+                storage_error(atm_error::atm_message_validation_failed_default(format!(
+                    "failed to parse sqlite agent: {}",
+                    atm_error::render(&error)
                 )))
             })?;
             if scope.team != team || scope.agent != agent {
@@ -546,7 +550,7 @@ fn mailbox_member_exists(
     connection: &Connection,
     target: &SharedDbTarget,
     scope: &MailboxScope,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM team_roster WHERE team_name = ?1 AND agent_name = ?2);",
@@ -561,7 +565,7 @@ fn load_seen_watermark(
     connection: &Connection,
     target: &SharedDbTarget,
     scope: &MailboxScope,
-) -> Result<Option<IsoTimestamp>, AtmError> {
+) -> Result<Option<IsoTimestamp>, Error> {
     connection
         .query_row(
             "SELECT watermark FROM mail_seen_watermarks WHERE team = ?1 AND agent = ?2;",
@@ -572,7 +576,9 @@ fn load_seen_watermark(
         .map_err(|error| sqlite_error(target, "failed to load mailbox seen watermark", error))?
         .map(|raw| {
             raw.parse().map_err(|error| {
-                AtmError::validation(format!("failed to parse sqlite seen watermark: {error}"))
+                atm_error::atm_message_validation_failed_default(format!(
+                    "failed to parse sqlite seen watermark: {error}"
+                ))
             })
         })
         .transpose()
@@ -592,7 +598,7 @@ fn load_state(
     team: &atm_storage::TeamName,
     agent: &atm_storage::AgentName,
     key: &MessageKey,
-) -> Result<Option<StoredState>, AtmError> {
+) -> Result<Option<StoredState>, Error> {
     connection
         .query_row(
             "SELECT read, pending_ack_at, acknowledged_at, expires_at FROM mail_message_states
@@ -620,9 +626,9 @@ fn load_state(
         .transpose()
 }
 
-fn parse_timestamp(raw: Option<String>, field: &str) -> Result<Option<IsoTimestamp>, AtmError> {
+fn parse_timestamp(raw: Option<String>, field: &str) -> Result<Option<IsoTimestamp>, Error> {
     raw.map(|value| value.parse()).transpose().map_err(|error| {
-        AtmError::validation(format!(
+        atm_error::atm_message_validation_failed_default(format!(
             "failed to parse mail-store {field} timestamp: {error}"
         ))
     })
@@ -633,7 +639,7 @@ fn count_messages(
     target: &SharedDbTarget,
     filters: &SearchFilters,
     group_by: Option<SearchCountGroupBy>,
-) -> Result<Vec<SearchCount>, AtmError> {
+) -> Result<Vec<SearchCount>, Error> {
     let compiled = compile_sql_filters_for(filters, SqlFilterAliases::MAILBOX);
     let pending_ack_at =
         "COALESCE(ms.pending_ack_at, json_extract(m.envelope_json, '$.pendingAckAt'))";
@@ -689,7 +695,7 @@ fn decode_counts(
     parameters: Vec<rusqlite::types::Value>,
     group_by: Option<SearchCountGroupBy>,
     sql: &str,
-) -> Result<Vec<SearchCount>, AtmError> {
+) -> Result<Vec<SearchCount>, Error> {
     let mut statement = connection
         .prepare_cached(sql)
         .map_err(|error| sqlite_error(target, "failed to prepare mailbox count query", error))?;
@@ -710,11 +716,18 @@ fn decode_counts(
                         atm_storage::SearchCountKey::Bucket(atm_storage::MailboxBucket::PendingAck)
                     }
                     "2" => atm_storage::SearchCountKey::Bucket(atm_storage::MailboxBucket::History),
-                    _ => return Err(AtmError::mailbox_read("invalid mailbox count bucket")),
+                    _ => {
+                        return Err(atm_error::atm_mailbox_read_failed(
+                            "invalid mailbox count bucket",
+                        ));
+                    }
                 },
                 Some(SearchCountGroupBy::FromAgent) => {
                     atm_storage::SearchCountKey::FromAgent(key.parse().map_err(|error| {
-                        AtmError::validation(format!("invalid counted sender: {error}"))
+                        atm_error::atm_message_validation_failed_default(format!(
+                            "invalid counted sender: {}",
+                            atm_error::render(&error)
+                        ))
                     })?)
                 }
                 Some(SearchCountGroupBy::Tag) => atm_storage::SearchCountKey::Tag(key),
@@ -722,15 +735,20 @@ fn decode_counts(
                     return Ok(SearchCount {
                         key: None,
                         count: usize::try_from(count).map_err(|_| {
-                            AtmError::validation("mailbox count exceeds usize range")
+                            atm_error::atm_message_validation_failed_default(
+                                "mailbox count exceeds usize range",
+                            )
                         })?,
                     });
                 }
             };
             Ok(SearchCount {
                 key: Some(key),
-                count: usize::try_from(count)
-                    .map_err(|_| AtmError::validation("mailbox count exceeds usize range"))?,
+                count: usize::try_from(count).map_err(|_| {
+                    atm_error::atm_message_validation_failed_default(
+                        "mailbox count exceeds usize range",
+                    )
+                })?,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

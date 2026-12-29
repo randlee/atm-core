@@ -1,5 +1,6 @@
 //! Shared lead, recipient, and Herdr notification escalation behavior.
 
+use sc_error::Error;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -11,7 +12,7 @@ use atm_core::boundary::{
     AsyncMailboxReader, MAX_ESCALATION_RECIPIENTS, MailboxScope, MemberKey, MessageQuery,
     ReadDeadline, ReadLaneError, TaskRow,
 };
-use atm_core::error::AtmError;
+
 use atm_core::observability::NullObservability;
 use atm_core::send::{
     NudgeMode, SendMessageSource, WriteRequest,
@@ -189,7 +190,7 @@ pub(crate) async fn escalate_mail(
     mail_body: &str,
     kind: EscalationKind,
     suppress_since: Option<IsoTimestamp>,
-) -> Result<EscalationOutcome, AtmError> {
+) -> Result<EscalationOutcome, Error> {
     if episode.is_some() {
         if terminal_recipients_are_suppressed(
             blocking_bridge,
@@ -226,7 +227,7 @@ async fn terminal_recipients_are_suppressed(
     team: &TeamName,
     summary: &str,
     suppress_since: Option<IsoTimestamp>,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let targets = load_escalation_targets(blocking_bridge, runtime, task_store, team)
         .await
         .inspect_err(|error| log_target_load_error(team, error))?;
@@ -259,7 +260,7 @@ async fn write_terminal_episode(
     runtime: &LocalServiceRuntime,
     source_task: &TaskRow,
     daemon_home: &Path,
-) -> Result<EscalationOutcome, AtmError> {
+) -> Result<EscalationOutcome, Error> {
     let runtime = runtime.clone();
     let daemon_home = daemon_home.to_path_buf();
     let source_member = MemberKey::new(source_task.team.clone(), source_task.assignee.clone());
@@ -295,7 +296,7 @@ async fn write_to_escalation_recipients(
     runtime: &LocalServiceRuntime,
     context: &EscalationWriteContext<'_>,
     targets: EscalationTargets,
-) -> Result<EscalationOutcome, AtmError> {
+) -> Result<EscalationOutcome, Error> {
     let reader = escalation_reader(runtime, context.suppress_since);
     let leads = match context.kind {
         EscalationKind::TaskStalled => targets.leads,
@@ -339,7 +340,7 @@ async fn write_to_escalation_recipients(
             }
             Err(error) => {
                 outcome.recipients_failed = outcome.recipients_failed.saturating_add(1);
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "escalation_mail_write", outcome = "failed", kind = context.kind.as_str(), recipient = %recipient, error = %error, "Escalation mail write failed");
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "escalation_mail_write", outcome = "failed", kind = context.kind.as_str(), recipient = %recipient, error = %atm_error::render(&error), "Escalation mail write failed");
             }
         }
     }
@@ -364,13 +365,13 @@ fn record_escalation_write(
     outcome.recipients_written = outcome.recipients_written.saturating_add(1);
 }
 
-fn log_target_load_error(team: &TeamName, error: &AtmError) {
+fn log_target_load_error(team: &TeamName, error: &Error) {
     tracing::warn!(
         subsystem = "herdr_queue_wake",
         action = "escalation_target_load",
         outcome = "failed",
         team = %team,
-        error = %error,
+        error = %atm_error::render(error),
         "Escalation target load failed"
     );
 }
@@ -428,7 +429,7 @@ async fn load_escalation_targets(
     runtime: &LocalServiceRuntime,
     task_store: Option<&Arc<dyn TaskStore + Send + Sync>>,
     team: &TeamName,
-) -> Result<EscalationTargets, AtmError> {
+) -> Result<EscalationTargets, Error> {
     let roster_store = runtime.shared_roster_store_arc();
     let roster = blocking_bridge
         .run(herdr_request_deadline(), {
@@ -451,7 +452,7 @@ async fn load_escalation_recipients(
     blocking_bridge: &BoundedBlockingBridge,
     task_store: Option<&Arc<dyn TaskStore + Send + Sync>>,
     team: &TeamName,
-) -> Result<Vec<atm_core::address::AgentAddress>, AtmError> {
+) -> Result<Vec<atm_core::address::AgentAddress>, Error> {
     let recipients = match task_store {
         Some(store) => {
             blocking_bridge
@@ -488,7 +489,7 @@ async fn write_escalation_mail_with_summary(
     recipient: &atm_core::address::AgentAddress,
     body: &str,
     summary: &str,
-) -> Result<atm_core::schema::AtmMessageId, AtmError> {
+) -> Result<atm_core::schema::AtmMessageId, Error> {
     let runtime = runtime.clone();
     let body = body.to_owned();
     let daemon_home = daemon_home.to_path_buf();

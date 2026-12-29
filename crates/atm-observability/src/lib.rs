@@ -10,7 +10,6 @@ use std::time::Duration;
 use std::{fs, fs::OpenOptions};
 
 use crate::otel_logs::OtelLogSink;
-use atm_core::error::AtmError;
 use atm_core::observability::{
     AtmMaintenanceHealthReport, AtmMaintenanceWorkerState, AtmObservabilityDiagnostic,
     AtmObservabilityHealth, AtmObservabilityHealthState, ErrorCode, RetainedSinkFaultMode,
@@ -91,7 +90,10 @@ pub struct RetainedCommandEvent<'a> {
 
 impl RetainedLogger {
     /// Projects backend health onto ATM's public doctor contract.
-    pub fn health_at(&self, active_log_path: PathBuf) -> Result<AtmObservabilityHealth, AtmError> {
+    pub fn health_at(
+        &self,
+        active_log_path: PathBuf,
+    ) -> Result<AtmObservabilityHealth, sc_error::Error> {
         let report = self.0.health();
         let diagnostic = report.last_error.clone().map(map_diagnostic_summary);
         let detail = build_observability_detail(&report, diagnostic.as_ref());
@@ -166,15 +168,15 @@ impl RetainedLogger {
     pub fn try_log_command(
         &self,
         event: RetainedCommandEvent<'_>,
-    ) -> Result<RetainedLogOffer, AtmError> {
+    ) -> Result<RetainedLogOffer, sc_error::Error> {
         let action = ActionName::new(event.action.to_owned()).map_err(|_| {
-            AtmError::observability_emit("failed to validate retained command action")
+            atm_error::atm_observability_emit_failed("failed to validate retained command action")
         })?;
         let outcome = OutcomeLabel::new(event.outcome.to_owned()).map_err(|_| {
-            AtmError::observability_emit("failed to validate retained command outcome")
+            atm_error::atm_observability_emit_failed("failed to validate retained command outcome")
         })?;
         let target = TargetCategory::new(event.target.to_owned()).map_err(|_| {
-            AtmError::observability_emit("failed to validate retained command target")
+            atm_error::atm_observability_emit_failed("failed to validate retained command target")
         })?;
         let mut fields = Map::new();
         if let Some(code) = event.code {
@@ -249,14 +251,14 @@ fn backend_level(level: RetainedLogLevel) -> sc_observability_types::LevelFilter
 /// [`build_retained_logger_from_env`] instead.
 ///
 /// # Errors
-/// Returns [`AtmError::observability_bootstrap`] when the retained log
+/// Returns [`atm_error::atm_observability_bootstrap_failed`] when the retained log
 /// directory cannot be prepared or the backing logger cannot be built.
 pub fn build_retained_logger(
     service_name: &str,
     log_dir: &Path,
     retained_log_policy: RetainedLogPolicy,
     level_override: Option<RetainedLogLevel>,
-) -> Result<RetainedLogger, AtmError> {
+) -> Result<RetainedLogger, sc_error::Error> {
     build_routed_retained_logger(
         service_name,
         log_dir,
@@ -277,12 +279,14 @@ pub fn build_routed_retained_logger(
     level_override: Option<RetainedLogLevel>,
     destination: atm_core::LogDestination,
     otel: Option<crate::otel_logs::OtelLogger>,
-) -> Result<RetainedLogger, AtmError> {
+) -> Result<RetainedLogger, sc_error::Error> {
     if destination != atm_core::LogDestination::Otel {
         prepare_retained_log(log_dir)?;
     }
     let service_name = ServiceName::new(service_name.to_owned()).map_err(|_| {
-        AtmError::observability_bootstrap("failed to validate retained logger service name")
+        atm_error::atm_observability_bootstrap_failed(
+            "failed to validate retained logger service name",
+        )
     })?;
     let mut config = sc_observability::LoggerConfig::default_for(
         service_name,
@@ -312,7 +316,7 @@ pub fn build_routed_retained_logger(
         sc_observability::v2::Logger::builder(config).map_err(map_retained_logger_error)?;
     if destination != atm_core::LogDestination::File {
         let logger = otel.ok_or_else(|| {
-            AtmError::observability_bootstrap(
+            atm_error::atm_observability_bootstrap_failed(
                 "OTel log destination requires a configured SDK logger",
             )
         })?;
@@ -343,8 +347,8 @@ fn backend_retained_log_policy(policy: RetainedLogPolicy) -> sc_observability::R
     }
 }
 
-fn map_retained_logger_error(source: impl std::fmt::Display) -> AtmError {
-    let error = AtmError::observability_bootstrap(
+fn map_retained_logger_error(source: impl std::fmt::Display) -> sc_error::Error {
+    let error = atm_error::atm_observability_bootstrap_failed(
         "failed to initialize shared daemon observability logger",
     );
     tracing::debug!(
@@ -364,13 +368,13 @@ fn map_retained_logger_error(source: impl std::fmt::Display) -> AtmError {
 /// CLI startup, never from tests running alongside other tests.
 ///
 /// # Errors
-/// Returns [`AtmError::observability_bootstrap`] when `ATM_LOG` holds an
+/// Returns [`atm_error::atm_observability_bootstrap_failed`] when `ATM_LOG` holds an
 /// unsupported value, or for any error reported by [`build_retained_logger`].
 pub fn build_retained_logger_from_env(
     service_name: &str,
     log_dir: &Path,
     retained_log_policy: RetainedLogPolicy,
-) -> Result<RetainedLogger, AtmError> {
+) -> Result<RetainedLogger, sc_error::Error> {
     let level_override = logger_level_override()?;
     build_retained_logger(service_name, log_dir, retained_log_policy, level_override)
 }
@@ -412,10 +416,10 @@ pub const ATM_RETAINED_SINK_FAULT_ENV: &str = "ATM_OBSERVABILITY_RETAINED_SINK_F
 
 /// Validates a retained-log directory and its active log file before logger
 /// construction. The returned path is the exact file checked for append access.
-pub fn prepare_retained_log(log_dir: &Path) -> Result<PathBuf, AtmError> {
+pub fn prepare_retained_log(log_dir: &Path) -> Result<PathBuf, sc_error::Error> {
     let active_log_path = log_dir.join(CANONICAL_LOG_FILE_NAME);
     fs::create_dir_all(log_dir).map_err(|source| {
-        AtmError::observability_bootstrap(format!(
+        atm_error::atm_observability_bootstrap_failed(format!(
             "failed to create retained log directory {}: {source}",
             log_dir.display(),
         ))
@@ -426,7 +430,7 @@ pub fn prepare_retained_log(log_dir: &Path) -> Result<PathBuf, AtmError> {
         .open(&active_log_path)
         .map(|_| active_log_path.clone())
         .map_err(|source| {
-            AtmError::observability_bootstrap(format!(
+            atm_error::atm_observability_bootstrap_failed(format!(
                 "failed to open retained log file {} during startup: {source}",
                 active_log_path.display(),
             ))
@@ -434,9 +438,9 @@ pub fn prepare_retained_log(log_dir: &Path) -> Result<PathBuf, AtmError> {
 }
 
 /// Returns the root consumed by `sc-observability` for a checked log directory.
-pub fn logger_root_for_log_dir(log_dir: &Path) -> Result<PathBuf, AtmError> {
+pub fn logger_root_for_log_dir(log_dir: &Path) -> Result<PathBuf, sc_error::Error> {
     log_dir.parent().map(Path::to_path_buf).ok_or_else(|| {
-        AtmError::observability_bootstrap(format!(
+        atm_error::atm_observability_bootstrap_failed(format!(
             "failed to determine the retained-log root parent for {}",
             log_dir.display()
         ))
@@ -451,9 +455,9 @@ pub fn logger_root_for_log_dir(log_dir: &Path) -> Result<PathBuf, AtmError> {
 /// never mutate process-global state.
 ///
 /// # Errors
-/// Returns [`AtmError::observability_bootstrap`] when `ATM_LOG` holds an
+/// Returns [`atm_error::atm_observability_bootstrap_failed`] when `ATM_LOG` holds an
 /// unsupported value.
-pub fn logger_level_override() -> Result<Option<RetainedLogLevel>, AtmError> {
+pub fn logger_level_override() -> Result<Option<RetainedLogLevel>, sc_error::Error> {
     logger_level_override_from(&ProcessEnvSource)
 }
 
@@ -525,7 +529,7 @@ pub fn map_logging_state(
 
 fn map_maintenance_report(
     report: sc_observability_types::MaintenanceHealthReport,
-) -> Result<AtmMaintenanceHealthReport, AtmError> {
+) -> Result<AtmMaintenanceHealthReport, sc_error::Error> {
     Ok(AtmMaintenanceHealthReport {
         state: match report.state {
             sc_observability_types::MaintenanceWorkerState::Running => {
@@ -545,7 +549,7 @@ fn map_maintenance_report(
             .map(|timestamp| IsoTimestamp::from_str(&timestamp.to_string()))
             .transpose()
             .map_err(|_source| {
-                AtmError::observability_query(
+                atm_error::atm_observability_query_failed(
                     "shared maintenance timestamp could not be converted to ATM timestamp",
                 )
             })?,
@@ -568,11 +572,11 @@ pub fn map_diagnostic_summary(
 /// Resolves the `ATM_LOG` override from an explicit environment source.
 ///
 /// # Errors
-/// Returns [`AtmError::observability_bootstrap`] when `ATM_LOG` holds an
+/// Returns [`atm_error::atm_observability_bootstrap_failed`] when `ATM_LOG` holds an
 /// unsupported value.
 pub fn logger_level_override_from(
     env: &dyn EnvSource,
-) -> Result<Option<RetainedLogLevel>, AtmError> {
+) -> Result<Option<RetainedLogLevel>, sc_error::Error> {
     match env.var(ATM_LOG_LEVEL_ENV) {
         Some(raw_value) => parse_logger_level(&raw_value),
         None => Ok(None),
@@ -585,9 +589,9 @@ pub fn logger_level_override_from(
 /// "no override" and yields `Ok(None)`.
 ///
 /// # Errors
-/// Returns [`AtmError::observability_bootstrap`] for any value other than
+/// Returns [`atm_error::atm_observability_bootstrap_failed`] for any value other than
 /// `trace`, `debug`, `info`, `warn`, `error`, or `off`.
-pub fn parse_logger_level(value: &str) -> Result<Option<RetainedLogLevel>, AtmError> {
+pub fn parse_logger_level(value: &str) -> Result<Option<RetainedLogLevel>, sc_error::Error> {
     let raw_value = value.trim();
     if raw_value.is_empty() {
         return Ok(None);
@@ -600,14 +604,14 @@ pub fn parse_logger_level(value: &str) -> Result<Option<RetainedLogLevel>, AtmEr
         "warn" => Ok(Some(RetainedLogLevel::Warn)),
         "error" => Ok(Some(RetainedLogLevel::Error)),
         "off" => Ok(Some(RetainedLogLevel::Off)),
-        _ => Err(AtmError::observability_bootstrap(format!(
+        _ => Err(atm_error::atm_observability_bootstrap_failed(format!(
             "invalid {ATM_LOG_LEVEL_ENV} value `{raw_value}`; use `trace`, `debug`, `info`, `warn`, `error`, or `off`"
         ))),
     }
 }
 
 /// Parses the test-only retained-sink health override.
-pub fn retained_sink_fault_mode() -> Result<Option<RetainedSinkFaultMode>, AtmError> {
+pub fn retained_sink_fault_mode() -> Result<Option<RetainedSinkFaultMode>, sc_error::Error> {
     let Some(value) = std::env::var(ATM_RETAINED_SINK_FAULT_ENV)
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
@@ -619,7 +623,7 @@ pub fn retained_sink_fault_mode() -> Result<Option<RetainedSinkFaultMode>, AtmEr
     match value.as_str() {
         "degraded" => Ok(Some(RetainedSinkFaultMode::Degraded)),
         "unavailable" => Ok(Some(RetainedSinkFaultMode::Unavailable)),
-        _ => Err(AtmError::observability_bootstrap(format!(
+        _ => Err(atm_error::atm_observability_bootstrap_failed(format!(
             "invalid {ATM_RETAINED_SINK_FAULT_ENV} value `{value}`; use `degraded` or `unavailable`"
         ))),
     }

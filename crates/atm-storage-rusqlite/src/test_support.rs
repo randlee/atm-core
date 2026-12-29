@@ -2,62 +2,65 @@
 
 use std::path::Path;
 
-use atm_storage::AtmError;
 use rusqlite::{Connection, params};
+use sc_error::Error;
 
 /// Executes SQL to seed an isolated SQLite test fixture.
 #[doc(hidden)]
-pub fn seed_sql_for_test(path: &Path, sql: &str) -> Result<(), AtmError> {
+pub fn seed_sql_for_test(path: &Path, sql: &str) -> Result<(), Error> {
     Connection::open(path)
         .and_then(|connection| connection.execute_batch(sql))
-        .map_err(|error| AtmError::mailbox_read(format!("seed SQLite fixture: {error}")))
+        .map_err(|error| {
+            atm_error::atm_mailbox_read_failed(format!("seed SQLite fixture: {error}"))
+        })
 }
 
 /// Creates the frozen pre-retry-cause table in an isolated test database.
 #[doc(hidden)]
-pub fn create_legacy_cron_table_for_test(path: &Path) -> Result<(), AtmError> {
-    let connection = Connection::open(path)
-        .map_err(|error| AtmError::mailbox_read(format!("open legacy fixture: {error}")))?;
+pub fn create_legacy_cron_table_for_test(path: &Path) -> Result<(), Error> {
+    let connection = Connection::open(path).map_err(|error| {
+        atm_error::atm_mailbox_read_failed(format!("open legacy fixture: {error}"))
+    })?;
     connection
         .execute_batch(include_str!(
             "../tests/fixtures/pre_retry_cause_cron_delivery.sql"
         ))
-        .map_err(|error| AtmError::mailbox_read(format!("create legacy fixture: {error}")))
+        .map_err(|error| {
+            atm_error::atm_mailbox_read_failed(format!("create legacy fixture: {error}"))
+        })
 }
 
-fn open_cron_fixture(path: &Path) -> Result<Connection, AtmError> {
+fn open_cron_fixture(path: &Path) -> Result<Connection, Error> {
     Connection::open(path)
-        .map_err(|error| AtmError::mailbox_read(format!("open cron fixture: {error}")))
+        .map_err(|error| atm_error::atm_mailbox_read_failed(format!("open cron fixture: {error}")))
 }
 
 /// Reads a cron transition failure code from an isolated test database.
 #[doc(hidden)]
-pub fn cron_failure_code_for_test(
-    path: &Path,
-    schedule_id: i64,
-) -> Result<Option<String>, AtmError> {
+pub fn cron_failure_code_for_test(path: &Path, schedule_id: i64) -> Result<Option<String>, Error> {
     let connection = open_cron_fixture(path)?;
     connection.query_row(
         "SELECT failure_code FROM cron_transition_event WHERE schedule_id = ?1 ORDER BY transition_seq DESC LIMIT 1",
         [schedule_id], |row| row.get(0),
-    ).map_err(|error| AtmError::mailbox_read(format!("read cron failure: {error}")))
+    ).map_err(|error| atm_error::atm_mailbox_read_failed(format!("read cron failure: {error}")))
 }
 
 /// Reads the durable transition kinds from an isolated test database.
 #[doc(hidden)]
-pub fn cron_transition_kinds_for_test(
-    path: &Path,
-    schedule_id: i64,
-) -> Result<Vec<String>, AtmError> {
+pub fn cron_transition_kinds_for_test(path: &Path, schedule_id: i64) -> Result<Vec<String>, Error> {
     let connection = open_cron_fixture(path)?;
     let mut statement = connection
         .prepare("SELECT transition_kind FROM cron_transition_event WHERE schedule_id = ?1 ORDER BY transition_seq")
-        .map_err(|error| AtmError::mailbox_read(format!("prepare cron transitions: {error}")))?;
+        .map_err(|error| atm_error::atm_mailbox_read_failed(format!("prepare cron transitions: {error}")))?;
     statement
         .query_map([schedule_id], |row| row.get(0))
-        .map_err(|error| AtmError::mailbox_read(format!("read cron transitions: {error}")))?
+        .map_err(|error| {
+            atm_error::atm_mailbox_read_failed(format!("read cron transitions: {error}"))
+        })?
         .collect::<Result<Vec<String>, _>>()
-        .map_err(|error| AtmError::mailbox_read(format!("collect cron transitions: {error}")))
+        .map_err(|error| {
+            atm_error::atm_mailbox_read_failed(format!("collect cron transitions: {error}"))
+        })
 }
 
 /// Returns the concrete lower-priority diagnostic queue bound for
@@ -92,9 +95,9 @@ pub struct TemplateAdmissionMessage {
 pub fn inspect_template_admission_for_test(
     path: impl AsRef<Path>,
     message_keys: &[String],
-) -> Result<TemplateAdmissionSnapshot, AtmError> {
+) -> Result<TemplateAdmissionSnapshot, Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::mailbox_read(format!(
+        atm_error::atm_mailbox_read_failed(format!(
             "failed to inspect template-admission fixture: {error}"
         ))
     })?;
@@ -104,7 +107,7 @@ pub fn inspect_template_admission_for_test(
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .map_err(|error| AtmError::mailbox_read(format!("failed to count template-admission fixture rows: {error}")))?;
+        .map_err(|error| atm_error::atm_mailbox_read_failed(format!("failed to count template-admission fixture rows: {error}")))?;
     let messages = message_keys
         .iter()
         .map(|message_key| {
@@ -115,15 +118,19 @@ pub fn inspect_template_admission_for_test(
                     message_key: row.get(0)?, template_sha: row.get(1)?, vars_json: row.get(2)?,
                     category: row.get(3)?, content_format: row.get(4)?, tags_json: row.get(5)?, message_text: row.get(6)?,
                 }),
-            ).map_err(|error| AtmError::mailbox_read(format!("failed to inspect template-admission message '{message_key}': {error}")))
+            ).map_err(|error| atm_error::atm_mailbox_read_failed(format!("failed to inspect template-admission message '{message_key}': {error}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(TemplateAdmissionSnapshot {
         template_count: usize::try_from(template_count).map_err(|_| {
-            AtmError::mailbox_read("template-admission fixture count exceeds usize range")
+            atm_error::atm_mailbox_read_failed(
+                "template-admission fixture count exceeds usize range",
+            )
         })?,
         decomposed_count: usize::try_from(decomposed_count).map_err(|_| {
-            AtmError::mailbox_read("template-admission fixture count exceeds usize range")
+            atm_error::atm_mailbox_read_failed(
+                "template-admission fixture count exceeds usize range",
+            )
         })?,
         messages,
     })
@@ -136,9 +143,11 @@ pub fn inspect_pending_marker_state_for_test(
     team: &str,
     agent: &str,
     message_key: &str,
-) -> Result<(Option<String>, u32), AtmError> {
+) -> Result<(Option<String>, u32), Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::mailbox_read(format!("failed to inspect pending nudge fixture: {error}"))
+        atm_error::atm_mailbox_read_failed(format!(
+            "failed to inspect pending nudge fixture: {error}"
+        ))
     })?;
     connection
         .query_row(
@@ -148,7 +157,9 @@ pub fn inspect_pending_marker_state_for_test(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|error| {
-            AtmError::mailbox_read(format!("failed to inspect pending nudge state: {error}"))
+            atm_error::atm_mailbox_read_failed(format!(
+                "failed to inspect pending nudge state: {error}"
+            ))
         })
 }
 
@@ -156,21 +167,25 @@ pub fn inspect_pending_marker_state_for_test(
 #[doc(hidden)]
 pub fn inspect_mail_message_state_columns_for_test(
     path: impl AsRef<Path>,
-) -> Result<Vec<String>, AtmError> {
+) -> Result<Vec<String>, Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::mailbox_read(format!("failed to inspect mailbox schema fixture: {error}"))
+        atm_error::atm_mailbox_read_failed(format!(
+            "failed to inspect mailbox schema fixture: {error}"
+        ))
     })?;
     let mut statement = connection
         .prepare("PRAGMA table_info(mail_message_states)")
         .map_err(|error| {
-            AtmError::mailbox_read(format!("failed to inspect mailbox schema: {error}"))
+            atm_error::atm_mailbox_read_failed(format!("failed to inspect mailbox schema: {error}"))
         })?;
     statement
         .query_map([], |row| row.get(1))
-        .map_err(|error| AtmError::mailbox_read(format!("failed to read mailbox schema: {error}")))?
+        .map_err(|error| {
+            atm_error::atm_mailbox_read_failed(format!("failed to read mailbox schema: {error}"))
+        })?
         .collect::<Result<Vec<String>, _>>()
         .map_err(|error| {
-            AtmError::mailbox_read(format!("failed to collect mailbox schema: {error}"))
+            atm_error::atm_mailbox_read_failed(format!("failed to collect mailbox schema: {error}"))
         })
 }
 
@@ -181,9 +196,9 @@ pub fn inspect_message_ack_state_for_test(
     team: &str,
     agent: &str,
     message_key: &str,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::mailbox_read(format!(
+        atm_error::atm_mailbox_read_failed(format!(
             "failed to inspect acknowledgement fixture: {error}"
         ))
     })?;
@@ -196,6 +211,8 @@ pub fn inspect_message_ack_state_for_test(
             |row| row.get(0),
         )
         .map_err(|error| {
-            AtmError::mailbox_read(format!("failed to inspect acknowledgement state: {error}"))
+            atm_error::atm_mailbox_read_failed(format!(
+                "failed to inspect acknowledgement state: {error}"
+            ))
         })
 }

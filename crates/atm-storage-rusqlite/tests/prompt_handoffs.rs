@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use atm_storage::testing::InMemoryTaskLedgerReader;
 use atm_storage::{
-    AgentName, AsyncTaskLedgerReader, AtmErrorCode, AtmMessageId, BuiltInNudgeTemplateKind,
-    IsoTimestamp, Message, MessageEnvelope, MessageKey, PromptHandoff, PromptTrigger, ReadDeadline,
+    AgentName, AsyncTaskLedgerReader, AtmMessageId, BuiltInNudgeTemplateKind, IsoTimestamp,
+    Message, MessageEnvelope, MessageKey, PromptHandoff, PromptTrigger, ReadDeadline,
     ReadLaneError, TaskCloseOutcome, TaskId, TaskOp, TaskState, TeamName,
 };
 use atm_storage_rusqlite::SqliteStorageBackend;
@@ -368,10 +368,10 @@ async fn prompt_handoff_row_with_unknown_trigger_fails_decode() {
         matches!(
             &error,
             ReadLaneError::Storage {
-                code: AtmErrorCode::MailboxWriteFailed,
+                code,
                 message,
                 cause: Some(cause),
-        } if message.starts_with("failed to decode prompt handoff") && !cause.is_empty()
+        } if *code == atm_error::ATM_MAILBOX_WRITE_FAILED && message.starts_with("failed to decode prompt handoff") && !cause.is_empty()
         ),
         "{error:?}"
     );

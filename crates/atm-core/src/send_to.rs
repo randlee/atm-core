@@ -20,8 +20,8 @@ use ulid::Ulid;
 use crate::address::AgentAddress;
 use crate::atm_temp::{AtmTemp, send_to_staging_dir};
 use crate::boundary::RosterEntry;
-use crate::error::AtmError;
 use crate::types::{AgentName, HostName, TeamName};
+use sc_error::Error;
 
 /// Roster metadata key naming a member's registered host (ADR-055 decision
 /// (e)). Stored under [`RosterEntry::metadata_json`], validated as a
@@ -121,10 +121,10 @@ impl AddressResolutionError {
     }
 }
 
-impl From<AddressResolutionError> for AtmError {
+impl From<AddressResolutionError> for Error {
     fn from(error: AddressResolutionError) -> Self {
         let recovery = error.recovery();
-        AtmError::validation_with_recovery(error.to_string(), recovery)
+        atm_error::atm_message_validation_failed(error.to_string()).with_hint(recovery)
     }
 }
 
@@ -156,7 +156,7 @@ pub fn member_host(
     raw.parse::<HostName>().map(Some).map_err(|error| {
         AddressResolutionError::InvalidRegisteredHost {
             member_id: member_id.to_string(),
-            reason: error.detail().to_string(),
+            reason: error.fields().message.to_string(),
         }
     })
 }
@@ -180,7 +180,7 @@ pub fn resolve_picker_recipient(
         roster
             .load_roster(&team)
             .map_err(|error| AddressResolutionError::RosterUnavailable {
-                reason: error.detail().to_string(),
+                reason: error.fields().message.to_string(),
             })?;
     let entry = snapshot
         .members
@@ -197,7 +197,7 @@ pub fn resolve_picker_recipient(
     AgentAddress::new(agent, None, Some(team), Some(host)).map_err(|error| {
         AddressResolutionError::InvalidMemberId {
             member_id: member_id.to_string(),
-            reason: error.detail().to_string(),
+            reason: error.fields().message.to_string(),
         }
     })
 }
@@ -215,10 +215,10 @@ fn parse_member_id(member_id: &str) -> Result<(AgentName, TeamName), AddressReso
     }
     let agent = agent_raw
         .parse::<AgentName>()
-        .map_err(|error| invalid(error.detail()))?;
+        .map_err(|error| invalid(&error.fields().message))?;
     let team = team_raw
         .parse::<TeamName>()
-        .map_err(|error| invalid(error.detail()))?;
+        .map_err(|error| invalid(&error.fields().message))?;
     Ok((agent, team))
 }
 
@@ -322,10 +322,9 @@ impl fmt::Display for PickerOutputError {
 
 impl std::error::Error for PickerOutputError {}
 
-impl From<PickerOutputError> for AtmError {
+impl From<PickerOutputError> for Error {
     fn from(error: PickerOutputError) -> Self {
-        AtmError::validation_with_recovery(
-            error.to_string(),
+        atm_error::atm_message_validation_failed(error.to_string()).with_hint(
             "Provide one PickerOutput object: \
              {\"schema_version\":1,\"recipients\":[\"agent@team\",...],\"note\":\"...\"}.",
         )
@@ -371,49 +370,51 @@ pub fn parse_picker_output(raw: &str) -> Result<PickerOutput, PickerOutputError>
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when a source file is missing, is not a regular
+/// Returns [`Error`] when a source file is missing, is not a regular
 /// file, or the staging directory cannot be created, or a copy fails.
 pub fn stage_same_host_attachments(
     atm_temp: &AtmTemp,
     transfer_id: &Ulid,
     files: &[PathBuf],
-) -> Result<PathBuf, AtmError> {
+) -> Result<PathBuf, Error> {
     for file in files {
         let metadata = std::fs::metadata(file).map_err(|error| {
-            AtmError::validation_with_recovery(
-                format!("attachment '{}' could not be read: {error}", file.display()),
-                "Check the path and permissions, then retry.",
-            )
+            atm_error::atm_message_validation_failed(format!(
+                "attachment '{}' could not be read: {error}",
+                file.display()
+            ))
+            .with_hint("Check the path and permissions, then retry.")
         })?;
         if !metadata.is_file() {
-            return Err(AtmError::validation_with_recovery(
-                format!("attachment '{}' is not a regular file", file.display()),
-                "Attach a regular file, not a directory or special path.",
-            ));
+            return Err(atm_error::atm_message_validation_failed(format!(
+                "attachment '{}' is not a regular file",
+                file.display()
+            ))
+            .with_hint("Attach a regular file, not a directory or special path."));
         }
     }
     let landed_dir = send_to_staging_dir(atm_temp, transfer_id);
     std::fs::create_dir_all(&landed_dir).map_err(|error| {
-        AtmError::validation_with_recovery(
-            format!(
-                "could not create the staging directory {}: {error}",
-                landed_dir.display()
-            ),
-            "Check `$ATM_TEMP` permissions and available disk space.",
-        )
+        atm_error::atm_message_validation_failed(format!(
+            "could not create the staging directory {}: {error}",
+            landed_dir.display()
+        ))
+        .with_hint("Check `$ATM_TEMP` permissions and available disk space.")
     })?;
     for file in files {
         let file_name = file.file_name().ok_or_else(|| {
-            AtmError::validation_with_recovery(
-                format!("attachment '{}' has no file name", file.display()),
-                "Attach a file, not a path ending in `..` or `/`.",
-            )
+            atm_error::atm_message_validation_failed(format!(
+                "attachment '{}' has no file name",
+                file.display()
+            ))
+            .with_hint("Attach a file, not a path ending in `..` or `/`.")
         })?;
         std::fs::copy(file, landed_dir.join(file_name)).map_err(|error| {
-            AtmError::validation_with_recovery(
-                format!("could not stage attachment '{}': {error}", file.display()),
-                "Check the source file and staging-directory permissions.",
-            )
+            atm_error::atm_message_validation_failed(format!(
+                "could not stage attachment '{}': {error}",
+                file.display()
+            ))
+            .with_hint("Check the source file and staging-directory permissions.")
         })?;
     }
     Ok(landed_dir)
@@ -425,14 +426,14 @@ pub fn stage_same_host_attachments(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when stdout is not valid UTF-8, is empty, is more
+/// Returns [`Error`] when stdout is not valid UTF-8, is empty, is more
 /// than one line, contains a control character, or is not an absolute path.
-pub fn validate_landed_dir_stdout(raw: &[u8]) -> Result<PathBuf, AtmError> {
+pub fn validate_landed_dir_stdout(raw: &[u8]) -> Result<PathBuf, Error> {
     let invalid = |reason: &str| {
-        AtmError::validation_with_recovery(
-            format!("transfer script produced an invalid landed path: {reason}"),
-            "Fix the transfer script to print exactly one absolute path on stdout.",
-        )
+        atm_error::atm_message_validation_failed(format!(
+            "transfer script produced an invalid landed path: {reason}"
+        ))
+        .with_hint("Fix the transfer script to print exactly one absolute path on stdout.")
     };
     let text = std::str::from_utf8(raw).map_err(|_source| invalid("stdout was not valid UTF-8"))?;
     let mut lines = text.lines();
@@ -541,7 +542,7 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for FakeRosterStore {}
 
     impl atm_storage::RosterStore for FakeRosterStore {
-        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, Error> {
             Ok(atm_storage::RosterSnapshot {
                 team_name: team.clone(),
                 members: self
@@ -554,11 +555,11 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), AtmError> {
+        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
             unimplemented!("not exercised by these tests")
         }
 
-        fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             Ok(self
                 .entries
                 .iter()
@@ -757,7 +758,7 @@ mod tests {
         let source_dir = tempfile::tempdir().expect("source tempdir");
         let source_file = source_dir.path().join("report.pdf");
         std::fs::write(&source_file, b"pdf-bytes").expect("write source file");
-        let transfer_id = Ulid::new();
+        let transfer_id = Ulid::generate();
 
         let landed_dir = stage_same_host_attachments(
             &atm_temp,
@@ -782,11 +783,11 @@ mod tests {
         let present = source_dir.path().join("present.txt");
         std::fs::write(&present, b"ok").expect("write present file");
         let missing = source_dir.path().join("missing.txt");
-        let transfer_id = Ulid::new();
+        let transfer_id = Ulid::generate();
 
         let error = stage_same_host_attachments(&atm_temp, &transfer_id, &[present, missing])
             .expect_err("missing source must hard-error before any staging");
-        assert!(error.detail().contains("could not be read"));
+        assert!(error.fields().message.contains("could not be read"));
 
         let landed_dir = send_to_staging_dir(&atm_temp, &transfer_id);
         assert!(
@@ -824,25 +825,25 @@ mod tests {
     #[test]
     fn validate_landed_dir_stdout_rejects_multiple_lines() {
         let error = validate_landed_dir_stdout(b"/one\n/two\n").expect_err("multi-line");
-        assert!(error.detail().contains("exactly one line"));
+        assert!(error.fields().message.contains("exactly one line"));
     }
 
     #[test]
     fn validate_landed_dir_stdout_rejects_relative_paths() {
         let error = validate_landed_dir_stdout(b"relative/path\n").expect_err("relative path");
-        assert!(error.detail().contains("absolute"));
+        assert!(error.fields().message.contains("absolute"));
     }
 
     #[test]
     fn validate_landed_dir_stdout_rejects_control_characters() {
         let error = validate_landed_dir_stdout(b"/tmp/has\ttab\n").expect_err("control character");
-        assert!(error.detail().contains("control"));
+        assert!(error.fields().message.contains("control"));
     }
 
     #[test]
     fn validate_landed_dir_stdout_rejects_empty_output() {
         let error = validate_landed_dir_stdout(b"").expect_err("empty stdout");
-        assert!(error.detail().contains("empty"));
+        assert!(error.fields().message.contains("empty"));
     }
 
     // -- format_attachment_note --

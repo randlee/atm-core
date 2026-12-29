@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use atm_core::ack::{AckRequest, ack_mail};
 use atm_core::clear::{ClearQuery, clear_mail};
-use atm_core::error_codes::AtmErrorCode;
 use atm_core::list::{ListQuery, list_mail};
 use atm_core::observability::NullObservability;
 use atm_core::read::{PeekQuery, ReadQuery, peek_mail, read_mail};
@@ -23,8 +22,6 @@ use atm_runtime_test_support::{
     SqliteRuntimeGuard, install_sqlite_retained_runtime_factory, open_sqlite_boundary,
 };
 use chrono::Utc;
-#[cfg(unix)]
-use fs4::fs_std::FileExt;
 use tempfile::TempDir;
 
 // The operation under test has a 100 ms SQLite busy timeout. This outer
@@ -668,7 +665,7 @@ fn send_times_out_under_bounded_lock_contention() {
         .expect_err("timeout");
     join.join().expect("join send thread");
 
-    assert_eq!(error.code(), AtmErrorCode::MailboxLockTimeout);
+    assert!(error.is(atm_error::ATM_MAILBOX_LOCK_TIMEOUT));
 }
 
 #[test]
@@ -698,7 +695,7 @@ fn clear_dry_run_does_not_wait_on_mailbox_lock() {
         .write(true)
         .open(&lock_path)
         .expect("open lock file");
-    lock_file.lock_exclusive().expect("hold mailbox lock");
+    lock_file.lock().expect("hold mailbox lock");
 
     let mut clear_query = fixture.clear_query(PRIMARY_AGENT);
     clear_query.dry_run = true;
@@ -738,9 +735,7 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
         .write(true)
         .open(&mutation_lock_path)
         .expect("open mutation lock file");
-    mutation_lock_file
-        .lock_exclusive()
-        .expect("hold mutation lock");
+    mutation_lock_file.lock().expect("hold mutation lock");
     let mutation_query = mutation_fixture.read_query(PRIMARY_AGENT);
     let mutation_outcome = complete_while_locked(mutation_lock_file, move || {
         read_mail(mutation_query, &NullObservability)
@@ -763,9 +758,7 @@ fn read_store_backed_display_mutation_ignores_mailbox_file_lock() {
         .write(true)
         .open(&no_mutation_lock_path)
         .expect("open no-mutation lock file");
-    no_mutation_lock_file
-        .lock_exclusive()
-        .expect("hold no-mutation lock");
+    no_mutation_lock_file.lock().expect("hold no-mutation lock");
     let no_mutation_query =
         no_mutation_fixture.read_query_with_selection(PRIMARY_AGENT, ReadSelection::All);
     let outcome = complete_while_locked(no_mutation_lock_file, move || {
@@ -991,7 +984,7 @@ fn ack_self_addressed_empty_host_target_rejects_without_mutating_source() {
         &observability,
     )
     .expect_err("empty-host self acknowledgement must be rejected");
-    assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
+    assert!(error.is(atm_error::ATM_SELF_ADDRESSED_SEND_INVALID));
 
     let inbox = fixture.inbox_contents(PRIMARY_AGENT);
     assert_eq!(inbox.len(), 1);

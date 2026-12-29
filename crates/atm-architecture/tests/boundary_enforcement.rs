@@ -351,26 +351,19 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
 /// preserving the single canonical HTTP application pipeline.
 fn ao2_peer_wire_policy_keeps_one_error_registry_and_one_http_pipeline() {
     let root = workspace_root();
-    let error_registry = read_source(&root.join("crates/atm-error/src/error_codes.rs"));
-    let error_catalog = read_source(&root.join("crates/atm-storage/src/error_catalog.rs"));
+    let error_registry = read_source(&root.join("crates/atm-error/src/codes.rs"));
     let adr = read_source(&root.join("docs/adr/ADR-047-layered-peer-wire-security.md"));
     let requirements = read_source(&root.join("docs/requirements.md"));
     let daemon_requirements = read_source(&root.join("docs/atm-daemon/requirements.md"));
 
-    for (code, variant) in [
-        ("ATM_PEER_WIRE_MODE_INVALID", "PeerWireModeInvalid"),
-        (
-            "ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN",
-            "PeerWireModeSourceForbidden",
-        ),
-        (
-            "ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED",
-            "PeerWirePlaintextAuthenticationRequired",
-        ),
+    for code in [
+        "ATM_PEER_WIRE_MODE_INVALID",
+        "ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN",
+        "ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED",
     ] {
         assert!(
-            error_registry.contains(code) && error_catalog.contains(variant),
-            "AO2 peer-wire failure `{code}` must use the central registry and catalog recovery"
+            error_registry.contains(code),
+            "AO2 peer-wire failure `{code}` must remain in the central code registry"
         );
     }
     for required in [
@@ -629,7 +622,7 @@ impl<'ast> Visit<'ast> for QueueMarkerClearVisitor {
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
         let previous = self.in_pending_nudge_store_impl;
-        self.in_pending_nudge_store_impl = node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        self.in_pending_nudge_store_impl = node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == "PendingNudgeStore")
@@ -903,7 +896,7 @@ struct IngressWriteSideEffectVisitor {
 
 impl<'ast> Visit<'ast> for IngressWriteSideEffectVisitor {
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        if node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        if node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments.last().is_some_and(|segment| {
                 matches!(
                     segment.ident.to_string().as_str(),
@@ -914,7 +907,7 @@ impl<'ast> Visit<'ast> for IngressWriteSideEffectVisitor {
             let trait_name = node
                 .trait_
                 .as_ref()
-                .and_then(|(_, path, _)| path.segments.last())
+                .and_then(|(path, _)| path.segments.last())
                 .expect("trait segment checked above")
                 .ident
                 .to_string();
@@ -979,12 +972,12 @@ enum FunctionBinding {
 
 impl<'ast> Visit<'ast> for HostRoutingVisitor {
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        let is_message_writer = node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        let is_message_writer = node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == "MessageWriter")
         });
-        let is_post_write_router = node.trait_.as_ref().is_some_and(|(_, path, _)| {
+        let is_post_write_router = node.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| segment.ident == "PostWriteRouter")
@@ -1461,73 +1454,21 @@ fn retired_error_contract_guard_exempts_only_its_own_fixture() {
 }
 
 #[test]
-fn atm_error_code_registry_is_shared_below_storage_and_core() {
-    let root = workspace_root();
-    let registry = read_source(&root.join("crates/atm-error/src/error_codes.rs"));
-    let storage_facade = read_source(&root.join("crates/atm-storage/src/error_codes.rs"));
-    let core_facade = read_source(&root.join("crates/atm-core/src/error_codes.rs"));
-
-    assert!(
-        registry.contains("pub enum AtmErrorCode"),
-        "the neutral atm-error crate must own the concrete registry"
-    );
-    assert!(
-        storage_facade.contains("pub use atm_error"),
-        "atm-storage must consume the shared registry instead of defining a copy"
-    );
-    assert!(
-        core_facade.contains("pub use atm_error"),
-        "atm-core must consume the same shared registry"
-    );
-    assert!(
-        !storage_facade.contains("pub enum AtmErrorCode"),
-        "atm-storage must not reintroduce an owned AtmErrorCode definition"
-    );
-    assert!(
-        !core_facade.contains("pub enum AtmErrorCode"),
-        "atm-core's facade must not duplicate the registry either"
-    );
-}
-
-#[test]
-fn only_the_error_contract_module_may_define_an_atm_error_literal() {
-    let root = workspace_root();
-    let contract_module = root.join("crates/atm-storage/src/error.rs");
-    let source_root = root.join("crates");
+fn atm_error_codes_are_declared_by_one_registry_invocation() {
+    let root = workspace_root().join("crates");
     let mut files = Vec::new();
-    collect_rust_files(&source_root, &mut files);
-    let violations = files
+    collect_rust_files(&root, &mut files);
+    let registries = files
         .into_iter()
-        .filter(|path| path != &contract_module)
-        .filter_map(|path| {
-            let contents = fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-            direct_atm_error_literal(&contents).then(|| path.display().to_string())
-        })
+        .filter(|path| !is_error_contract_guard_fixture(path))
+        .filter(|path| read_source(path).contains("sc_error::error_codes!"))
         .collect::<Vec<_>>();
 
-    assert!(
-        violations.is_empty(),
-        "AtmError literals bypass the canonical error catalog: {violations:?}"
+    assert_eq!(
+        registries,
+        vec![root.join("atm-error/src/codes.rs")],
+        "atm-error/src/codes.rs must hold the workspace's only error_codes! invocation"
     );
-}
-
-fn direct_atm_error_literal(source: &str) -> bool {
-    source.split("AtmError").skip(1).any(|suffix| {
-        let Some(body) = suffix.trim_start().strip_prefix('{') else {
-            return false;
-        };
-        matches!(body.trim_start(), body if body.starts_with("code:") || body.starts_with("message:"))
-    })
-}
-
-#[test]
-fn direct_atm_error_literal_detector_rejects_constructor_fixture() {
-    let fixture = concat!("Atm", "Error", " {", " code: error_code, message: detail }");
-    assert!(direct_atm_error_literal(fixture));
-    assert!(!direct_atm_error_literal(
-        "fn error() -> AtmError { panic!() }"
-    ));
 }
 
 #[test]
@@ -2447,6 +2388,7 @@ fn al1_http_runtime_has_only_authorized_contract_ports_and_excludes_retired_tran
         actual,
         &BTreeSet::from([
             "agent-team-mail-core".to_string(),
+            "atm-error".to_string(),
             "atm-herdr".to_string(),
             "atm-runtime".to_string(),
         ]),
@@ -2504,6 +2446,7 @@ fn al9_atm_graft_pins_full_dependency_set_including_http_runtime() {
     let expected = BTreeSet::from([
         "agent-team-mail-core".to_string(),
         "atm-daemon-client".to_string(),
+        "atm-error".to_string(),
         "atm-http-runtime".to_string(),
     ]);
     assert_eq!(
@@ -2524,6 +2467,7 @@ fn al9_atm_graft_pins_full_dependency_set_including_http_runtime() {
         .collect::<BTreeSet<_>>();
     let package_to_crate_name = BTreeMap::from([
         ("agent-team-mail-core".to_string(), "atm-core".to_string()),
+        ("atm-error".to_string(), "atm-error".to_string()),
         (
             "atm-daemon-client".to_string(),
             "atm-daemon-client".to_string(),
@@ -3000,11 +2944,8 @@ fn al8_active_daemon_root_cannot_reach_frozen_server_composition() {
         dependencies
             .get("atm-daemon")
             .expect("active daemon package must exist"),
-        &BTreeSet::from([
-            "agent-team-mail-core".to_string(),
-            "atm-daemon-bootstrap".to_string(),
-        ]),
-        "the active daemon executable may reach ATM code only through core contracts and the replacement bootstrap"
+        &BTreeSet::from(["atm-daemon-bootstrap".to_string(), "atm-error".to_string(),]),
+        "the active daemon executable may reach ATM code only through the error registry and the replacement bootstrap"
     );
 
     let selector =
@@ -3408,8 +3349,13 @@ fn al3_replacement_runtime_cannot_restore_legacy_or_blocking_runtime_constructs(
             "local_tcp_transport",
             "https_transport",
         ] {
+            let forbidden = if prohibited == "atm_daemon" {
+                contains_exact_rust_identifier(&source, prohibited)
+            } else {
+                source.contains(prohibited)
+            };
             assert!(
-                !source.contains(prohibited),
+                !forbidden,
                 "replacement runtime {} must not restore `{prohibited}`",
                 source_path.display()
             );
@@ -3432,6 +3378,33 @@ fn al3_replacement_runtime_cannot_restore_legacy_or_blocking_runtime_constructs(
             "the replacement runtime must not open a direct SQLite transaction through `{prohibited}`"
         );
     }
+}
+
+fn contains_exact_rust_identifier(source: &str, identifier: &str) -> bool {
+    let identifier_byte = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    source.match_indices(identifier).any(|(offset, _)| {
+        let bytes = source.as_bytes();
+        let before = offset.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(offset + identifier.len());
+        !before.is_some_and(|byte| identifier_byte(*byte))
+            && !after.is_some_and(|byte| identifier_byte(*byte))
+    })
+}
+
+#[test]
+fn al3_daemon_identifier_guard_distinguishes_the_crate_from_error_constructors() {
+    assert!(contains_exact_rust_identifier(
+        "use atm_daemon::runtime;",
+        "atm_daemon"
+    ));
+    assert!(contains_exact_rust_identifier(
+        "extern crate atm_daemon as old;",
+        "atm_daemon"
+    ));
+    assert!(!contains_exact_rust_identifier(
+        "atm_error::atm_daemon_unavailable_default()",
+        "atm_daemon"
+    ));
 }
 
 #[test]
@@ -3569,7 +3542,7 @@ fn av3_post_cutover_read_handlers_reject_legacy_blocking_dependencies() {
 fn av3_handler_allowlist_derives_port_signatures_and_ignores_envelope_variants() {
     let allowed = av3_read_handler_allowed_types();
     for permitted in [
-        "AtmError",
+        "Error",
         "Box",
         "DoctorProjectionContext",
         "Ok",
@@ -3639,8 +3612,8 @@ fn av3_async_mailbox_runtime_composition_allows_trait_surface_and_prelude() {
     let source = r#"
 trait AsyncMailboxRuntime {
     fn handoff_diagnostics(&self) -> Option<StateHandoffDiagnostics>;
-    async fn list_command(&self, command: AsyncListCommand) -> Result<ListOutcome, AtmError>;
-    async fn read_command(&self, command: AsyncReadCommand) -> Result<ReadOutcome, AtmError>;
+    async fn list_command(&self, command: AsyncListCommand) -> Result<ListOutcome, sc_error::Error>;
+    async fn read_command(&self, command: AsyncReadCommand) -> Result<ReadOutcome, sc_error::Error>;
 }
 impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
     fn compose(&self) {
@@ -3947,7 +3920,7 @@ struct HerdrEndpointDoctorImplementationVisitor {
 impl<'ast> Visit<'ast> for HerdrEndpointDoctorImplementationVisitor {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         if !self.in_test_module
-            && item.trait_.as_ref().is_some_and(|(_, path, _)| {
+            && item.trait_.as_ref().is_some_and(|(path, _)| {
                 path.segments
                     .last()
                     .is_some_and(|segment| segment.ident == "HerdrEndpointDoctor")
@@ -3976,7 +3949,7 @@ struct HerdrBreakerDoctorImplementationVisitor {
 impl<'ast> Visit<'ast> for HerdrBreakerDoctorImplementationVisitor {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         if !self.in_test_module
-            && item.trait_.as_ref().is_some_and(|(_, path, _)| {
+            && item.trait_.as_ref().is_some_and(|(path, _)| {
                 path.segments
                     .last()
                     .is_some_and(|segment| segment.ident == "HerdrBreakerDoctor")
@@ -4453,7 +4426,7 @@ fn av3_async_mailbox_runtime_allowed_types(source: &str) -> BTreeSet<String> {
     const DOCUMENTED_EXTRAS: &[&str] = &[
         "AsyncMailboxReader",
         "AsyncMailboxRuntime",
-        "AtmError",
+        "Error",
         "MailboxScope",
         "MailboxSelectionCandidate",
         "MailboxSelectionRequest",
@@ -4660,7 +4633,7 @@ fn av3_async_mailbox_runtime_impl_region(source: &str) -> String {
                     .any(is_test_configuration_attribute)
                     && implementation.self_ty.to_token_stream().to_string()
                         == "StorageAsyncMailboxRuntime"
-                    && implementation.trait_.as_ref().is_some_and(|(_, path, _)| {
+                    && implementation.trait_.as_ref().is_some_and(|(path, _)| {
                         path.segments
                             .last()
                             .is_some_and(|segment| segment.ident == "AsyncMailboxRuntime")

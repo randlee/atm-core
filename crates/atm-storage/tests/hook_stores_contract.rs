@@ -24,8 +24,8 @@ use std::path::PathBuf;
 use atm_storage::testing::{InMemoryCronScheduleStore, InMemoryHookRegistrationStore};
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
-    AtmErrorCode, CronScheduleStore, HookName, HookRegistration, HookRegistrationStore,
-    NewCronSchedule, PhaseId, StopCondition, TaskHook, stopped_outcome,
+    CronScheduleStore, HookName, HookRegistration, HookRegistrationStore, NewCronSchedule, PhaseId,
+    StopCondition, TaskHook, stopped_outcome,
 };
 use chrono::{TimeZone, Utc};
 
@@ -377,23 +377,36 @@ fn hook_name_parse_sets() {
     for name in ["cron.tick", "cron.stop"] {
         assert!(HookName::parse(name).is_ok(), "{name}");
         let error = HookName::parse_task_hook(name).expect_err("not a task hook");
-        assert_eq!(error.code().as_str(), "ATM_HOOK_MODULE_INVALID", "{name}");
-        assert!(error.is_validation(), "{name}");
-        assert!(error.message().contains(&task_names.join(", ")), "{name}");
+        assert_eq!(error.code().wire(), "ATM_HOOK_MODULE_INVALID", "{name}");
+        assert!(
+            atm_error::VALIDATION_CLASSES.contains(&error.class()),
+            "{name}"
+        );
+        assert!(
+            atm_error::render(&error).contains(&task_names.join(", ")),
+            "{name}"
+        );
     }
     for name in ["task.foo", "", "TASK.CLOSE"] {
         let error = HookName::parse(name).expect_err("unknown hook");
         let task_error = HookName::parse_task_hook(name).expect_err("unknown task hook");
-        assert_eq!(error.code().as_str(), "ATM_HOOK_MODULE_INVALID", "{name}");
-        assert!(error.is_validation(), "{name}");
-        assert_eq!(task_error.code(), error.code(), "{name}");
-        assert_eq!(task_error.message(), error.message(), "{name}");
+        assert_eq!(error.code().wire(), "ATM_HOOK_MODULE_INVALID", "{name}");
         assert!(
-            error.message().contains(
+            atm_error::VALIDATION_CLASSES.contains(&error.class()),
+            "{name}"
+        );
+        assert_eq!(task_error.code(), error.code(), "{name}");
+        assert_eq!(
+            atm_error::render(&task_error),
+            atm_error::render(&error),
+            "{name}"
+        );
+        assert!(
+            atm_error::render(&error).contains(
                 "task.assign, task.start, task.close, task.move, task.list, task.events, cron.tick, cron.stop"
             ),
             "{name}: {}",
-            error.message()
+            atm_error::render(&error)
         );
     }
 }
@@ -433,14 +446,13 @@ fn phase_id_rejects_empty_uppercase_space_and_newline() {
         &format!("a{}", "b".repeat(32)),
     ] {
         let error = PhaseId::parse(bad).expect_err("refused");
-        assert_eq!(error.code().as_str(), "ATM_MESSAGE_VALIDATION_FAILED");
+        assert_eq!(error.code().wire(), "ATM_MESSAGE_VALIDATION_FAILED");
         assert!(
-            error.message().contains("^[a-z][a-z0-9-]{0,31}$"),
+            atm_error::render(&error).contains("^[a-z][a-z0-9-]{0,31}$"),
             "{bad:?}"
         );
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .contains("Recovery: use a lowercase phase id such as bk or bk-2"),
             "{bad:?}"
         );
@@ -637,17 +649,11 @@ fn start_refuses_active_duplicate() {
     let error = store
         .start(cron_spec("nightly", StopCondition::Hook, stamp(4)))
         .expect_err("duplicate");
-    assert_eq!(error.code().as_str(), "ATM_MESSAGE_VALIDATION_FAILED");
+    assert_eq!(error.code().wire(), "ATM_MESSAGE_VALIDATION_FAILED");
     assert!(
-        error
-            .message()
-            .contains("cron schedule nightly already active for phase bk")
+        atm_error::render(&error).contains("cron schedule nightly already active for phase bk")
     );
-    assert!(
-        error
-            .message()
-            .contains("run atm cron end --phase bk nightly first")
-    );
+    assert!(atm_error::render(&error).contains("run atm cron end --phase bk nightly first"));
     assert_eq!(
         store.calls.load(std::sync::atomic::Ordering::SeqCst),
         calls_before + 1
@@ -706,7 +712,7 @@ fn active_all_failure_preserves_rows_and_write_count() {
 
     let error = store.active_all().expect_err("injected active_all failure");
 
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
+    assert_eq!(error.code(), atm_error::ATM_INTERNAL_ERROR);
     assert_eq!(store.calls.load(Ordering::SeqCst), calls_before + 1);
     assert_eq!(store.writes.load(Ordering::SeqCst), writes_before);
     assert_eq!(
@@ -733,7 +739,7 @@ fn write_failure_preserves_rows_and_write_count() {
         .end(&team(), &phase("bk"), Some("nightly"), stamp(4))
         .expect_err("injected write failure");
 
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
+    assert_eq!(error.code(), atm_error::ATM_INTERNAL_ERROR);
     assert_eq!(store.calls.load(Ordering::SeqCst), calls_before + 1);
     assert_eq!(store.writes.load(Ordering::SeqCst), writes_before);
     assert_eq!(

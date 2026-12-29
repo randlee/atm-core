@@ -173,11 +173,11 @@ fn otel_and_both_routes_require_an_sdk_logger() {
         };
 
         assert!(
-            error.is_observability_bootstrap(),
+            error.is(atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED),
             "{destination:?}: {error}"
         );
         assert_eq!(
-            error.message().split('\n').next(),
+            error.fields().message.split('\n').next(),
             Some("OTel log destination requires a configured SDK logger"),
             "{destination:?}"
         );

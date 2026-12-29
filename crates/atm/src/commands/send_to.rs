@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use atm_core::atm_temp::{
     AtmTemp, EnvSource, ProcessEnvSource, is_atm_temp_unset, resolve_atm_temp,
 };
-use atm_core::error::AtmError;
+
 use atm_core::send_to::{
     RecipientLocality, stage_same_host_attachments, validate_landed_dir_stdout,
 };
@@ -41,10 +41,10 @@ static ATM_TEMP_WARNING: Once = Once::new();
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when an explicit `ATM_TEMP` is relative,
+/// Returns [`sc_error::Error`] when an explicit `ATM_TEMP` is relative,
 /// unresolvable, unwritable, or fails the shared-host ownership/permission
 /// check (`AtmTempInsecure`) -- fails closed, per ADR-055.
-pub(crate) fn resolve_atm_temp_for_cli() -> Result<AtmTemp, AtmError> {
+pub(crate) fn resolve_atm_temp_for_cli() -> Result<AtmTemp, sc_error::Error> {
     let env = ProcessEnvSource;
     let atm_temp = resolve_atm_temp(&env)?;
     if is_atm_temp_unset(&env) {
@@ -98,17 +98,15 @@ pub(crate) async fn land_attachments(
 /// (ADR-055 decision (c)). Every caller that needs this exact text (CLI
 /// error output, `docs/cross-host-file-transfer.md`) uses this one
 /// constructor.
-fn transfer_not_enabled_error(host: &HostName) -> AtmError {
-    AtmError::validation_with_recovery(
-        format!(
-            "File transfer to {host} not enabled. Read docs/cross-host-file-transfer.md \
+fn transfer_not_enabled_error(host: &HostName) -> sc_error::Error {
+    atm_error::atm_message_validation_failed(format!(
+        "File transfer to {host} not enabled. Read docs/cross-host-file-transfer.md \
              to set up cross-host file transfer."
-        ),
-        format!(
-            "Create an owner-only executable script at ~/.atm/transfer/{host} \
+    ))
+    .with_hint(format!(
+        "Create an owner-only executable script at ~/.atm/transfer/{host} \
              (or {host}.ps1 on Windows) per docs/cross-host-file-transfer.md."
-        ),
-    )
+    ))
 }
 
 async fn resolve_and_invoke_transfer_script(
@@ -117,7 +115,7 @@ async fn resolve_and_invoke_transfer_script(
     transfer_id: Ulid,
     files: &[PathBuf],
 ) -> Result<PathBuf> {
-    let script = resolve_transfer_script(host).map_err(AtmError::from)?;
+    let script = resolve_transfer_script(host)?;
     let configured = match script {
         TransferScript::Configured(configured) => configured,
         TransferScript::NotConfigured { host } => {
@@ -196,14 +194,14 @@ pub(crate) async fn invoke_transfer_script(
         })?,
         Err(_elapsed) => {
             let _ = child.kill().await;
-            return Err(AtmError::validation_with_recovery(
-                format!(
-                    "transfer script for host '{}' exceeded its {}s deadline and was killed",
-                    configured.host(),
-                    timeout.as_secs()
-                ),
+            return Err(atm_error::atm_message_validation_failed(format!(
+                "transfer script for host '{}' exceeded its {}s deadline and was killed",
+                configured.host(),
+                timeout.as_secs()
+            ))
+            .with_hint(String::from(
                 "Speed up the script, or raise its configured deadline.",
-            )
+            ))
             .into());
         }
     };
@@ -212,14 +210,14 @@ pub(crate) async fn invoke_transfer_script(
     let stderr_bytes = stderr_task.await.unwrap_or_default();
 
     if !status.success() {
-        return Err(AtmError::validation_with_recovery(
-            format!(
-                "transfer script for host '{}' failed ({status}): {}",
-                configured.host(),
-                String::from_utf8_lossy(&stderr_bytes)
-            ),
+        return Err(atm_error::atm_message_validation_failed(format!(
+            "transfer script for host '{}' failed ({status}): {}",
+            configured.host(),
+            String::from_utf8_lossy(&stderr_bytes)
+        ))
+        .with_hint(String::from(
             "Check the transfer script's stderr output above and retry.",
-        )
+        ))
         .into());
     }
 
@@ -257,7 +255,7 @@ async fn read_capped(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
 }
 
 // Unix-only: every test below invokes a real `#!/bin/sh` transfer
-// script directly (shebang exec, `sleep`, `env | cut`), which has no
+// script directly (shebang exec, a FIFO, `env | cut`), which has no
 // Windows equivalent, so the whole module is gated rather than each
 // test individually.
 //
@@ -293,7 +291,7 @@ mod tests {
     fn transfer_not_enabled_error_matches_the_canonical_text_verbatim() {
         let error = transfer_not_enabled_error(&host("m5"));
         assert_eq!(
-            error.detail(),
+            error.fields().message,
             "File transfer to m5 not enabled. Read docs/cross-host-file-transfer.md \
              to set up cross-host file transfer."
         );
@@ -315,7 +313,7 @@ mod tests {
         let result = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -339,7 +337,7 @@ mod tests {
         let error = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -349,17 +347,32 @@ mod tests {
         assert!(error.to_string().contains("boom over stderr"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[serial_test::serial(transfer_script_spawn)]
     async fn invoke_transfer_script_kills_a_wedged_child_after_its_deadline() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let script_path = write_script(dir.path(), "stub.sh", "#!/bin/sh\nsleep 30\n");
+        let fifo = dir.path().join("blocked-input");
+        use std::os::unix::ffi::OsStrExt;
+        let fifo_path =
+            std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("FIFO path has no NUL");
+        // SAFETY: fifo_path is a valid NUL-terminated path and remains live for the call.
+        let result = unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) };
+        assert_eq!(
+            result,
+            0,
+            "create FIFO: {}",
+            std::io::Error::last_os_error()
+        );
+        // No writer opens the FIFO, so the script cannot finish before the
+        // paused Tokio clock advances to the deadline.
+        let script = format!("#!/bin/sh\nexec cat < '{}'\n", fifo.display());
+        let script_path = write_script(dir.path(), "stub.sh", &script);
         let configured = fixture_configured_script(script_path, host("m5"));
 
         let error = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_millis(200),
         )
@@ -379,7 +392,7 @@ mod tests {
         let error = invoke_transfer_script(
             &atm_core::test_support::FakeEnvSource::empty(),
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -417,7 +430,7 @@ mod tests {
         let result = invoke_transfer_script(
             &env,
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -472,7 +485,7 @@ mod tests {
         invoke_transfer_script(
             &env,
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )
@@ -520,7 +533,7 @@ mod tests {
         invoke_transfer_script(
             &env,
             &configured,
-            Ulid::new(),
+            Ulid::generate(),
             &[PathBuf::from("/tmp/report.pdf")],
             Duration::from_secs(5),
         )

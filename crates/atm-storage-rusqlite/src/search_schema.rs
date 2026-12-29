@@ -4,6 +4,7 @@
 //! performed by the same SQLite transaction that changes their durable source
 //! rows; triggers keep the virtual table synchronized with its projection.
 
+use sc_error::Error;
 use serde_json::Value;
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
@@ -88,7 +89,7 @@ const SEARCH_SCHEMA_VERSION: i64 = 2;
 pub(crate) fn ensure_schema(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     connection.execute_batch(SEARCH_DDL).map_err(|error| {
         sqlite_error(
             target,
@@ -134,7 +135,7 @@ pub(crate) fn ensure_schema(
 fn migrate_message_fts_to_columnsize_zero(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     connection
         .execute_batch(
             "DROP TRIGGER IF EXISTS mail_message_search_documents_ai;
@@ -166,7 +167,7 @@ fn migrate_message_fts_to_columnsize_zero(
 fn record_schema_version(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     connection
         .execute(
             "INSERT INTO search_projection_schema(singleton, version) VALUES (1, ?1)
@@ -183,10 +184,7 @@ fn record_schema_version(
     Ok(())
 }
 
-pub(crate) fn rebuild(
-    connection: &SqliteConnection,
-    target: &SharedDbTarget,
-) -> Result<(), atm_storage::AtmError> {
+pub(crate) fn rebuild(connection: &SqliteConnection, target: &SharedDbTarget) -> Result<(), Error> {
     connection
         .execute("DELETE FROM mail_message_search_documents", [])
         .map_err(|error| {
@@ -252,7 +250,7 @@ pub(crate) fn sync_template_projection(
     target: &SharedDbTarget,
     template_sha: &str,
     content_text: &str,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     connection.execute(
         "INSERT INTO message_template_search_documents(template_sha, content_text) VALUES (?1, ?2)
          ON CONFLICT(template_sha) DO UPDATE SET content_text = excluded.content_text",
@@ -286,7 +284,7 @@ pub(crate) fn sync_inserted_message_projection(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
     projection: InsertedMessageProjection<'_>,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     sync_message_projection_fields(
         connection,
         target,
@@ -307,7 +305,7 @@ pub(crate) fn sync_message_projection_by_key(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
     message_key: &str,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     let row = connection
         .query_row(
             "SELECT team, agent, message_key, message_id, message_at, message_text,
@@ -371,7 +369,7 @@ fn sync_message_projection_values(
         vars_json,
         from_agent,
     ): MessageProjectionRow,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     sync_message_projection_fields(
         connection,
         target,
@@ -402,7 +400,7 @@ fn sync_message_projection_fields(
     tags_json: Option<&str>,
     vars_json: Option<&str>,
     from_agent: Option<&str>,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     let tags = tags_json
         .map(flatten_json_text)
         .transpose()?
@@ -447,7 +445,7 @@ pub(crate) fn delete_message_projection(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
     message_key: &str,
-) -> Result<(), atm_storage::AtmError> {
+) -> Result<(), Error> {
     connection
         .execute(
             "DELETE FROM mail_message_search_documents WHERE message_key = ?1",
@@ -475,7 +473,7 @@ type ProjectionSnapshotRow = (
 pub(crate) fn projection_snapshot(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<Vec<ProjectionSnapshotRow>, atm_storage::AtmError> {
+) -> Result<Vec<ProjectionSnapshotRow>, Error> {
     let mut statement = connection
         .prepare(
             "SELECT team, agent, message_key, COALESCE(message_id, ''), body_text, summary, tags, var_values
@@ -505,7 +503,7 @@ pub(crate) fn projection_snapshot(
 pub(crate) fn template_projection_snapshot(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<Vec<(String, String)>, atm_storage::AtmError> {
+) -> Result<Vec<(String, String)>, Error> {
     let mut statement = connection
         .prepare(
             "SELECT template_sha, content_text
@@ -541,9 +539,9 @@ pub(crate) fn template_projection_snapshot(
 /// Flatten JSON deterministically: object keys sort, arrays retain order, and
 /// scalar values preserve their JSON scalar representation without permitting
 /// caller-provided query syntax to reach the FTS compiler.
-pub(crate) fn flatten_json_text(raw: &str) -> Result<String, atm_storage::AtmError> {
+pub(crate) fn flatten_json_text(raw: &str) -> Result<String, Error> {
     let value: Value = serde_json::from_str(raw).map_err(|_| {
-        atm_storage::AtmError::validation("stored search JSON projection is invalid")
+        atm_error::atm_message_validation_failed_default("stored search JSON projection is invalid")
     })?;
     let mut values = Vec::new();
     flatten_value(&value, &mut values);

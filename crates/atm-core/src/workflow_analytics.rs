@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use atm_storage::{
-    AtmError, IsoTimestamp, StoredSearchMatch, TimeRange, WorkflowScopeId, WorkflowScopeKind,
-    WorkflowStage, WorkflowState, WorkflowTransition,
+    IsoTimestamp, StoredSearchMatch, TimeRange, WorkflowScopeId, WorkflowScopeKind, WorkflowStage,
+    WorkflowState, WorkflowTransition,
 };
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 
 /// A partial exact selector over a durable workflow snapshot.
@@ -24,9 +25,9 @@ pub struct WorkflowSelector {
 impl WorkflowSelector {
     /// Rejects selectors that would turn lifecycle analytics into an
     /// unbounded match-all query.
-    pub fn validate(&self, label: &str) -> Result<(), AtmError> {
+    pub fn validate(&self, label: &str) -> Result<(), Error> {
         if self.state.is_none() && self.stage.is_none() && self.transition.is_none() {
-            return Err(AtmError::workflow_query_invalid(format!(
+            return Err(atm_error::atm_workflow_query_invalid(format!(
                 "workflow lifecycle {label} selector must include state, stage, or transition"
             )));
         }
@@ -59,13 +60,13 @@ pub struct WorkflowProjectionRequest {
 }
 
 impl WorkflowProjectionRequest {
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         self.start.validate("start")?;
         self.end.validate("end")?;
         if let Some(range) = &self.time_range {
-            range
-                .validate()
-                .map_err(|error| AtmError::workflow_query_invalid(error.detail().to_owned()))?;
+            range.validate().map_err(|error| {
+                atm_error::atm_workflow_query_invalid(error.fields().message.into_owned())
+            })?;
         }
         Ok(())
     }
@@ -104,7 +105,7 @@ pub enum LifecycleObservation {
 pub fn project_lifecycles(
     request: &WorkflowProjectionRequest,
     records: impl IntoIterator<Item = StoredSearchMatch>,
-) -> Result<Vec<LifecycleObservation>, AtmError> {
+) -> Result<Vec<LifecycleObservation>, Error> {
     request.validate()?;
     let mut scopes = BTreeMap::<WorkflowScopeId, Vec<WorkflowFact>>::new();
     for record in records {
@@ -152,7 +153,7 @@ pub fn project_lifecycles(
             {
                 let elapsed = fact.message_at.into_inner() - start.message_at.into_inner();
                 let milliseconds: u64 = elapsed.num_milliseconds().try_into().map_err(|_| {
-                    AtmError::workflow_query_invalid("workflow end precedes its paired start")
+                    atm_error::atm_workflow_query_invalid("workflow end precedes its paired start")
                 })?;
                 let duration = Duration::from_millis(milliseconds);
                 observations.push(LifecycleObservation::Completed {
@@ -307,7 +308,7 @@ mod tests {
             project_lifecycles(&invalid, [])
                 .expect_err("invalid")
                 .code(),
-            atm_storage::AtmErrorCode::WorkflowQueryInvalid
+            atm_error::ATM_WORKFLOW_QUERY_INVALID
         );
         let mut impossible = request();
         impossible.time_range = Some(TimeRange {
@@ -318,7 +319,7 @@ mod tests {
             project_lifecycles(&impossible, [])
                 .expect_err("invalid")
                 .code(),
-            atm_storage::AtmErrorCode::WorkflowQueryInvalid
+            atm_error::ATM_WORKFLOW_QUERY_INVALID
         );
     }
 

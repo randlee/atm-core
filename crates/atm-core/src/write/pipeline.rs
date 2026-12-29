@@ -39,7 +39,7 @@ impl WriteOutcome {
 /// A committed operation result and its exact task-ledger audit rows.
 pub type WriteExecution = atm_storage::CommittedTaskWrite<PreparedWrite>;
 
-fn retain_successful_execution(execution: WriteExecution) -> Result<PreparedWrite, AtmError> {
+fn retain_successful_execution(execution: WriteExecution) -> Result<PreparedWrite, Error> {
     let mut prepared = execution.operation?;
     prepared.task_events = execution.task_events;
     Ok(prepared)
@@ -54,9 +54,9 @@ pub struct PreparedWrite {
     outbound_request: WriteRequest,
     persisted_timestamp: IsoTimestamp,
     post_write_needed: bool,
-    received_hook: Result<Option<PreparedReceivedHook>, AtmError>,
+    received_hook: Result<Option<PreparedReceivedHook>, Error>,
     acknowledgement: Option<ResolvedAcknowledgement>,
-    task_rejection: Option<AtmError>,
+    task_rejection: Option<Error>,
     task_events: Vec<atm_storage::TaskEventRow>,
 }
 
@@ -66,7 +66,7 @@ impl PreparedWrite {
         request: SendRequest,
         timestamp: IsoTimestamp,
         persistence: &crate::send::DeliveryPersistenceResult,
-        received_hook: Result<Option<PreparedReceivedHook>, AtmError>,
+        received_hook: Result<Option<PreparedReceivedHook>, Error>,
         acknowledgement: Option<ResolvedAcknowledgement>,
     ) -> Self {
         Self {
@@ -116,7 +116,7 @@ impl PreparedWrite {
         &mut self,
         runtime: &LocalServiceRuntime,
         observability: &dyn ObservabilityPort,
-    ) -> Result<WriteOutcome, AtmError> {
+    ) -> Result<WriteOutcome, Error> {
         self.finish_with_runtime(runtime, observability)
     }
 
@@ -135,12 +135,12 @@ impl PreparedWrite {
         &mut self,
         runtime: &LocalServiceRuntime,
         observability: &dyn ObservabilityPort,
-    ) -> Result<WriteOutcome, AtmError> {
+    ) -> Result<WriteOutcome, Error> {
         let outcome = self.finish_with_runtime(runtime, observability)?;
         if let Err(error) = self.mark_pending_if_deferred(runtime) {
             tracing::warn!(
                 message_id = %self.persisted_message_id(),
-                %error,
+                error = %atm_error::render(&error),
                 "synchronous deferred-write queue marker failed after durable write"
             );
         }
@@ -151,11 +151,11 @@ impl PreparedWrite {
     /// Returns the task rejection that must be surfaced only after ordinary
     /// post-write delivery completes.
     #[must_use]
-    pub fn task_rejection(&self) -> Option<AtmError> {
+    pub fn task_rejection(&self) -> Option<Error> {
         self.task_rejection.clone()
     }
 
-    fn reject_task_operation_if_needed(&self) -> Result<(), AtmError> {
+    fn reject_task_operation_if_needed(&self) -> Result<(), Error> {
         match &self.task_rejection {
             Some(error) => Err(error.clone()),
             None => Ok(()),
@@ -169,7 +169,7 @@ impl PreparedWrite {
     /// contract is synchronous because its concrete SQLite implementation
     /// owns a blocking transaction; the Tokio router supplies that task
     /// boundary after async message admission completes.
-    pub fn mark_pending_if_deferred(&self, runtime: &LocalServiceRuntime) -> Result<(), AtmError> {
+    pub fn mark_pending_if_deferred(&self, runtime: &LocalServiceRuntime) -> Result<(), Error> {
         if !self.is_newly_persisted() || self.outbound_request.nudge_mode != NudgeMode::Deferred {
             return Ok(());
         }
@@ -184,8 +184,8 @@ impl PreparedWrite {
                     message_id = %message_id,
                     "deferred write has no retained recipient to resolve a queue marker for"
                 );
-                return Err(AtmError::new(
-                    crate::error_codes::AtmErrorCode::InternalError,
+                return Err(atm_error::from_code_with_defaults(
+                    atm_error::ATM_INTERNAL_ERROR,
                     "deferred write has no retained recipient",
                 ));
             }
@@ -195,7 +195,7 @@ impl PreparedWrite {
                     action = "queue_marker_set",
                     outcome = "failed",
                     message_id = %message_id,
-                    %error,
+                    error = %atm_error::render(error),
                     "deferred write receiver-hook planning failed before queue marker resolution"
                 );
                 return Err(error.clone());
@@ -214,7 +214,7 @@ impl PreparedWrite {
                     outcome = "failed",
                     message_id = %message_id,
                     member = %member,
-                    %error,
+                    error = %atm_error::render(&error),
                     "deferred write has no pending-nudge store installed in this runtime"
                 );
                 return Err(error.clone());
@@ -223,17 +223,16 @@ impl PreparedWrite {
         store
             .mark_pending(&member, &message_id, self.persisted_timestamp)
             .map(|_| ())
-            .map_err(|error| {
+            .inspect_err(|error| {
                 tracing::warn!(
                     subsystem = "atm_core.queue",
                     action = "queue_marker_set",
                     outcome = "failed",
                     message_id = %message_id,
                     member = %member,
-                    %error,
+                    error = %atm_error::render(error),
                     "failed to set the deferred-nudge queue marker"
                 );
-                error
             })
     }
 
@@ -241,7 +240,7 @@ impl PreparedWrite {
         &mut self,
         runtime: &R,
         observability: &dyn ObservabilityPort,
-    ) -> Result<WriteOutcome, AtmError>
+    ) -> Result<WriteOutcome, Error>
     where
         R: RetainedMailboxRuntime,
     {
@@ -270,7 +269,7 @@ impl PreparedWrite {
     pub fn build_received_hook_dispatches(
         &self,
         runtime: &LocalServiceRuntime,
-    ) -> Result<Vec<BuiltInPostSendDispatch>, AtmError> {
+    ) -> Result<Vec<BuiltInPostSendDispatch>, Error> {
         let post_write = match &self.received_hook {
             Ok(Some(post_write)) => post_write,
             Ok(None) => return Ok(Vec::new()),
@@ -333,23 +332,23 @@ impl PreparedWrite {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::IdentityUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AgentNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AddressParseFailed`],
-/// [`crate::error_codes::AtmErrorCode::SelfAddressedSendInvalid`],
-/// [`crate::error_codes::AtmErrorCode::FilePolicyRejected`],
-/// [`crate::error_codes::AtmErrorCode::MailboxReadFailed`], or
-/// [`crate::error_codes::AtmErrorCode::MailboxWriteFailed`] when sender
+/// Returns [`Error`] with
+/// [`atm_error::ATM_IDENTITY_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_NOT_FOUND`],
+/// [`atm_error::ATM_AGENT_NOT_FOUND`],
+/// [`atm_error::ATM_ADDRESS_PARSE_FAILED`],
+/// [`atm_error::ATM_SELF_ADDRESSED_SEND_INVALID`],
+/// [`atm_error::ATM_FILE_POLICY_REJECTED`],
+/// [`atm_error::ATM_MAILBOX_READ_FAILED`], or
+/// [`atm_error::ATM_MAILBOX_WRITE_FAILED`] when sender
 /// identity cannot be resolved, recipient or team validation fails,
 /// message/file-policy validation fails, or mailbox persistence fails.
 #[cfg(any(test, feature = "test-utils"))]
 pub fn send_mail(
     request: SendRequest,
     observability: &dyn ObservabilityPort,
-) -> Result<SendOutcome, AtmError> {
+) -> Result<SendOutcome, Error> {
     let runtime = default_runtime()?;
     send_mail_with_runtime(request, observability, &runtime)
 }
@@ -359,7 +358,7 @@ pub fn send_mail(
 pub fn write_mail(
     request: WriteRequest,
     observability: &dyn ObservabilityPort,
-) -> Result<WriteOutcome, AtmError> {
+) -> Result<WriteOutcome, Error> {
     let runtime = default_runtime()?;
     write_mail_with_runtime(request, observability, &runtime)
 }
@@ -369,7 +368,7 @@ pub fn write_mail_with_runtime(
     request: WriteRequest,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<WriteOutcome, AtmError> {
+) -> Result<WriteOutcome, Error> {
     let mut prepared = write_mail_with_runtime_impl_with_mode(
         request,
         observability,
@@ -411,7 +410,7 @@ pub fn write_current_herdr_terminal_escalation_with_runtime(
     source_member: &MemberKey,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<TerminalHerdrEscalationOutcome, AtmError> {
+) -> Result<TerminalHerdrEscalationOutcome, Error> {
     let team = source_member.team().clone();
     let task_store = runtime.task_store()?;
     runtime.with_roster_member_runtime_admission(
@@ -419,7 +418,7 @@ pub fn write_current_herdr_terminal_escalation_with_runtime(
         source_member.agent(),
         |current| {
             let current = current.ok_or_else(|| {
-                AtmError::validation(
+                atm_error::atm_message_validation_failed_default(
                     "Herdr escalation admission member is absent from the runtime roster",
                 )
             })?;
@@ -453,7 +452,7 @@ pub fn send_mail_with_runtime(
     request: SendRequest,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<SendOutcome, AtmError> {
+) -> Result<SendOutcome, Error> {
     match write_mail_with_runtime_impl_with_mode(
         request,
         observability,
@@ -464,7 +463,7 @@ pub fn send_mail_with_runtime(
     .finish_and_mark(runtime, observability)?
     {
         WriteOutcome::Sent(outcome) => Ok(outcome),
-        WriteOutcome::Acknowledged(_) => Err(AtmError::validation(
+        WriteOutcome::Acknowledged(_) => Err(atm_error::atm_message_validation_failed_default(
             "send helper cannot finish an acknowledgement write",
         )),
     }
@@ -480,7 +479,7 @@ pub fn prepare_write_with_runtime(
     request: WriteRequest,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<PreparedWrite, AtmError> {
+) -> Result<PreparedWrite, Error> {
     write_mail_with_runtime_impl_with_mode(
         request,
         observability,
@@ -501,7 +500,7 @@ pub async fn prepare_write_with_preflight_async_runtime(
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     prepare_write_with_admission_async_runtime(
         request,
         observability,
@@ -537,7 +536,7 @@ pub async fn prepare_write_with_cron_run_permit_async_runtime(
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     prepare_write_with_admission_async_runtime(
         request,
         observability,
@@ -562,13 +561,13 @@ pub async fn prepare_cron_module_mail_async_runtime(
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     if request.acknowledges_message_id.is_some()
         || request.task_id.is_some()
         || request.task_op.is_some()
         || request.task_complete.is_some()
     {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "cron module output cannot be an acknowledgement or task operation",
         ));
     }
@@ -592,7 +591,7 @@ async fn prepare_write_with_admission_async_runtime(
     runtime: &LocalServiceRuntime,
     source_preflight: WriteSourcePreflight,
     admission: AsyncAdmission,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     let AsyncAdmission {
         cron_run_fence,
         stable_message_id,
@@ -649,7 +648,7 @@ fn write_mail_with_runtime_impl_with_mode<
     observability: &dyn ObservabilityPort,
     runtime: &R,
     delivery_mode: DeliveryExecutionMode,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     validate_write_provenance(
         WriteIngress::Canonical,
         WriteProvenance {
@@ -661,7 +660,7 @@ fn write_mail_with_runtime_impl_with_mode<
     )?;
     if request.acknowledges_message_id.is_none() {
         if request.to.is_none() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "message write is missing a destination",
             ));
         }
@@ -692,7 +691,7 @@ pub(crate) fn write_mail_with_runtime_impl<
     request: WriteRequest,
     observability: &dyn ObservabilityPort,
     runtime: &R,
-) -> Result<PreparedWrite, AtmError> {
+) -> Result<PreparedWrite, Error> {
     write_mail_with_runtime_impl_with_mode(
         request,
         observability,
@@ -708,7 +707,7 @@ fn prepare_atomic_acknowledgement_write<
     acknowledgement: AtomicAcknowledgementWrite,
     observability: &dyn ObservabilityPort,
     _runtime: &R,
-) -> Result<PreparedWrite, AtmError> {
+) -> Result<PreparedWrite, Error> {
     let source_task_id = acknowledgement.acknowledgement.source_task_id();
     let reply = acknowledgement.reply;
     let recipient = ResolvedRecipient {
@@ -722,7 +721,9 @@ fn prepare_atomic_acknowledgement_write<
         sender: reply.envelope.from.clone(),
         outcome: SendCommandOutcome::Sent,
         message_id: reply.envelope.message_id.ok_or_else(|| {
-            AtmError::mailbox_write("atomic acknowledgement reply is missing its message ID")
+            atm_error::atm_mailbox_write_failed(
+                "atomic acknowledgement reply is missing its message ID",
+            )
         })?,
         requires_ack: false,
         task_id: source_task_id.clone(),
@@ -747,7 +748,7 @@ fn prepare_atomic_acknowledgement_write<
     )?;
     let logical =
         crate::delivery_plan::LogicalMessage::new(reply.envelope.clone(), false, true, None)
-            .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+            .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
     let received_hook = Ok(Some(PreparedReceivedHook {
         recipient: recipient.clone(),
         delivery_snapshot: delivery_snapshot.clone(),
@@ -774,7 +775,7 @@ fn prepare_persisted_write<
     runtime: &R,
     acknowledgement: Option<ResolvedAcknowledgement>,
     delivery_mode: DeliveryExecutionMode,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     let mut context = prepare_send_context(runtime, &mut request)?;
     crate::send::validate_task_request(&mut request)?;
     let task_id = request.task_id.clone();
@@ -883,7 +884,7 @@ async fn prepare_persisted_write_async(
     observability: &(dyn ObservabilityPort + Send + Sync),
     runtime: &LocalServiceRuntime,
     preparation: PersistedWritePreparation,
-) -> Result<WriteExecution, AtmError> {
+) -> Result<WriteExecution, Error> {
     let PersistedWritePreparation {
         acknowledgement,
         source_preflight,
@@ -1036,11 +1037,11 @@ pub(crate) fn send_mail_with_runtime_impl<
     observability: &dyn ObservabilityPort,
     runtime: &R,
     _post_send_emitter: Option<&dyn MessageReceivedHookEmitter>,
-) -> Result<SendOutcome, AtmError> {
+) -> Result<SendOutcome, Error> {
     let mut prepared = write_mail_with_runtime_impl(request, observability, runtime)?;
     match prepared.finish_with_runtime(runtime, observability)? {
         WriteOutcome::Sent(outcome) => Ok(outcome),
-        WriteOutcome::Acknowledged(_) => Err(AtmError::validation(
+        WriteOutcome::Acknowledged(_) => Err(atm_error::atm_message_validation_failed_default(
             "test send helper cannot finish an acknowledgement write",
         )),
     }

@@ -22,7 +22,7 @@ io_forbidden = ["direct_sqlite_io", "storage_write", "http_runtime", "socket_io"
 
 [dependencies]
 allowed_dependents = []
-allowed_dependencies = ["atm-storage", "atm-storage-rusqlite", "pyo3"]
+allowed_dependencies = ["atm-error", "atm-storage", "atm-storage-rusqlite", "pyo3"]
 forbidden_edges = ["atm-query-python -> atm-core", "atm-query-python -> atm-http-runtime", "atm-query-python -> atm-graft", "atm-query-python -> rusqlite"]
 
 [references]

@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use atm_storage::{AtmError, MessageSearchPage, MessageSearchQuery};
+use atm_storage::{MessageSearchPage, MessageSearchQuery};
+
+use sc_error::Error;
 
 use crate::mailbox_reader::read_lane_storage_error;
 use crate::reader_pool::{ReaderPool, ReaderPoolConfig};
@@ -29,35 +31,25 @@ impl SearchReader {
         }
     }
 
-    pub(crate) fn submit(&self, query: MessageSearchQuery) -> Result<MessageSearchPage, AtmError> {
+    pub(crate) fn submit(&self, query: MessageSearchQuery) -> Result<MessageSearchPage, Error> {
         self.pool
             .submit_tool_blocking(self.request_deadline, move |connection, target| {
                 execute_search(&query, connection, target).map_err(read_lane_storage_error)
             })
-            .map_err(AtmError::from)
+            .map_err(Error::from)
     }
 
     pub(crate) async fn submit_async(
         &self,
         query: MessageSearchQuery,
         timeout: Duration,
-    ) -> Result<MessageSearchPage, AtmError> {
+    ) -> Result<MessageSearchPage, Error> {
         self.pool
             .submit_tool(timeout, move |connection, target| {
                 execute_search(&query, connection, target).map_err(read_lane_storage_error)
             })
             .await
-            .map_err(AtmError::from)
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn submit_expired_for_test(
-        &self,
-        _query: MessageSearchQuery,
-    ) -> Result<MessageSearchPage, AtmError> {
-        Err(AtmError::daemon_unavailable(
-            "SQLite search reader request expired before execution",
-        ))
+            .map_err(Error::from)
     }
 }
 
@@ -79,5 +71,18 @@ mod tests {
             .await
             .expect("reader lane response");
         assert!(page.matches.is_empty());
+    }
+
+    #[tokio::test]
+    async fn expired_search_uses_the_real_reader_lane() {
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let db = backend.shared_db_for_test();
+        let error = db
+            .search_reader
+            .submit_async(MessageSearchQuery::default(), Duration::ZERO)
+            .await
+            .expect_err("expired search must not execute");
+        assert!(error.is(atm_error::ATM_MAILBOX_LOCK_TIMEOUT));
+        assert!(atm_error::render(&error).contains("variant=deadline_expired"));
     }
 }

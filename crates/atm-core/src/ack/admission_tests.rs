@@ -14,8 +14,8 @@ use serde_json::Map;
 use super::{admit_acknowledgement_write, admit_acknowledgement_write_async};
 use crate::boundary::{Message, MessageKey, RosterEntry, RosterHarness, RosterMemberKind};
 use crate::delivery_policy::DeliveryHarnessPath;
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
+
 use crate::schema::AtmMessageId;
 use crate::send::tests::{TestRuntime, message};
 use crate::send::{SendMessageSource, SendRequest};
@@ -52,7 +52,7 @@ fn ack_write_request(message_id: AtmMessageId) -> SendRequest {
 
 /// `expect_err` needs `T: Debug`, which the admission plan type does not
 /// derive; unwrap the rejection by hand instead.
-fn admission_err<T>(result: Result<T, AtmError>, rejection: &str) -> AtmError {
+fn admission_err<T>(result: Result<T, Error>, rejection: &str) -> Error {
     match result {
         Ok(_) => panic!("{rejection}"),
         Err(error) => error,
@@ -178,8 +178,7 @@ fn client_supplied_destination_is_rejected_without_peer_provenance() {
     );
 
     assert!(
-        error
-            .message()
+        atm_error::render(&error)
             .contains("peer write requests require authenticated source provenance"),
         "{error:#?}"
     );
@@ -206,8 +205,7 @@ fn missing_acknowledges_message_id_is_rejected() {
     );
 
     assert!(
-        error
-            .message()
+        atm_error::render(&error)
             .contains("acknowledgement write is missing acknowledges_message_id")
     );
 }
@@ -227,11 +225,7 @@ fn non_inline_reply_body_is_rejected() {
         "a file-backed reply body must be rejected",
     );
 
-    assert!(
-        error
-            .message()
-            .contains("acknowledgement reply body must be inline")
-    );
+    assert!(atm_error::render(&error).contains("acknowledgement reply body must be inline"));
 }
 
 #[test]
@@ -245,10 +239,9 @@ fn missing_roster_member_fails_before_storage() {
         "an unknown caller must be rejected",
     );
 
-    assert_eq!(error.code(), AtmErrorCode::AgentNotFound);
+    assert!(error.is(atm_error::ATM_AGENT_NOT_FOUND));
     assert!(
-        error
-            .message()
+        atm_error::render(&error)
             .contains("Repair or reload the ATM roster before retrying `atm ack`.")
     );
     let records = runtime
@@ -280,7 +273,7 @@ fn already_acknowledged_source_is_rejected() {
         "re-acknowledgement must be rejected",
     );
 
-    assert!(error.message().contains("not pending acknowledgement"));
+    assert!(atm_error::render(&error).contains("not pending acknowledgement"));
     assert_eq!(
         runtime
             .persisted_records
@@ -301,7 +294,7 @@ struct InMemoryAsyncStore {
 impl atm_storage::contract::sealed::Sealed for InMemoryAsyncStore {}
 
 impl atm_storage::MessageStore for InMemoryAsyncStore {
-    fn save_message(&self, message: &Message) -> Result<(), AtmError> {
+    fn save_message(&self, message: &Message) -> Result<(), Error> {
         self.records
             .lock()
             .expect("records lock")
@@ -313,8 +306,7 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
         &self,
         message: &Message,
         _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         self.save_message_if_absent(message)
             .map(|existing| atm_storage::CommittedTaskWrite {
                 operation: Ok(atm_storage::MessageAdmissionOutcome::passive(existing)),
@@ -322,7 +314,7 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
             })
     }
 
-    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), AtmError> {
+    fn save_messages_atomically(&self, messages: &[Message]) -> Result<(), Error> {
         self.records
             .lock()
             .expect("records lock")
@@ -334,7 +326,7 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
         &self,
         source: &AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
+    ) -> Result<AcknowledgementCommit, Error> {
         let mut records = self.records.lock().expect("records lock");
         let source_index = records
             .iter()
@@ -343,12 +335,16 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
                     && record.agent == source.agent
                     && record.envelope.message_id == Some(source.message_id)
             })
-            .ok_or_else(|| AtmError::validation("acknowledgement source was not found"))?;
+            .ok_or_else(|| {
+                atm_error::atm_message_validation_failed_default(
+                    "acknowledgement source was not found",
+                )
+            })?;
         let mut acknowledged_source = records[source_index].clone();
         if acknowledged_source.envelope.pending_ack_at.is_none()
             || acknowledged_source.envelope.acknowledged_at.is_some()
         {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "acknowledgement source is not pending acknowledgement",
             ));
         }
@@ -364,7 +360,7 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
         })
     }
 
-    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, AtmError> {
+    fn load_message(&self, key: &MessageKey) -> Result<Option<Message>, Error> {
         Ok(self
             .records
             .lock()
@@ -374,11 +370,11 @@ impl atm_storage::MessageStore for InMemoryAsyncStore {
             .cloned())
     }
 
-    fn list_messages(&self, _query: &atm_storage::MessageQuery) -> Result<Vec<Message>, AtmError> {
+    fn list_messages(&self, _query: &atm_storage::MessageQuery) -> Result<Vec<Message>, Error> {
         Ok(Vec::new())
     }
 
-    fn delete_message(&self, _key: &MessageKey) -> Result<(), AtmError> {
+    fn delete_message(&self, _key: &MessageKey) -> Result<(), Error> {
         unreachable!("admission entry tests never delete a record")
     }
 }
@@ -391,8 +387,7 @@ impl atm_storage::AsyncMessageStore for InMemoryAsyncStore {
         &self,
         message: Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         atm_storage::MessageStore::admit_message_with_provenance(self, &message, provenance)
     }
 }
@@ -402,7 +397,7 @@ struct SingleMemberRoster;
 impl atm_storage::contract::sealed::Sealed for SingleMemberRoster {}
 
 impl atm_storage::RosterStore for SingleMemberRoster {
-    fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, AtmError> {
+    fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, Error> {
         Ok(atm_storage::RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterEntry {
@@ -419,11 +414,11 @@ impl atm_storage::RosterStore for SingleMemberRoster {
         })
     }
 
-    fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), AtmError> {
+    fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
         unreachable!("admission entry tests never mutate the roster")
     }
 
-    fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+    fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
         // Runtime construction hydrates the RAM roster from the durable
         // store exactly once at startup, exercising `list_teams` even though
         // admission tests otherwise never enumerate teams themselves.
@@ -439,14 +434,14 @@ impl crate::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrideSt
     fn list_stale_template_override_kinds(
         &self,
         _team: &TeamName,
-    ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, AtmError> {
+    ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, Error> {
         Ok(Vec::new())
     }
 
     fn list_template_overrides(
         &self,
         _team: &TeamName,
-    ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         Ok(Vec::new())
     }
 
@@ -454,7 +449,7 @@ impl crate::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrideSt
         &self,
         _team: &TeamName,
         _kind: crate::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
         Ok(None)
     }
 
@@ -463,7 +458,7 @@ impl crate::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrideSt
         _team: &TeamName,
         _kind: crate::boundary::BuiltInNudgeTemplateKind,
         _template_body: &str,
-    ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+    ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
         unreachable!("admission entry tests never touch the override-store boundary")
     }
 
@@ -471,11 +466,11 @@ impl crate::boundary::NudgeTemplateOverrideStore for NoopNudgeTemplateOverrideSt
         &self,
         _team: &TeamName,
         _kind: crate::boundary::BuiltInNudgeTemplateKind,
-    ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+    ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
         unreachable!("admission entry tests never touch the override-store boundary")
     }
 
-    fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, AtmError> {
+    fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, Error> {
         unreachable!("admission entry tests never touch the override-store boundary")
     }
 }
@@ -615,8 +610,7 @@ fn async_admission_requires_installed_async_store() {
     );
 
     assert!(
-        error
-            .message()
+        atm_error::render(&error)
             .contains("Tokio acknowledgement admission was not installed in this runtime")
     );
     let records = store.records.lock().expect("records lock");

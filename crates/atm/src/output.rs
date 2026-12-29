@@ -1119,7 +1119,7 @@ mod tests {
         HerdrEndpointDoctorReport, HerdrEndpointProvenance, HerdrTransportKind, HerdrVersion,
         PeerConfigDoctorReport,
     };
-    use atm_core::error_codes::AtmErrorCode;
+
     use atm_core::observability::AtmObservabilityHealth;
     use atm_core::team_admin::MembersList;
     use atm_core::types::HostName;
@@ -1363,7 +1363,7 @@ mod tests {
                 detail: "invalid JSON".to_owned(),
             },
             HerdrDoctorState::Other {
-                code: AtmErrorCode::HerdrUnavailable,
+                code: atm_error::ATM_HERDR_UNAVAILABLE,
                 detail: "future compatibility code".to_owned(),
             },
         ];

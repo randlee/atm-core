@@ -1,8 +1,8 @@
 use crate::address::AgentAddress;
 use crate::config;
-use crate::error::AtmError;
 use crate::provenance::ValidatedWriteProvenance;
 use crate::types::{AgentName, TeamName};
+use sc_error::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedRecipient {
@@ -40,14 +40,14 @@ pub(crate) fn validate_non_self_recipient(
     target: &AgentAddress,
     provenance: ValidatedWriteProvenance,
     task_assignment: bool,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let same_identity = is_same_member(sender, sender_team, recipient);
     if same_identity
         && !task_assignment
         && target.host().is_none()
         && !provenance.is_authenticated_peer()
     {
-        return Err(AtmError::self_addressed_send_invalid(format!(
+        return Err(atm_error::atm_self_addressed_send_invalid(format!(
             "self-addressed messages are invalid ATM input: '{sender}@{sender_team}' may not send to itself"
         )));
     }
@@ -58,7 +58,7 @@ pub(crate) fn resolve_recipient(
     target_address: &AgentAddress,
     caller_team: &TeamName,
     _config: Option<&config::AtmConfig>,
-) -> Result<ResolvedRecipient, AtmError> {
+) -> Result<ResolvedRecipient, Error> {
     // `AgentAddress` has already validated the explicit team segment. Never
     // parse it again and silently substitute the caller team on failure.
     let team = target_address
@@ -78,7 +78,7 @@ mod tests {
     use crate::address::AgentAddress;
     use crate::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
     use crate::caller_context::resolve_roster_alias;
-    use crate::error_codes::AtmErrorCode;
+
     use crate::provenance::{WriteIngress, WriteProvenance, validate_write_provenance};
     use crate::roles::ROLE_TEAM_LEAD;
     use crate::types::{AgentName, TeamName};
@@ -187,7 +187,7 @@ mod tests {
         )
         .expect_err("case-variant self target must be rejected");
 
-        assert_eq!(error.code(), AtmErrorCode::SelfAddressedSendInvalid);
+        assert!(error.is(atm_error::ATM_SELF_ADDRESSED_SEND_INVALID));
     }
 
     #[test]

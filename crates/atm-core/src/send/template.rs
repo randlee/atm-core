@@ -6,7 +6,7 @@
 use serde_json::{Map, Value};
 
 use crate::boundary::{RenderedBody, TemplateComposer, TemplateRoot, TemplateSource};
-use crate::error::AtmError;
+use sc_error::Error;
 
 use super::TemplateSendSource;
 
@@ -54,7 +54,7 @@ pub(super) fn verify_template_send(
     composer: &dyn TemplateComposer,
     request: &TemplateSendSource,
     max_message_bytes: usize,
-) -> Result<VerifiedTemplateSend, AtmError> {
+) -> Result<VerifiedTemplateSend, Error> {
     let source = TemplateSource::file_backed(
         request.raw_file_bytes.clone(),
         request.canonical_template_path.clone(),
@@ -72,7 +72,10 @@ pub(super) fn verify_template_send(
     // it proves each dependency is in-root before returning the plain body.
     let rendered = composer
         .render_within_root(&source, vars.as_map(), &root)
-        .map_err(|error| error.with_context(format!("template {template_name}")))?;
+        .map_err(|error| {
+            let message = format!("template {template_name}: {}", error.fields().message);
+            error.with_message(message)
+        })?;
     let rendered = RenderedBody {
         text: super::input::validate_message_text_with_limit(rendered.text, max_message_bytes)?,
     };
@@ -108,20 +111,20 @@ mod tests {
     use crate::boundary::{
         RenderedBody, TemplateComposer, TemplateInspection, TemplateRoot, TemplateSource,
     };
-    use crate::error::AtmError;
     use crate::send::{TemplateSendSource, input};
+    use sc_error::Error;
 
     struct FixtureComposer {
         inspection: TemplateInspection,
-        inspection_error: Option<AtmError>,
-        render_result: Result<RenderedBody, AtmError>,
+        inspection_error: Option<Error>,
+        render_result: Result<RenderedBody, Error>,
         renders: AtomicUsize,
     }
 
     impl sealed::Sealed for FixtureComposer {}
 
     impl TemplateComposer for FixtureComposer {
-        fn inspect(&self, _source: &TemplateSource) -> Result<TemplateInspection, AtmError> {
+        fn inspect(&self, _source: &TemplateSource) -> Result<TemplateInspection, Error> {
             if let Some(error) = &self.inspection_error {
                 return Err(error.clone());
             }
@@ -133,7 +136,7 @@ mod tests {
             _template: &TemplateSource,
             _vars: &Map<String, Value>,
             _root: &TemplateRoot,
-        ) -> Result<RenderedBody, AtmError> {
+        ) -> Result<RenderedBody, Error> {
             self.renders.fetch_add(1, Ordering::Relaxed);
             self.render_result.clone()
         }
@@ -142,7 +145,7 @@ mod tests {
             &self,
             _source: &TemplateSource,
             _vars: &Map<String, Value>,
-        ) -> Result<RenderedBody, AtmError> {
+        ) -> Result<RenderedBody, Error> {
             unreachable!("AN.3 verification uses the confined render seam")
         }
     }
@@ -284,8 +287,8 @@ mod tests {
             include_references: Vec::new(),
             output_format: atm_storage::TemplateOutputFormat::Text,
         };
-        let inspection_error = AtmError::new(
-            atm_storage::AtmErrorCode::TemplateInspectionParseFailed,
+        let inspection_error = atm_error::from_code_with_defaults(
+            atm_error::TEMPLATE_INSPECTION_PARSE_FAILED,
             "template inspection parser rejected body syntax",
         );
         let composer = FixtureComposer {
@@ -300,7 +303,10 @@ mod tests {
         let error = verify_template_send(&composer, &source(), input::default_message_max_bytes())
             .expect_err("inspection errors must fail before render");
 
-        assert_eq!(error, inspection_error);
+        assert_eq!(
+            atm_error::ErrorWire::of(&error),
+            atm_error::ErrorWire::of(&inspection_error)
+        );
         assert_eq!(composer.renders.load(Ordering::Relaxed), 0);
     }
 
@@ -314,7 +320,7 @@ mod tests {
             include_references: Vec::new(),
             output_format: atm_storage::TemplateOutputFormat::Text,
         };
-        let named = AtmError::template_variable_resolution_failed(
+        let named = atm_error::template_variable_resolution_failed(
             "ERR_VAL_UNBOUND_VARIABLE: unbound variable: missing",
         );
         let composer = FixtureComposer {
@@ -327,12 +333,14 @@ mod tests {
         let error = verify_template_send(&composer, &source(), input::default_message_max_bytes())
             .expect_err("an unbound variable must fail the send");
 
+        assert!(error.is(atm_error::TEMPLATE_VARIABLE_RESOLUTION_FAILED));
+        assert!(atm_error::render(&error).contains("missing"));
         assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateVariableResolutionFailed
+            atm_error::render(&error)
+                .matches("template template.j2")
+                .count(),
+            1
         );
-        assert!(error.message().contains("missing"));
-        assert_eq!(error.message().matches("template template.j2").count(), 1);
     }
 
     #[test]
@@ -354,19 +362,17 @@ mod tests {
         let composer = FixtureComposer {
             inspection,
             inspection_error: None,
-            render_result: Err(AtmError::template_include_unresolved(
-                "include escaped declared root",
-            )),
+            render_result: Err(atm_error::template_include_unresolved(
+                "template include could not be resolved within its declared root",
+            )
+            .with_source(("include escaped declared root").to_string())),
             renders: AtomicUsize::new(0),
         };
 
         let error = verify_template_send(&composer, &source(), input::default_message_max_bytes())
             .expect_err("unresolved include fails closed");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::TemplateIncludeUnresolved
-        );
+        assert!(error.is(atm_error::TEMPLATE_INCLUDE_UNRESOLVED));
         assert_eq!(composer.renders.load(Ordering::Relaxed), 1);
     }
 

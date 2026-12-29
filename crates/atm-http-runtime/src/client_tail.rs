@@ -1,4 +1,5 @@
 use super::*;
+use sc_error::Error;
 
 #[cfg(test)]
 tokio::task_local! {
@@ -59,7 +60,7 @@ pub(crate) trait HttpRuntimeConnector: Send + Sync {
 pub fn unix_socket_client(
     socket_path: impl AsRef<Path>,
     request_timeout: Duration,
-) -> Result<Arc<dyn DaemonApiClient>, AtmError> {
+) -> Result<Arc<dyn DaemonApiClient>, Error> {
     crate::validate_unix_socket_path(socket_path.as_ref())?;
     let connector = UnixSocketConnector::new(socket_path.as_ref())?;
     Ok(Arc::new(HttpRuntimeClient::new(
@@ -82,7 +83,7 @@ pub(crate) struct UnixSocketConnector {
 
 #[cfg(unix)]
 impl UnixSocketConnector {
-    pub(super) fn new(socket_path: &Path) -> Result<Self, AtmError> {
+    pub(super) fn new(socket_path: &Path) -> Result<Self, Error> {
         Ok(Self {
             socket_path: socket_path.to_path_buf(),
             transport: RwLock::new(None),
@@ -143,8 +144,8 @@ fn unix_socket_generation(
             ));
         }
         HttpRuntimeClientFailure::EndpointRecord(
-            AtmError::daemon_unavailable("failed to inspect the Unix HTTP socket")
-                .with_cause(source),
+            atm_error::atm_daemon_unavailable_default("failed to inspect the Unix HTTP socket")
+                .with_source(source),
         )
     })?;
     Ok(TransportGeneration::UnixSocket {
@@ -291,7 +292,8 @@ async fn decode_reqwest_response(
     let headers = response.headers().clone();
     let body = response.bytes().await.map_err(|source| {
         HttpRuntimeClientFailure::ResponseDecode(
-            AtmError::daemon_unavailable("failed to read HTTP response body").with_cause(source),
+            atm_error::atm_daemon_unavailable_default("failed to read HTTP response body")
+                .with_source(source),
         )
     })?;
     let mut builder = axum::http::Response::builder().status(status);
@@ -300,8 +302,8 @@ async fn decode_reqwest_response(
     }
     builder.body(body.to_vec()).map_err(|source| {
         HttpRuntimeClientFailure::ResponseDecode(
-            AtmError::daemon_unavailable("failed to construct shared HTTP response")
-                .with_cause(source),
+            atm_error::atm_daemon_unavailable_default("failed to construct shared HTTP response")
+                .with_source(source),
         )
     })
 }
@@ -340,7 +342,7 @@ impl<Connector> HttpRuntimeClient<Connector> {
         response_shape: RequestEnvelope,
         deadline: RequestDeadline,
         request_id: Option<RequestId>,
-    ) -> Result<ApiResponse, AtmError>
+    ) -> Result<ApiResponse, Error>
     where
         Connector: HttpRuntimeConnector,
     {
@@ -349,8 +351,8 @@ impl<Connector> HttpRuntimeClient<Connector> {
         let encoded = encode_http_request(&request, &[(REQUEST_ID_HEADER, &request_id_value)])?;
         let remaining = crate::peer_dial::remaining(deadline);
         let remaining = remaining.ok_or_else(|| {
-            AtmError::new(
-                AtmErrorCode::WaitTimeout,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_WAIT_TIMEOUT,
                 "HTTP client request budget elapsed before connector dispatch",
             )
         })?;
@@ -401,7 +403,7 @@ impl<Connector> DaemonApiClient for HttpRuntimeClient<Connector>
 where
     Connector: HttpRuntimeConnector + 'static,
 {
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         let request = request.into_inner();
         self.execute_envelope_with_deadline(
             request.clone(),

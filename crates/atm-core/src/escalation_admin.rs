@@ -3,23 +3,23 @@
 use atm_storage::{EscalationScope, TaskStore};
 
 use crate::address::AgentAddress;
-use crate::error::AtmError;
 use crate::types::IsoTimestamp;
+use sc_error::Error;
 
 /// Parse the optional team selector used by the escalation CLI.
-pub fn scope(team: Option<&str>) -> Result<EscalationScope, AtmError> {
+pub fn scope(team: Option<&str>) -> Result<EscalationScope, Error> {
     team.map(|value| value.parse().map(EscalationScope::Team))
         .unwrap_or(Ok(EscalationScope::Daemon))
 }
 
 /// Validate and canonicalize an ADR-040 recipient.
-pub fn validate_address(address: &str) -> Result<AgentAddress, AtmError> {
+pub fn validate_address(address: &str) -> Result<AgentAddress, Error> {
     address.parse::<AgentAddress>().map_err(|error| {
-        AtmError::new(
-            crate::error_codes::AtmErrorCode::MessageValidationFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_MESSAGE_VALIDATION_FAILED,
             format!(
                 "invalid escalation recipient '{address}': {}",
-                error.message()
+                atm_error::render(&error)
             ),
         )
     })
@@ -30,7 +30,7 @@ pub fn add(
     target: &EscalationScope,
     address: &str,
     at: IsoTimestamp,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let address = validate_address(address)?;
     store.add_escalation_recipient(target, &address, at)
 }
@@ -39,7 +39,7 @@ pub fn remove(
     store: &(dyn TaskStore + Send + Sync),
     target: &EscalationScope,
     address: &str,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let address = validate_address(address)?;
     store.remove_escalation_recipient(target, &address)
 }
@@ -47,7 +47,7 @@ pub fn remove(
 pub fn list(
     store: &(dyn TaskStore + Send + Sync),
     target: &EscalationScope,
-) -> Result<Vec<String>, AtmError> {
+) -> Result<Vec<String>, Error> {
     store.list_escalation_recipients(target).map(|recipients| {
         recipients
             .into_iter()
@@ -86,10 +86,7 @@ mod tests {
     #[test]
     fn address_validation_rejects_malformed_input() {
         let error = validate_address("not an address").expect_err("invalid address");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::MessageValidationFailed
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     }
 
     #[test]

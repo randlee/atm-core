@@ -5,14 +5,14 @@
 //! external handoffs for reconciliation rather than asserting external
 //! exactly-once delivery.
 
+use sc_error::Error;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::contract::sealed;
 use crate::cron_schedule_store::{CronGeneration, CronScheduleId};
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+
 use crate::hook_types::CronName;
 use crate::schema::AtmMessageId;
 use crate::types::{AgentName, IsoTimestamp, TeamName};
@@ -26,9 +26,9 @@ pub const CRON_DELIVERY_RETRY_CAUSE_MAX_BYTES: usize = 1_024;
 pub struct CronOutputBody(String);
 
 impl CronOutputBody {
-    pub fn parse(value: String) -> Result<Self, AtmError> {
+    pub fn parse(value: String) -> Result<Self, Error> {
         if value.is_empty() || value.len() > CRON_OUTPUT_BODY_MAX_BYTES {
-            return Err(AtmError::hook_malformed(&format!(
+            return Err(atm_error::atm_hook_malformed(format!(
                 "cron output body must contain 1..={CRON_OUTPUT_BODY_MAX_BYTES} bytes"
             )));
         }
@@ -40,9 +40,9 @@ impl CronOutputBody {
     }
 }
 impl TryFrom<String> for CronOutputBody {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(value)
+        Self::parse(value).map_err(Into::into)
     }
 }
 impl From<CronOutputBody> for String {
@@ -64,10 +64,10 @@ impl fmt::Display for CronOutputBody {
 pub struct CronDiagnosticDetail(String);
 
 impl CronDiagnosticDetail {
-    pub fn parse(value: String) -> Result<Self, AtmError> {
+    pub fn parse(value: String) -> Result<Self, Error> {
         let value = value.replace(['\r', '\n'], " ");
         if value.trim().is_empty() || value.len() > CRON_DIAGNOSTIC_MAX_BYTES {
-            return Err(AtmError::hook_malformed(&format!(
+            return Err(atm_error::atm_hook_malformed(format!(
                 "cron diagnostic must contain 1..={CRON_DIAGNOSTIC_MAX_BYTES} bytes"
             )));
         }
@@ -79,9 +79,9 @@ impl CronDiagnosticDetail {
     }
 }
 impl TryFrom<String> for CronDiagnosticDetail {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(value)
+        Self::parse(value).map_err(Into::into)
     }
 }
 impl From<CronDiagnosticDetail> for String {
@@ -117,14 +117,15 @@ pub enum CronFailureKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CronFailure {
     pub kind: CronFailureKind,
-    pub code: Option<AtmErrorCode>,
+    #[serde(with = "atm_error::code_serde::option")]
+    pub code: Option<sc_error::Code>,
     pub detail: CronDiagnosticDetail,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct CronFailureKey {
     pub kind: CronFailureKind,
-    pub stable_code: Option<AtmErrorCode>,
+    pub stable_code: Option<sc_error::Code>,
     pub stable_reason: String,
 }
 
@@ -273,10 +274,10 @@ pub enum CronDeliveryIntent {
 pub struct DeliveryRetryCause(String);
 
 impl DeliveryRetryCause {
-    pub fn parse(value: String) -> Result<Self, AtmError> {
+    pub fn parse(value: String) -> Result<Self, Error> {
         let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
         if value.trim().is_empty() || value.len() > CRON_DELIVERY_RETRY_CAUSE_MAX_BYTES {
-            return Err(AtmError::hook_malformed(&format!(
+            return Err(atm_error::atm_hook_malformed(format!(
                 "cron delivery retry cause must contain 1..={CRON_DELIVERY_RETRY_CAUSE_MAX_BYTES} bytes"
             )));
         }
@@ -290,10 +291,10 @@ impl DeliveryRetryCause {
 }
 
 impl TryFrom<String> for DeliveryRetryCause {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(value)
+        Self::parse(value).map_err(Into::into)
     }
 }
 
@@ -349,16 +350,13 @@ pub enum DeliveryReceipt {
 }
 
 pub trait CronTransitionStore: sealed::Sealed + Send + Sync {
-    fn commit(&self, write: CronTransitionWrite) -> Result<CronCommitResult, AtmError>;
+    fn commit(&self, write: CronTransitionWrite) -> Result<CronCommitResult, Error>;
     /// Returns resendable work and uncertain external handoffs separately.
     /// Reconciliation-required records must not be resent before their prior
     /// handoff is resolved.
-    fn pending(&self, limit: usize) -> Result<Vec<PendingCronDelivery>, AtmError>;
-    fn mark_delivered(
-        &self,
-        key: CronDeliveryKey,
-        receipt: DeliveryReceipt,
-    ) -> Result<bool, AtmError>;
+    fn pending(&self, limit: usize) -> Result<Vec<PendingCronDelivery>, Error>;
+    fn mark_delivered(&self, key: CronDeliveryKey, receipt: DeliveryReceipt)
+    -> Result<bool, Error>;
 }
 
 #[cfg(test)]

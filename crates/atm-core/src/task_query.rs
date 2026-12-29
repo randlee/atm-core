@@ -2,9 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::AtmError;
 use crate::types::{AgentName, TaskId, TeamName};
 use atm_storage::{TaskEventRow, TaskRow};
+use sc_error::Error;
 
 pub const DEFAULT_TASK_PAGE_LIMIT: usize = 200;
 pub const MAX_TASK_PAGE_LIMIT: usize = 10_000;
@@ -38,9 +38,9 @@ pub struct TaskSelection<T> {
 }
 
 impl TaskPage {
-    pub fn bounded(limit: usize) -> Result<Self, AtmError> {
+    pub fn bounded(limit: usize) -> Result<Self, Error> {
         if !(1..=MAX_TASK_PAGE_LIMIT).contains(&limit) {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "task limit must be between 1 and {MAX_TASK_PAGE_LIMIT}",
             )));
         }

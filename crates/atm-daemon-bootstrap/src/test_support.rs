@@ -11,7 +11,7 @@ use std::time::Duration;
 use atm_core::LocalServiceRuntime;
 use atm_core::api::{ApiRequest, AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::{CronSchedule, PendingCronDelivery};
-use atm_core::error::AtmError;
+
 use atm_core::observability::NullObservability;
 use atm_core::protocol::{RequestEnvelope, ResponseEnvelope};
 use atm_core::test_support::{TEST_RECIPIENT, TEST_SENDER, TEST_TEAM};
@@ -46,14 +46,15 @@ pub struct ControlledCronComposition {
 
 impl ControlledCronComposition {
     /// Creates a fresh isolated SQLite composition with deterministic time.
-    pub fn new() -> Result<Self, AtmError> {
+    pub fn new() -> Result<Self, sc_error::Error> {
         let root = tempfile::tempdir().map_err(|source| {
-            AtmError::config("failed to create controlled cron fixture root").with_cause(source)
+            atm_error::atm_config_parse_failed("failed to create controlled cron fixture root")
+                .with_source(source)
         })?;
         Self::from_root(Arc::new(root))
     }
 
-    fn from_root(root: Arc<tempfile::TempDir>) -> Result<Self, AtmError> {
+    fn from_root(root: Arc<tempfile::TempDir>) -> Result<Self, sc_error::Error> {
         let assembly = open_isolated_sqlite_boundary(root.path())?.for_daemon();
         Self::seed_roster(&assembly)?;
         let runtime = assembly.service_runtime.clone();
@@ -124,7 +125,7 @@ impl ControlledCronComposition {
         })
     }
 
-    fn seed_roster(assembly: &RuntimeAssembly) -> Result<(), AtmError> {
+    fn seed_roster(assembly: &RuntimeAssembly) -> Result<(), sc_error::Error> {
         let team: atm_core::types::TeamName = TEST_TEAM.parse()?;
         assembly
             .service_runtime
@@ -159,7 +160,10 @@ impl ControlledCronComposition {
     }
 
     /// Executes one decoded CLI request through the production router.
-    pub async fn execute(&self, request: RequestEnvelope) -> Result<ResponseEnvelope, AtmError> {
+    pub async fn execute(
+        &self,
+        request: RequestEnvelope,
+    ) -> Result<ResponseEnvelope, sc_error::Error> {
         CanonicalWriteHandler::dispatch_with_request_id(
             self.handler.as_ref(),
             ApiRequest::new(request),
@@ -182,7 +186,7 @@ impl ControlledCronComposition {
     }
 
     /// Starts the production cron worker and waits until its manual clock is parked.
-    pub async fn start_cron_worker(&self) -> Result<(), AtmError> {
+    pub async fn start_cron_worker(&self) -> Result<(), sc_error::Error> {
         let worker = self.cron.start_worker().await?;
         {
             let mut slot = self
@@ -207,7 +211,7 @@ impl ControlledCronComposition {
         &self,
         schedule: &CronSchedule,
         duration: chrono::Duration,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         self.advance_clock_and_wait_for_runs(&[schedule], duration)
             .await
     }
@@ -221,7 +225,7 @@ impl ControlledCronComposition {
         &self,
         schedules: &[&CronSchedule],
         duration: chrono::Duration,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         let completions = schedules
             .iter()
             .map(|schedule| self.cron.register_run_completion(schedule))
@@ -241,7 +245,7 @@ impl ControlledCronComposition {
     /// and any reconciliation cause when delivery did not finish.
     pub fn persisted_cron_diagnostics(
         &self,
-    ) -> Result<(Vec<CronSchedule>, Vec<PendingCronDelivery>), AtmError> {
+    ) -> Result<(Vec<CronSchedule>, Vec<PendingCronDelivery>), sc_error::Error> {
         let schedules = self.runtime.cron_schedule_store()?.active_all()?;
         let pending = self.runtime.cron_transition_store()?.pending(128)?;
         Ok((schedules, pending))
@@ -251,7 +255,7 @@ impl ControlledCronComposition {
     ///
     /// The observer lives at the typed engine boundary, so this does not rerun
     /// the module or change the stable, generic durable cron failure record.
-    pub fn original_cron_runner_failure(&self, schedule: &CronSchedule) -> Option<AtmError> {
+    pub fn original_cron_runner_failure(&self, schedule: &CronSchedule) -> Option<sc_error::Error> {
         self.cron.original_runner_failure(schedule)
     }
 
@@ -287,7 +291,7 @@ impl ControlledCronComposition {
     }
 
     /// Rebuilds the production composition over the same isolated SQLite data.
-    pub async fn reopen(self) -> Result<Self, AtmError> {
+    pub async fn reopen(self) -> Result<Self, sc_error::Error> {
         self.shutdown_cron_worker().await;
         let Self {
             root,

@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
-    AtmErrorCode, CronCommitResult, CronDiagnosticDetail, CronRunTransition, CronSchedule,
-    CronScheduleStore, CronSuccess, NewCronSchedule, PhaseId, StopCondition,
+    CronCommitResult, CronDiagnosticDetail, CronRunTransition, CronSchedule, CronScheduleStore,
+    CronSuccess, NewCronSchedule, PhaseId, StopCondition,
 };
 use atm_storage_rusqlite::SqliteStorageBackend;
 use chrono::{TimeZone, Utc};
@@ -349,15 +349,13 @@ fn start_refuses_active_duplicate() {
     let error = store
         .start(cron_spec("nightly", StopCondition::Hook, stamp(4)))
         .expect_err("active duplicate refused");
-    assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+    assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     assert!(
-        error
-            .message()
-            .starts_with("cron schedule nightly already active for phase bk"),
+        atm_error::render(&error).starts_with("cron schedule nightly already active for phase bk"),
         "{}",
-        error.message()
+        atm_error::render(&error)
     );
-    assert!(error.message().contains("atm cron end --phase bk nightly"));
+    assert!(atm_error::render(&error).contains("atm cron end --phase bk nightly"));
     assert_eq!(store.list(None, None).expect("list").len(), 1);
 }
 
@@ -369,9 +367,9 @@ fn zero_timeout_fails_the_check() {
 
     let error = h.store().start(zero).expect_err("zero timeout is refused");
 
-    assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
-    assert!(error.message().contains("cron_schedule"));
-    assert!(error.message().contains("timeout_ms"));
+    assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+    assert!(atm_error::render(&error).contains("cron_schedule"));
+    assert!(atm_error::render(&error).contains("timeout_ms"));
 }
 
 #[test]
@@ -491,8 +489,8 @@ fn malformed_stored_args_is_an_internal_error_naming_the_row() {
         .store()
         .list(None, None)
         .expect_err("corrupt args is refused");
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
-    assert!(error.message().contains("cron_schedule id 1"));
+    assert!(error.is(atm_error::ATM_INTERNAL_ERROR));
+    assert!(atm_error::render(&error).contains("cron_schedule id 1"));
 }
 
 #[test]
@@ -509,6 +507,6 @@ fn malformed_stored_phase_is_an_internal_error_naming_the_row() {
         .store()
         .list(None, None)
         .expect_err("corrupt phase is refused");
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
-    assert!(error.message().contains("cron_schedule id 1"));
+    assert!(error.is(atm_error::ATM_INTERNAL_ERROR));
+    assert!(atm_error::render(&error).contains("cron_schedule id 1"));
 }

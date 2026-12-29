@@ -21,28 +21,28 @@ test-utils = ["atm-storage/test-utils"]
 
 [dependencies]
 atm-error.workspace = true
+sc-error.workspace = true
 atm-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-interprocess = "2.4.2"
-libc = "0.2"
-chrono = { version = "0.4", features = ["serde"] }
-toml = "0.8"
-parking_lot = "0.12"
+interprocess = "2.4.11"
+libc = "0.2.192"
+chrono = { version = "0.4.46", features = ["serde"] }
+toml = "1.2.3"
+parking_lot = "0.13.0"
 ulid.workspace = true
 base64.workspace = true
 semver.workspace = true
-fs4 = "0.13"
 async-trait.workspace = true
 sc-lint-attributes = { workspace = true }
 
 [dev-dependencies]
 atm-runtime-test-support.workspace = true
 atm-storage = { workspace = true, features = ["test-utils"] }
-serial_test = "3"
-tempfile = "3"
+serial_test = "4.0.1"
+tempfile = "3.27.0"
 tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell"] }

@@ -1,7 +1,7 @@
 use super::{DoctorFinding, DoctorSeverity, push_doctor_error, roster_names};
 use crate::boundary::RosterEntry;
 use crate::delivery_channel::local_message_received_backend;
-use crate::error_codes::AtmErrorCode;
+
 use crate::service_runtime::LocalServiceRuntime;
 use crate::team_admin::{MembersList, ordered_roster_member_summaries};
 use crate::types::{AgentName, TeamName};
@@ -52,7 +52,7 @@ pub(super) fn teams_for_scope(
             if *resolved_none {
                 findings.push(DoctorFinding {
                     severity: DoctorSeverity::Info,
-                    code: AtmErrorCode::ObservabilityHealthOk,
+                    code: atm_error::ATM_OBSERVABILITY_HEALTH_OK,
                     message: "no team resolved from --team or ATM_TEAM; inspecting all canonical roster teams"
                         .to_owned(),
                     remediation: None,
@@ -171,7 +171,7 @@ fn push_mixed_local_backend_warning(
     }
     findings.push(DoctorFinding {
         severity: DoctorSeverity::Warning,
-        code: AtmErrorCode::RosterMixedLocalBackend,
+        code: atm_error::ATM_ROSTER_MIXED_LOCAL_BACKEND,
         message: format!(
             "team {team} has mixed local backends; tmux members: [{}]; Herdr members: [{}]",
             tmux.join(", "), herdr.join(", ")

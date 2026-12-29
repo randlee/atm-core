@@ -1,5 +1,5 @@
-use crate::error::AtmError;
 use crate::types::{AgentName, IsoTimestamp, ModelName, PaneId, TeamName};
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -294,7 +294,7 @@ pub fn team_scoped_roster_unique_name_collisions(
 /// collisions.  Both preflight and transaction enforcement use this wording
 /// so a race cannot change the error contract seen by CLI or HTTP callers.
 #[must_use]
-pub fn roster_unique_name_collision_error(collisions: &[RosterUniqueName]) -> AtmError {
+pub fn roster_unique_name_collision_error(collisions: &[RosterUniqueName]) -> Error {
     let mut by_name = BTreeMap::<&str, Vec<(&TeamName, &AgentName)>>::new();
     for collision in collisions {
         by_name
@@ -314,7 +314,7 @@ pub fn roster_unique_name_collision_error(collisions: &[RosterUniqueName]) -> At
         })
         .collect::<Vec<_>>()
         .join("; ");
-    AtmError::validation(format!(
+    atm_error::atm_message_validation_failed_default(format!(
         "roster unique-name collision(s): {details}; choose a distinct --alias for one conflicting member"
     ))
 }

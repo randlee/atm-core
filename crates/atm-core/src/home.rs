@@ -3,8 +3,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::address::validate_path_segment;
-use crate::error::AtmError;
 use crate::types::{AgentName, TeamName};
+use sc_error::Error;
 
 const MAX_ATM_HOME_UTF8_BYTES: usize = 4096;
 const MAX_HOST_LOG_DIR_UTF8_BYTES: usize = 4096;
@@ -45,14 +45,14 @@ pub struct HostRuntimeScope {
     pub socket: PathBuf,
 }
 
-pub fn current_host_runtime_scope() -> Result<HostRuntimeScope, AtmError> {
+pub fn current_host_runtime_scope() -> Result<HostRuntimeScope, Error> {
     // This intentionally does not use HOME, USERPROFILE, ATM_HOME, or the
     // current directory: those are process-scoped inputs and therefore cannot
     // define a host-wide singleton boundary.
     host_runtime_scope_from_home(os_account_home()?)
 }
 
-fn host_runtime_scope_from_home(home: PathBuf) -> Result<HostRuntimeScope, AtmError> {
+fn host_runtime_scope_from_home(home: PathBuf) -> Result<HostRuntimeScope, Error> {
     let root = home.join(".atm");
     let runtime_root = HostRuntimeRoot(root.join("daemon"));
     let durable_state_root = DurableStateRoot(root.join("db"));
@@ -69,12 +69,12 @@ fn host_runtime_scope_from_home(home: PathBuf) -> Result<HostRuntimeScope, AtmEr
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::ConfigHomeUnavailable`] when neither
+/// Returns [`Error`] with
+/// [`atm_error::ATM_CONFIG_HOME_UNAVAILABLE`] when neither
 /// `ATM_HOME` nor the OS user-home environment variables can be resolved, or a
-/// config-shaped [`AtmError`] when the `ATM_HOME` override is non-UTF-8,
+/// config-shaped [`Error`] when the `ATM_HOME` override is non-UTF-8,
 /// overlong, or not absolute.
-pub fn atm_home() -> Result<PathBuf, AtmError> {
+pub fn atm_home() -> Result<PathBuf, Error> {
     if let Some(home) = env::var_os("ATM_HOME").filter(|value| !value.is_empty()) {
         return validate_atm_home_os(home.as_os_str());
     }
@@ -86,9 +86,9 @@ pub fn atm_home() -> Result<PathBuf, AtmError> {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the OS user-home environment variables cannot be
+/// Returns [`Error`] when the OS user-home environment variables cannot be
 /// resolved.
-pub fn user_home() -> Result<PathBuf, AtmError> {
+pub fn user_home() -> Result<PathBuf, Error> {
     resolve_user_home()
 }
 
@@ -96,11 +96,13 @@ pub fn user_home() -> Result<PathBuf, AtmError> {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the process working directory cannot be resolved.
-pub fn command_invocation_dir() -> Result<PathBuf, AtmError> {
+/// Returns [`Error`] when the process working directory cannot be resolved.
+pub fn command_invocation_dir() -> Result<PathBuf, Error> {
     env::current_dir().map_err(|source| {
-        AtmError::runtime_root_invalid("failed to resolve the ATM command invocation directory")
-            .with_cause(source)
+        atm_error::atm_runtime_root_invalid(
+            "failed to resolve the ATM command invocation directory",
+        )
+        .with_source(source)
     })
 }
 
@@ -108,8 +110,8 @@ pub fn command_invocation_dir() -> Result<PathBuf, AtmError> {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the accepted ATM home directory cannot be resolved.
-pub fn host_runtime_dir() -> Result<PathBuf, AtmError> {
+/// Returns [`Error`] when the accepted ATM home directory cannot be resolved.
+pub fn host_runtime_dir() -> Result<PathBuf, Error> {
     Ok(current_host_runtime_scope()?.runtime_root.0)
 }
 
@@ -127,20 +129,20 @@ pub fn host_runtime_lock_path_from_home(home_dir: &Path, file_name: &str) -> Pat
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the accepted ATM home directory cannot be resolved.
-pub fn host_log_dir() -> Result<PathBuf, AtmError> {
+/// Returns [`Error`] when the accepted ATM home directory cannot be resolved.
+pub fn host_log_dir() -> Result<PathBuf, Error> {
     if let Some(raw_path) = env::var_os("ATM_LOG_DIR").filter(|value| !value.is_empty()) {
         let raw_path = raw_path
             .to_str()
-            .ok_or_else(|| AtmError::config("ATM_LOG_DIR must be valid UTF-8"))?;
+            .ok_or_else(|| atm_error::atm_config_parse_failed("ATM_LOG_DIR must be valid UTF-8"))?;
         if raw_path.len() > MAX_HOST_LOG_DIR_UTF8_BYTES {
-            return Err(AtmError::config(format!(
+            return Err(atm_error::atm_config_parse_failed(format!(
                 "ATM_LOG_DIR must not exceed {MAX_HOST_LOG_DIR_UTF8_BYTES} UTF-8 bytes"
             )));
         }
         let path = PathBuf::from(raw_path);
         if !path.is_absolute() {
-            return Err(AtmError::config(format!(
+            return Err(atm_error::atm_config_parse_failed(format!(
                 "ATM_LOG_DIR must be an absolute path: {}",
                 path.display()
             )));
@@ -163,7 +165,7 @@ pub fn host_log_dir_from_home(home_dir: &Path) -> PathBuf {
 ///
 /// Propagates [`atm_home`] failures when the ATM home directory cannot be
 /// resolved.
-pub fn team_dir(team: &TeamName) -> Result<PathBuf, AtmError> {
+pub fn team_dir(team: &TeamName) -> Result<PathBuf, Error> {
     team_dir_from_home(&atm_home()?, team)
 }
 
@@ -173,7 +175,7 @@ pub fn team_dir(team: &TeamName) -> Result<PathBuf, AtmError> {
 ///
 /// Propagates [`atm_home`] failures when the ATM home directory cannot be
 /// resolved.
-pub fn inbox_path(team: &TeamName, agent: &AgentName) -> Result<PathBuf, AtmError> {
+pub fn inbox_path(team: &TeamName, agent: &AgentName) -> Result<PathBuf, Error> {
     inbox_path_from_home(&atm_home()?, team, agent)
 }
 
@@ -181,11 +183,11 @@ pub fn inbox_path(team: &TeamName, agent: &AgentName) -> Result<PathBuf, AtmErro
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::AddressParseFailed`] when `team`
+/// Returns [`Error`] with
+/// [`atm_error::ATM_ADDRESS_PARSE_FAILED`] when `team`
 /// contains path traversal, path separators, or other invalid path-segment
 /// characters.
-pub fn team_dir_from_home(home_dir: &Path, team: &TeamName) -> Result<PathBuf, AtmError> {
+pub fn team_dir_from_home(home_dir: &Path, team: &TeamName) -> Result<PathBuf, Error> {
     validate_path_segment(team.as_str(), "team")?;
     Ok(home_dir.join(".claude").join("teams").join(team.as_str()))
 }
@@ -194,24 +196,24 @@ pub fn team_dir_from_home(home_dir: &Path, team: &TeamName) -> Result<PathBuf, A
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::AddressParseFailed`] when `team` or
+/// Returns [`Error`] with
+/// [`atm_error::ATM_ADDRESS_PARSE_FAILED`] when `team` or
 /// `agent` contains path traversal, path separators, or other invalid
 /// path-segment characters.
 pub fn inbox_path_from_home(
     home_dir: &Path,
     team: &TeamName,
     agent: &AgentName,
-) -> Result<PathBuf, AtmError> {
+) -> Result<PathBuf, Error> {
     validate_path_segment(agent.as_str(), "agent")?;
     Ok(team_dir_from_home(home_dir, team)?
         .join("inboxes")
         .join(format!("{agent}.json")))
 }
 
-pub fn resolve_user_home() -> Result<PathBuf, AtmError> {
+pub fn resolve_user_home() -> Result<PathBuf, Error> {
     resolve_user_home_via(&crate::atm_temp::ProcessEnvSource)
-        .ok_or_else(AtmError::home_directory_unavailable)
+        .ok_or_else(atm_error::atm_config_home_unavailable)
 }
 
 /// The `$HOME`-then-`%USERPROFILE%` precedence [`resolve_user_home`]
@@ -224,7 +226,7 @@ pub fn resolve_user_home() -> Result<PathBuf, AtmError> {
 ///
 /// Pure precedence logic with no error-type opinion: returns `None`, not a
 /// `Result`, so each caller maps that to its own error type
-/// (`resolve_user_home` -> [`AtmError`]; `transfer_script::home_dir_from_env`
+/// (`resolve_user_home` -> [`Error`]; `transfer_script::home_dir_from_env`
 /// -> `AtmTempError`).
 ///
 /// Note this is a strictly Unicode-valid-only precedence check
@@ -247,7 +249,7 @@ pub fn resolve_user_home_via(env: &dyn crate::atm_temp::EnvSource) -> Option<Pat
 /// Windows) `crate::transfer_script`'s minimum-bar "is this path under the
 /// current user's profile" safety check.
 #[cfg(unix)]
-pub(crate) fn os_account_home() -> Result<PathBuf, AtmError> {
+pub(crate) fn os_account_home() -> Result<PathBuf, Error> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
 
@@ -256,13 +258,13 @@ pub(crate) fn os_account_home() -> Result<PathBuf, AtmError> {
     // lookup in this thread; copy it before returning.
     let passwd = unsafe { libc::getpwuid(libc::geteuid()) };
     if passwd.is_null() {
-        return Err(AtmError::home_directory_unavailable());
+        return Err(atm_error::atm_config_home_unavailable());
     }
     // SAFETY: `passwd` was checked for null and `pw_dir` is a NUL-terminated
     // C string supplied by libc for this account record.
     let directory = unsafe { CStr::from_ptr((*passwd).pw_dir) };
     if directory.to_bytes().is_empty() {
-        return Err(AtmError::home_directory_unavailable());
+        return Err(atm_error::atm_config_home_unavailable());
     }
     Ok(PathBuf::from(OsStr::from_bytes(directory.to_bytes())))
 }
@@ -270,7 +272,7 @@ pub(crate) fn os_account_home() -> Result<PathBuf, AtmError> {
 /// Resolve the Windows profile directory through the known-folder API rather
 /// than USERPROFILE, which a caller can redirect per process.
 #[cfg(windows)]
-pub(crate) fn os_account_home() -> Result<PathBuf, AtmError> {
+pub(crate) fn os_account_home() -> Result<PathBuf, Error> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -288,7 +290,7 @@ pub(crate) fn os_account_home() -> Result<PathBuf, AtmError> {
         )
     };
     if status < 0 || profile.is_null() {
-        return Err(AtmError::home_directory_unavailable());
+        return Err(atm_error::atm_config_home_unavailable());
     }
     // SAFETY: `profile` is a null-terminated buffer allocated by the API.
     let mut length = 0;
@@ -305,29 +307,29 @@ pub(crate) fn os_account_home() -> Result<PathBuf, AtmError> {
     Ok(PathBuf::from(path))
 }
 
-fn validate_atm_home_os(raw_path: &OsStr) -> Result<PathBuf, AtmError> {
+fn validate_atm_home_os(raw_path: &OsStr) -> Result<PathBuf, Error> {
     let raw_path = raw_path
         .to_str()
-        .ok_or_else(|| AtmError::atm_home_unresolved("ATM_HOME must be valid UTF-8"))?;
+        .ok_or_else(|| atm_error::atm_home_unresolved("ATM_HOME must be valid UTF-8"))?;
     if raw_path.len() > MAX_ATM_HOME_UTF8_BYTES {
-        return Err(AtmError::atm_home_unresolved(format!(
+        return Err(atm_error::atm_home_unresolved(format!(
             "ATM_HOME must not exceed {MAX_ATM_HOME_UTF8_BYTES} UTF-8 bytes"
         )));
     }
     validate_atm_home_path(PathBuf::from(raw_path))
 }
 
-fn validate_atm_home_path(path: PathBuf) -> Result<PathBuf, AtmError> {
+fn validate_atm_home_path(path: PathBuf) -> Result<PathBuf, Error> {
     let utf8_path = path
         .to_str()
-        .ok_or_else(|| AtmError::atm_home_unresolved("ATM home path must be valid UTF-8"))?;
+        .ok_or_else(|| atm_error::atm_home_unresolved("ATM home path must be valid UTF-8"))?;
     if utf8_path.len() > MAX_ATM_HOME_UTF8_BYTES {
-        return Err(AtmError::atm_home_unresolved(format!(
+        return Err(atm_error::atm_home_unresolved(format!(
             "ATM home path must not exceed {MAX_ATM_HOME_UTF8_BYTES} UTF-8 bytes"
         )));
     }
     if !path.is_absolute() {
-        return Err(AtmError::atm_home_unresolved(format!(
+        return Err(atm_error::atm_home_unresolved(format!(
             "ATM home path must be an absolute path: {}",
             path.display()
         )));
@@ -467,11 +469,8 @@ mod tests {
 
         let error = atm_home().expect_err("relative ATM_HOME should fail");
 
-        assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::AtmHomeUnresolved
-        );
-        assert!(error.message().contains("absolute path"));
+        assert!(error.is(atm_error::ATM_HOME_UNRESOLVED));
+        assert!(atm_error::render(&error).contains("absolute path"));
     }
 
     #[test]
@@ -483,11 +482,8 @@ mod tests {
 
         let error = atm_home().expect_err("overlong ATM_HOME should fail");
 
-        assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::AtmHomeUnresolved
-        );
-        assert!(error.message().contains("must not exceed"));
+        assert!(error.is(atm_error::ATM_HOME_UNRESOLVED));
+        assert!(atm_error::render(&error).contains("must not exceed"));
     }
 
     #[cfg(unix)]
@@ -669,8 +665,8 @@ mod tests {
             .and_then(|team| team_dir_from_home(tempdir.path(), &team))
             .expect_err("invalid team");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::AddressParseFailed);
-        assert!(error.message().contains("team name"));
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
+        assert!(atm_error::render(&error).contains("team name"));
     }
 
     #[test]
@@ -682,8 +678,8 @@ mod tests {
             .and_then(|agent| inbox_path_from_home(tempdir.path(), &team, &agent))
             .expect_err("invalid agent");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::AddressParseFailed);
-        assert!(error.message().contains("agent name"));
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
+        assert!(atm_error::render(&error).contains("agent name"));
     }
 
     #[cfg(unix)]
@@ -697,16 +693,15 @@ mod tests {
         ]);
 
         let error = host_log_dir().expect_err("non-absolute ATM_LOG_DIR should fail");
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert!(error.message().contains("absolute path"));
+        assert!(
+            (error.is(atm_error::ATM_CONFIG_HOME_UNAVAILABLE)
+                || error.is(atm_error::ATM_CONFIG_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS)
+                || error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_TEAM_MISSING))
+        );
+        assert!(atm_error::render(&error).contains("absolute path"));
     }
 
     /// Windows ATM_LOG_DIR path-shape validation is covered by cross-compile CI
@@ -766,16 +761,15 @@ mod tests {
         ]);
 
         let error = host_log_dir().expect_err("non-utf8 override should fail");
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert!(error.message().contains("UTF-8"));
+        assert!(
+            (error.is(atm_error::ATM_CONFIG_HOME_UNAVAILABLE)
+                || error.is(atm_error::ATM_CONFIG_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS)
+                || error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_TEAM_MISSING))
+        );
+        assert!(atm_error::render(&error).contains("UTF-8"));
     }
 
     #[cfg(unix)]
@@ -790,16 +784,15 @@ mod tests {
         ]);
 
         let error = host_log_dir().expect_err("overlong ATM_LOG_DIR should fail");
-        assert!(matches!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::ConfigHomeUnavailable
-                | crate::error_codes::AtmErrorCode::ConfigParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigRetiredHookMembersKey
-                | crate::error_codes::AtmErrorCode::ConfigRetiredLegacyHookKeys
-                | crate::error_codes::AtmErrorCode::ConfigTeamParseFailed
-                | crate::error_codes::AtmErrorCode::ConfigTeamMissing
-        ));
-        assert!(error.message().contains("4096"));
+        assert!(
+            (error.is(atm_error::ATM_CONFIG_HOME_UNAVAILABLE)
+                || error.is(atm_error::ATM_CONFIG_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_HOOK_MEMBERS_KEY)
+                || error.is(atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS)
+                || error.is(atm_error::ATM_CONFIG_TEAM_PARSE_FAILED)
+                || error.is(atm_error::ATM_CONFIG_TEAM_MISSING))
+        );
+        assert!(atm_error::render(&error).contains("4096"));
     }
 
     #[cfg(unix)]
@@ -813,8 +806,8 @@ mod tests {
         ]);
 
         let error = atm_home().expect_err("relative ATM_HOME should fail");
-        assert_eq!(error.code(), crate::error::AtmErrorCode::AtmHomeUnresolved);
-        assert!(error.message().contains("absolute path"));
+        assert!(error.is(atm_error::ATM_HOME_UNRESOLVED));
+        assert!(atm_error::render(&error).contains("absolute path"));
     }
 
     #[cfg(unix)]
@@ -833,8 +826,8 @@ mod tests {
         ]);
 
         let error = atm_home().expect_err("non-utf8 ATM_HOME should fail");
-        assert_eq!(error.code(), crate::error::AtmErrorCode::AtmHomeUnresolved);
-        assert!(error.message().contains("UTF-8"));
+        assert!(error.is(atm_error::ATM_HOME_UNRESOLVED));
+        assert!(atm_error::render(&error).contains("UTF-8"));
     }
 
     #[cfg(unix)]
@@ -849,7 +842,7 @@ mod tests {
         ]);
 
         let error = atm_home().expect_err("overlong ATM_HOME should fail");
-        assert_eq!(error.code(), crate::error::AtmErrorCode::AtmHomeUnresolved);
-        assert!(error.message().contains("4096"));
+        assert!(error.is(atm_error::ATM_HOME_UNRESOLVED));
+        assert!(atm_error::render(&error).contains("4096"));
     }
 }

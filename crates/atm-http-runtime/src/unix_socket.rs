@@ -3,11 +3,11 @@
 //! This physical adapter is deliberately separate from runtime composition:
 //! it validates, stages, publishes, and tears down only the UDS endpoint.
 
+use sc_error::Error;
 use std::path::{Path, PathBuf};
 
-use atm_core::error::AtmError;
 #[cfg(unix)]
-use fs4::fs_std::FileExt;
+use std::fs::TryLockError;
 #[cfg(unix)]
 use tokio::net::UnixListener;
 
@@ -101,15 +101,14 @@ pub(super) struct UnixSocketStartupLock {
 
 #[cfg(unix)]
 impl UnixSocketStartupLock {
-    pub(super) fn acquire(socket: &UnixSocketConfig) -> Result<Self, AtmError> {
+    pub(super) fn acquire(socket: &UnixSocketConfig) -> Result<Self, Error> {
         use std::fs::{self, OpenOptions};
         use std::os::unix::fs::PermissionsExt;
 
         let parent = validate_unix_socket_parent(socket)?;
-        let name = socket
-            .path
-            .file_name()
-            .ok_or_else(|| AtmError::config("Unix HTTP socket path must name a socket file"))?;
+        let name = socket.path.file_name().ok_or_else(|| {
+            atm_error::atm_config_parse_failed("Unix HTTP socket path must name a socket file")
+        })?;
         let lock_path = parent.join(format!(".{}.startup.lock", name.to_string_lossy()));
         let file = OpenOptions::new()
             .create(true)
@@ -118,23 +117,31 @@ impl UnixSocketStartupLock {
             .truncate(false)
             .open(&lock_path)
             .map_err(|source| {
-                AtmError::daemon_unavailable("failed to open Unix HTTP socket startup lock")
-                    .with_cause(source)
+                atm_error::atm_daemon_unavailable_default(
+                    "failed to open Unix HTTP socket startup lock",
+                )
+                .with_source(source)
             })?;
         fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600)).map_err(|source| {
-            AtmError::daemon_unavailable("failed to protect Unix HTTP socket startup lock")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to protect Unix HTTP socket startup lock",
+            )
+            .with_source(source)
         })?;
-        if !file.try_lock_exclusive().map_err(|source| {
-            AtmError::daemon_serving_state_rejected(format!(
-                "failed to acquire Unix HTTP socket startup lock `{}`: {source}",
-                socket.path.display()
-            ))
-        })? {
-            return Err(AtmError::daemon_serving_state_rejected(format!(
-                "another daemon is starting the Unix HTTP socket `{}`",
-                socket.path.display()
-            )));
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(atm_error::atm_daemon_serving_state_rejected(format!(
+                    "another daemon is starting the Unix HTTP socket `{}`",
+                    socket.path.display()
+                )));
+            }
+            Err(TryLockError::Error(source)) => {
+                return Err(atm_error::atm_daemon_serving_state_rejected(format!(
+                    "failed to acquire Unix HTTP socket startup lock `{}`: {source}",
+                    socket.path.display()
+                )));
+            }
         }
         Ok(Self { file })
     }
@@ -150,7 +157,7 @@ impl Drop for UnixSocketStartupLock {
 #[cfg(unix)]
 pub(super) fn bind_unix_listener(
     socket: &UnixSocketConfig,
-) -> Result<(UnixListener, UnixSocketPathGuard), AtmError> {
+) -> Result<(UnixListener, UnixSocketPathGuard), Error> {
     let parent = socket_parent(socket)?;
     let (listener, staging) = bind_prepared_unix_socket(socket, parent)?;
     publish_prepared_unix_socket(socket, staging)?;
@@ -161,62 +168,64 @@ pub(super) fn bind_unix_listener(
 }
 
 #[cfg(unix)]
-fn socket_parent(socket: &UnixSocketConfig) -> Result<&Path, AtmError> {
+fn socket_parent(socket: &UnixSocketConfig) -> Result<&Path, Error> {
     let parent = socket
         .path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .ok_or_else(|| {
-            AtmError::config("Unix HTTP socket path must have an owner-controlled parent")
+            atm_error::atm_config_parse_failed(
+                "Unix HTTP socket path must have an owner-controlled parent",
+            )
         })?;
     Ok(parent)
 }
 
 #[cfg(unix)]
-fn validate_unix_socket_parent(socket: &UnixSocketConfig) -> Result<&Path, AtmError> {
+fn validate_unix_socket_parent(socket: &UnixSocketConfig) -> Result<&Path, Error> {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
     validate_unix_socket_path_length(&socket.path)?;
     let parent = socket_parent(socket)?;
     let metadata = fs::metadata(parent).map_err(|source| {
-        AtmError::config("cannot inspect Unix HTTP socket parent directory").with_cause(source)
+        atm_error::atm_config_parse_failed("cannot inspect Unix HTTP socket parent directory")
+            .with_source(source)
     })?;
     if !is_owned_by(&metadata, socket.owner_uid.get()) {
-        return Err(
-            AtmError::config("Unix HTTP socket parent owner does not match configuration")
-                .with_cause(format!(
-                    "configured uid {} but parent `{}` is owned by uid {}",
-                    socket.owner_uid.get(),
-                    parent.display(),
-                    metadata.uid()
-                )),
-        );
+        return Err(atm_error::atm_config_parse_failed(
+            "Unix HTTP socket parent owner does not match configuration",
+        )
+        .with_source(format!(
+            "configured uid {} but parent `{}` is owned by uid {}",
+            socket.owner_uid.get(),
+            parent.display(),
+            metadata.uid()
+        )));
     }
     if parent_is_writable_by_others(&metadata) {
-        return Err(
-            AtmError::config("Unix HTTP socket parent must not be writable by others").with_cause(
-                format!(
-                    "parent `{}` mode {:o} permits group or other writes",
-                    parent.display(),
-                    metadata.mode() & 0o777
-                ),
-            ),
-        );
+        return Err(atm_error::atm_config_parse_failed(
+            "Unix HTTP socket parent must not be writable by others",
+        )
+        .with_source(format!(
+            "parent `{}` mode {:o} permits group or other writes",
+            parent.display(),
+            metadata.mode() & 0o777
+        )));
     }
     Ok(parent)
 }
 
 #[cfg(unix)]
-fn validate_unix_socket_path_length(path: &Path) -> Result<(), AtmError> {
+fn validate_unix_socket_path_length(path: &Path) -> Result<(), Error> {
     use std::os::unix::ffi::OsStrExt;
 
     let bytes = path.as_os_str().as_bytes().len();
     if bytes >= UNIX_SOCKET_PATH_CAPACITY {
-        return Err(AtmError::config(
+        return Err(atm_error::atm_config_parse_failed(
             "Unix HTTP socket path exceeds the platform sockaddr_un path limit",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "path `{}` is {bytes} bytes; limit is {} bytes plus its terminating NUL",
             path.display(),
             UNIX_SOCKET_PATH_CAPACITY - 1
@@ -230,24 +239,24 @@ fn validate_unix_socket_path_length(path: &Path) -> Result<(), AtmError> {
 /// reachable endpoint. A supervisor can restart the replacement daemon after
 /// an ungraceful exit, which bypasses `UnixSocketPathGuard::drop`; without
 /// this narrowly checked recovery the new Tokio runtime cannot rebind.
-pub(super) async fn reclaim_stale_unix_socket(socket: &UnixSocketConfig) -> Result<(), AtmError> {
+pub(super) async fn reclaim_stale_unix_socket(socket: &UnixSocketConfig) -> Result<(), Error> {
     let original = inspect_recovery_target(socket.clone()).await?;
     let Some(original) = original else {
         return Ok(());
     };
     let path = socket.path.clone();
     match probe_unix_socket_liveness(&path, original).await {
-        Ok(SocketLiveness::Reachable) => Err(AtmError::config(
+        Ok(SocketLiveness::Reachable) => Err(atm_error::atm_config_parse_failed(
             "Unix HTTP socket path is already occupied",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "refusing to replace reachable socket `{}`",
             path.display()
         ))),
-        Ok(SocketLiveness::Changed) => Err(AtmError::daemon_stale_owner_recovery_failed(
+        Ok(SocketLiveness::Changed) => Err(atm_error::atm_daemon_stale_owner_recovery_failed(
             "Unix HTTP socket path changed while liveness was being observed",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "refusing to replace `{}` after its owner or file identity changed",
             path.display()
         ))),
@@ -258,10 +267,10 @@ pub(super) async fn reclaim_stale_unix_socket(socket: &UnixSocketConfig) -> Resu
                 }
                 RecoveryTargetObservation::Missing => Ok(()),
                 RecoveryTargetObservation::Changed => {
-                    Err(AtmError::daemon_stale_owner_recovery_failed(
+                    Err(atm_error::atm_daemon_stale_owner_recovery_failed(
                         "Unix HTTP socket path changed during stale-owner recovery",
                     )
-                    .with_cause(format!(
+                    .with_source(format!(
                         "refusing to replace `{}` after identity changed",
                         path.display()
                     )))
@@ -269,10 +278,10 @@ pub(super) async fn reclaim_stale_unix_socket(socket: &UnixSocketConfig) -> Resu
             }
         }
         Ok(SocketLiveness::Disappeared) => Ok(()),
-        Err(source) => Err(AtmError::daemon_stale_owner_recovery_failed(
+        Err(source) => Err(atm_error::atm_daemon_stale_owner_recovery_failed(
             "cannot determine whether the Unix HTTP socket owner is stale",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "refusing to replace socket `{}` after connection check failed: {source}",
             path.display()
         ))),
@@ -289,21 +298,21 @@ struct SocketRecoverySnapshot {
 #[cfg(unix)]
 async fn inspect_recovery_target(
     socket: UnixSocketConfig,
-) -> Result<Option<SocketRecoverySnapshot>, AtmError> {
+) -> Result<Option<SocketRecoverySnapshot>, Error> {
     tokio::task::spawn_blocking(move || inspect_recovery_target_blocking(&socket))
         .await
         .map_err(|source| {
-            AtmError::daemon_stale_owner_recovery_failed(
+            atm_error::atm_daemon_stale_owner_recovery_failed(
                 "Unix HTTP socket stale-owner inspection task ended unexpectedly",
             )
-            .with_cause(source)
+            .with_source(source)
         })?
 }
 
 #[cfg(unix)]
 fn inspect_recovery_target_blocking(
     socket: &UnixSocketConfig,
-) -> Result<Option<SocketRecoverySnapshot>, AtmError> {
+) -> Result<Option<SocketRecoverySnapshot>, Error> {
     use std::fs;
     use std::io::ErrorKind;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -313,26 +322,26 @@ fn inspect_recovery_target_blocking(
         Ok(metadata) => metadata,
         Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
         Err(source) => {
-            return Err(AtmError::daemon_stale_owner_recovery_failed(
+            return Err(atm_error::atm_daemon_stale_owner_recovery_failed(
                 "cannot inspect Unix HTTP socket path during stale-owner recovery",
             )
-            .with_cause(source));
+            .with_source(source));
         }
     };
     if !metadata.file_type().is_socket() {
-        return Err(AtmError::daemon_stale_owner_recovery_failed(
+        return Err(atm_error::atm_daemon_stale_owner_recovery_failed(
             "Unix HTTP socket path cannot be recovered because it is not a socket",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "refusing to replace non-socket path `{}`",
             socket.path.display()
         )));
     }
     if !is_owned_by(&metadata, socket.owner_uid.get()) {
-        return Err(AtmError::daemon_stale_owner_recovery_failed(
+        return Err(atm_error::atm_daemon_stale_owner_recovery_failed(
             "Unix HTTP socket path cannot be recovered because its owner differs",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "refusing to replace socket `{}` owned by uid {}",
             socket.path.display(),
             metadata.uid()
@@ -356,14 +365,14 @@ enum RecoveryTargetObservation {
 async fn recovery_target_observation(
     path: PathBuf,
     original: SocketRecoverySnapshot,
-) -> Result<RecoveryTargetObservation, AtmError> {
+) -> Result<RecoveryTargetObservation, Error> {
     tokio::task::spawn_blocking(move || recovery_target_observation_blocking(&path, original))
         .await
         .map_err(|source| {
-            AtmError::daemon_stale_owner_recovery_failed(
+            atm_error::atm_daemon_stale_owner_recovery_failed(
                 "Unix HTTP socket stale-owner reinspection task ended unexpectedly",
             )
-            .with_cause(source)
+            .with_source(source)
         })?
 }
 
@@ -371,7 +380,7 @@ async fn recovery_target_observation(
 fn recovery_target_observation_blocking(
     path: &Path,
     original: SocketRecoverySnapshot,
-) -> Result<RecoveryTargetObservation, AtmError> {
+) -> Result<RecoveryTargetObservation, Error> {
     use std::fs;
     use std::io::ErrorKind;
     use std::os::unix::fs::FileTypeExt;
@@ -388,10 +397,10 @@ fn recovery_target_observation_blocking(
         Err(source) if source.kind() == ErrorKind::NotFound => {
             Ok(RecoveryTargetObservation::Missing)
         }
-        Err(source) => Err(AtmError::daemon_stale_owner_recovery_failed(
+        Err(source) => Err(atm_error::atm_daemon_stale_owner_recovery_failed(
             "cannot re-inspect Unix HTTP socket path during stale-owner recovery",
         )
-        .with_cause(source)),
+        .with_source(source)),
     }
 }
 
@@ -399,24 +408,24 @@ fn recovery_target_observation_blocking(
 async fn remove_stale_socket_path(
     path: PathBuf,
     original: SocketRecoverySnapshot,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     // Reinspect and unlink in the same blocking operation.  Together with
     // UnixSocketStartupLock this prevents a supported same-user successor
     // from being unlinked in the observation-to-removal gap.
     tokio::task::spawn_blocking(move || {
         match recovery_target_observation_blocking(&path, original)? {
             RecoveryTargetObservation::Matches => std::fs::remove_file(&path).map_err(|source| {
-                AtmError::daemon_stale_owner_recovery_failed(
+                atm_error::atm_daemon_stale_owner_recovery_failed(
                     "failed to remove stale Unix HTTP socket path",
                 )
-                .with_cause(source)
+                .with_source(source)
             }),
             RecoveryTargetObservation::Missing => Ok(()),
             RecoveryTargetObservation::Changed => {
-                Err(AtmError::daemon_stale_owner_recovery_failed(
+                Err(atm_error::atm_daemon_stale_owner_recovery_failed(
                     "Unix HTTP socket path changed immediately before stale-owner removal",
                 )
-                .with_cause(format!(
+                .with_source(format!(
                     "refusing to unlink `{}` after identity changed",
                     path.display()
                 )))
@@ -425,10 +434,10 @@ async fn remove_stale_socket_path(
     })
     .await
     .map_err(|source| {
-        AtmError::daemon_stale_owner_recovery_failed(
+        atm_error::atm_daemon_stale_owner_recovery_failed(
             "Unix HTTP socket stale-owner removal task ended unexpectedly",
         )
-        .with_cause(source)
+        .with_source(source)
     })?
 }
 
@@ -487,7 +496,7 @@ async fn probe_unix_socket_liveness(
 fn bind_prepared_unix_socket(
     socket: &UnixSocketConfig,
     parent: &Path,
-) -> Result<(UnixListener, PrivateStagingDirectory), AtmError> {
+) -> Result<(UnixListener, PrivateStagingDirectory), Error> {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -498,13 +507,15 @@ fn bind_prepared_unix_socket(
     let staged_path = staging.path().join("listener.sock");
     validate_unix_socket_path_length(&staged_path)?;
     let listener = UnixListener::bind(&staged_path).map_err(|source| {
-        AtmError::daemon_unavailable("failed to bind replacement Unix HTTP socket")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to bind replacement Unix HTTP socket")
+            .with_source(source)
     })?;
     fs::set_permissions(&staged_path, fs::Permissions::from_mode(socket.mode.get())).map_err(
         |source| {
-            AtmError::daemon_unavailable("failed to set replacement Unix HTTP socket permissions")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to set replacement Unix HTTP socket permissions",
+            )
+            .with_source(source)
         },
     )?;
     verify_prepared_unix_socket(socket, &staged_path)?;
@@ -512,29 +523,31 @@ fn bind_prepared_unix_socket(
 }
 
 #[cfg(unix)]
-fn verify_prepared_unix_socket(socket: &UnixSocketConfig, path: &Path) -> Result<(), AtmError> {
+fn verify_prepared_unix_socket(socket: &UnixSocketConfig, path: &Path) -> Result<(), Error> {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
     let metadata = fs::metadata(path).map_err(|source| {
-        AtmError::daemon_unavailable("failed to inspect replacement Unix HTTP socket permissions")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to inspect replacement Unix HTTP socket permissions",
+        )
+        .with_source(source)
     })?;
     if !is_owned_by(&metadata, socket.owner_uid.get()) {
-        return Err(AtmError::config(
+        return Err(atm_error::atm_config_parse_failed(
             "replacement Unix HTTP socket owner does not match configuration",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "configured uid {} but bound socket is owned by uid {}",
             socket.owner_uid.get(),
             metadata.uid()
         )));
     }
     if metadata.mode() & 0o777 != socket.mode.get() {
-        return Err(AtmError::config(
+        return Err(atm_error::atm_config_parse_failed(
             "replacement Unix HTTP socket permissions do not match configuration",
         )
-        .with_cause(format!(
+        .with_source(format!(
             "configured mode {:o} but bound socket mode is {:o}",
             socket.mode.get(),
             metadata.mode() & 0o777
@@ -547,11 +560,11 @@ fn verify_prepared_unix_socket(socket: &UnixSocketConfig, path: &Path) -> Result
 fn publish_prepared_unix_socket(
     socket: &UnixSocketConfig,
     staging: PrivateStagingDirectory,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let staged_path = staging.path().join("listener.sock");
     std::fs::rename(&staged_path, &socket.path).map_err(|source| {
-        AtmError::daemon_unavailable("failed to publish replacement Unix HTTP socket")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to publish replacement Unix HTTP socket")
+            .with_source(source)
     })
 }
 
@@ -566,21 +579,21 @@ pub(super) struct PrivateStagingDirectory {
 
 #[cfg(unix)]
 impl PrivateStagingDirectory {
-    pub(super) fn create(parent: &Path, owner_uid: u32) -> Result<Self, AtmError> {
+    pub(super) fn create(parent: &Path, owner_uid: u32) -> Result<Self, Error> {
         Self::create_with_reclaimer(parent, owner_uid, reclaim_orphaned_staging_directories)
     }
 
     fn create_with_reclaimer(
         parent: &Path,
         owner_uid: u32,
-        reclaim: impl FnOnce(&Path, u32) -> Result<(), AtmError>,
-    ) -> Result<Self, AtmError> {
+        reclaim: impl FnOnce(&Path, u32) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         use std::fs;
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
         if let Err(error) = reclaim(parent, owner_uid) {
             tracing::warn!(
-                code = error.code().as_str(),
+                code = error.code().wire(),
                 action = "reclaim_orphaned_staging_directories",
                 "could not reclaim orphaned Unix socket staging directories"
             );
@@ -589,22 +602,24 @@ impl PrivateStagingDirectory {
             fs::DirBuilder::new().mode(0o700).create(path)
         })
         .map_err(|source| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to create private Unix HTTP socket staging directory",
             )
-            .with_cause(source)
+            .with_source(source)
         })?;
         if let Err(source) = fs::set_permissions(&path, fs::Permissions::from_mode(0o700)) {
             let _ = fs::remove_dir(&path);
-            return Err(AtmError::daemon_unavailable(
+            return Err(atm_error::atm_daemon_unavailable_default(
                 "failed to protect Unix HTTP socket staging directory",
             )
-            .with_cause(source));
+            .with_source(source));
         }
         let metadata = fs::metadata(&path).map_err(|source| {
             let _ = fs::remove_dir(&path);
-            AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to inspect Unix HTTP socket staging directory",
+            )
+            .with_source(source)
         })?;
         Ok(Self {
             path,
@@ -636,11 +651,11 @@ pub(super) struct UnixSocketPathGuard {
 
 #[cfg(unix)]
 impl UnixSocketPathGuard {
-    fn capture(path: &Path) -> Result<Self, AtmError> {
+    fn capture(path: &Path) -> Result<Self, Error> {
         use std::fs;
         let metadata = fs::metadata(path).map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect bound Unix HTTP socket")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to inspect bound Unix HTTP socket")
+                .with_source(source)
         })?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -668,7 +683,7 @@ fn remove_owned_path(
 }
 
 #[cfg(unix)]
-fn reclaim_orphaned_staging_directories(parent: &Path, owner_uid: u32) -> Result<(), AtmError> {
+fn reclaim_orphaned_staging_directories(parent: &Path, owner_uid: u32) -> Result<(), Error> {
     reclaim_orphaned_staging_directories_with(
         parent,
         owner_uid,
@@ -683,15 +698,17 @@ fn reclaim_orphaned_staging_directories_with(
     owner_uid: u32,
     now: std::time::SystemTime,
     mut remove_directory: impl FnMut(&Path) -> std::io::Result<()>,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     use std::fs;
     // Runtime composition holds UnixSocketStartupLock while it calls the
     // listener binder.  Thus a matching old directory cannot belong to a
     // concurrently-starting daemon.  Require both our private name and owner
     // before reclaiming crash leftovers.
     let entries = fs::read_dir(parent).map_err(|source| {
-        AtmError::daemon_unavailable("failed to scan Unix HTTP socket staging directories")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to scan Unix HTTP socket staging directories",
+        )
+        .with_source(source)
     })?;
     let mut entries: Vec<_> = entries.collect();
     entries.sort_by_key(|entry| {
@@ -703,15 +720,17 @@ fn reclaim_orphaned_staging_directories_with(
     for entry in entries {
         let result = entry
             .map_err(|source| {
-                AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
-                    .with_cause(source)
+                atm_error::atm_daemon_unavailable_default(
+                    "failed to inspect Unix HTTP socket staging directory",
+                )
+                .with_source(source)
             })
             .and_then(|entry| {
                 reclaim_orphaned_staging_entry(&entry, owner_uid, now, &mut remove_directory)
             });
         if let Err(error) = result {
             tracing::warn!(
-                code = error.code().as_str(),
+                code = error.code().wire(),
                 action = "reclaim_orphaned_staging_directory",
                 "could not reclaim orphaned Unix socket staging directory"
             );
@@ -726,7 +745,7 @@ fn reclaim_orphaned_staging_entry(
     owner_uid: u32,
     now: std::time::SystemTime,
     remove_directory: &mut impl FnMut(&Path) -> std::io::Result<()>,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     use std::fs;
 
     let name = entry.file_name();
@@ -735,15 +754,17 @@ fn reclaim_orphaned_staging_entry(
     }
     let path = entry.path();
     let metadata = fs::symlink_metadata(&path).map_err(|source| {
-        AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging directory")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to inspect Unix HTTP socket staging directory",
+        )
+        .with_source(source)
     })?;
     if !metadata.file_type().is_dir() || !is_owned_by(&metadata, owner_uid) {
         return Ok(());
     }
     let modified = metadata.modified().map_err(|source| {
-        AtmError::daemon_unavailable("failed to inspect Unix HTTP socket staging age")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to inspect Unix HTTP socket staging age")
+            .with_source(source)
     })?;
     let Ok(age) = now.duration_since(modified) else {
         return Ok(());
@@ -752,10 +773,10 @@ fn reclaim_orphaned_staging_entry(
         return Ok(());
     }
     remove_directory(&path).map_err(|source| {
-        AtmError::daemon_unavailable(
+        atm_error::atm_daemon_unavailable_default(
             "failed to reclaim orphaned Unix HTTP socket staging directory",
         )
-        .with_cause(source)
+        .with_source(source)
     })
 }
 
@@ -883,7 +904,7 @@ mod tests {
 
         let error = UnixSocketStartupLock::acquire(&socket)
             .expect_err("second same-user start must not enter the recovery critical section");
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_SERVING_STATE_REJECTED");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_SERVING_STATE_REJECTED");
     }
 
     #[test]
@@ -894,7 +915,7 @@ mod tests {
         let rejected = std::path::PathBuf::from("x".repeat(UNIX_SOCKET_PATH_CAPACITY));
         let error = validate_unix_socket_path_length(&rejected)
             .expect_err("socket pathname must leave space for its terminating NUL");
-        assert_eq!(error.code().as_str(), "ATM_CONFIG_PARSE_FAILED");
+        assert_eq!(error.code().wire(), "ATM_CONFIG_PARSE_FAILED");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -970,7 +991,7 @@ mod tests {
             .await
             .expect_err("replacement identity must not be unlinked");
         assert_eq!(
-            error.code().as_str(),
+            error.code().wire(),
             "ATM_DAEMON_STALE_OWNER_RECOVERY_FAILED"
         );
         assert!(path.exists(), "replacement socket is retained");
@@ -1109,7 +1130,7 @@ mod tests {
             Ok(_) => panic!("a live socket must remain in place"),
             Err(error) => error,
         };
-        assert!(error.message().contains("already occupied"));
+        assert!(atm_error::render(&error).contains("already occupied"));
         assert!(path.exists(), "the live socket pathname is retained");
     }
 
@@ -1127,7 +1148,7 @@ mod tests {
             .await
             .expect_err("non-socket path cannot be reclaimed");
         assert_eq!(
-            error.code().as_str(),
+            error.code().wire(),
             "ATM_DAEMON_STALE_OWNER_RECOVERY_FAILED"
         );
         assert!(

@@ -4,6 +4,7 @@
 //! connectors are deliberately introduced by AL.5--AL.7.  It owns the one
 //! route-body encoder and result decoder used after a connector is selected.
 
+use sc_error::Error;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -18,7 +19,7 @@ use atm_core::api::{
     encode_http_request,
 };
 use atm_core::boundary;
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::local_http::{LOCAL_CAPABILITY_HEADER, LocalCapability, LocalHttpEndpointRecord};
 use atm_core::protocol::{RequestEnvelope, RequestId, next_request_id};
 use atm_core::schema::AtmMessageId;
@@ -75,14 +76,14 @@ pub fn direct_peer_port() -> NonZeroU16 {
 /// becomes the public ATM error contract. Keeping the stage explicit prevents
 /// connector implementations from silently collapsing DNS, TLS, write, and
 /// cancellation failures into an indistinguishable generic transport error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum HttpRuntimeClientFailure {
-    EndpointRecord(AtmError),
+    EndpointRecord(Error),
     Connect(String),
     PeerConnect { target: String, cause: String },
     PeerRequestWrite { target: String, cause: String },
     RequestWrite(String),
-    ResponseDecode(AtmError),
+    ResponseDecode(Error),
     Cancelled,
     Timeout,
     PeerConnectTimeout { target: String, cause: String },
@@ -116,42 +117,42 @@ impl HttpRuntimeClientFailure {
         }
     }
 
-    pub(crate) fn into_atm_error(self) -> AtmError {
+    pub(crate) fn into_atm_error(self) -> Error {
         match self {
             Self::EndpointRecord(error) => error,
-            Self::Connect(cause) => AtmError::daemon_unavailable(
+            Self::Connect(cause) => atm_error::atm_daemon_unavailable_default(
                 "HTTP client could not connect to the configured daemon endpoint",
             )
-            .with_cause(cause),
+            .with_source(cause),
             // The HTTP boundary redacts `cause`, so the connect diagnosis is
             // carried in the public message: it is the only thing an
             // operator can act on (which address failed and why), and it
             // never contains message bodies, recipients, or credentials.
-            Self::PeerConnect { target, cause } => AtmError::remote_delivery_unconfirmed(format!(
+            Self::PeerConnect { target, cause } => atm_error::remote_delivery_unconfirmed(format!(
                 "HTTP client could not connect to direct peer `{target}`: {cause}"
             ))
-            .with_cause(cause),
-            Self::PeerRequestWrite { target, cause } => AtmError::remote_delivery_unconfirmed(
+            .with_source(cause),
+            Self::PeerRequestWrite { target, cause } => atm_error::remote_delivery_unconfirmed(
                 format!("HTTP client could not confirm acceptance by direct peer `{target}`"),
             )
-            .with_cause(cause),
-            Self::RequestWrite(cause) => AtmError::daemon_may_have_executed(
+            .with_source(cause),
+            Self::RequestWrite(cause) => atm_error::atm_daemon_may_have_executed(
                 "HTTP client could not confirm whether the daemon accepted the request",
             )
-            .with_cause(cause),
+            .with_source(cause),
             Self::ResponseDecode(error) => error,
-            Self::Cancelled => AtmError::new(
-                AtmErrorCode::WaitTimeout,
+            Self::Cancelled => atm_error::from_code_with_defaults(
+                atm_error::ATM_WAIT_TIMEOUT,
                 "HTTP client request was cancelled before a response arrived",
             ),
-            Self::Timeout => AtmError::new(
-                AtmErrorCode::WaitTimeout,
+            Self::Timeout => atm_error::from_code_with_defaults(
+                atm_error::ATM_WAIT_TIMEOUT,
                 "HTTP client request exceeded its absolute request budget",
             ),
-            Self::PeerConnectTimeout { target, cause } => AtmError::remote_delivery_unconfirmed(format!(
+            Self::PeerConnectTimeout { target, cause } => atm_error::remote_delivery_unconfirmed(format!(
                 "HTTP client could not connect to direct peer `{target}` before its request budget elapsed"
             ))
-            .with_cause(cause),
+            .with_source(cause),
         }
     }
 }
@@ -162,7 +163,7 @@ impl HttpRuntimeClientFailure {
 pub fn loopback_tcp_client(
     endpoint_record_path: impl AsRef<Path>,
     request_timeout: Duration,
-) -> Result<Arc<dyn DaemonApiClient>, AtmError> {
+) -> Result<Arc<dyn DaemonApiClient>, Error> {
     let connector = LoopbackTcpConnector::new(endpoint_record_path.as_ref())?;
     Ok(Arc::new(HttpRuntimeClient::new(
         Arc::new(connector),
@@ -181,7 +182,7 @@ pub async fn diagnostics_query(
     endpoint_record_path: impl AsRef<Path>,
     query: atm_core::observability_counters::DiagnosticTimelineQuery,
     request_timeout: Duration,
-) -> Result<atm_core::observability_counters::DiagnosticTimelineResponse, AtmError> {
+) -> Result<atm_core::observability_counters::DiagnosticTimelineResponse, Error> {
     let mut url = reqwest::Url::parse("http://localhost/v1/diagnostics").expect("constant URL");
     {
         let mut params = url.query_pairs_mut();
@@ -216,8 +217,10 @@ pub async fn diagnostics_query(
     let body = crate::loopback_read::get_json(endpoint_record_path.as_ref(), path, request_timeout)
         .await?;
     serde_json::from_slice(&body).map_err(|error| {
-        AtmError::daemon_unavailable("daemon returned an invalid diagnostic timeline response")
-            .with_cause(error)
+        atm_error::atm_daemon_unavailable_default(
+            "daemon returned an invalid diagnostic timeline response",
+        )
+        .with_source(error)
     })
 }
 
@@ -231,14 +234,14 @@ pub fn direct_peer_tcp_client(
     host: HostName,
     port: NonZeroU16,
     request_timeout: Duration,
-) -> Result<Arc<dyn DaemonApiClient + Send + Sync>, AtmError> {
+) -> Result<Arc<dyn DaemonApiClient + Send + Sync>, Error> {
     let connector = DirectPeerTcpConnector::new(shared_direct_peer_client()?, host, port);
     Ok(peer_write_client(connector, request_timeout))
 }
 
 /// Builds the process-owned plaintext peer client. Cloning this handle is
 /// cheap and keeps reqwest's connection pool alive across canonical writes.
-pub fn shared_direct_peer_client() -> Result<reqwest::Client, AtmError> {
+pub fn shared_direct_peer_client() -> Result<reqwest::Client, Error> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         // Same address ordering as the pooled connector: scope-less
@@ -246,7 +249,8 @@ pub fn shared_direct_peer_client() -> Result<reqwest::Client, AtmError> {
         .dns_resolver(Arc::new(crate::peer_dial::OrderedPeerResolver))
         .build()
         .map_err(|source| {
-            AtmError::config("failed to build direct peer HTTP client").with_cause(source)
+            atm_error::atm_config_parse_failed("failed to build direct peer HTTP client")
+                .with_source(source)
         })
 }
 
@@ -285,7 +289,7 @@ where
 pub fn selected_write_transport<'client>(
     _request: &SendRequest,
     same_host_transport: &Arc<dyn DaemonApiClient + Send + Sync + 'client>,
-) -> Result<Arc<dyn DaemonApiClient + Send + Sync + 'client>, AtmError> {
+) -> Result<Arc<dyn DaemonApiClient + Send + Sync + 'client>, Error> {
     Ok(Arc::clone(same_host_transport))
 }
 
@@ -298,11 +302,11 @@ pub fn selected_write_transport<'client>(
 pub fn preferred_local_client(
     endpoint_record_path: impl AsRef<Path>,
     request_timeout: Duration,
-) -> Result<Arc<dyn DaemonApiClient>, AtmError> {
+) -> Result<Arc<dyn DaemonApiClient>, Error> {
     #[cfg(unix)]
     {
         let runtime_directory = endpoint_record_path.as_ref().parent().ok_or_else(|| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "local HTTP endpoint record has no runtime directory for Unix socket selection",
             )
         })?;
@@ -331,11 +335,11 @@ pub fn preferred_local_client(
 /// async request exchange and never performs daemon I/O.
 #[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix checks directory uid; Windows has no uid check: loopback_tcp_client uses the endpoint-record capability (crates/atm-http-runtime/src/client.rs).")]
 #[cfg(unix)]
-fn runtime_directory_is_root_owned(runtime_directory: &Path) -> Result<bool, AtmError> {
+fn runtime_directory_is_root_owned(runtime_directory: &Path) -> Result<bool, Error> {
     Ok(std::fs::metadata(runtime_directory)
         .map_err(|source| {
-            AtmError::daemon_unavailable("failed to inspect local runtime directory")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to inspect local runtime directory")
+                .with_source(source)
         })?
         .uid()
         == 0)
@@ -464,7 +468,7 @@ impl<Connector> DaemonApiClient for PeerWriteClient<Connector>
 where
     Connector: HttpRuntimeConnector + 'static,
 {
-    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    async fn execute(&self, request: ApiRequest) -> Result<ApiResponse, Error> {
         execute_peer_write(&self.client, request).await
     }
 }
@@ -472,9 +476,9 @@ where
 async fn execute_peer_write<Connector: HttpRuntimeConnector>(
     client: &HttpRuntimeClient<Connector>,
     request: ApiRequest,
-) -> Result<ApiResponse, AtmError> {
+) -> Result<ApiResponse, Error> {
     let RequestEnvelope::Write(write) = request.into_inner() else {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "direct peer HTTP transport accepts canonical write requests only",
         ));
     };
@@ -642,8 +646,10 @@ async fn collect_opaque_peer_response(
         .await
         .map_err(|source| {
             HttpRuntimeClientFailure::ResponseDecode(
-                AtmError::daemon_unavailable("failed to read opaque peer HTTP response body")
-                    .with_cause(source),
+                atm_error::atm_daemon_unavailable_default(
+                    "failed to read opaque peer HTTP response body",
+                )
+                .with_source(source),
             )
         })?
         .to_bytes();
@@ -698,7 +704,7 @@ pub(crate) fn peer_connect_deadline_failure(
 }
 
 impl LoopbackTcpConnector {
-    pub(crate) fn new(endpoint_record_path: &Path) -> Result<Self, AtmError> {
+    pub(crate) fn new(endpoint_record_path: &Path) -> Result<Self, Error> {
         // Build-and-discard once so a client construction error (for
         // example an unsupported TLS backend) still fails fast at connector
         // construction time instead of surfacing from the first `exchange`
@@ -809,8 +815,10 @@ async fn load_active_loopback_endpoint(
         .await
         .map_err(|source| {
             HttpRuntimeClientFailure::EndpointRecord(
-                AtmError::daemon_unavailable("loopback endpoint lookup task ended unexpectedly")
-                    .with_cause(source),
+                atm_error::atm_daemon_unavailable_default(
+                    "loopback endpoint lookup task ended unexpectedly",
+                )
+                .with_source(source),
             )
         })?
 }
@@ -839,14 +847,14 @@ fn load_active_loopback_endpoint_blocking(
             ));
         }
         HttpRuntimeClientFailure::EndpointRecord(
-            AtmError::daemon_unavailable("failed to read local HTTP endpoint record")
-                .with_cause(source),
+            atm_error::atm_daemon_unavailable_default("failed to read local HTTP endpoint record")
+                .with_source(source),
         )
     })?;
     let record: LocalHttpEndpointRecord = serde_json::from_slice(&contents).map_err(|source| {
         HttpRuntimeClientFailure::EndpointRecord(
-            AtmError::daemon_unavailable("failed to parse local HTTP endpoint record")
-                .with_cause(source),
+            atm_error::atm_daemon_unavailable_default("failed to parse local HTTP endpoint record")
+                .with_source(source),
         )
     })?;
     let capability = record
@@ -857,7 +865,7 @@ fn load_active_loopback_endpoint_blocking(
             .map_err(HttpRuntimeClientFailure::EndpointRecord)?;
     if record.daemon_instance_id != owner_instance_id {
         return Err(HttpRuntimeClientFailure::EndpointRecord(
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "local HTTP endpoint record belongs to a different daemon instance",
             ),
         ));
@@ -866,13 +874,13 @@ fn load_active_loopback_endpoint_blocking(
         .ipv4_loopback
         .or(record.ipv6_loopback)
         .ok_or_else(|| {
-            HttpRuntimeClientFailure::EndpointRecord(AtmError::local_http_endpoint_missing(
+            HttpRuntimeClientFailure::EndpointRecord(atm_error::atm_local_http_endpoint_missing(
                 "local HTTP endpoint record has no loopback endpoint",
             ))
         })?;
     if !endpoint.ip().is_loopback() {
         return Err(HttpRuntimeClientFailure::EndpointRecord(
-            AtmError::local_http_endpoint_non_loopback(
+            atm_error::atm_local_http_endpoint_non_loopback(
                 "local HTTP endpoint record contains a non-loopback address",
             ),
         ));
@@ -884,10 +892,11 @@ fn load_active_loopback_endpoint_blocking(
 ///
 /// Implementations own only endpoint/DNS resolution, connection, TLS, request
 /// write, and response read. They must preserve the supplied absolute deadline
-/// and return the existing [`AtmError`] vocabulary with their concrete cause.
+/// and return the existing [`Error`] vocabulary with their concrete cause.
 /// This is a connector seam, not a second ATM client boundary.
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::collections::VecDeque;
     use std::num::NonZeroU16;
     use std::path::PathBuf;
@@ -897,7 +906,7 @@ mod tests {
 
     use async_trait::async_trait;
     use atm_core::api::{ApiRequest, DaemonApiClient, HttpRequest, RequestDeadline};
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::protocol::{RequestEnvelope, ResponseEnvelope, SendResponseEnvelope};
     use atm_core::send::{SendCommandOutcome, SendMessageSource, SendRequest};
     use atm_core::test_support::{TEST_RECIPIENT, TEST_SENDER, TEST_TEAM};
@@ -950,11 +959,8 @@ mod tests {
 
     #[async_trait]
     impl DaemonApiClient for LocalOnlyClient {
-        async fn execute(
-            &self,
-            _request: ApiRequest,
-        ) -> Result<atm_core::api::ApiResponse, AtmError> {
-            Err(AtmError::daemon_unavailable(
+        async fn execute(&self, _request: ApiRequest) -> Result<atm_core::api::ApiResponse, Error> {
+            Err(atm_error::atm_daemon_unavailable_default(
                 "test local transport is not invoked",
             ))
         }
@@ -1144,7 +1150,7 @@ mod tests {
             )
             .await
             .expect_err("expired budget must refuse before connector dispatch");
-        assert_eq!(error.code(), AtmErrorCode::WaitTimeout);
+        assert_eq!(error.code(), atm_error::ATM_WAIT_TIMEOUT);
         assert!(connector.requests.lock().expect("requests").is_empty());
     }
 
@@ -1256,7 +1262,9 @@ mod tests {
     #[test]
     fn only_pre_send_failures_allow_reconnect() {
         let reconnect_eligible = [
-            HttpRuntimeClientFailure::EndpointRecord(AtmError::daemon_unavailable("missing")),
+            HttpRuntimeClientFailure::EndpointRecord(atm_error::atm_daemon_unavailable_default(
+                "missing",
+            )),
             HttpRuntimeClientFailure::Connect("refused".to_owned()),
         ];
         for failure in reconnect_eligible {
@@ -1273,7 +1281,9 @@ mod tests {
                 cause: "reset mid-write".to_owned(),
             },
             HttpRuntimeClientFailure::RequestWrite("reset mid-write".to_owned()),
-            HttpRuntimeClientFailure::ResponseDecode(AtmError::daemon_unavailable("bad body")),
+            HttpRuntimeClientFailure::ResponseDecode(atm_error::atm_daemon_unavailable_default(
+                "bad body",
+            )),
             HttpRuntimeClientFailure::Cancelled,
             HttpRuntimeClientFailure::Timeout,
             HttpRuntimeClientFailure::PeerConnectTimeout {
@@ -1342,7 +1352,7 @@ mod tests {
             .await
             .expect_err("a second pre-send failure must not trigger another retry");
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(connector.requests.lock().expect("requests").len(), 2);
         assert_eq!(connector.reconnects.load(Ordering::SeqCst), 1);
     }
@@ -1353,7 +1363,7 @@ mod tests {
             endpoint_record_path: PathBuf::from("unused-test-endpoint-record"),
             transport: RwLock::new(None),
         });
-        let generation = TransportGeneration::Loopback(Ulid::new());
+        let generation = TransportGeneration::Loopback(Ulid::generate());
         let transports = std::thread::scope(|scope| {
             (0..8)
                 .map(|_| {
@@ -1710,11 +1720,13 @@ mod tests {
     #[tokio::test]
     async fn response_status_preserves_the_adr_032_error_body() {
         let connector = Arc::new(RecordingConnector::default());
-        let expected = AtmError::validation("rejected by server");
+        let expected = atm_error::atm_message_validation_failed_default("rejected by server");
         connector.responses.lock().expect("responses").push_back(Ok(
             axum::http::Response::builder()
                 .status(400)
-                .body(serde_json::to_vec(&expected).expect("encode error"))
+                .body(
+                    serde_json::to_vec(&atm_error::ErrorWire::of(&expected)).expect("encode error"),
+                )
                 .expect("response"),
         ));
         let client = HttpRuntimeClient::new(connector, Duration::from_secs(1));
@@ -1725,7 +1737,7 @@ mod tests {
             .expect("typed error is a response");
 
         assert!(
-            matches!(response.into_inner(), ResponseEnvelope::Error(error) if error == expected)
+            matches!(response.into_inner(), ResponseEnvelope::Error(error) if atm_error::ErrorWire::of(&error) == atm_error::ErrorWire::of(&expected))
         );
     }
 
@@ -1745,7 +1757,7 @@ mod tests {
             .await
             .expect_err("malformed response must not be accepted");
 
-        assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+        assert_eq!(error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
     }
 
     #[tokio::test]
@@ -1754,13 +1766,13 @@ mod tests {
             (
                 "connect/refusal/network reachability",
                 HttpRuntimeClientFailure::Connect("connection refused".to_owned()),
-                AtmErrorCode::DaemonUnavailable,
+                atm_error::ATM_DAEMON_UNAVAILABLE,
                 "connect",
             ),
             (
                 "request write",
                 HttpRuntimeClientFailure::RequestWrite("broken pipe".to_owned()),
-                AtmErrorCode::DaemonMayHaveExecuted,
+                atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED,
                 "confirm",
             ),
             (
@@ -1769,13 +1781,13 @@ mod tests {
                     target: "peer.example.test:43101".to_owned(),
                     cause: "DNS lookup failed".to_owned(),
                 },
-                AtmErrorCode::RemoteDeliveryUnconfirmed,
+                atm_error::REMOTE_DELIVERY_UNCONFIRMED,
                 "direct peer",
             ),
             (
                 "cancellation",
                 HttpRuntimeClientFailure::Cancelled,
-                AtmErrorCode::WaitTimeout,
+                atm_error::ATM_WAIT_TIMEOUT,
                 "cancelled",
             ),
             (
@@ -1784,7 +1796,7 @@ mod tests {
                     target: "peer.example.test:43101".to_owned(),
                     cause: "request budget elapsed".to_owned(),
                 },
-                AtmErrorCode::RemoteDeliveryUnconfirmed,
+                atm_error::REMOTE_DELIVERY_UNCONFIRMED,
                 "direct peer",
             ),
         ] {
@@ -1803,7 +1815,7 @@ mod tests {
 
             assert_eq!(error.code(), code, "{cause}");
             assert!(
-                error.message().contains(recovery_fragment),
+                atm_error::render(&error).contains(recovery_fragment),
                 "{cause}: {error}"
             );
         }
@@ -1826,7 +1838,7 @@ mod tests {
             .await
             .expect_err("a direct connection failure must reach the caller");
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
             connector.requests.lock().expect("requests").len(),
             1,
@@ -1842,28 +1854,28 @@ mod tests {
         )
         .into_atm_error();
 
-        assert_eq!(error.code(), AtmErrorCode::RemoteDeliveryUnconfirmed);
+        assert_eq!(error.code(), atm_error::REMOTE_DELIVERY_UNCONFIRMED);
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .starts_with("HTTP client could not connect to direct peer `rand-m5:43101`"),
             "the direct peer authority is shown before recovery guidance"
         );
         assert!(
-            !error.message().contains("configured daemon endpoint"),
+            !atm_error::render(&error).contains("configured daemon endpoint"),
             "a host-qualified send must not claim the local daemon failed"
         );
         assert!(
-            !error.message().contains("restore the single local daemon"),
+            !atm_error::render(&error).contains("restore the single local daemon"),
             "the recovery action must not direct the caller to repair a healthy local daemon"
         );
-        assert_eq!(error.cause(), Some("DNS lookup failed"));
+        assert_eq!(
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
+            Some("DNS lookup failed")
+        );
         assert!(
-            error
-                .message()
-                .contains("`rand-m5:43101`: DNS lookup failed"),
+            atm_error::render(&error).contains("`rand-m5:43101`: DNS lookup failed"),
             "the connect diagnosis survives HTTP cause redaction via the message: {}",
-            error.message()
+            atm_error::render(&error)
         );
     }
 
@@ -1875,9 +1887,12 @@ mod tests {
         )
         .into_atm_error();
 
-        assert_eq!(error.code(), AtmErrorCode::RemoteDeliveryUnconfirmed);
-        assert!(error.message().contains("confirm acceptance"));
-        assert_eq!(error.cause(), Some("connection reset after write"));
+        assert_eq!(error.code(), atm_error::REMOTE_DELIVERY_UNCONFIRMED);
+        assert!(atm_error::render(&error).contains("confirm acceptance"));
+        assert_eq!(
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
+            Some("connection reset after write")
+        );
     }
 
     #[test]
@@ -1886,17 +1901,17 @@ mod tests {
             direct_peer_connection_failure("rand-m5:43101", HttpRuntimeClientFailure::Timeout)
                 .into_atm_error();
 
-        assert_eq!(error.code(), AtmErrorCode::RemoteDeliveryUnconfirmed);
-        assert!(error.message().contains("rand-m5:43101"));
-        assert!(error.message().contains("confirm acceptance"));
+        assert_eq!(error.code(), atm_error::REMOTE_DELIVERY_UNCONFIRMED);
+        assert!(atm_error::render(&error).contains("rand-m5:43101"));
+        assert!(atm_error::render(&error).contains("confirm acceptance"));
     }
 
     #[test]
     fn local_post_send_timeout_is_daemon_uncertainty() {
         let error = local_request_timeout_failure("loopback endpoint").into_atm_error();
 
-        assert_eq!(error.code(), AtmErrorCode::DaemonMayHaveExecuted);
-        assert!(error.message().contains("could not confirm"));
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED);
+        assert!(atm_error::render(&error).contains("could not confirm"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1927,8 +1942,8 @@ mod tests {
             .await
             .expect("timeout task completes")
             .expect_err("request must time out");
-        assert_eq!(error.code(), AtmErrorCode::WaitTimeout);
-        assert!(error.message().contains("request budget"));
+        assert_eq!(error.code(), atm_error::ATM_WAIT_TIMEOUT);
+        assert!(atm_error::render(&error).contains("request budget"));
     }
 
     #[test]
@@ -1940,15 +1955,15 @@ mod tests {
         );
         let error = connector.deadline_elapsed().into_atm_error();
 
-        assert_eq!(error.code(), AtmErrorCode::RemoteDeliveryUnconfirmed);
+        assert_eq!(error.code(), atm_error::REMOTE_DELIVERY_UNCONFIRMED);
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .starts_with("HTTP client could not connect to direct peer `unresolvable.example:43101` before its request budget elapsed")
         );
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .as_deref()
                 .is_some_and(|cause| cause.contains("unresolvable.example")),
             "the configured peer authority is retained for recovery"
         );

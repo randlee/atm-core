@@ -10,7 +10,7 @@ use atm_storage::{TemplateFrontmatter, TemplateOutputFormat, TemplateSha};
 use serde_json::{Map, Value};
 
 use crate::boundary::sealed;
-use crate::error::AtmError;
+use sc_error::Error;
 
 /// Core-owned port for inspected and rendered template source.
 ///
@@ -28,15 +28,15 @@ pub trait TemplateComposer: sealed::Sealed + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the source cannot be decoded or inspected by
+    /// Returns [`Error`] when the source cannot be decoded or inspected by
     /// the approved template implementation.
-    fn inspect(&self, source: &TemplateSource) -> Result<TemplateInspection, AtmError>;
+    fn inspect(&self, source: &TemplateSource) -> Result<TemplateInspection, Error>;
 
     /// Render a file-backed template while confining every dependency to `root`.
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the template cannot be rendered or a
+    /// Returns [`Error`] when the template cannot be rendered or a
     /// dependency is missing, escapes `root`, or violates the adapter's
     /// renderer contract.
     fn render_within_root(
@@ -44,20 +44,20 @@ pub trait TemplateComposer: sealed::Sealed + Send + Sync {
         template: &TemplateSource,
         vars: &Map<String, Value>,
         root: &TemplateRoot,
-    ) -> Result<RenderedBody, AtmError>;
+    ) -> Result<RenderedBody, Error>;
 
     /// Render a stored source only after parser-backed dependency rejection.
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] before loader or filesystem access when the source
+    /// Returns [`Error`] before loader or filesystem access when the source
     /// contains an include, import, or from-import statement. Returns an error
     /// when a dependency-free source cannot be rendered.
     fn render_without_includes(
         &self,
         source: &TemplateSource,
         vars: &Map<String, Value>,
-    ) -> Result<RenderedBody, AtmError>;
+    ) -> Result<RenderedBody, Error>;
 }
 
 /// Complete raw source of a template file.

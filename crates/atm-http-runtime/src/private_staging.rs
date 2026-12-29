@@ -21,7 +21,7 @@ pub(crate) fn allocate<T>(
         // creation, while this 60-bit prefix of a ULID makes pre-creation
         // collision/DoS attacks infeasible without exhausting the UDS path
         // budget on macOS.
-        let id = ulid::Ulid::new().to_string();
+        let id = ulid::Ulid::generate().to_string();
         let path = parent.join(format!(".atm-{kind}-{}", &id[..12]));
         match create(&path) {
             Ok(value) => return Ok((path, value)),

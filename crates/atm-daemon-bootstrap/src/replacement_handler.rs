@@ -16,7 +16,7 @@ use atm_core::api::RequestDeadline;
 use atm_core::atm_temp::ProcessEnvSource;
 use atm_core::boundary::HookRunner;
 use atm_core::doctor::{HerdrEndpointDoctor, HerdrEndpointObservation, HerdrRosterMember};
-use atm_core::error::AtmError;
+
 use atm_core::observability::ObservabilityPort;
 use atm_core::peer_wire::PeerWireMode;
 use atm_core::team_admin::MembersList;
@@ -246,7 +246,7 @@ pub(crate) fn build_replacement_handler(
             BareCliRuntime,
         ) -> ReceivedHookTransports,
     >,
-) -> Result<ReplacementHandler, AtmError> {
+) -> Result<ReplacementHandler, sc_error::Error> {
     let ReplacementHandlerConfig {
         observability,
         selector_factory,
@@ -333,7 +333,7 @@ fn compose_storage_router(
     #[cfg(feature = "test-support")] controlled_hook_deadline: Option<
         Arc<crate::hook_runner::ControlledHookDeadline>,
     >,
-) -> Result<ComposedStorageRouter, AtmError> {
+) -> Result<ComposedStorageRouter, sc_error::Error> {
     let snapshot = Arc::new(ActiveHookSnapshot::deferred(
         assembly.service_runtime.hook_registration_store()?,
     ));
@@ -424,7 +424,7 @@ fn build_queue_wake_pump(
     runtime_health: RuntimeHealth,
     herdr_process: Arc<dyn HerdrProcessAdapter>,
     daemon_home: PathBuf,
-) -> Result<Arc<HerdrQueueWakePump>, AtmError> {
+) -> Result<Arc<HerdrQueueWakePump>, sc_error::Error> {
     let pump = HerdrQueueWakePump::new(
         assembly.service_runtime.clone(),
         selector,
@@ -477,7 +477,7 @@ pub(crate) mod queue_wake_probe {
 fn build_doctor_projection(
     assembly: &RuntimeAssembly,
     observability: Arc<dyn ObservabilityPort + Send + Sync>,
-) -> Result<StorageDoctorProjection, AtmError> {
+) -> Result<StorageDoctorProjection, sc_error::Error> {
     StorageDoctorProjection::start(
         DoctorProjectionConfig {
             reader_lanes: assembly.reader_lanes,

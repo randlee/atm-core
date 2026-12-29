@@ -9,7 +9,7 @@ pub(super) fn execute_acknowledgement_with_fence(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     super::super::message_admission::validate_cron_generation_fence(provenance, connection)?;
     execute_acknowledgement(source, builder, connection, cache, target)
 }
@@ -27,7 +27,7 @@ pub(super) fn execute_task_move_with_fence(
     provenance: MessageWriteOrigin,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     super::super::message_admission::validate_cron_generation_fence(provenance, connection)?;
     super::super::task_ops::apply_task_move(
         details.team,
@@ -51,7 +51,7 @@ pub(super) fn execute_admit_template_message(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     admission.validate()?;
     match super::super::message_admission::execute_upsert_message(
         &admission.record,
@@ -94,7 +94,7 @@ pub(super) fn execute_admit_template_message(
                 task_events,
             })
         }
-        other => Err(AtmError::daemon_unavailable(format!(
+        other => Err(atm_error::atm_daemon_unavailable_default(format!(
             "sqlite writer returned the wrong result while admitting a template message: {other:?}"
         ))),
     }

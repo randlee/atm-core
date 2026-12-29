@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ impl SqlitePeerConfigStore {
 impl atm_storage::contract::sealed::Sealed for SqlitePeerConfigStore {}
 
 impl PeerConfigStore for SqlitePeerConfigStore {
-    fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, atm_storage::AtmError> {
+    fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, Error> {
         let db = Arc::clone(&self.db);
         self.db.read(move |connection| {
             let mut statement = connection
@@ -51,7 +52,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
         })
     }
 
-    fn save_interface(&self, interface: &HttpsInterface) -> Result<(), atm_storage::AtmError> {
+    fn save_interface(&self, interface: &HttpsInterface) -> Result<(), Error> {
         self.db.with_connection(|connection| {
             connection
                 .execute(
@@ -71,7 +72,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
         })
     }
 
-    fn remove_interface(&self, bind_addr: SocketAddr) -> Result<bool, atm_storage::AtmError> {
+    fn remove_interface(&self, bind_addr: SocketAddr) -> Result<bool, Error> {
         self.db.with_connection(|connection| {
             connection
                 .execute(
@@ -83,7 +84,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
         })
     }
 
-    fn local_certificate(&self) -> Result<Option<LocalCertificate>, atm_storage::AtmError> {
+    fn local_certificate(&self) -> Result<Option<LocalCertificate>, Error> {
         let db = Arc::clone(&self.db);
         let certificate = self.db.read(move |connection| {
             connection
@@ -106,10 +107,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
             .transpose()
     }
 
-    fn save_local_certificate(
-        &self,
-        certificate: &LocalCertificate,
-    ) -> Result<(), atm_storage::AtmError> {
+    fn save_local_certificate(&self, certificate: &LocalCertificate) -> Result<(), Error> {
         let fingerprint = certificate.fingerprint.as_str();
         let private_key_ref = certificate.private_key_ref.as_str();
         self.db.with_connection(|connection| {
@@ -127,7 +125,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
         })
     }
 
-    fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, atm_storage::AtmError> {
+    fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, Error> {
         let db = Arc::clone(&self.db);
         self.db.read(move |connection| {
             let mut statement = connection
@@ -154,7 +152,9 @@ impl PeerConfigStore for SqlitePeerConfigStore {
                         fingerprint: parse_fingerprint(fingerprint)?,
                         enabled: enabled != 0,
                         https_port: NonZeroU16::new(https_port).ok_or_else(|| {
-                            atm_storage::AtmError::validation("stored HTTPS peer port was zero")
+                            atm_error::atm_message_validation_failed_default(
+                                "stored HTTPS peer port was zero",
+                            )
                         })?,
                     })
                 })
@@ -162,7 +162,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
         })
     }
 
-    fn trusted_peer(&self, host: &HostName) -> Result<Option<TrustedPeer>, atm_storage::AtmError> {
+    fn trusted_peer(&self, host: &HostName) -> Result<Option<TrustedPeer>, Error> {
         let db = Arc::clone(&self.db);
         let host_key = host.clone();
         let peer = self.db.read(move |connection| {
@@ -181,14 +181,16 @@ impl PeerConfigStore for SqlitePeerConfigStore {
                 fingerprint: parse_fingerprint(fingerprint)?,
                 enabled: enabled != 0,
                 https_port: NonZeroU16::new(https_port).ok_or_else(|| {
-                    atm_storage::AtmError::validation("stored HTTPS peer port was zero")
+                    atm_error::atm_message_validation_failed_default(
+                        "stored HTTPS peer port was zero",
+                    )
                 })?,
             })
         })
         .transpose()
     }
 
-    fn save_trusted_peer(&self, peer: &TrustedPeer) -> Result<(), atm_storage::AtmError> {
+    fn save_trusted_peer(&self, peer: &TrustedPeer) -> Result<(), Error> {
         let fingerprint = peer.fingerprint.as_str();
         self.db.with_connection(|connection| {
             connection
@@ -210,7 +212,7 @@ impl PeerConfigStore for SqlitePeerConfigStore {
         })
     }
 
-    fn remove_trusted_peer(&self, host: &HostName) -> Result<bool, atm_storage::AtmError> {
+    fn remove_trusted_peer(&self, host: &HostName) -> Result<bool, Error> {
         self.db.with_connection(|connection| {
             connection
                 .execute(
@@ -223,25 +225,28 @@ impl PeerConfigStore for SqlitePeerConfigStore {
     }
 }
 
-fn parse_bind_addr(value: &str) -> Result<SocketAddr, atm_storage::AtmError> {
+fn parse_bind_addr(value: &str) -> Result<SocketAddr, Error> {
     value.parse().map_err(|error| {
-        atm_storage::AtmError::validation(format!(
+        atm_error::atm_message_validation_failed_default(format!(
             "invalid stored HTTPS bind address `{value}`: {error}"
         ))
     })
 }
 
-fn parse_host(value: &str) -> Result<HostName, atm_storage::AtmError> {
+fn parse_host(value: &str) -> Result<HostName, Error> {
     value.parse().map_err(|error| {
-        atm_storage::AtmError::validation(format!("invalid stored peer host `{value}`: {error}"))
+        atm_error::atm_message_validation_failed_default(format!(
+            "invalid stored peer host `{value}`: {}",
+            atm_error::render(&error)
+        ))
     })
 }
 
-fn parse_fingerprint(value: String) -> Result<CertificateFingerprint, atm_storage::AtmError> {
+fn parse_fingerprint(value: String) -> Result<CertificateFingerprint, Error> {
     value.parse()
 }
 
-fn parse_private_key_ref(value: String) -> Result<PrivateKeyRef, atm_storage::AtmError> {
+fn parse_private_key_ref(value: String) -> Result<PrivateKeyRef, Error> {
     value.parse()
 }
 

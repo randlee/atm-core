@@ -92,7 +92,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           components: clippy, rustfmt
 
       - name: Install Python
@@ -204,7 +204,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           components: clippy, rustfmt
 
       - name: Check formatting
@@ -225,7 +225,7 @@ jobs:
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           components: clippy, rustfmt
 
       # Only develop/main save; PRs restore the default branch (develop) cache.
@@ -276,7 +276,7 @@ jobs:
         if: ${{ needs.ci-scope.outputs.runtime == 'true' }}
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           # Keep these components explicit even though this job only calls
           # maturin/cargo test. Without them, maturin's nested toolchain
           # resolution can race the hosted runner's preinstalled cargo-fmt
@@ -412,6 +412,7 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check maturin==1.14.1
           maturin build --locked -i python --manifest-path crates/atm-graft-python/Cargo.toml --out release-wheels
+          maturin build --locked -i python --manifest-path crates/atm-query-python/Cargo.toml --out release-wheels
           python -m pip wheel --no-deps --wheel-dir release-wheels crates/hermes-atm
 
       - name: Select host release atm-graft wheel
@@ -438,10 +439,11 @@ jobs:
 
           wheels = Path("release-wheels")
           graft = sorted(wheels.glob("atm_graft*.whl"))
+          query = sorted(wheels.glob("atm_query*.whl"))
           hermes = sorted(wheels.glob("hermes_atm*.whl"))
-          if len(graft) != 1 or len(hermes) != 1:
+          if len(graft) != 1 or len(query) != 1 or len(hermes) != 1:
               raise RuntimeError(
-                  f"expected one atm-graft and one hermes-atm wheel, found {graft=} {hermes=}"
+                  f"expected one wheel for each package, found {graft=} {query=} {hermes=}"
               )
           subprocess.run(
               [
@@ -457,11 +459,14 @@ jobs:
               check=True,
           )
           subprocess.run(
-              [sys.executable, "-m", "pip", "install", "--no-deps", str(graft[0]), str(hermes[0])],
+              [sys.executable, "-m", "pip", "install", "--no-deps", str(graft[0]), str(query[0]), str(hermes[0])],
               check=True,
           )
           subprocess.run(
-              [sys.executable, "-c", "import atm_graft, hermes_atm"], check=True
+              [sys.executable, "-c", "import atm_graft, atm_query, hermes_atm"], check=True
+          )
+          subprocess.run(
+              [sys.executable, "crates/atm-query-python/tests/wheel_smoke.py"], check=True
           )
 
       - name: Run Hermes graft steer boundary tests
@@ -573,7 +578,7 @@ jobs:
         with:
           command: build
           maturin-version: v1.14.1
-          rust-toolchain: "1.94.1"
+          rust-toolchain: "1.101.0"
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           container: ${{ matrix.container }}
@@ -597,7 +602,7 @@ jobs:
         with:
           command: build
           maturin-version: v1.14.1
-          rust-toolchain: "1.94.1"
+          rust-toolchain: "1.101.0"
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           container: ${{ matrix.container }}
@@ -690,7 +695,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.1"
+          toolchain: "1.101.0"
           # See the matching test-job setup above. Maturin resolves Rust
           # tooling during the sdist build; explicit components avoid the
           # hosted-runner rustfmt-preview `bin/cargo-fmt` install conflict.

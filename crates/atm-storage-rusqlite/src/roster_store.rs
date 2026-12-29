@@ -20,8 +20,9 @@ use atm_storage::contract::{
 };
 use atm_storage::roster_write_delta;
 use atm_storage::types::{AgentName, ModelName, PaneId, TeamName};
-use atm_storage::{AtmError, roster_unique_name_collision_error, roster_unique_name_collisions};
+use atm_storage::{roster_unique_name_collision_error, roster_unique_name_collisions};
 use rusqlite::{Connection, params};
+use sc_error::Error;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -37,7 +38,7 @@ struct StoredRosterMemberRow {
 }
 
 impl RosterStore for SqliteRosterStore {
-    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError> {
+    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error> {
         let members = self.db.with_connection(|connection| {
             let mut statement = connection
                 .prepare(
@@ -87,10 +88,10 @@ impl RosterStore for SqliteRosterStore {
         })
     }
 
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), AtmError> {
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
         let team = &roster.team_name;
         if roster.members.len() > MAX_CANONICAL_ROSTER_MEMBERS {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "roster-store replace rejected team {} because {} members exceeds the canonical roster cap of {}",
                 team,
                 roster.members.len(),
@@ -109,7 +110,7 @@ impl RosterStore for SqliteRosterStore {
                 .map_err(|error| self.db.error("failed to clear canonical team roster", error))?;
             for member in &roster.members {
                 if member.team_name != *team {
-                    return Err(AtmError::validation(format!(
+                    return Err(atm_error::atm_message_validation_failed_default(format!(
                         "roster-store replace rejected member {} because team_name {} did not match request team {}",
                         member.agent_name, member.team_name, team
                     ))
@@ -148,7 +149,7 @@ impl RosterStore for SqliteRosterStore {
         })
     }
 
-    fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+    fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
         self.db.with_connection(|connection| {
             let mut statement = connection
                 .prepare(
@@ -189,7 +190,7 @@ impl RosterStore for SqliteRosterStore {
         })
     }
 
-    fn unique_names(&self) -> Result<Vec<RosterUniqueName>, AtmError> {
+    fn unique_names(&self) -> Result<Vec<RosterUniqueName>, Error> {
         self.db
             .with_connection(|connection| load_unique_names(&self.db, connection, None))
     }
@@ -199,7 +200,7 @@ fn load_unique_names(
     db: &SharedDb,
     connection: &Connection,
     replacing_team: Option<&TeamName>,
-) -> Result<Vec<RosterUniqueName>, AtmError> {
+) -> Result<Vec<RosterUniqueName>, Error> {
     let mut statement = connection
         .prepare(
             "SELECT team_name, agent_name,
@@ -242,10 +243,10 @@ fn load_unique_names(
         let parsed = (|| {
             let team_name = team
                 .parse()
-                .map_err(|error: AtmError| ("team_name", error.to_string()))?;
+                .map_err(|error: Error| ("team_name", error.to_string()))?;
             let agent_name = agent
                 .parse()
-                .map_err(|error: AtmError| ("agent_name", error.to_string()))?;
+                .map_err(|error: Error| ("agent_name", error.to_string()))?;
             serde_json::from_str::<Map<String, Value>>(&metadata)
                 .map_err(|_| ("metadata_json", "invalid metadata object".to_owned()))?;
             RosterMemberKind::parse(&kind)
@@ -260,7 +261,7 @@ fn load_unique_names(
         })();
         if replacing_team.is_some_and(|current| current.as_str() != team) {
             names.push(parsed.map_err(|(column, error)| {
-                AtmError::validation(format!(
+                atm_error::atm_message_validation_failed_default(format!(
                     "invalid roster {column} for {team}/{agent}: {error}"
                 ))
             })?);
@@ -279,7 +280,7 @@ fn enforce_roster_unique_names(
     db: &SharedDb,
     transaction: &rusqlite::Transaction<'_>,
     roster: &RosterSnapshot,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let mut names = load_unique_names(db, transaction, Some(&roster.team_name))?;
     let proposed_names = roster
         .members
@@ -295,7 +296,7 @@ fn enforce_roster_unique_names(
         if !collisions.is_empty() {
             return Err(roster_unique_name_collision_error(&collisions));
         }
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "roster-store replace rejected team {} because the proposed roster contains the same member more than once; remove the duplicate (team, agent_name) entry from the roster payload before replace_roster",
             roster.team_name
         )));
@@ -437,7 +438,7 @@ mod tests {
                         [],
                     )
                     .map_err(|error| {
-                        AtmError::validation(format!("seed legacy collision: {error}"))
+                        atm_error::atm_message_validation_failed_default(format!("seed legacy collision: {error}"))
                     })?;
                 Ok(())
             })
@@ -465,7 +466,7 @@ mod tests {
                             ('team-b', 'quality', 'permanent', 'codex-cli', 'worker', '', '{}', 'now');",
                     )
                     .map_err(|error| {
-                        AtmError::validation(format!("seed legacy collisions: {error}"))
+                        atm_error::atm_message_validation_failed_default(format!("seed legacy collisions: {error}"))
                     })?;
                 Ok(())
             })
@@ -485,7 +486,7 @@ mod tests {
               ('good-team','bad-kind','invalid','codex-cli','worker','','{}','now'),
               ('good-team','../bad','permanent','codex-cli','worker','','{}','now'),
               ('../bad','valid','permanent','codex-cli','worker','','{}','now');")
-                .map_err(|e| AtmError::validation(e.to_string()))?;
+                .map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             Ok(())
         }).unwrap();
         let team: TeamName = "good-team".parse().unwrap();
@@ -527,7 +528,7 @@ mod tests {
             connection.execute_batch("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES
                 ('test-team','good','permanent','codex-cli','worker','','{}','now'),
                 ('test-team','bad','permanent','codex-cli','worker','','{','now');")
-                .map_err(|e| AtmError::validation(e.to_string()))?;
+                .map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             Ok(())
         }).unwrap();
         let team: TeamName = "test-team".parse().unwrap();
@@ -545,7 +546,7 @@ mod tests {
                         [],
                         |row| row.get::<_, i64>(0),
                     )
-                    .map_err(|e| AtmError::validation(e.to_string()))
+                    .map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))
             })
             .unwrap();
         assert_eq!(count, 1);
@@ -556,14 +557,14 @@ mod tests {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
         let store = &backend.roster_store;
         store.db.with_connection(|connection| {
-            let transaction = connection.transaction().map_err(|e| AtmError::validation(e.to_string()))?;
+            let transaction = connection.transaction().map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             for i in 0..=MAX_CANONICAL_ROSTER_MEMBERS {
                 transaction.execute(
                     "INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES (?1, ?2, 'permanent', 'codex-cli', 'worker', '', '{}', 'now')",
                     params!["cap-team", format!("member-{i:04}")],
-                ).map_err(|e| AtmError::validation(e.to_string()))?;
+                ).map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             }
-            transaction.commit().map_err(|e| AtmError::validation(e.to_string()))?;
+            transaction.commit().map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             Ok(())
         }).unwrap();
         let team: TeamName = "cap-team".parse().unwrap();
@@ -573,7 +574,7 @@ mod tests {
         );
         store.db.with_connection(|connection| {
             connection.execute("UPDATE team_roster SET metadata_json = x'ff' WHERE team_name = 'cap-team' AND agent_name = 'member-0000'", [])
-                .map_err(|e| AtmError::validation(e.to_string()))?;
+                .map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             Ok(())
         }).unwrap();
         assert!(
@@ -588,7 +589,7 @@ mod tests {
         let store = &backend.roster_store;
         store.db.with_connection(|connection| {
             connection.execute_batch("INSERT INTO team_roster(team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, updated_at) VALUES ('team-a', x'ff', 'permanent', 'codex-cli', 'worker', '', '{}', 'now');")
-                .map_err(|error| AtmError::validation(error.to_string()))?;
+                .map_err(|error| atm_error::atm_message_validation_failed_default(error.to_string()))?;
             Ok(())
         }).unwrap();
         assert!(
@@ -995,11 +996,15 @@ mod tests {
             if !case.expected_accept {
                 let error = result.expect_err(case.id);
                 assert!(
-                    error.message().contains("roster unique-name collision"),
+                    atm_error::render(&error).contains("roster unique-name collision"),
                     "{}: {error}",
                     case.id
                 );
-                assert!(error.message().contains("--alias"), "{}: {error}", case.id);
+                assert!(
+                    atm_error::render(&error).contains("--alias"),
+                    "{}: {error}",
+                    case.id
+                );
             }
         }
     }
@@ -1127,7 +1132,7 @@ mod tests {
         ]);
 
         assert_eq!(error.code(), expected.code());
-        assert_eq!(error.message(), expected.message());
+        assert_eq!(atm_error::render(&error), atm_error::render(&expected));
     }
 
     #[test]
@@ -1147,7 +1152,7 @@ mod tests {
             ))
             .expect_err("a new effective name reusing the collision is rejected");
 
-        assert!(error.message().contains("(team-a, alex)"));
+        assert!(atm_error::render(&error).contains("(team-a, alex)"));
         assert_eq!(
             store
                 .load_roster(&"team-b".parse().expect("team"))
@@ -1262,8 +1267,8 @@ mod tests {
                 vec![roster_member("team-b", "bob", None)],
             ))
             .expect_err("store boundary rejects a bypassing caller");
-        assert!(error.message().contains("(team-a, bob)"));
-        assert!(error.message().contains("(team-b, bob)"));
+        assert!(atm_error::render(&error).contains("(team-a, bob)"));
+        assert!(atm_error::render(&error).contains("(team-b, bob)"));
     }
 
     #[test]
@@ -1282,7 +1287,7 @@ mod tests {
         let error = store
             .save_roster(&imported)
             .expect_err("roster import uses the same durable enforcement");
-        assert!(error.message().contains("(team-a, bob)"));
+        assert!(atm_error::render(&error).contains("(team-a, bob)"));
     }
 
     #[test]
@@ -1373,6 +1378,6 @@ mod tests {
         };
 
         let error = store.save_roster(&roster).expect_err("mismatch");
-        assert!(error.message().contains("did not match request team"));
+        assert!(atm_error::render(&error).contains("did not match request team"));
     }
 }

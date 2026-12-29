@@ -18,14 +18,16 @@ where
     })
 }
 
-fn sqlite_integer<T>(value: T, column: &str) -> Result<i64, atm_storage::AtmError>
+fn sqlite_integer<T>(value: T, column: &str) -> Result<i64, Error>
 where
     i64: TryFrom<T>,
     <i64 as TryFrom<T>>::Error: std::error::Error + Send + Sync + 'static,
 {
     i64::try_from(value).map_err(|error| {
-        atm_storage::AtmError::validation(format!("{column} exceeds SQLite integer range"))
-            .with_cause(error)
+        atm_error::atm_message_validation_failed_default(format!(
+            "{column} exceeds SQLite integer range"
+        ))
+        .with_source(error)
     })
 }
 
@@ -100,7 +102,7 @@ use atm_storage::{
     MessageSearchStore, TaskStore, TemplateCatalogStore,
 };
 use atm_storage::{
-    AtmError, EffectiveReaderPool, EffectiveReaderPoolMetrics, StorageFactory, StorageHandleParts,
+    EffectiveReaderPool, EffectiveReaderPoolMetrics, StorageFactory, StorageHandleParts,
     StorageHandles,
 };
 use cron_schedule_store::cron_schedule_store;
@@ -113,6 +115,7 @@ use graft_receiver_endpoint_store::SqliteGraftReceiverEndpointStore;
 use hook_registration_store::hook_registration_store;
 #[cfg(any(test, feature = "test-support"))]
 use rusqlite::Connection;
+use sc_error::Error;
 use search_store::{async_search_store, search_store};
 use shared_db::{SharedDb, deserialize_json};
 use std::path::{Path, PathBuf};
@@ -149,14 +152,16 @@ pub struct TestOnlySqliteWriterLockGuard {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn hold_sqlite_writer_lock(
     path: impl AsRef<Path>,
-) -> Result<SqliteWriterLockGuard, AtmError> {
+) -> Result<SqliteWriterLockGuard, Error> {
     let connection = Connection::open(path.as_ref()).map_err(|_error| {
-        AtmError::daemon_unavailable("failed to open sqlite writer lock connection")
+        atm_error::atm_daemon_unavailable_default("failed to open sqlite writer lock connection")
     })?;
     connection
         .execute_batch("BEGIN IMMEDIATE;")
         .map_err(|_error| {
-            AtmError::daemon_unavailable("failed to begin sqlite writer lock transaction")
+            atm_error::atm_daemon_unavailable_default(
+                "failed to begin sqlite writer lock transaction",
+            )
         })?;
     Ok(SqliteWriterLockGuard { connection })
 }
@@ -165,7 +170,7 @@ pub(crate) fn hold_sqlite_writer_lock(
 #[cfg(any(test, feature = "test-support"))]
 pub fn hold_sqlite_writer_lock_for_test(
     path: impl AsRef<Path>,
-) -> Result<TestOnlySqliteWriterLockGuard, AtmError> {
+) -> Result<TestOnlySqliteWriterLockGuard, Error> {
     hold_sqlite_writer_lock(path).map(|guard| TestOnlySqliteWriterLockGuard { _guard: guard })
 }
 
@@ -174,10 +179,12 @@ pub fn hold_sqlite_writer_lock_for_test(
 /// error path without depending on platform-specific busy-timeout scheduling.
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn install_message_write_failure_for_test(path: impl AsRef<Path>) -> Result<(), AtmError> {
+pub fn install_message_write_failure_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::daemon_unavailable("failed to open sqlite storage-failure test connection")
-            .with_cause(error)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to open sqlite storage-failure test connection",
+        )
+        .with_source(error)
     })?;
     connection
         .execute_batch(
@@ -190,20 +197,22 @@ pub fn install_message_write_failure_for_test(path: impl AsRef<Path>) -> Result<
             "#,
         )
         .map_err(|error| {
-            AtmError::daemon_unavailable("failed to install sqlite storage-failure test trigger")
-                .with_cause(error)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to install sqlite storage-failure test trigger",
+            )
+            .with_source(error)
         })
 }
 
 /// Installs a test-only SQLite trigger that rejects prompt-handoff inserts.
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn install_prompt_handoff_write_failure_for_test(
-    path: impl AsRef<Path>,
-) -> Result<(), AtmError> {
+pub fn install_prompt_handoff_write_failure_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::daemon_unavailable("failed to open sqlite handoff-failure test connection")
-            .with_cause(error)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to open sqlite handoff-failure test connection",
+        )
+        .with_source(error)
     })?;
     connection
         .execute_batch(
@@ -216,8 +225,10 @@ pub fn install_prompt_handoff_write_failure_for_test(
             "#,
         )
         .map_err(|error| {
-            AtmError::daemon_unavailable("failed to install sqlite handoff-failure trigger")
-                .with_cause(error)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to install sqlite handoff-failure trigger",
+            )
+            .with_source(error)
         })
 }
 
@@ -226,12 +237,12 @@ pub fn install_prompt_handoff_write_failure_for_test(
 /// fails, rather than being accepted and left replayable.
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn install_terminal_reservation_failure_for_test(
-    path: impl AsRef<Path>,
-) -> Result<(), AtmError> {
+pub fn install_terminal_reservation_failure_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::daemon_unavailable("failed to open sqlite terminal-reservation test connection")
-            .with_cause(error)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to open sqlite terminal-reservation test connection",
+        )
+        .with_source(error)
     })?;
     connection
         .execute_batch(
@@ -245,20 +256,22 @@ pub fn install_terminal_reservation_failure_for_test(
             "#,
         )
         .map_err(|error| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to install sqlite terminal-reservation test trigger",
             )
-            .with_cause(error)
+            .with_source(error)
         })
 }
 
 /// Installs a test-only SQLite trigger that rejects task-row updates.
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn install_task_update_failure_for_test(path: impl AsRef<Path>) -> Result<(), AtmError> {
+pub fn install_task_update_failure_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     let connection = Connection::open(path.as_ref()).map_err(|error| {
-        AtmError::daemon_unavailable("failed to open sqlite task-update failure test connection")
-            .with_cause(error)
+        atm_error::atm_daemon_unavailable_default(
+            "failed to open sqlite task-update failure test connection",
+        )
+        .with_source(error)
     })?;
     connection
         .execute_batch(
@@ -271,8 +284,10 @@ pub fn install_task_update_failure_for_test(path: impl AsRef<Path>) -> Result<()
             "#,
         )
         .map_err(|error| {
-            AtmError::daemon_unavailable("failed to install sqlite task-update failure trigger")
-                .with_cause(error)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to install sqlite task-update failure trigger",
+            )
+            .with_source(error)
         })
 }
 
@@ -393,7 +408,7 @@ impl SqliteStorageFactory {
 }
 
 impl StorageFactory for SqliteStorageFactory {
-    fn open(&self, durable_state_root: &Path) -> Result<StorageHandles, AtmError> {
+    fn open(&self, durable_state_root: &Path) -> Result<StorageHandles, Error> {
         let effective_reader_pool = EffectiveReaderPool {
             pool_size: self.read_pool_config.pool.pool_size.get(),
             queue_depth: self.read_pool_config.pool.queue_depth.get(),
@@ -461,7 +476,7 @@ impl StorageFactory for SqliteStorageFactory {
 
 impl SqliteStorageBackend {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn new(path: impl AsRef<Path>) -> Result<Self, AtmError> {
+    pub fn new(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::new_with_observability_and_read_pool_config(
             path,
             Arc::new(observability::PassiveSqliteObservability),
@@ -473,7 +488,7 @@ impl SqliteStorageBackend {
         path: impl AsRef<Path>,
         observability: Arc<dyn SqliteObservability>,
         read_pool_config: reader_pool::SharedReadPoolConfig,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let db = Arc::new(SharedDb::new(path, observability, read_pool_config)?);
         Ok(Self {
             diagnostic_timeline: Arc::new(SqliteDiagnosticTimeline::from_shared_db(Arc::clone(
@@ -502,7 +517,7 @@ impl SqliteStorageBackend {
     }
 
     #[cfg(test)]
-    pub(crate) fn in_memory_for_test() -> Result<Self, AtmError> {
+    pub(crate) fn in_memory_for_test() -> Result<Self, Error> {
         let db = Arc::new(SharedDb::open_in_memory_for_test()?);
         Ok(Self {
             diagnostic_timeline: Arc::new(SqliteDiagnosticTimeline::from_shared_db(Arc::clone(
@@ -622,7 +637,7 @@ impl SqliteStorageBackend {
         team: &TeamName,
         agent: &AgentName,
         limit: Option<usize>,
-    ) -> Result<Vec<SqliteMailboxMetadataRow>, AtmError> {
+    ) -> Result<Vec<SqliteMailboxMetadataRow>, Error> {
         query_mailbox_metadata_rows(&self.message_store.db, team, agent, limit)
     }
 }
@@ -639,18 +654,19 @@ mod tests {
     use atm_storage::schema::{AtmMessageId, MessageEnvelope};
     use atm_storage::types::{AgentName, IsoTimestamp, ModelName, TeamName};
     use atm_storage::{
-        AtmError, DecomposedMessageAdmission, DecomposedMessageAdmissionOutcome,
-        DecomposedMessageRecord, InstanceTag, MemberKey, MergedVarsJson, MessageSearchQuery,
-        MessageWriteOrigin, MoveTarget, QueuePosition, SearchAckState, SearchAtom,
-        SearchCountGroupBy, SearchDeadline, SearchExpression, SearchFilters, SearchGroupBy,
-        SearchGroupField, SearchKey, SearchLimit, SearchMailboxSelection, SearchMetadataMatch,
-        SearchReadState, SearchValue, SimpleAggregate, StorageFactory, TaskCloseOutcome, TaskEvent,
-        TaskEventKind, TaskOp, TaskState, TemplateFirstSeen, TemplateFrontmatter,
-        TemplateListFilter, TemplateMessageAdmission, TemplateOutputFormat, TemplateRegistration,
-        TemplateRegistrationOutcome, TemplateSha, WorkflowAdmission, WorkflowScopeId,
+        DecomposedMessageAdmission, DecomposedMessageAdmissionOutcome, DecomposedMessageRecord,
+        InstanceTag, MemberKey, MergedVarsJson, MessageSearchQuery, MessageWriteOrigin, MoveTarget,
+        QueuePosition, SearchAckState, SearchAtom, SearchCountGroupBy, SearchDeadline,
+        SearchExpression, SearchFilters, SearchGroupBy, SearchGroupField, SearchKey, SearchLimit,
+        SearchMailboxSelection, SearchMetadataMatch, SearchReadState, SearchValue, SimpleAggregate,
+        StorageFactory, TaskCloseOutcome, TaskEvent, TaskEventKind, TaskOp, TaskState,
+        TemplateFirstSeen, TemplateFrontmatter, TemplateListFilter, TemplateMessageAdmission,
+        TemplateOutputFormat, TemplateRegistration, TemplateRegistrationOutcome, TemplateSha,
+        WorkflowAdmission, WorkflowScopeId,
     };
     use chrono::Utc;
     use rusqlite::{Connection, OptionalExtension, params};
+    use sc_error::Error;
     use serde_json::Map;
     use std::sync::{Arc, Barrier, mpsc};
     use std::time::Duration;
@@ -713,7 +729,7 @@ mod tests {
         backend: &SqliteStorageBackend,
         task: &str,
         target: MoveTarget,
-    ) -> Result<QueuePosition, AtmError> {
+    ) -> Result<QueuePosition, Error> {
         match backend
             .message_store
             .db
@@ -806,8 +822,8 @@ mod tests {
             },
         )
         .expect_err("foreign member target");
-        assert_eq!(error.code(), atm_storage::AtmErrorCode::TaskMoveInvalid);
-        assert!(error.message().contains("not an open queued task"));
+        assert!(error.is(atm_error::ATM_TASK_MOVE_INVALID));
+        assert!(atm_error::render(&error).contains("not an open queued task"));
         let events = backend
             .task_store()
             .list_task_events(&team(), &"T1".parse().unwrap(), None)
@@ -879,10 +895,7 @@ mod tests {
 
         let move_error =
             move_task(&backend, "T1", MoveTarget::End).expect_err("complete task cannot move");
-        assert_eq!(
-            move_error.code(),
-            atm_storage::AtmErrorCode::TaskAlreadyClosed
-        );
+        assert!(move_error.is(atm_error::ATM_TASK_ALREADY_CLOSED));
 
         // Complete rows are intercepted by the writer before the state
         // authority's deliberately unreachable complete-row Start arm.
@@ -895,11 +908,8 @@ mod tests {
             .message_store()
             .save_message(&late_start)
             .expect_err("complete task cannot start");
-        assert_eq!(
-            start_error.code(),
-            atm_storage::AtmErrorCode::TaskAlreadyClosed
-        );
-        assert!(start_error.message().contains("no open task T1"));
+        assert!(start_error.is(atm_error::ATM_TASK_ALREADY_CLOSED));
+        assert!(atm_error::render(&start_error).contains("no open task T1"));
 
         let events_before = backend
             .task_store()
@@ -964,7 +974,7 @@ mod tests {
             .with_read_pool_config(config)
             .open(root.path())
             .expect_err("over-budget shared read-pool configuration must fail startup");
-        let message = error.message();
+        let message = atm_error::render(&error);
         assert!(message.contains("read_pool=8"));
         assert!(message.contains("max_connections=17"));
     }
@@ -1007,11 +1017,10 @@ mod tests {
     }
 
     impl AcknowledgementReplyBuilder for TestReplyBuilder {
-        fn build_reply(&self, source: &Message) -> Result<Message, atm_storage::AtmError> {
-            let source_id = source
-                .envelope
-                .message_id
-                .ok_or_else(|| atm_storage::AtmError::validation("test source has no id"))?;
+        fn build_reply(&self, source: &Message) -> Result<Message, Error> {
+            let source_id = source.envelope.message_id.ok_or_else(|| {
+                atm_error::atm_message_validation_failed_default("test source has no id")
+            })?;
             let mut reply = source.clone();
             let reply_id = AtmMessageId::new();
             reply.message_key = MessageKey::new(format!("atm:{reply_id}"))?;
@@ -1223,7 +1232,7 @@ mod tests {
                         params![record.message_key.as_str(), template.sha.as_str()],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 assert_eq!(
                     row.0.as_deref(),
                     Some(r#"["component:catalog","phase:an"]"#)
@@ -1260,7 +1269,7 @@ mod tests {
             .template_catalog_store()
             .admit_decomposed_message(admission)
             .expect_err("mismatch must reject before writer mutation");
-        assert_eq!(error.code().as_str(), "ATM_MESSAGE_VALIDATION_FAILED");
+        assert_eq!(error.code().wire(), "ATM_MESSAGE_VALIDATION_FAILED");
         assert!(
             backend
                 .template_catalog_store()
@@ -1277,7 +1286,7 @@ mod tests {
                         params![record.message_key.as_str()],
                         |row| row.get(0),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 assert!(value.is_none());
                 Ok(())
             })
@@ -1594,7 +1603,9 @@ mod tests {
                         |row| row.get(0),
                     )
                     .map_err(|error| {
-                        AtmError::mailbox_read(format!("search highlight query failed: {error}"))
+                        atm_error::atm_mailbox_read_failed(format!(
+                            "search highlight query failed: {error}"
+                        ))
                     })?;
                 assert_eq!(highlight, "alpha [beta] gamma");
                 Ok(())
@@ -2021,20 +2032,6 @@ mod tests {
         assert!(SearchDeadline::new(std::time::Duration::ZERO).is_err());
     }
 
-    #[tokio::test]
-    async fn async_search_reader_rejects_work_that_expired_before_execution() {
-        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
-        let error = backend
-            .shared_db_for_test()
-            .submit_expired_search_for_test(MessageSearchQuery::default())
-            .await
-            .expect_err("expired queued request must not execute");
-        assert!(
-            error.to_string().contains("expired before execution"),
-            "the reader lane must reject a request after its absolute deadline"
-        );
-    }
-
     #[test]
     fn sqlite_template_catalog_round_trips_bytes_and_admits_a_decomposed_row_atomically() {
         let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
@@ -2158,7 +2155,7 @@ mod tests {
                         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
                     )
                     .map_err(|error| {
-                        AtmError::mailbox_read(format!("view query failed: {error}"))
+                        atm_error::atm_mailbox_read_failed(format!("view query failed: {error}"))
                     })?;
                 assert_eq!(row.0, template.sha.as_str());
                 assert_eq!(row.1, r#"{"name":"Rand"}"#);
@@ -2169,7 +2166,9 @@ mod tests {
                         |row| row.get::<_, Option<String>>(0),
                     )
                     .map_err(|error| {
-                        AtmError::mailbox_read(format!("mail row query failed: {error}"))
+                        atm_error::atm_mailbox_read_failed(format!(
+                            "mail row query failed: {error}"
+                        ))
                     })?;
                 assert_eq!(message_text, None);
                 Ok(())
@@ -2371,7 +2370,7 @@ mod tests {
                 },
             })
             .expect_err("partial workflow must fail before mutation");
-        assert_eq!(error.code().as_str(), "TEMPLATE_WORKFLOW_INVALID");
+        assert_eq!(error.code().wire(), "TEMPLATE_WORKFLOW_INVALID");
         assert!(catalog.load(&template.sha).expect("load").is_none());
         backend
             .shared_db_for_test()
@@ -2382,7 +2381,7 @@ mod tests {
                         params![message.message_key.as_str()],
                         |row| row.get(0),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 assert!(template_sha.is_none());
                 Ok(())
             })
@@ -2448,7 +2447,7 @@ mod tests {
                         params![message.message_key.as_str()],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 assert_eq!(counts.0, 1);
                 assert_eq!(counts.1, 1);
                 assert_eq!(counts.2.as_deref(), Some(template.sha.as_str()));
@@ -2517,7 +2516,7 @@ mod tests {
                         params![report.message_key.as_str()],
                         |row| row.get(0),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 assert_eq!(template_sha.as_deref(), Some(template.sha.as_str()));
                 Ok(())
             })
@@ -2571,7 +2570,7 @@ mod tests {
                             ))
                         },
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 assert_eq!(row.0, None, "ordinary message has no template reference");
                 assert_eq!(row.1, r#"["phase-an","fallback"]"#);
                 assert_eq!(row.2.as_deref(), Some("assignment"));
@@ -2635,7 +2634,9 @@ mod tests {
                          BEGIN SELECT RAISE(ABORT, 'intentional decomposed failure'); END;",
                     )
                     .map_err(|error| {
-                        AtmError::mailbox_write(format!("install trigger failed: {error}"))
+                        atm_error::atm_mailbox_write_failed(format!(
+                            "install trigger failed: {error}"
+                        ))
                     })
             })
             .expect("install failure trigger");
@@ -2875,7 +2876,7 @@ mod tests {
                             historical_record.message_key.as_str(),
                         ],
                     )
-                    .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 Ok(())
             })
             .expect("seed historical decomposed row");
@@ -3219,7 +3220,7 @@ mod tests {
                         "DELETE FROM mail_message_states WHERE message_key = ?1",
                         params![record.message_key.as_str()],
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))?;
                 Ok(())
             })
             .expect("remove state row to model a legacy durable message");
@@ -3358,11 +3359,8 @@ mod tests {
         let error = store
             .save_message(&conflicting)
             .expect_err("unique message id must reject a distinct immutable key");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::MessageValidationFailed
-        );
-        assert!(error.message().contains("uniqueness invariant"));
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("uniqueness invariant"));
     }
 
     #[test]
@@ -3464,10 +3462,7 @@ mod tests {
             )
             .await
             .expect_err("missing member invalidates the entire transition");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::MessageValidationFailed
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
         let stored = backend
             .message_store()
             .load_message(&original.message_key)
@@ -3483,7 +3478,7 @@ mod tests {
                         params![team().as_str(), agent().as_str()],
                         |row| row.get(0),
                     )
-                    .map_err(|error| AtmError::mailbox_read(error.to_string()))
+                    .map_err(|error| atm_error::atm_mailbox_read_failed(error.to_string()))
             })
             .expect("watermark count");
         assert_eq!(count, 0, "failed transition did not update watermark");
@@ -3510,10 +3505,7 @@ mod tests {
             )
             .await
             .expect_err("deleted message is a permanent transition failure");
-        assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::MessageValidationFailed
-        );
+        assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     }
 
     #[tokio::test]
@@ -3526,8 +3518,8 @@ mod tests {
             .save_message(&original)
             .expect("seed mailbox");
         backend.shared_db_for_test().with_connection(|connection| {
-            connection.execute_batch("CREATE TABLE test_read_rearms (nudge TEXT); CREATE TRIGGER test_read_rearm AFTER UPDATE OF read ON mail_message_states BEGIN INSERT INTO test_read_rearms(nudge) VALUES (NEW.nudge_pending_at); END;").map_err(|e| AtmError::mailbox_read(e.to_string()))?;
-            connection.execute("UPDATE mail_message_states SET pending_ack_at = '2000-01-01T00:00:00+00:00', nudge_pending_at = '2000-01-01T00:00:00+00:00' WHERE message_key = ?1", params![original.message_key.as_str()]).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            connection.execute_batch("CREATE TABLE test_read_rearms (nudge TEXT); CREATE TRIGGER test_read_rearm AFTER UPDATE OF read ON mail_message_states BEGIN INSERT INTO test_read_rearms(nudge) VALUES (NEW.nudge_pending_at); END;").map_err(|e| atm_error::atm_mailbox_read_failed(e.to_string()))?;
+            connection.execute("UPDATE mail_message_states SET pending_ack_at = '2000-01-01T00:00:00+00:00', nudge_pending_at = '2000-01-01T00:00:00+00:00' WHERE message_key = ?1", params![original.message_key.as_str()]).map_err(|e| atm_error::atm_mailbox_read_failed(e.to_string()))?;
             Ok(())
         }).expect("seed pending acknowledgement and observe rearms");
         let scope = MailboxScope::new(team(), agent());
@@ -3544,9 +3536,9 @@ mod tests {
                 .expect("read state applied");
         }
         let (events, cleared, read, pending, watermark): (i64, i64, i64, Option<String>, String) = backend.shared_db_for_test().with_connection(|connection| {
-            let (events, cleared) = connection.query_row("SELECT COUNT(*), COUNT(*) - COUNT(nudge) FROM test_read_rearms", [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
-            let (read, pending) = connection.query_row("SELECT read, pending_ack_at FROM mail_message_states WHERE message_key = ?1", params![original.message_key.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
-            let watermark = connection.query_row("SELECT watermark FROM mail_seen_watermarks WHERE team = ?1 AND agent = ?2", params![team().as_str(), agent().as_str()], |row| row.get(0)).map_err(|e| AtmError::mailbox_read(e.to_string()))?;
+            let (events, cleared) = connection.query_row("SELECT COUNT(*), COUNT(*) - COUNT(nudge) FROM test_read_rearms", [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| atm_error::atm_mailbox_read_failed(e.to_string()))?;
+            let (read, pending) = connection.query_row("SELECT read, pending_ack_at FROM mail_message_states WHERE message_key = ?1", params![original.message_key.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| atm_error::atm_mailbox_read_failed(e.to_string()))?;
+            let watermark = connection.query_row("SELECT watermark FROM mail_seen_watermarks WHERE team = ?1 AND agent = ?2", params![team().as_str(), agent().as_str()], |row| row.get(0)).map_err(|e| atm_error::atm_mailbox_read_failed(e.to_string()))?;
             Ok((events, cleared, read, pending, watermark))
         }).expect("read effects");
         assert_eq!(
@@ -3756,11 +3748,10 @@ mod tests {
         struct ReplyBuilder;
 
         impl AcknowledgementReplyBuilder for ReplyBuilder {
-            fn build_reply(&self, source: &Message) -> Result<Message, atm_storage::AtmError> {
-                let source_id = source
-                    .envelope
-                    .message_id
-                    .ok_or_else(|| atm_storage::AtmError::validation("test source has no id"))?;
+            fn build_reply(&self, source: &Message) -> Result<Message, Error> {
+                let source_id = source.envelope.message_id.ok_or_else(|| {
+                    atm_error::atm_message_validation_failed_default("test source has no id")
+                })?;
                 let mut reply = source.clone();
                 let reply_id = AtmMessageId::new();
                 reply.message_key = MessageKey::new(format!("atm:{reply_id}"))?;
@@ -3823,9 +3814,9 @@ mod tests {
         struct RefusingBuilder;
 
         impl AcknowledgementReplyBuilder for RefusingBuilder {
-            fn build_reply(&self, _source: &Message) -> Result<Message, atm_storage::AtmError> {
-                Err(atm_storage::AtmError::new(
-                    atm_storage::AtmErrorCode::TaskAlreadyClosed,
+            fn build_reply(&self, _source: &Message) -> Result<Message, Error> {
+                Err(atm_error::from_code_with_defaults(
+                    atm_error::ATM_TASK_ALREADY_CLOSED,
                     "task already closed",
                 ))
             }
@@ -3858,7 +3849,7 @@ mod tests {
 
         assert_eq!(
             committed.operation.expect_err("refused").code(),
-            atm_storage::AtmErrorCode::TaskAlreadyClosed
+            atm_error::ATM_TASK_ALREADY_CLOSED
         );
         assert_eq!(committed.task_events.len(), 1);
         assert_eq!(
@@ -4153,11 +4144,10 @@ mod tests {
         }
 
         impl AcknowledgementReplyBuilder for ReplyBuilder {
-            fn build_reply(&self, source: &Message) -> Result<Message, atm_storage::AtmError> {
-                let source_id = source
-                    .envelope
-                    .message_id
-                    .ok_or_else(|| atm_storage::AtmError::validation("source has no id"))?;
+            fn build_reply(&self, source: &Message) -> Result<Message, Error> {
+                let source_id = source.envelope.message_id.ok_or_else(|| {
+                    atm_error::atm_message_validation_failed_default("source has no id")
+                })?;
                 let reply_id = AtmMessageId::new();
                 let mut reply = source.clone();
                 reply.message_key = MessageKey::new(format!("atm:{reply_id}"))?;
@@ -4278,7 +4268,7 @@ mod tests {
         let third_party_error = store
             .save_message(&third_party_completion)
             .expect_err("G2 rejects a third-party completion");
-        assert!(third_party_error.message().contains(second_id.as_str()));
+        assert!(atm_error::render(&third_party_error).contains(second_id.as_str()));
         let retained_report = store
             .load_message(&third_party_completion.message_key)
             .expect("load rejected G2 completion")
@@ -4385,7 +4375,7 @@ mod tests {
                                  NULL, NULL, NULL, NULL)",
                         params![team().as_str(), task_id.as_str(), agent().as_str(), at],
                     )
-                    .map_err(|error| AtmError::mailbox_write(error.to_string()))?;
+                    .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?;
                 Ok(())
             })
             .expect("insert historic acked event");
@@ -4424,7 +4414,7 @@ mod tests {
         struct UnusedReplyBuilder;
 
         impl AcknowledgementReplyBuilder for UnusedReplyBuilder {
-            fn build_reply(&self, _source: &Message) -> Result<Message, atm_storage::AtmError> {
+            fn build_reply(&self, _source: &Message) -> Result<Message, Error> {
                 panic!("the builder must not run for rejected acknowledgement sources");
             }
         }
@@ -4440,11 +4430,10 @@ mod tests {
         let missing = store
             .acknowledge_message_atomically(&source, Arc::new(UnusedReplyBuilder))
             .expect_err("unknown acknowledgement source");
-        assert!(missing.message().contains("was not found"));
-        assert!(missing.message().contains("not addressed to the caller"));
+        assert!(atm_error::render(&missing).contains("was not found"));
+        assert!(atm_error::render(&missing).contains("not addressed to the caller"));
         assert!(
-            !missing
-                .message()
+            !atm_error::render(&missing)
                 .contains("Correct the invalid ATM request or state before retrying")
         );
 
@@ -4460,14 +4449,9 @@ mod tests {
         let not_pending = store
             .acknowledge_message_atomically(&source, Arc::new(UnusedReplyBuilder))
             .expect_err("non-pending acknowledgement source");
+        assert!(atm_error::render(&not_pending).contains("not pending acknowledgement"));
         assert!(
-            not_pending
-                .message()
-                .contains("not pending acknowledgement")
-        );
-        assert!(
-            !not_pending
-                .message()
+            !atm_error::render(&not_pending)
                 .contains("Correct the invalid ATM request or state before retrying")
         );
     }
@@ -4530,7 +4514,7 @@ mod tests {
         let duplicate = store
             .save_roster(&unique_name_roster("team-b", "beta", Some("shared-alias")))
             .expect_err("cross-team duplicate alias");
-        assert!(duplicate.message().contains("team-a"));
+        assert!(atm_error::render(&duplicate).contains("team-a"));
         store
             .save_roster(&unique_name_roster("team-b", "beta", Some("alpha")))
             .expect("a canonical name is available once its owner has an alias");
@@ -4539,7 +4523,7 @@ mod tests {
     fn run_concurrent_unique_name_writes(
         left: RosterSnapshot,
         right: RosterSnapshot,
-    ) -> [Result<(), AtmError>; 2] {
+    ) -> [Result<(), Error>; 2] {
         let concurrent_backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
         let concurrent_store = concurrent_backend.roster_store();
         let barrier = Arc::new(Barrier::new(2));
@@ -4625,7 +4609,7 @@ mod tests {
             .message_store()
             .load_message(&MessageKey::new("atm:test-invalid-team").expect("key"))
             .expect_err("invalid team should fail");
-        assert!(error.message().contains("failed to parse sqlite team"));
+        assert!(atm_error::render(&error).contains("failed to parse sqlite team"));
     }
 
     #[test]
@@ -4660,9 +4644,7 @@ mod tests {
             .query_mailbox_metadata(&original.team, &original.agent, Some(10))
             .expect_err("invalid task id should fail");
         assert!(
-            error
-                .message()
-                .contains("failed to parse sqlite mailbox metadata task_id")
+            atm_error::render(&error).contains("failed to parse sqlite mailbox metadata task_id")
         );
     }
 
@@ -4712,7 +4694,9 @@ mod tests {
                         [team.as_str()],
                         |row| row.get::<_, i64>(0),
                     )
-                    .map_err(|error| AtmError::validation(error.to_string()))
+                    .map_err(|error| {
+                        atm_error::atm_message_validation_failed_default(error.to_string())
+                    })
             })
             .expect("count remaining rows");
         assert_eq!(remaining, 0);

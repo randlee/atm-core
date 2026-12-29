@@ -1,5 +1,5 @@
 use crate::contract::BuiltInNudgeTemplateKind;
-use crate::error::AtmError;
+use sc_error::Error;
 
 pub const RETIRED_TEMPLATE_KINDS: [&str; 4] = [
     "task",
@@ -8,9 +8,7 @@ pub const RETIRED_TEMPLATE_KINDS: [&str; 4] = [
     "delivery_task_ack",
 ];
 
-pub(crate) fn parse_built_in_template_kind(
-    value: &str,
-) -> Result<BuiltInNudgeTemplateKind, AtmError> {
+pub(crate) fn parse_built_in_template_kind(value: &str) -> Result<BuiltInNudgeTemplateKind, Error> {
     use BuiltInNudgeTemplateKind as Kind;
     match value {
         "delivery" => Ok(Kind::Delivery),
@@ -25,15 +23,15 @@ pub(crate) fn parse_built_in_template_kind(
         "task_complete" => Ok(Kind::TaskComplete),
         "task_closed" => Ok(Kind::TaskClosed),
         "cron" => Ok(Kind::Cron),
-        other => Err(AtmError::validation(format!(
+        other => Err(atm_error::atm_message_validation_failed_default(format!(
             "unsupported built-in nudge template kind `{other}`"
         ))),
     }
 }
 
-pub fn validate_path_segment(value: &str, kind: &str) -> Result<(), AtmError> {
+pub fn validate_path_segment(value: &str, kind: &str) -> Result<(), Error> {
     if value.is_empty() {
-        return Err(AtmError::address_parse(format!(
+        return Err(atm_error::atm_address_parse_failed(format!(
             "{kind} name must not be empty"
         )));
     }
@@ -42,7 +40,7 @@ pub fn validate_path_segment(value: &str, kind: &str) -> Result<(), AtmError> {
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
     {
-        return Err(AtmError::address_parse(format!(
+        return Err(atm_error::atm_address_parse_failed(format!(
             "{kind} name must use only ASCII letters, digits, '-' or '_'"
         )));
     }
@@ -50,7 +48,7 @@ pub fn validate_path_segment(value: &str, kind: &str) -> Result<(), AtmError> {
     Ok(())
 }
 
-pub fn validate_agent_at_team(value: &str, kind: &str) -> Result<(), AtmError> {
+pub fn validate_agent_at_team(value: &str, kind: &str) -> Result<(), Error> {
     match value.split_once('@') {
         Some((agent, team)) => {
             validate_path_segment(agent, kind)?;

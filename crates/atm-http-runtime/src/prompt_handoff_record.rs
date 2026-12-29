@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::sync::Arc;
 
 use atm_core::api::RequestDeadline;
@@ -5,7 +6,7 @@ use atm_core::boundary::{
     BuiltInPostSendDispatch, PromptHandoff, PromptTrigger, TaskStore,
     built_in_nudge_template_kind_from_post_send_event,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::types::IsoTimestamp;
 
 use crate::BoundedBlockingBridge;
@@ -14,7 +15,7 @@ use crate::router_support::PromptHandoffFailureReason as FailureReason;
 pub(crate) async fn record_prompt_handoff(
     bridge: &BoundedBlockingBridge,
     deadline: RequestDeadline,
-    store: Result<Arc<dyn TaskStore + Send + Sync>, AtmError>,
+    store: Result<Arc<dyn TaskStore + Send + Sync>, Error>,
     dispatch: &BuiltInPostSendDispatch,
     trigger: PromptTrigger,
     at: IsoTimestamp,
@@ -32,13 +33,13 @@ pub(crate) async fn record_prompt_handoff(
         }
     };
     let Some(task_id) = dispatch.event.task_id.clone() else {
-        let error = AtmError::mailbox_write("task-linked prompt has no task id");
+        let error = atm_error::atm_mailbox_write_failed("task-linked prompt has no task id");
         log_failure(dispatch, kind, trigger, FailureReason::Storage, &error);
         return;
     };
     if deadline.expired() {
-        let error = AtmError::new(
-            AtmErrorCode::InternalError,
+        let error = atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "prompt-handoff recording deadline expired before bridge admission",
         );
         log_failure(dispatch, kind, trigger, FailureReason::Timeout, &error);
@@ -69,12 +70,14 @@ pub(crate) async fn record_prompt_handoff(
     }
 }
 
-pub(crate) fn failure_reason(error: &atm_core::error::AtmError) -> FailureReason {
+pub(crate) fn failure_reason(error: &Error) -> FailureReason {
     match error.code() {
-        atm_core::error::AtmErrorCode::BlockingBridgeDeadlineBeforeStart => {
+        code if code == atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_BEFORE_START => {
             FailureReason::Saturated
         }
-        atm_core::error::AtmErrorCode::BlockingBridgeDeadlineAfterStart => FailureReason::Timeout,
+        code if code == atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START => {
+            FailureReason::Timeout
+        }
         _ => FailureReason::Storage,
     }
 }
@@ -84,7 +87,7 @@ pub(crate) fn log_failure(
     kind: atm_core::boundary::BuiltInNudgeTemplateKind,
     trigger: PromptTrigger,
     reason: FailureReason,
-    error: &AtmError,
+    error: &Error,
 ) {
     tracing::error!(
         subsystem = "prompt_handoff",
@@ -94,8 +97,8 @@ pub(crate) fn log_failure(
         message_id = %dispatch.event.message_id,
         kind = %kind,
         trigger = trigger.as_str(),
-        error_code = error.code().as_str(),
-        error = %error,
+        error_code = error.code().wire(),
+        error = %atm_error::render(error),
         "Task-linked prompt was emitted but its audit record failed"
     );
 }

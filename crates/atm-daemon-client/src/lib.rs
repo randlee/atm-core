@@ -10,7 +10,7 @@ use std::{fmt, thread};
 
 use atm_core::caller_context::{CallerContext, CallerContextOverrides, resolve_cli_caller_context};
 use atm_core::protocol::{RequestEnvelope, ResponseEnvelope};
-use atm_storage::{AgentName, AtmError, TeamName};
+use atm_storage::{AgentName, TeamName};
 #[cfg(unix)]
 use interprocess::local_socket::Stream as LocalSocketStream;
 #[cfg(unix)]
@@ -36,7 +36,7 @@ const LOCAL_IPC_RESPONSE_GRACE: Duration = Duration::from_millis(250);
 pub struct DaemonLocalIpcEndpoint(PathBuf);
 
 impl DaemonLocalIpcEndpoint {
-    pub fn new(path: PathBuf) -> Result<Self, AtmError> {
+    pub fn new(path: PathBuf) -> Result<Self, sc_error::Error> {
         validate_daemon_path("daemon local IPC endpoint", &path)?;
         Ok(Self(path))
     }
@@ -58,10 +58,10 @@ impl DaemonLocalIpcEndpoint {
         reason = "Unix resolves to a filesystem socket path; Windows connects through loopback_tcp_client using the host-scoped local HTTP record."
     )]
     #[cfg(unix)]
-    fn unix_socket_path(&self) -> Result<PathBuf, AtmError> {
+    fn unix_socket_path(&self) -> Result<PathBuf, sc_error::Error> {
         self.0.parent().map_or_else(
             || {
-                Err(AtmError::daemon_unavailable(
+                Err(atm_error::atm_daemon_unavailable(
                     "daemon local endpoint record has no runtime directory",
                 ))
             },
@@ -70,12 +70,14 @@ impl DaemonLocalIpcEndpoint {
     }
 }
 
-fn validate_daemon_path(label: &str, path: &Path) -> Result<(), AtmError> {
+fn validate_daemon_path(label: &str, path: &Path) -> Result<(), sc_error::Error> {
     if path.as_os_str().is_empty() {
-        return Err(AtmError::validation(format!("{label} must not be empty")));
+        return Err(atm_error::atm_message_validation_failed(format!(
+            "{label} must not be empty"
+        )));
     }
     if path.to_str().is_none() {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed(format!(
             "{label} must be valid UTF-8 at the ATM boundary"
         )));
     }
@@ -83,9 +85,9 @@ fn validate_daemon_path(label: &str, path: &Path) -> Result<(), AtmError> {
 }
 
 #[cfg(windows)]
-fn reject_socket_override() -> Result<(), AtmError> {
+fn reject_socket_override() -> Result<(), sc_error::Error> {
     if std::env::var_os("ATM_DAEMON_SOCKET").is_some_and(|value| !value.is_empty()) {
-        return Err(AtmError::socket_override_forbidden(
+        return Err(atm_error::atm_socket_override_forbidden(
             "ATM_DAEMON_SOCKET cannot override the host singleton endpoint",
         ));
     }
@@ -94,15 +96,15 @@ fn reject_socket_override() -> Result<(), AtmError> {
 
 /// # Errors
 ///
-/// Returns [`AtmError`] when the canonical same-host daemon HTTP record cannot
+/// Returns [`sc_error::Error`] when the canonical same-host daemon HTTP record cannot
 /// be resolved into a local IPC endpoint.
-pub fn resolve_daemon_local_ipc_endpoint() -> Result<DaemonLocalIpcEndpoint, AtmError> {
+pub fn resolve_daemon_local_ipc_endpoint() -> Result<DaemonLocalIpcEndpoint, sc_error::Error> {
     DaemonLocalIpcEndpoint::new(host_local_http_record_path()?)
 }
 
 /// # Errors
 ///
-/// Returns [`AtmError`] when the canonical host-scoped daemon HTTP record
+/// Returns [`sc_error::Error`] when the canonical host-scoped daemon HTTP record
 /// cannot be resolved into a local IPC endpoint.
 ///
 /// The parameter is retained for source compatibility with callers that
@@ -110,11 +112,11 @@ pub fn resolve_daemon_local_ipc_endpoint() -> Result<DaemonLocalIpcEndpoint, Atm
 /// is intentionally independent of `ATM_HOME`.
 pub fn resolve_daemon_local_ipc_endpoint_from_home(
     _home_dir: &Path,
-) -> Result<DaemonLocalIpcEndpoint, AtmError> {
+) -> Result<DaemonLocalIpcEndpoint, sc_error::Error> {
     resolve_daemon_local_ipc_endpoint()
 }
 
-fn host_local_http_record_path() -> Result<PathBuf, AtmError> {
+fn host_local_http_record_path() -> Result<PathBuf, sc_error::Error> {
     #[cfg(windows)]
     reject_socket_override()?;
 
@@ -125,15 +127,15 @@ fn host_local_http_record_path() -> Result<PathBuf, AtmError> {
         .join(atm_core::local_http::LOCAL_HTTP_RECORD_FILENAME))
 }
 
-pub fn parse_bootstrap_caller_context() -> Result<CallerContext, AtmError> {
+pub fn parse_bootstrap_caller_context() -> Result<CallerContext, sc_error::Error> {
     resolve_cli_caller_context(CallerContextOverrides::default())
 }
 
-pub fn parse_bootstrap_agent() -> Result<AgentName, AtmError> {
+pub fn parse_bootstrap_agent() -> Result<AgentName, sc_error::Error> {
     Ok(parse_bootstrap_caller_context()?.caller_identity)
 }
 
-pub fn parse_bootstrap_team() -> Result<TeamName, AtmError> {
+pub fn parse_bootstrap_team() -> Result<TeamName, sc_error::Error> {
     Ok(parse_bootstrap_caller_context()?.caller_team)
 }
 
@@ -150,7 +152,9 @@ pub enum LocalDaemonConnection {
 #[deprecated(
     note = "legacy synchronous IPC framing; use atm-http-runtime's capability-authenticated Tokio client"
 )]
-pub fn try_connect(endpoint: &DaemonLocalIpcEndpoint) -> Result<LocalDaemonConnection, AtmError> {
+pub fn try_connect(
+    endpoint: &DaemonLocalIpcEndpoint,
+) -> Result<LocalDaemonConnection, sc_error::Error> {
     try_connect_with_transport(endpoint, local_daemon_transport()?)
 }
 
@@ -161,64 +165,58 @@ pub fn try_connect(endpoint: &DaemonLocalIpcEndpoint) -> Result<LocalDaemonConne
 #[cfg(unix)]
 fn try_connect_unix_socket(
     endpoint: &DaemonLocalIpcEndpoint,
-) -> Result<LocalSocketStream, AtmError> {
+) -> Result<LocalSocketStream, sc_error::Error> {
     let socket_path = endpoint.unix_socket_path()?;
     let name = atm_core::protocol::daemon_local_ipc_name_from_path(&socket_path)?;
     LocalSocketStream::connect(name).map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
-            format!(
-                "failed to connect to daemon UDS endpoint {}: {source}",
-                socket_path.display(),
-            ),
-            source,
-        )
+        atm_error::atm_daemon_unavailable(format!(
+            "failed to connect to daemon UDS endpoint {}: {source}",
+            socket_path.display(),
+        ))
+        .with_source(source)
     })
 }
 
-fn try_connect_local_http_record(record_path: &Path) -> Result<TcpStream, AtmError> {
+fn try_connect_local_http_record(record_path: &Path) -> Result<TcpStream, sc_error::Error> {
     let record = load_local_http_record(record_path)?;
     record.capability()?;
     let endpoint = record
         .ipv4_loopback
         .or(record.ipv6_loopback)
         .ok_or_else(|| {
-            AtmError::daemon_unavailable("local HTTP endpoint record has no loopback endpoint")
+            atm_error::atm_daemon_unavailable("local HTTP endpoint record has no loopback endpoint")
         })?;
     TcpStream::connect_timeout(&endpoint, LOCAL_IPC_CONNECT_DEADLINE).map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
-            format!("failed to connect to daemon local HTTP endpoint {endpoint}: {source}"),
-            source,
-        )
+        atm_error::atm_daemon_unavailable(format!(
+            "failed to connect to daemon local HTTP endpoint {endpoint}: {source}"
+        ))
+        .with_source(source)
     })
 }
 
 fn load_local_http_record(
     record_path: &Path,
-) -> Result<atm_core::local_http::LocalHttpEndpointRecord, AtmError> {
+) -> Result<atm_core::local_http::LocalHttpEndpointRecord, sc_error::Error> {
     let contents = fs::read(record_path).map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
-            format!(
-                "failed to read local HTTP endpoint record {}: {source}",
-                record_path.display()
-            ),
-            source,
-        )
+        atm_error::atm_daemon_unavailable(format!(
+            "failed to read local HTTP endpoint record {}: {source}",
+            record_path.display()
+        ))
+        .with_source(source)
     })?;
     let record: atm_core::local_http::LocalHttpEndpointRecord = serde_json::from_slice(&contents)
         .map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
-            format!(
-                "failed to parse local HTTP endpoint record {}: {source}",
-                record_path.display()
-            ),
-            source,
-        )
+        atm_error::atm_daemon_unavailable(format!(
+            "failed to parse local HTTP endpoint record {}: {source}",
+            record_path.display()
+        ))
+        .with_source(source)
     })?;
     record.capability()?;
     let owner_instance_id =
         atm_core::local_http::owner_instance_id_for_local_http_record(record_path)?;
     if record.daemon_instance_id != owner_instance_id {
-        return Err(AtmError::daemon_unavailable(
+        return Err(atm_error::atm_daemon_unavailable(
             "local HTTP endpoint record belongs to a different daemon instance",
         ));
     }
@@ -236,7 +234,7 @@ pub fn exchange_request(
     endpoint: &DaemonLocalIpcEndpoint,
     request: &RequestEnvelope,
     request_deadline: Duration,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, sc_error::Error> {
     exchange_request_with_transport(
         endpoint,
         request,
@@ -250,7 +248,7 @@ fn exchange_request_with_transport(
     request: &RequestEnvelope,
     request_deadline: Duration,
     transport: LocalDaemonTransport,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, sc_error::Error> {
     let response_deadline = request_deadline.saturating_add(LOCAL_IPC_RESPONSE_GRACE);
     execute_typed_local_request(
         typed_client_for_transport(endpoint, transport, response_deadline)?,
@@ -262,7 +260,7 @@ fn typed_client_for_transport(
     endpoint: &DaemonLocalIpcEndpoint,
     transport: LocalDaemonTransport,
     request_timeout: Duration,
-) -> Result<Arc<dyn DaemonApiClient>, AtmError> {
+) -> Result<Arc<dyn DaemonApiClient>, sc_error::Error> {
     match transport {
         #[cfg(unix)]
         LocalDaemonTransport::UnixDomainSocket => {
@@ -277,14 +275,14 @@ fn typed_client_for_transport(
 fn execute_typed_local_request(
     client: Arc<dyn DaemonApiClient>,
     request: RequestEnvelope,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, sc_error::Error> {
     let execute = move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|source| {
-                AtmError::daemon_unavailable("failed to build typed local HTTP client runtime")
-                    .with_cause(source)
+                atm_error::atm_daemon_unavailable("failed to build typed local HTTP client runtime")
+                    .with_source(source)
             })?
             .block_on(async move {
                 client
@@ -296,7 +294,7 @@ fn execute_typed_local_request(
 
     if tokio::runtime::Handle::try_current().is_ok() {
         thread::spawn(execute).join().map_err(|_panic| {
-            AtmError::daemon_unavailable("typed local HTTP client runtime panicked")
+            atm_error::atm_daemon_unavailable("typed local HTTP client runtime panicked")
         })?
     } else {
         execute()
@@ -311,14 +309,14 @@ fn execute_typed_local_request(
 pub fn execute_api_request(
     client: Arc<dyn DaemonApiClient>,
     request: RequestEnvelope,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, sc_error::Error> {
     execute_typed_local_request(client, request)
 }
 
 fn try_connect_with_transport(
     endpoint: &DaemonLocalIpcEndpoint,
     transport: LocalDaemonTransport,
-) -> Result<LocalDaemonConnection, AtmError> {
+) -> Result<LocalDaemonConnection, sc_error::Error> {
     match transport {
         #[cfg(unix)]
         LocalDaemonTransport::UnixDomainSocket => {
@@ -330,8 +328,8 @@ fn try_connect_with_transport(
     }
 }
 
-pub fn unexpected_response(command: &str, response: impl fmt::Debug) -> AtmError {
-    AtmError::validation(format!(
+pub fn unexpected_response(command: &str, response: impl fmt::Debug) -> sc_error::Error {
+    atm_error::atm_message_validation_failed(format!(
         "transport returned an unexpected response for `{command}`: {response:?}"
     ))
 }
@@ -382,11 +380,11 @@ mod tests {
             panic!("no UDS listener exists");
         };
         assert!(
-            error.message().contains(&socket_path.display().to_string()),
+            atm_error::render(&error).contains(&socket_path.display().to_string()),
             "the displayed error identifies the failed UDS endpoint: {error:?}"
         );
         assert!(
-            error.cause().is_some_and(|cause| !cause.is_empty()),
+            !error.fields().cause.is_empty(),
             "the underlying UDS connection failure remains structured"
         );
     }

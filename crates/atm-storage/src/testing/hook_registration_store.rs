@@ -3,14 +3,14 @@
 //! Every trait call bumps `calls`, so tests can assert how often a route
 //! touched the store (ANC-014).
 
+use sc_error::Error;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::contract::sealed;
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+
 use crate::hook_registration_store::{HookRegistration, HookRegistrationStore};
 use crate::hook_types::{HookName, PhaseId};
 use crate::types::{IsoTimestamp, TeamName};
@@ -105,12 +105,9 @@ impl InMemoryHookRegistrationStore {
         self.calls.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<HookRegistration>>, AtmError> {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<HookRegistration>>, Error> {
         self.rows.lock().map_err(|_| {
-            AtmError::new(
-                AtmErrorCode::InternalError,
-                "in-memory hook registration rows lock poisoned",
-            )
+            atm_error::atm_internal_error("in-memory hook registration rows lock poisoned")
         })
     }
 }
@@ -126,7 +123,7 @@ fn ordered_by_registration(rows: &mut [HookRegistration]) {
 }
 
 impl HookRegistrationStore for InMemoryHookRegistrationStore {
-    fn register(&self, registration: HookRegistration) -> Result<HookRegistration, AtmError> {
+    fn register(&self, registration: HookRegistration) -> Result<HookRegistration, Error> {
         self.record_call();
         let mut rows = self.lock()?;
         let index = rows.iter().position(|row| {
@@ -171,7 +168,7 @@ impl HookRegistrationStore for InMemoryHookRegistrationStore {
         phase: &PhaseId,
         hook: Option<&HookName>,
         at: IsoTimestamp,
-    ) -> Result<Vec<HookRegistration>, AtmError> {
+    ) -> Result<Vec<HookRegistration>, Error> {
         self.record_call();
         let mut rows = self.lock()?;
         let mut changed = Vec::new();
@@ -188,7 +185,7 @@ impl HookRegistrationStore for InMemoryHookRegistrationStore {
         Ok(changed)
     }
 
-    fn active(&self, team: &TeamName, hook: &HookName) -> Result<Vec<HookRegistration>, AtmError> {
+    fn active(&self, team: &TeamName, hook: &HookName) -> Result<Vec<HookRegistration>, Error> {
         self.record_call();
         let rows = self.lock()?;
         let mut selected: Vec<HookRegistration> = rows
@@ -204,7 +201,7 @@ impl HookRegistrationStore for InMemoryHookRegistrationStore {
         &self,
         team: &TeamName,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<HookRegistration>, AtmError> {
+    ) -> Result<Vec<HookRegistration>, Error> {
         self.record_call();
         let rows = self.lock()?;
         let mut selected: Vec<HookRegistration> = rows
@@ -221,7 +218,7 @@ impl HookRegistrationStore for InMemoryHookRegistrationStore {
         Ok(selected)
     }
 
-    fn active_all(&self) -> Result<Vec<HookRegistration>, AtmError> {
+    fn active_all(&self) -> Result<Vec<HookRegistration>, Error> {
         self.record_call();
         let pause = self
             .pause
@@ -238,8 +235,7 @@ impl HookRegistrationStore for InMemoryHookRegistrationStore {
             }
         }
         if self.fail_active_all.load(Ordering::SeqCst) {
-            return Err(AtmError::new(
-                AtmErrorCode::InternalError,
+            return Err(atm_error::atm_internal_error(
                 "injected hook registration active_all failure",
             ));
         }

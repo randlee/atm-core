@@ -9,8 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use atm_core::error::AtmError;
-use fs4::fs_std::FileExt;
+use std::fs::TryLockError;
 use ulid::Ulid;
 
 #[derive(Debug)]
@@ -23,11 +22,13 @@ pub(crate) struct DaemonOwnerGuard {
 
 impl DaemonOwnerGuard {
     /// Acquires the OS-user-scoped owner lock before a listener can bind.
-    pub(crate) fn acquire_at(lock_path: PathBuf) -> Result<Self, AtmError> {
+    pub(crate) fn acquire_at(lock_path: PathBuf) -> Result<Self, sc_error::Error> {
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent).map_err(|source| {
-                AtmError::daemon_unavailable("failed to create daemon owner-lock directory")
-                    .with_cause(source)
+                atm_error::atm_daemon_unavailable_default(
+                    "failed to create daemon owner-lock directory",
+                )
+                .with_source(source)
             })?;
         }
         let mut lock_file = OpenOptions::new()
@@ -37,33 +38,42 @@ impl DaemonOwnerGuard {
             .truncate(false)
             .open(&lock_path)
             .map_err(|source| {
-                AtmError::daemon_unavailable("failed to open daemon owner lock").with_cause(source)
+                atm_error::atm_daemon_unavailable_default("failed to open daemon owner lock")
+                    .with_source(source)
             })?;
-        if !lock_file.try_lock_exclusive().map_err(|source| {
-            AtmError::daemon_serving_state_rejected(format!(
-                "failed to acquire ATM daemon owner lock at {}: {source}",
-                lock_path.display()
-            ))
-        })? {
-            return Err(AtmError::daemon_serving_state_rejected(format!(
-                "an ATM daemon already owns {}",
-                lock_path.display()
-            )));
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(atm_error::atm_daemon_serving_state_rejected(format!(
+                    "an ATM daemon already owns {}",
+                    lock_path.display()
+                )));
+            }
+            Err(TryLockError::Error(source)) => {
+                return Err(atm_error::atm_daemon_serving_state_rejected(format!(
+                    "failed to acquire ATM daemon owner lock at {}: {source}",
+                    lock_path.display()
+                )));
+            }
         }
-        let instance_id = Ulid::new();
-        let token = Ulid::new();
+        let instance_id = Ulid::generate();
+        let token = Ulid::generate();
         let record = format!("{}:{token}:{instance_id}\n", std::process::id());
         lock_file.set_len(0).map_err(|source| {
-            AtmError::daemon_unavailable("failed to reset daemon owner record").with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to reset daemon owner record")
+                .with_source(source)
         })?;
         lock_file.seek(SeekFrom::Start(0)).map_err(|source| {
-            AtmError::daemon_unavailable("failed to seek daemon owner record").with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to seek daemon owner record")
+                .with_source(source)
         })?;
         lock_file.write_all(record.as_bytes()).map_err(|source| {
-            AtmError::daemon_unavailable("failed to write daemon owner record").with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to write daemon owner record")
+                .with_source(source)
         })?;
         lock_file.sync_data().map_err(|source| {
-            AtmError::daemon_unavailable("failed to commit daemon owner record").with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to commit daemon owner record")
+                .with_source(source)
         })?;
         sync_owner_record_shadow(&lock_path, &record)?;
         Ok(Self {
@@ -82,10 +92,10 @@ impl DaemonOwnerGuard {
     /// Fails closed when the lock path or its owner record no longer names
     /// this process. The running daemon calls this continuously: retaining an
     /// open file descriptor alone is not sufficient after unlink/replace.
-    pub(crate) fn verify_ownership(&self) -> Result<(), AtmError> {
+    pub(crate) fn verify_ownership(&self) -> Result<(), sc_error::Error> {
         let record = read_owner_record(&self.lock_path)?;
         if record != self.record {
-            return Err(AtmError::daemon_serving_state_rejected(format!(
+            return Err(atm_error::atm_daemon_serving_state_rejected(format!(
                 "ATM daemon owner lock changed at {}",
                 self.lock_path.display()
             )));
@@ -95,7 +105,7 @@ impl DaemonOwnerGuard {
 }
 
 #[cfg(windows)]
-fn read_owner_record(lock_path: &Path) -> Result<String, AtmError> {
+fn read_owner_record(lock_path: &Path) -> Result<String, sc_error::Error> {
     read_owner_record_with(lock_path, |path| fs::read_to_string(path))
 }
 
@@ -103,13 +113,13 @@ fn read_owner_record(lock_path: &Path) -> Result<String, AtmError> {
 fn read_owner_record_with(
     lock_path: &Path,
     read_locked_record: impl FnOnce(&Path) -> std::io::Result<String>,
-) -> Result<String, AtmError> {
+) -> Result<String, sc_error::Error> {
     match read_locked_record(lock_path) {
         Ok(record) => Ok(record),
         Err(lock_error) => {
             let shadow_path = owner_record_shadow_path(lock_path);
             fs::read_to_string(&shadow_path).map_err(|shadow_error| {
-                AtmError::daemon_serving_state_rejected(format!(
+                atm_error::atm_daemon_serving_state_rejected(format!(
                     "ATM daemon owner lock at {} could not be read ({lock_error}); \
                      Windows owner shadow {} could not be read: {shadow_error}",
                     lock_path.display(),
@@ -121,9 +131,9 @@ fn read_owner_record_with(
 }
 
 #[cfg(not(windows))]
-fn read_owner_record(lock_path: &Path) -> Result<String, AtmError> {
+fn read_owner_record(lock_path: &Path) -> Result<String, sc_error::Error> {
     fs::read_to_string(lock_path).map_err(|source| {
-        AtmError::daemon_serving_state_rejected(format!(
+        atm_error::atm_daemon_serving_state_rejected(format!(
             "ATM daemon owner lock disappeared at {}: {source}",
             lock_path.display()
         ))
@@ -151,7 +161,7 @@ impl Drop for DaemonOwnerGuard {
 }
 
 #[cfg(windows)]
-fn sync_owner_record_shadow(lock_path: &Path, record: &str) -> Result<(), AtmError> {
+fn sync_owner_record_shadow(lock_path: &Path, record: &str) -> Result<(), sc_error::Error> {
     let shadow_path = owner_record_shadow_path(lock_path);
     let temp_path = shadow_path.with_file_name(format!(
         ".{}.tmp.{}.shadow",
@@ -162,19 +172,20 @@ fn sync_owner_record_shadow(lock_path: &Path, record: &str) -> Result<(), AtmErr
         std::process::id()
     ));
     let mut file = File::create(&temp_path).map_err(|source| {
-        AtmError::daemon_unavailable("failed to create daemon owner shadow record")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to create daemon owner shadow record")
+            .with_source(source)
     })?;
     file.write_all(record.as_bytes()).map_err(|source| {
-        AtmError::daemon_unavailable("failed to write daemon owner shadow record")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to write daemon owner shadow record")
+            .with_source(source)
     })?;
     file.sync_all().map_err(|source| {
-        AtmError::daemon_unavailable("failed to sync daemon owner shadow record").with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to sync daemon owner shadow record")
+            .with_source(source)
     })?;
     fs::rename(&temp_path, &shadow_path).map_err(|source| {
-        AtmError::daemon_unavailable("failed to publish daemon owner shadow record")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default("failed to publish daemon owner shadow record")
+            .with_source(source)
     })
 }
 
@@ -190,7 +201,7 @@ fn owner_record_shadow_path(lock_path: &Path) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn sync_owner_record_shadow(_lock_path: &PathBuf, _record: &str) -> Result<(), AtmError> {
+fn sync_owner_record_shadow(_lock_path: &PathBuf, _record: &str) -> Result<(), sc_error::Error> {
     Ok(())
 }
 
@@ -226,10 +237,7 @@ mod tests {
         let lock = temporary_directory.path().join("owner.lock");
         let _first = DaemonOwnerGuard::acquire_at(lock.clone()).expect("first owner acquires");
         let error = DaemonOwnerGuard::acquire_at(lock).expect_err("second owner is rejected");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::DaemonServingStateRejected
-        );
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_SERVING_STATE_REJECTED);
         assert!(error.message().contains("an ATM daemon already owns"));
     }
 

@@ -1,5 +1,6 @@
 //! Deterministic in-memory double for [`CronTransitionStore`].
 
+use sc_error::Error;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -8,7 +9,7 @@ use crate::cron_transition_store::{
     CronCommitResult, CronCommittedNoticeRecord, CronDeliveryKey, CronLifecycleEvent,
     CronNoticeKey, CronTransitionStore, CronTransitionWrite, DeliveryReceipt, PendingCronDelivery,
 };
-use crate::error::AtmError;
+
 use crate::hook_types::CronName;
 use crate::types::{AgentName, TeamName};
 
@@ -68,7 +69,7 @@ impl CronCommittedNoticeRecord for InMemoryCommittedCronNoticeRecord {
 #[derive(Default)]
 pub struct InMemoryCronTransitionStore {
     pub writes: Mutex<Vec<CronTransitionWrite>>,
-    pub commit_results: Mutex<VecDeque<Result<CronCommitResult, AtmError>>>,
+    pub commit_results: Mutex<VecDeque<Result<CronCommitResult, Error>>>,
     pub pending_intents: Mutex<Vec<PendingCronDelivery>>,
     pub delivered: Mutex<Vec<(CronDeliveryKey, DeliveryReceipt)>>,
 }
@@ -76,23 +77,35 @@ pub struct InMemoryCronTransitionStore {
 impl sealed::Sealed for InMemoryCronTransitionStore {}
 
 impl CronTransitionStore for InMemoryCronTransitionStore {
-    fn commit(&self, write: CronTransitionWrite) -> Result<CronCommitResult, AtmError> {
+    fn commit(&self, write: CronTransitionWrite) -> Result<CronCommitResult, Error> {
         self.writes
             .lock()
-            .map_err(|_| AtmError::validation("in-memory cron transition writes lock poisoned"))?
+            .map_err(|_| {
+                atm_error::atm_message_validation_failed_default(
+                    "in-memory cron transition writes lock poisoned",
+                )
+            })?
             .push(write);
         self.commit_results
             .lock()
-            .map_err(|_| AtmError::validation("in-memory cron transition results lock poisoned"))?
+            .map_err(|_| {
+                atm_error::atm_message_validation_failed_default(
+                    "in-memory cron transition results lock poisoned",
+                )
+            })?
             .pop_front()
             .unwrap_or_else(|| Ok(CronCommitResult::Applied { intents: vec![] }))
     }
 
-    fn pending(&self, limit: usize) -> Result<Vec<PendingCronDelivery>, AtmError> {
+    fn pending(&self, limit: usize) -> Result<Vec<PendingCronDelivery>, Error> {
         Ok(self
             .pending_intents
             .lock()
-            .map_err(|_| AtmError::validation("in-memory cron pending intents lock poisoned"))?
+            .map_err(|_| {
+                atm_error::atm_message_validation_failed_default(
+                    "in-memory cron pending intents lock poisoned",
+                )
+            })?
             .iter()
             .take(limit)
             .cloned()
@@ -103,10 +116,14 @@ impl CronTransitionStore for InMemoryCronTransitionStore {
         &self,
         key: CronDeliveryKey,
         receipt: DeliveryReceipt,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         self.delivered
             .lock()
-            .map_err(|_| AtmError::validation("in-memory cron deliveries lock poisoned"))?
+            .map_err(|_| {
+                atm_error::atm_message_validation_failed_default(
+                    "in-memory cron deliveries lock poisoned",
+                )
+            })?
             .push((key, receipt));
         Ok(true)
     }

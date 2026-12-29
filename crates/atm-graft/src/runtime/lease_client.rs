@@ -16,7 +16,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::graft::GraftReceiverListener;
 use atm_core::local_http::LocalCapability;
 use atm_core::protocol::OwnerGeneration;
@@ -45,21 +44,21 @@ pub(crate) trait GraftReceiverLeaseClient: Send + Sync {
         endpoint: SocketAddr,
         capability: LocalCapability,
         owner_generation: OwnerGeneration,
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), sc_error::Error>;
 
     fn refresh_receiver_sync(
         &self,
         team: TeamName,
         agent: AgentName,
         owner_generation: OwnerGeneration,
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), sc_error::Error>;
 
     fn unregister_receiver_sync(
         &self,
         team: TeamName,
         agent: AgentName,
         owner_generation: OwnerGeneration,
-    ) -> Result<(), AtmError>;
+    ) -> Result<(), sc_error::Error>;
 }
 
 pub(crate) const GRAFT_LEASE_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -158,9 +157,9 @@ fn run_bounded_lease_call<F>(
     action: &'static str,
     deadline: Duration,
     call: F,
-) -> Result<(), AtmError>
+) -> Result<(), sc_error::Error>
 where
-    F: FnOnce() -> Result<(), AtmError> + Send + 'static,
+    F: FnOnce() -> Result<(), sc_error::Error> + Send + 'static,
 {
     let (result_tx, result_rx) = mpsc::sync_channel(1);
     let spawned = thread::Builder::new()
@@ -169,7 +168,7 @@ where
             let _ = result_tx.send(call());
         });
     if spawned.is_err() {
-        return Err(AtmError::daemon_unavailable(format!(
+        return Err(atm_error::atm_daemon_unavailable_default(format!(
             "failed to spawn graft {action} helper"
         )));
     }
@@ -190,13 +189,12 @@ where
     let result = result_rx.recv_timeout(deadline);
     match result {
         Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(AtmError::new(
-            AtmErrorCode::WaitTimeout,
-            format!("graft {action} exceeded the {deadline:?} bounded deadline"),
-        )),
-        Err(RecvTimeoutError::Disconnected) => Err(AtmError::daemon_unavailable(format!(
-            "graft {action} helper disconnected before returning a result"
+        Err(RecvTimeoutError::Timeout) => Err(atm_error::atm_wait_timeout(format!(
+            "graft {action} exceeded the {deadline:?} bounded deadline"
         ))),
+        Err(RecvTimeoutError::Disconnected) => Err(atm_error::atm_daemon_unavailable_default(
+            format!("graft {action} helper disconnected before returning a result"),
+        )),
     }
 }
 
@@ -213,7 +211,7 @@ pub(super) struct RegisteredGraftReceiver {
     /// the daemon returns (AC2) instead of mistaking "never registered" for
     /// "displaced".
     announced: bool,
-    /// Set once a `refresh` call observes `AtmErrorCode::GraftReceiverNotOwner`
+    /// Set once a `refresh` call observes `atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER`
     /// for an already-`announced` lease — a genuine displacement (closes the
     /// RBQA-F001 dead-refresh-path finding). Once set, `refresh` becomes a
     /// permanent no-op for this generation: the receiver logs the transition
@@ -242,7 +240,7 @@ impl RegisteredGraftReceiver {
     /// per-request reconnection, and discarding it here would make retries
     /// unable to reach a daemon reachable only through a test-injected or
     /// otherwise non-default-resolvable client.
-    fn client(&mut self) -> Result<Arc<dyn GraftReceiverLeaseClient>, AtmError> {
+    fn client(&mut self) -> Result<Arc<dyn GraftReceiverLeaseClient>, sc_error::Error> {
         if let Some(client) = &self.client {
             return Ok(Arc::clone(client));
         }
@@ -254,7 +252,7 @@ impl RegisteredGraftReceiver {
     /// Unconditionally announces this receiver's endpoint (ADR-056's
     /// `register`: an upsert), used once at bind/rebind time and retried by
     /// the periodic loop on every tick until it first succeeds.
-    pub(super) fn announce(&mut self) -> Result<(), AtmError> {
+    pub(super) fn announce(&mut self) -> Result<(), sc_error::Error> {
         let client = self.client()?;
         let team = self.team.clone();
         let agent = self.agent.clone();
@@ -273,7 +271,7 @@ impl RegisteredGraftReceiver {
 
     /// Owner-checked keepalive (ADR-056's `refresh`); see the `displaced`
     /// field doc for the NotOwner handling this method implements.
-    fn refresh(&mut self) -> Result<(), AtmError> {
+    fn refresh(&mut self) -> Result<(), sc_error::Error> {
         if self.displaced {
             return Ok(());
         }
@@ -289,11 +287,11 @@ impl RegisteredGraftReceiver {
                 client.refresh_receiver_sync(team, agent, generation)
             });
         if let Err(error) = &result
-            && error.code() == AtmErrorCode::GraftReceiverNotOwner
+            && error.is(atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER)
         {
             self.displaced = true;
         } else if let Err(error) = &result
-            && error.code() == AtmErrorCode::GraftReceiverNotRegistered
+            && error.is(atm_error::ATM_GRAFT_RECEIVER_NOT_REGISTERED)
         {
             self.announced = false;
         }
@@ -318,8 +316,8 @@ impl Drop for RegisteredGraftReceiver {
                         subsystem = "atm_graft.receiver_loop",
                         action = "unregister_graft_receiver",
                         outcome = "best_effort_reconnect_failure",
-                        error_code = %error.code(),
-                        error_message = %error.message(),
+                        error_code = %error.fields().code,
+                        error_message = %atm_error::render(&error),
                         "graft receiver could not reconnect to attempt a best-effort lease unregister"
                     );
                     return;
@@ -338,8 +336,8 @@ impl Drop for RegisteredGraftReceiver {
                 subsystem = "atm_graft.receiver_loop",
                 action = "unregister_graft_receiver",
                 outcome = "best_effort_failure",
-                error_code = %error.code(),
-                error_message = %error.message(),
+                error_code = %error.fields().code,
+                error_message = %atm_error::render(&error),
                 "graft receiver lease unregister did not complete"
             );
         }
@@ -379,7 +377,7 @@ pub(super) fn tick_lease_refresh(
             #[cfg(not(test))]
             lease_backoff.record_failure(Instant::now());
             warn_runtime_error("refresh_graft_receiver", Some(&ctx.graft_root), &error);
-            let outcome = if error.code() == AtmErrorCode::GraftReceiverNotOwner {
+            let outcome = if error.is(atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER) {
                 "displaced"
             } else {
                 "error"
@@ -410,7 +408,7 @@ mod tests {
             Ok(())
         })
         .expect_err("blocked helper must time out at zero budget");
-        assert_eq!(error.code(), atm_core::error::AtmErrorCode::WaitTimeout);
+        assert!(error.is(atm_error::ATM_WAIT_TIMEOUT));
         started_rx.recv().expect("helper started");
         release_tx.send(()).expect("release helper");
         finished_rx.recv().expect("helper finished");

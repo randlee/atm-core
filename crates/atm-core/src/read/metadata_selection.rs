@@ -4,11 +4,11 @@ use std::path::Path;
 #[cfg(test)]
 use crate::address::MessageParticipantFilter;
 use crate::boundary;
-use crate::error::AtmError;
 use crate::schema::InboxMessage;
 use crate::service_runtime_store::RetainedMailboxRuntime;
 use crate::threading::ThreadIndex;
 use crate::types::{IsoTimestamp, TeamName};
+use sc_error::Error;
 
 use super::selection::{
     MailboxSelectionCandidate, MailboxSelectionRequest, classify_mailbox_candidates,
@@ -98,7 +98,7 @@ pub(crate) fn filter_metadata_backed_contains_candidates<R: RetainedMailboxRunti
     metadata_rows: &[boundary::MailboxMetadataRow],
     messages: Vec<ClassifiedMessage>,
     contains_needle: Option<&str>,
-) -> Result<Vec<ClassifiedMessage>, AtmError> {
+) -> Result<Vec<ClassifiedMessage>, Error> {
     let Some(needle) = contains_needle else {
         return Ok(messages);
     };
@@ -109,9 +109,9 @@ pub(crate) fn filter_metadata_backed_contains_candidates<R: RetainedMailboxRunti
 
     messages
         .into_iter()
-        .map(|message| -> Result<Option<ClassifiedMessage>, AtmError> {
+        .map(|message| -> Result<Option<ClassifiedMessage>, Error> {
             let row = metadata_rows.get(message.source_index.get()).ok_or_else(|| {
-                AtmError::validation(format!(
+                atm_error::atm_message_validation_failed_default(format!(
                     "durable mailbox metadata source index {} is out of range during contains filtering",
                     message.source_index.get()
                 ))
@@ -151,7 +151,7 @@ pub(crate) fn load_durable_metadata_message<R: RetainedMailboxRuntime>(
     metadata_rows: &[boundary::MailboxMetadataRow],
     selected_message: &ClassifiedMessage,
     exact_message_id: Option<crate::schema::AtmMessageId>,
-) -> Result<ClassifiedMessage, AtmError> {
+) -> Result<ClassifiedMessage, Error> {
     let row_by_id = metadata_rows
         .iter()
         .filter_map(|row| row.message_id.map(|message_id| (message_id, row)))
@@ -159,7 +159,7 @@ pub(crate) fn load_durable_metadata_message<R: RetainedMailboxRuntime>(
     let metadata_row = metadata_rows
         .get(selected_message.source_index.get())
         .ok_or_else(|| {
-            AtmError::validation(format!(
+            atm_error::atm_message_validation_failed_default(format!(
                 "durable mailbox metadata source index {} is out of range during durable reload",
                 selected_message.source_index.get()
             ))
@@ -206,7 +206,7 @@ fn load_durable_message_text<R: RetainedMailboxRuntime>(
     row_by_id: &HashMap<crate::schema::AtmMessageId, &boundary::MailboxMetadataRow>,
     selected_message: &ClassifiedMessage,
     metadata_row: &boundary::MailboxMetadataRow,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     let Some(record) =
         runtime.load_message_record(home_dir, team, agent, &metadata_row.message_key)?
     else {
@@ -238,7 +238,7 @@ fn load_logical_current_record<R: RetainedMailboxRuntime>(
     row_by_id: &HashMap<crate::schema::AtmMessageId, &boundary::MailboxMetadataRow>,
     selected_message: &ClassifiedMessage,
     terminal_envelope: InboxMessage,
-) -> Result<InboxMessage, AtmError> {
+) -> Result<InboxMessage, Error> {
     let Some(mut current_id) = terminal_envelope.message_id else {
         return Ok(terminal_envelope);
     };
@@ -273,7 +273,9 @@ fn load_logical_current_record<R: RetainedMailboxRuntime>(
                 .unwrap_or(current_id),
         )
         .ok_or_else(|| {
-            AtmError::validation("failed to reconstruct logical current thread envelope")
+            atm_error::atm_message_validation_failed_default(
+                "failed to reconstruct logical current thread envelope",
+            )
         })
 }
 

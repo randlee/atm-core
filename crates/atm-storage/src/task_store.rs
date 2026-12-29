@@ -1,5 +1,6 @@
 //! Storage-neutral task ledger capability.
 
+use sc_error::Error;
 #[cfg(any(test, feature = "test-utils"))]
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-utils"))]
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{ReadDeadline, ReadLaneError, sealed};
-use crate::error::AtmError;
+
 use crate::schema::AtmMessageId;
 use crate::task_state::{PromptHandoff, QueuePosition, TaskEventRow, TaskRow};
 #[cfg(any(test, feature = "test-utils"))]
@@ -51,10 +52,10 @@ pub const MAX_ESCALATION_RECIPIENTS: usize = 8;
 ///
 /// An operation may fail while its rejection audit commits. An outer `Err`
 /// means commitment was not confirmed and never carries task-event rows.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[must_use]
 pub struct CommittedTaskWrite<T> {
-    pub operation: Result<T, AtmError>,
+    pub operation: Result<T, Error>,
     /// Committed rejection-audit rows, non-empty only when `operation` is
     /// `Err`. A successful operation carries its own rows in its result
     /// (`MessageAdmissionOutcome::task_events`, `TaskMoveRecord::event`), so
@@ -72,7 +73,7 @@ impl<T> CommittedTaskWrite<T> {
     }
 
     /// Converts a fallible operation value without discarding committed audit rows.
-    pub fn and_then<U>(self, f: impl FnOnce(T) -> Result<U, AtmError>) -> CommittedTaskWrite<U> {
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Result<U, Error>) -> CommittedTaskWrite<U> {
         CommittedTaskWrite {
             operation: self.operation.and_then(f),
             task_events: self.task_events,
@@ -227,30 +228,27 @@ impl MessageWriteOrigin {
 /// audit record. Message-state transitions are intentionally applied only in a
 /// backend writer transaction.
 pub trait TaskStore: sealed::Sealed + Send + Sync {
-    fn load_task(&self, team: &TeamName, task_id: &TaskId) -> Result<Option<TaskRow>, AtmError>;
-    fn open_tasks(&self, member: &MemberKey) -> Result<Vec<TaskRow>, AtmError>;
+    fn load_task(&self, team: &TeamName, task_id: &TaskId) -> Result<Option<TaskRow>, Error>;
+    fn open_tasks(&self, member: &MemberKey) -> Result<Vec<TaskRow>, Error>;
     fn list_tasks(
         &self,
         team: &TeamName,
         member: Option<&AgentName>,
-    ) -> Result<Vec<TaskRow>, AtmError>;
+    ) -> Result<Vec<TaskRow>, Error>;
     /// Past `limit` tasks for the team, open and completed, newest first.
     fn list_task_history(
         &self,
         team: &TeamName,
         member: Option<&AgentName>,
         limit: usize,
-    ) -> Result<Vec<TaskRow>, AtmError>;
+    ) -> Result<Vec<TaskRow>, Error>;
     fn list_task_events(
         &self,
         team: &TeamName,
         task_id: &TaskId,
         assignee: Option<&AgentName>,
-    ) -> Result<Vec<TaskEventRow>, AtmError>;
-    fn record_prompt_handoff(
-        &self,
-        handoff: &PromptHandoff,
-    ) -> Result<PromptHandoffWrite, AtmError>;
+    ) -> Result<Vec<TaskEventRow>, Error>;
+    fn record_prompt_handoff(&self, handoff: &PromptHandoff) -> Result<PromptHandoffWrite, Error>;
     fn move_task(
         &self,
         _team: &TeamName,
@@ -258,8 +256,8 @@ pub trait TaskStore: sealed::Sealed + Send + Sync {
         _actor: &AgentName,
         _target: &MoveTarget,
         _at: IsoTimestamp,
-    ) -> Result<CommittedTaskWrite<TaskMoveRecord>, AtmError> {
-        Err(AtmError::daemon_unavailable(
+    ) -> Result<CommittedTaskWrite<TaskMoveRecord>, Error> {
+        Err(atm_error::atm_daemon_unavailable_default(
             "task store does not implement ordered task movement",
         ))
     }
@@ -274,11 +272,11 @@ pub trait TaskStore: sealed::Sealed + Send + Sync {
         target: &MoveTarget,
         at: IsoTimestamp,
         origin: crate::MessageWriteOrigin,
-    ) -> Result<CommittedTaskWrite<TaskMoveRecord>, AtmError> {
+    ) -> Result<CommittedTaskWrite<TaskMoveRecord>, Error> {
         if origin.is_local() && origin == crate::MessageWriteOrigin::Local {
             self.move_task(team, task_id, actor, target, at)
         } else {
-            Err(AtmError::validation(
+            Err(atm_error::atm_message_validation_failed_default(
                 "task store does not implement fenced cron task movement",
             ))
         }
@@ -289,7 +287,7 @@ pub trait TaskStore: sealed::Sealed + Send + Sync {
         task_id: &TaskId,
         at: IsoTimestamp,
         outcome: ReminderOutcome,
-    ) -> Result<TaskReminderRecord, AtmError>;
+    ) -> Result<TaskReminderRecord, Error>;
     /// Zeroes the reminder budget after the assignee is observed sustained
     /// active. A recorded lead notification remains latched for the current
     /// assignment, so activity cannot rearm a reported stall.
@@ -298,7 +296,7 @@ pub trait TaskStore: sealed::Sealed + Send + Sync {
         member: &MemberKey,
         task_id: &TaskId,
         at: IsoTimestamp,
-    ) -> Result<TaskReminderRecord, AtmError>;
+    ) -> Result<TaskReminderRecord, Error>;
     fn record_lead_notified(
         &self,
         member: &MemberKey,
@@ -306,30 +304,27 @@ pub trait TaskStore: sealed::Sealed + Send + Sync {
         at: IsoTimestamp,
         lead: &AgentName,
         message_id: &AtmMessageId,
-    ) -> Result<TaskEventRow, AtmError>;
+    ) -> Result<TaskEventRow, Error>;
 
     fn list_escalation_recipients(
         &self,
         scope: &EscalationScope,
-    ) -> Result<Vec<AgentAddress>, AtmError>;
+    ) -> Result<Vec<AgentAddress>, Error>;
 
     fn add_escalation_recipient(
         &self,
         scope: &EscalationScope,
         address: &AgentAddress,
         at: IsoTimestamp,
-    ) -> Result<bool, AtmError>;
+    ) -> Result<bool, Error>;
 
     fn remove_escalation_recipient(
         &self,
         scope: &EscalationScope,
         address: &AgentAddress,
-    ) -> Result<bool, AtmError>;
+    ) -> Result<bool, Error>;
 
-    fn effective_escalation_recipients(
-        &self,
-        team: &TeamName,
-    ) -> Result<Vec<AgentAddress>, AtmError> {
+    fn effective_escalation_recipients(&self, team: &TeamName) -> Result<Vec<AgentAddress>, Error> {
         let team_recipients =
             self.list_escalation_recipients(&EscalationScope::Team(team.clone()))?;
         if team_recipients.is_empty() {
@@ -429,7 +424,7 @@ impl AsyncTaskLedgerReader for DummyTaskStore {
         _deadline: ReadDeadline,
     ) -> Result<Option<TaskRow>, ReadLaneError> {
         TaskStore::load_task(self, &team, &task_id).map_err(|error| ReadLaneError::Unavailable {
-            message: error.to_string(),
+            message: atm_error::render(&error),
         })
     }
 
@@ -480,7 +475,7 @@ impl AsyncTaskLedgerReader for DummyTaskStore {
         Ok(
             TaskStore::list_tasks(self, &team, member.as_ref()).map_err(|error| {
                 ReadLaneError::Unavailable {
-                    message: error.to_string(),
+                    message: atm_error::render(&error),
                 }
             })?,
         )
@@ -496,7 +491,7 @@ impl AsyncTaskLedgerReader for DummyTaskStore {
         Ok(
             TaskStore::list_task_history(self, &team, member.as_ref(), limit).map_err(|error| {
                 ReadLaneError::Unavailable {
-                    message: error.to_string(),
+                    message: atm_error::render(&error),
                 }
             })?,
         )
@@ -512,7 +507,7 @@ impl AsyncTaskLedgerReader for DummyTaskStore {
         Ok(
             TaskStore::list_task_events(self, &team, &task_id, member.as_ref()).map_err(
                 |error| ReadLaneError::Unavailable {
-                    message: error.to_string(),
+                    message: atm_error::render(&error),
                 },
             )?,
         )
@@ -549,7 +544,7 @@ impl AsyncTaskLedgerReader for DummyTaskStore {
 
 #[cfg(any(test, feature = "test-utils"))]
 impl TaskStore for DummyTaskStore {
-    fn load_task(&self, team: &TeamName, task_id: &TaskId) -> Result<Option<TaskRow>, AtmError> {
+    fn load_task(&self, team: &TeamName, task_id: &TaskId) -> Result<Option<TaskRow>, Error> {
         Ok(self
             .rows
             .lock()
@@ -558,7 +553,7 @@ impl TaskStore for DummyTaskStore {
             .cloned())
     }
 
-    fn open_tasks(&self, member: &MemberKey) -> Result<Vec<TaskRow>, AtmError> {
+    fn open_tasks(&self, member: &MemberKey) -> Result<Vec<TaskRow>, Error> {
         Ok(self
             .rows
             .lock()
@@ -573,7 +568,7 @@ impl TaskStore for DummyTaskStore {
         &self,
         team: &TeamName,
         member: Option<&AgentName>,
-    ) -> Result<Vec<TaskRow>, AtmError> {
+    ) -> Result<Vec<TaskRow>, Error> {
         Ok(self
             .rows
             .lock()
@@ -589,7 +584,7 @@ impl TaskStore for DummyTaskStore {
         team: &TeamName,
         member: Option<&AgentName>,
         limit: usize,
-    ) -> Result<Vec<TaskRow>, AtmError> {
+    ) -> Result<Vec<TaskRow>, Error> {
         let mut rows = TaskStore::list_tasks(self, team, member)?;
         rows.sort_by(|left, right| {
             right
@@ -606,16 +601,13 @@ impl TaskStore for DummyTaskStore {
         _team: &TeamName,
         _task_id: &TaskId,
         _assignee: Option<&AgentName>,
-    ) -> Result<Vec<TaskEventRow>, AtmError> {
+    ) -> Result<Vec<TaskEventRow>, Error> {
         Ok(Vec::new())
     }
 
-    fn record_prompt_handoff(
-        &self,
-        handoff: &PromptHandoff,
-    ) -> Result<PromptHandoffWrite, AtmError> {
+    fn record_prompt_handoff(&self, handoff: &PromptHandoff) -> Result<PromptHandoffWrite, Error> {
         if self.fail_prompt_handoffs.load(Ordering::SeqCst) {
-            return Err(AtmError::mailbox_write(
+            return Err(atm_error::atm_mailbox_write_failed(
                 "injected prompt-handoff bookkeeping failure",
             ));
         }
@@ -628,10 +620,9 @@ impl TaskStore for DummyTaskStore {
             let _ = hold.entered.send(());
             let _ = hold.release.recv();
         }
-        let mut rows = self
-            .prompt_handoffs
-            .lock()
-            .map_err(|_| AtmError::mailbox_write("dummy prompt handoffs lock poisoned"))?;
+        let mut rows = self.prompt_handoffs.lock().map_err(|_| {
+            atm_error::atm_mailbox_write_failed("dummy prompt handoffs lock poisoned")
+        })?;
         if let Some(existing) = rows.iter().find(|row| {
             row.team == handoff.team
                 && row.agent == handoff.agent
@@ -651,19 +642,16 @@ impl TaskStore for DummyTaskStore {
         task_id: &TaskId,
         at: IsoTimestamp,
         _outcome: ReminderOutcome,
-    ) -> Result<TaskReminderRecord, AtmError> {
+    ) -> Result<TaskReminderRecord, Error> {
         if self.fail_reminders {
-            return Err(AtmError::new(
-                crate::AtmErrorCode::InternalError,
+            return Err(atm_error::atm_internal_error(
                 "injected reminder bookkeeping failure",
             ));
         }
         let mut rows = self.rows.lock().expect("dummy task rows lock");
         let row = rows
             .get_mut(&(member.team().clone(), task_id.clone()))
-            .ok_or_else(|| {
-                AtmError::new(crate::AtmErrorCode::InternalError, "dummy task row missing")
-            })?;
+            .ok_or_else(|| atm_error::atm_internal_error("dummy task row missing"))?;
         row.last_reminded_at = Some(at);
         row.reminder_count = row.reminder_count.saturating_add(1);
         Ok(TaskReminderRecord {
@@ -691,13 +679,11 @@ impl TaskStore for DummyTaskStore {
         member: &MemberKey,
         task_id: &TaskId,
         at: IsoTimestamp,
-    ) -> Result<TaskReminderRecord, AtmError> {
+    ) -> Result<TaskReminderRecord, Error> {
         let mut rows = self.rows.lock().expect("dummy task rows lock");
         let row = rows
             .get_mut(&(member.team().clone(), task_id.clone()))
-            .ok_or_else(|| {
-                AtmError::new(crate::AtmErrorCode::InternalError, "dummy task row missing")
-            })?;
+            .ok_or_else(|| atm_error::atm_internal_error("dummy task row missing"))?;
         row.reminder_count = 0;
         row.last_reminded_at = None;
         row.updated_at = at;
@@ -728,7 +714,7 @@ impl TaskStore for DummyTaskStore {
         _at: IsoTimestamp,
         _lead: &AgentName,
         _message_id: &AtmMessageId,
-    ) -> Result<TaskEventRow, AtmError> {
+    ) -> Result<TaskEventRow, Error> {
         Ok(TaskEventRow {
             team: _member.team().clone(),
             task_id: _task_id.clone(),
@@ -749,9 +735,9 @@ impl TaskStore for DummyTaskStore {
     fn list_escalation_recipients(
         &self,
         scope: &EscalationScope,
-    ) -> Result<Vec<AgentAddress>, AtmError> {
+    ) -> Result<Vec<AgentAddress>, Error> {
         if self.fail_escalation_recipient_reads.load(Ordering::SeqCst) {
-            return Err(AtmError::daemon_unavailable(
+            return Err(atm_error::atm_daemon_unavailable_default(
                 "injected escalation recipient read failure",
             ));
         }
@@ -769,7 +755,7 @@ impl TaskStore for DummyTaskStore {
         scope: &EscalationScope,
         address: &AgentAddress,
         _at: IsoTimestamp,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let mut recipients = self
             .escalation_recipients
             .lock()
@@ -779,7 +765,7 @@ impl TaskStore for DummyTaskStore {
             return Ok(false);
         }
         if list.len() >= MAX_ESCALATION_RECIPIENTS {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "escalation recipient scope already has the maximum of {MAX_ESCALATION_RECIPIENTS} recipients"
             )));
         }
@@ -791,7 +777,7 @@ impl TaskStore for DummyTaskStore {
         &self,
         scope: &EscalationScope,
         address: &AgentAddress,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let mut recipients = self
             .escalation_recipients
             .lock()

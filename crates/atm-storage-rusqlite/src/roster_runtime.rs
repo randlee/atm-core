@@ -29,7 +29,8 @@ use atm_storage::contract::{
     RosterRuntimeObservation, RosterRuntimeObservationUpdate, RuntimeMemberState,
 };
 use atm_storage::types::{AgentName, TeamName};
-use atm_storage::{AtmError, RosterSnapshot, RosterStore, WriteThroughRosterStore};
+use atm_storage::{RosterSnapshot, RosterStore, WriteThroughRosterStore};
+use sc_error::Error;
 
 /// One team's write-through roster mirror: the durable roster columns plus
 /// the ephemeral per-member state layered on top of them. The whole record
@@ -240,7 +241,7 @@ fn apply_runtime_observation(
 fn hydrate_roster_runtime_from_durable(
     durable: &Arc<dyn RosterStore + Send + Sync>,
     state: &RosterRuntimeState,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let teams = durable.list_teams()?;
     for team in teams {
         let snapshot = durable.load_roster(&team)?;
@@ -261,7 +262,7 @@ struct WriteThroughRosterView {
 impl atm_storage::contract::sealed::Sealed for WriteThroughRosterView {}
 
 impl RosterStore for WriteThroughRosterView {
-    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError> {
+    fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error> {
         Ok(RosterSnapshot {
             team_name: team.clone(),
             members: RosterRuntimeMirror::load_team_roster(self, team),
@@ -269,14 +270,14 @@ impl RosterStore for WriteThroughRosterView {
         })
     }
 
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), AtmError> {
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
         self.durable.save_roster(roster)?;
         self.state
             .replace_roster(&roster.team_name, &roster.members);
         Ok(())
     }
 
-    fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+    fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
         Ok(RosterRuntimeMirror::list_teams(self))
     }
 }
@@ -331,8 +332,8 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         &self,
         team: &TeamName,
         agent: &AgentName,
-        operation: &mut dyn FnMut(Option<RosterMemberEphemeralState>) -> Result<(), AtmError>,
-    ) -> Result<(), AtmError> {
+        operation: &mut dyn FnMut(Option<RosterMemberEphemeralState>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let Some(team_lock) = self.state.team_lock(team) else {
             return operation(None);
         };
@@ -436,7 +437,7 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         true
     }
 
-    fn reload_from_durable(&self) -> Result<(), AtmError> {
+    fn reload_from_durable(&self) -> Result<(), Error> {
         // Fail-closed like startup hydration: clear first, so a caller that
         // ignores an error is never left with a stale-but-plausible mix of
         // pre-reload and partially-reloaded state.
@@ -467,7 +468,7 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
 /// cannot be enumerated or read during hydration.
 pub fn build_write_through_roster(
     durable: Arc<dyn RosterStore + Send + Sync>,
-) -> Result<WriteThroughRosterStore, AtmError> {
+) -> Result<WriteThroughRosterStore, Error> {
     let state = Arc::new(RosterRuntimeState::default());
     hydrate_roster_runtime_from_durable(&durable, &state)?;
     Ok(WriteThroughRosterStore::from_write_through_view(Arc::new(
@@ -559,12 +560,12 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for FakeDurableRoster {}
 
     impl RosterStore for FakeDurableRoster {
-        fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error> {
             if self
                 .fail_load_roster
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "simulated durable roster read failure",
                 ));
             }
@@ -576,7 +577,7 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), AtmError> {
+        fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
             let mut rosters = self.rosters.lock().unwrap();
             if roster.members.is_empty() {
                 rosters.remove(&roster.team_name);
@@ -586,12 +587,12 @@ mod tests {
             Ok(())
         }
 
-        fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             if self
                 .fail_list_teams
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "simulated durable roster list failure",
                 ));
             }

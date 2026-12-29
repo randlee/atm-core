@@ -1,7 +1,7 @@
 //! Shared validation for write provenance at transport and persistence seams.
 
-use crate::error::AtmError;
 use crate::types::HostName;
+use sc_error::Error;
 
 /// Identifies the ingress policy that admitted a write request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,20 +58,20 @@ impl ValidatedWriteProvenance {
 pub fn validate_write_provenance(
     ingress: WriteIngress,
     provenance: WriteProvenance<'_>,
-) -> Result<ValidatedWriteProvenance, AtmError> {
+) -> Result<ValidatedWriteProvenance, Error> {
     let has_any_origin_metadata = provenance.origin_message_id || provenance.origin_timestamp;
     let has_complete_origin_metadata = provenance.origin_message_id && provenance.origin_timestamp;
     if has_any_origin_metadata
         && !has_complete_origin_metadata
         && !matches!(ingress, WriteIngress::Canonical)
     {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "write provenance requires both origin_message_id and origin_timestamp; preserve the immutable origin metadata as a pair",
         ));
     }
     let authenticated_peer = provenance.authenticated_source_host.is_some();
     if authenticated_peer && !has_complete_origin_metadata {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "authenticated peer writes require source host, origin_message_id, and origin_timestamp; retry through the authenticated peer adapter",
         ));
     }
@@ -79,22 +79,22 @@ pub fn validate_write_provenance(
     match ingress {
         WriteIngress::Canonical => {}
         WriteIngress::Local if authenticated_peer || has_any_origin_metadata => {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "local write requests must not supply authenticated peer provenance or origin metadata",
             ));
         }
         WriteIngress::Peer if !authenticated_peer || !has_complete_origin_metadata => {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "peer write requests require authenticated source provenance and immutable origin metadata",
             ));
         }
         WriteIngress::UntrustedSmoke if authenticated_peer || !has_complete_origin_metadata => {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "plaintext smoke ingress must carry origin metadata but no authenticated peer identity",
             ));
         }
         WriteIngress::AnonymousSmoke => {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "anonymous plaintext diagnostics cannot submit writes; include explicit peer provenance or use authenticated HTTPS",
             ));
         }
@@ -164,7 +164,7 @@ mod tests {
         ] {
             let error = validate_write_provenance(WriteIngress::Peer, input)
                 .expect_err("partial provenance must fail closed");
-            assert!(!error.message().is_empty());
+            assert!(!atm_error::render(&error).is_empty());
         }
         assert!(
             validate_write_provenance(WriteIngress::Local, provenance(false, true, true, true))

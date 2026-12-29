@@ -2,9 +2,9 @@ use async_trait::async_trait;
 
 use super::{CronRunPermit, HookName, PhaseId, sealed};
 use crate::api::{ApiResponse, RequestDeadline};
-use crate::error::AtmError;
 use crate::hook::{HookAction, HookActionCommand};
 use crate::types::{AgentName, TeamName};
+use sc_error::Error;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DispatchSpec {
@@ -28,7 +28,7 @@ pub trait HookActionDispatcher: sealed::Sealed + Send + Sync {
         &self,
         spec: DispatchSpec,
         actions: Vec<HookAction>,
-    ) -> Result<Vec<DispatchedAction>, AtmError>;
+    ) -> Result<Vec<DispatchedAction>, Error>;
 
     /// Dispatches cron actions under the scheduler's generation fence.
     ///
@@ -40,9 +40,9 @@ pub trait HookActionDispatcher: sealed::Sealed + Send + Sync {
         _spec: DispatchSpec,
         _permit: CronRunPermit,
         _actions: Vec<HookAction>,
-    ) -> Result<Vec<DispatchedAction>, AtmError> {
-        Err(AtmError::new(
-            crate::error::AtmErrorCode::InternalError,
+    ) -> Result<Vec<DispatchedAction>, Error> {
+        Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "cron action dispatch requires a permit-aware adapter",
         ))
     }
@@ -61,7 +61,7 @@ pub struct DispatchCall {
 pub struct RecordingHookActionDispatcher {
     pub calls: std::sync::Mutex<Vec<DispatchCall>>,
     pub fail_at: Option<usize>,
-    pub fail_with: Option<AtmError>,
+    pub fail_with: Option<Error>,
     pub panic_at: Option<usize>,
 }
 
@@ -75,7 +75,7 @@ impl RecordingHookActionDispatcher {
         spec: DispatchSpec,
         actions: Vec<HookAction>,
         cron_permit: Option<(atm_storage::CronScheduleId, atm_storage::CronGeneration)>,
-    ) -> Result<Vec<DispatchedAction>, AtmError> {
+    ) -> Result<Vec<DispatchedAction>, Error> {
         self.calls
             .lock()
             .expect("dispatch calls mutex poisoned")
@@ -102,14 +102,16 @@ impl RecordingHookActionDispatcher {
                 let error = self
                     .fail_with
                     .clone()
-                    .unwrap_or_else(|| AtmError::hook_malformed("injected dispatch failure"));
-                return Err(error.with_context(format!(
-                    "hook action {}/{} ({}) failed after {} committed",
+                    .unwrap_or_else(|| atm_error::atm_hook_malformed("injected dispatch failure"));
+                let message = format!(
+                    "hook action {}/{} ({}) failed after {} committed: {}",
                     index + 1,
                     total,
                     action.command,
-                    index
-                )));
+                    index,
+                    error.fields().message
+                );
+                return Err(error.with_message(message));
             }
             responses.push(DispatchedAction {
                 command: action.command,
@@ -127,7 +129,7 @@ impl HookActionDispatcher for RecordingHookActionDispatcher {
         &self,
         spec: DispatchSpec,
         actions: Vec<HookAction>,
-    ) -> Result<Vec<DispatchedAction>, AtmError> {
+    ) -> Result<Vec<DispatchedAction>, Error> {
         self.dispatch_recorded(spec, actions, None).await
     }
 
@@ -136,7 +138,7 @@ impl HookActionDispatcher for RecordingHookActionDispatcher {
         spec: DispatchSpec,
         permit: CronRunPermit,
         actions: Vec<HookAction>,
-    ) -> Result<Vec<DispatchedAction>, AtmError> {
+    ) -> Result<Vec<DispatchedAction>, Error> {
         self.dispatch_recorded(
             spec,
             actions,
@@ -154,7 +156,7 @@ mod tests {
     use super::*;
 
     fn ready<F: Future>(future: F) -> F::Output {
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         match future
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -245,8 +247,8 @@ mod tests {
     fn injected_failure_preserves_action_position_and_committed_count() {
         let dispatcher = RecordingHookActionDispatcher {
             fail_at: Some(1),
-            fail_with: Some(AtmError::new(
-                crate::error::AtmErrorCode::HookExit,
+            fail_with: Some(atm_error::from_code_with_defaults(
+                atm_error::ATM_HOOK_EXIT,
                 "injected dispatch failure",
             )),
             ..Default::default()
@@ -256,13 +258,12 @@ mod tests {
             vec![action("bk-1"), action("bk-2"), action("bk-3")],
         ))
         .unwrap_err();
-        assert_eq!(error.code(), crate::error::AtmErrorCode::HookExit);
+        assert!(error.is(atm_error::ATM_HOOK_EXIT));
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .starts_with("hook action 2/3 (task.move) failed after 1 committed: ")
         );
-        assert!(error.message().contains("injected dispatch failure"));
+        assert!(atm_error::render(&error).contains("injected dispatch failure"));
         assert_eq!(dispatcher.calls.lock().unwrap().len(), 1);
     }
 

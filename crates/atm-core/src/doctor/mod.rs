@@ -1,3 +1,4 @@
+use sc_error::Error;
 mod ax6;
 pub mod health;
 mod herdr_state;
@@ -13,7 +14,7 @@ use std::pin::Pin;
 use crate::api::RequestDeadline;
 use crate::boundary::{ConfigDoctor, MailStoreDoctor, RosterStoreDoctor};
 use crate::config;
-use crate::error_codes::AtmErrorCode;
+
 use crate::observability::ObservabilityPort;
 use crate::peer_wire::PeerWireSecurity;
 use crate::protocol::HttpApiVersion;
@@ -167,7 +168,7 @@ pub fn presence_findings_for_team(
         findings.push(scope_finding(
             DoctorFinding {
                 severity: DoctorSeverity::Info,
-                code: AtmErrorCode::HerdrUnavailable,
+                code: atm_error::ATM_HERDR_UNAVAILABLE,
                 message: format!("Herdr presence probe skipped: {detail}"),
                 remediation: None,
             },
@@ -190,7 +191,7 @@ pub fn run_doctor_with_runtime_ports(
     runtime: &LocalServiceRuntime,
     runtime_doctors: &RuntimeDoctorPorts,
     daemon_runtime: Option<report::DaemonRuntimeDoctorReport>,
-) -> Result<DoctorReport, crate::error::AtmError> {
+) -> Result<DoctorReport, Error> {
     let config = runtime.load_config(&query.current_dir)?;
     let doctor_context = doctor_run_context(&query, config.as_ref());
     let (observability_health, observability_finding) = doctor_observability_status(observability);
@@ -268,7 +269,7 @@ fn push_template_override_findings(
                 let updated_at = row.updated_at;
                 DoctorFinding {
                     severity: DoctorSeverity::Warning,
-                    code: AtmErrorCode::WarningObservabilityHealthDegraded,
+                    code: atm_error::ATM_WARNING_OBSERVABILITY_HEALTH_DEGRADED,
                     message: format!("stale_nudge_template_override: team {team} has retired template kind `{kind}` last updated {updated_at}"),
                     remediation: Some(format!("atm teams clear-nudge-template --team {team} --kind {kind}")),
                 }
@@ -281,7 +282,7 @@ fn push_template_override_findings(
                 let kind = row.kind;
                 DoctorFinding {
                     severity: DoctorSeverity::Warning,
-                    code: AtmErrorCode::WarningObservabilityHealthDegraded,
+                    code: atm_error::ATM_WARNING_OBSERVABILITY_HEALTH_DEGRADED,
                     message: format!("disabled_task_nudge_template_override: team {team} has disabled `{kind}`"),
                     remediation: Some(format!("atm teams clear-nudge-template --team {team} --kind {kind}")),
                 }
@@ -316,7 +317,7 @@ pub fn peer_config_doctor_report(
             let finding = DoctorFinding {
                 severity: DoctorSeverity::Error,
                 code: error.code(),
-                message: error.message().to_string(),
+                message: atm_error::render(&error),
                 remediation: Some(
                     "Repair the peer HTTPS configuration or bind conflict, then rerun `atm doctor`."
                         .to_string(),
@@ -335,7 +336,7 @@ pub fn peer_config_doctor_report(
 
 fn peer_config_doctor_report_inner(
     store: &(dyn PeerConfigStore + Send + Sync),
-) -> Result<(PeerConfigDoctorReport, Vec<DoctorFinding>), crate::error::AtmError> {
+) -> Result<(PeerConfigDoctorReport, Vec<DoctorFinding>), Error> {
     let interfaces = store.list_interfaces()?;
     let peers = store.list_trusted_peers()?;
     let certificate = store.local_certificate()?;
@@ -386,7 +387,7 @@ fn peer_config_doctor_warnings(
         })
         .map(|peer| DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::PeerConfigValidationFailed,
+            code: atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED,
             message: format!(
                 "trusted peer '{}' has a malformed certificate fingerprint",
                 peer.host
@@ -401,7 +402,7 @@ fn peer_config_doctor_warnings(
         .filter(|interface| !interface.advertise_host.is_durable_hostname())
         .map(|interface| DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::PeerConfigValidationFailed,
+            code: atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED,
             message: format!(
                 "peer interface {} advertises literal IP '{}' instead of a stable hostname",
                 interface.bind_addr, interface.advertise_host
@@ -550,7 +551,7 @@ fn graft_receivers_doctor_report(
             if lookup_started.elapsed() >= LEASE_LOOKUP_BUDGET {
                 findings.push(DoctorFinding {
                     severity: DoctorSeverity::Warning,
-                    code: atm_storage::AtmErrorCode::DaemonUnavailable,
+                    code: atm_error::ATM_DAEMON_UNAVAILABLE,
                     message: if team_context {
                         team_scope::team_message(
                             team,
@@ -727,7 +728,7 @@ pub fn runtime_condition_findings(
                 .max(0);
             DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: AtmErrorCode::MemberBlocked,
+                code: atm_error::ATM_MEMBER_BLOCKED,
                 message: format!(
                     "member {}@{} is blocked; observation age {}s",
                     observation.member, observation.team, age
@@ -742,7 +743,7 @@ pub fn runtime_condition_findings(
     if snapshot.write_source_preflight_stalls_total > 0 {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::WarningObservabilityHealthDegraded,
+            code: atm_error::ATM_WARNING_OBSERVABILITY_HEALTH_DEGRADED,
             message: format!(
                 "write source preflight has {} stalled bounded blocking job(s)",
                 snapshot.write_source_preflight_stalls_total
@@ -763,7 +764,7 @@ fn push_obsolete_identity_finding(
     if config.is_some_and(|config| config.obsolete_identity.is_some()) {
         config_report.findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::WarningIdentityDrift,
+            code: atm_error::ATM_WARNING_IDENTITY_DRIFT,
             message: "obsolete config identity is still present in .atm.toml (`[atm].identity` or legacy top-level `identity`); ATM no longer uses config identity as a runtime fallback.".to_string(),
             remediation: Some(
                 "Remove `[atm].identity` or the legacy top-level `identity` key from `.atm.toml` and set `ATM_IDENTITY` in the active agent environment instead."
@@ -801,7 +802,7 @@ fn collect_recommendations(findings: &[DoctorFinding]) -> Vec<String> {
 }
 
 fn inspect_doctor_section<T>(
-    result: Result<T, crate::error::AtmError>,
+    result: Result<T, Error>,
     findings: &mut Vec<DoctorFinding>,
     subject: Option<&str>,
 ) -> T
@@ -871,14 +872,14 @@ fn summarize_doctor_findings(findings: &[DoctorFinding]) -> DoctorSummary {
 fn push_doctor_error(
     findings: &mut Vec<DoctorFinding>,
     severity: DoctorSeverity,
-    error: crate::error::AtmError,
+    error: Error,
     team: Option<&TeamName>,
     subject: Option<&str>,
 ) {
-    let remediation = Some(error.remediation().to_owned());
+    let remediation = Some(error.fields().hints.join("; "));
     let message = match subject {
-        Some(subject) => format!("{subject} failed: {}", error.detail()),
-        None => error.detail().to_owned(),
+        Some(subject) => format!("{subject} failed: {}", error.fields().message),
+        None => error.fields().message.into_owned(),
     };
     let message = team.map_or(message.clone(), |team| {
         team_scope::team_message(team, message)
@@ -894,7 +895,7 @@ fn push_doctor_error(
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) mod testing {
     use super::{ClosedHerdrBreakerDoctor, ClosedHerdrEndpointDoctor, RuntimeDoctorPorts};
-    use crate::error::AtmError;
+    use sc_error::Error;
     use std::sync::Arc;
 
     struct NoopRuntimeDoctor;
@@ -902,21 +903,19 @@ pub(crate) mod testing {
     impl crate::boundary::sealed::Sealed for NoopRuntimeDoctor {}
 
     impl crate::boundary::ConfigDoctor for NoopRuntimeDoctor {
-        fn inspect_config(&self) -> Result<crate::boundary::ConfigDoctorReport, AtmError> {
+        fn inspect_config(&self) -> Result<crate::boundary::ConfigDoctorReport, Error> {
             Ok(crate::boundary::ConfigDoctorReport::default())
         }
     }
 
     impl crate::boundary::MailStoreDoctor for NoopRuntimeDoctor {
-        fn inspect_mail_store(&self) -> Result<crate::boundary::MailStoreDoctorReport, AtmError> {
+        fn inspect_mail_store(&self) -> Result<crate::boundary::MailStoreDoctorReport, Error> {
             Ok(crate::boundary::MailStoreDoctorReport::default())
         }
     }
 
     impl crate::boundary::RosterStoreDoctor for NoopRuntimeDoctor {
-        fn inspect_roster_store(
-            &self,
-        ) -> Result<crate::boundary::RosterStoreDoctorReport, AtmError> {
+        fn inspect_roster_store(&self) -> Result<crate::boundary::RosterStoreDoctorReport, Error> {
             Ok(crate::boundary::RosterStoreDoctorReport::default())
         }
     }
@@ -952,8 +951,8 @@ mod tests {
         HerdrEndpointObservation, HerdrEndpointProvenance, HerdrMemberPresence,
         HerdrPresenceOutcome, HerdrTransportKind, run_doctor_with_runtime_ports,
     };
-    use crate::error::AtmError;
-    use crate::error_codes::AtmErrorCode;
+    use sc_error::Error;
+
     use crate::observability::{
         AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, AtmObservabilityHealthState,
         LogTailSession, ObservabilityPort,
@@ -976,7 +975,7 @@ mod tests {
     )]
     enum StubHealth {
         Ok(AtmObservabilityHealth),
-        Err(AtmError),
+        Err(Error),
     }
 
     struct StubObservability {
@@ -986,19 +985,19 @@ mod tests {
     impl crate::boundary::sealed::Sealed for StubObservability {}
 
     impl ObservabilityPort for StubObservability {
-        fn emit(&self, _event: crate::observability::CommandEvent) -> Result<(), AtmError> {
+        fn emit(&self, _event: crate::observability::CommandEvent) -> Result<(), Error> {
             Ok(())
         }
 
-        fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+        fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, Error> {
             Ok(AtmLogSnapshot::default())
         }
 
-        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, Error> {
             Ok(LogTailSession::empty())
         }
 
-        fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+        fn health(&self) -> Result<AtmObservabilityHealth, Error> {
             match &self.health {
                 StubHealth::Ok(health) => Ok(health.clone()),
                 StubHealth::Err(error) => Err(error.clone()),
@@ -1010,7 +1009,7 @@ mod tests {
     fn presence_findings_preserve_roster_order_and_emit_one_infrastructure_notice() {
         let finding = |message: &str| DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::HerdrAgentNotVisible,
+            code: atm_error::ATM_HERDR_AGENT_NOT_VISIBLE,
             message: message.to_owned(),
             remediation: Some("inspect Herdr".to_owned()),
         };
@@ -1044,7 +1043,7 @@ mod tests {
                     0,
                     "first",
                     HerdrPresenceOutcome::Infrastructure {
-                        code: AtmErrorCode::HerdrUnavailable,
+                        code: atm_error::ATM_HERDR_UNAVAILABLE,
                         detail: "first endpoint unavailable".to_owned(),
                     },
                 ),
@@ -1061,7 +1060,7 @@ mod tests {
                     3,
                     "fourth",
                     HerdrPresenceOutcome::Infrastructure {
-                        code: AtmErrorCode::HerdrUnavailable,
+                        code: atm_error::ATM_HERDR_UNAVAILABLE,
                         detail: "later endpoint unavailable".to_owned(),
                     },
                 ),
@@ -1083,7 +1082,7 @@ mod tests {
             ]
         );
         assert_eq!(findings[2].severity, DoctorSeverity::Info);
-        assert_eq!(findings[2].code, AtmErrorCode::HerdrUnavailable);
+        assert_eq!(findings[2].code, atm_error::ATM_HERDR_UNAVAILABLE);
         let scoped =
             presence_findings_for_team(&observations, Some(&"team-a".parse().expect("team")));
         assert!(
@@ -1162,7 +1161,7 @@ mod tests {
             state: HerdrBreakerDoctorState::Open,
             retry_after_ms: Some(1_000),
             consecutive_failures: Some(2),
-            last_error_code: Some(AtmErrorCode::HerdrUnavailable),
+            last_error_code: Some(atm_error::ATM_HERDR_UNAVAILABLE),
             last_error_detail: Some("Herdr server is not running".to_owned()),
         };
         let mut legacy = serde_json::to_value(current).expect("report serializes");
@@ -1191,7 +1190,7 @@ mod tests {
             members: Vec::new(),
             findings: vec![DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: AtmErrorCode::HerdrAgentNotVisible,
+                code: atm_error::ATM_HERDR_AGENT_NOT_VISIBLE,
                 message: "target missing".to_owned(),
                 remediation: None,
             }],
@@ -1243,7 +1242,7 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for TestRosterStore {}
 
     struct StubPeerConfigStore {
-        failure: Option<AtmError>,
+        failure: Option<Error>,
         interfaces: Vec<HttpsInterface>,
         peers: Vec<TrustedPeer>,
     }
@@ -1268,7 +1267,7 @@ mod tests {
             }
         }
 
-        fn failing(error: AtmError) -> Self {
+        fn failing(error: Error) -> Self {
             Self {
                 failure: Some(error),
                 interfaces: Vec::new(),
@@ -1284,25 +1283,25 @@ mod tests {
             }
         }
 
-        fn result<T>(&self, value: T) -> Result<T, AtmError> {
+        fn result<T>(&self, value: T) -> Result<T, Error> {
             self.failure.clone().map_or(Ok(value), Err)
         }
     }
 
     impl PeerConfigStore for StubPeerConfigStore {
-        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, AtmError> {
+        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, Error> {
             self.result(self.interfaces.clone())
         }
 
-        fn save_interface(&self, _interface: &HttpsInterface) -> Result<(), AtmError> {
+        fn save_interface(&self, _interface: &HttpsInterface) -> Result<(), Error> {
             unreachable!("doctor test never mutates peer configuration")
         }
 
-        fn remove_interface(&self, _bind_addr: SocketAddr) -> Result<bool, AtmError> {
+        fn remove_interface(&self, _bind_addr: SocketAddr) -> Result<bool, Error> {
             unreachable!("doctor test never mutates peer configuration")
         }
 
-        fn local_certificate(&self) -> Result<Option<LocalCertificate>, AtmError> {
+        fn local_certificate(&self) -> Result<Option<LocalCertificate>, Error> {
             self.result(Some(LocalCertificate {
                 fingerprint: "sha256:local"
                     .parse::<CertificateFingerprint>()
@@ -1313,29 +1312,29 @@ mod tests {
             }))
         }
 
-        fn save_local_certificate(&self, _certificate: &LocalCertificate) -> Result<(), AtmError> {
+        fn save_local_certificate(&self, _certificate: &LocalCertificate) -> Result<(), Error> {
             unreachable!("doctor test never mutates peer configuration")
         }
 
-        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, AtmError> {
+        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, Error> {
             self.result(self.peers.clone())
         }
 
-        fn trusted_peer(&self, _host: &HostName) -> Result<Option<TrustedPeer>, AtmError> {
+        fn trusted_peer(&self, _host: &HostName) -> Result<Option<TrustedPeer>, Error> {
             unreachable!("doctor test never reads an individual peer")
         }
 
-        fn save_trusted_peer(&self, _peer: &TrustedPeer) -> Result<(), AtmError> {
+        fn save_trusted_peer(&self, _peer: &TrustedPeer) -> Result<(), Error> {
             unreachable!("doctor test never mutates peer configuration")
         }
 
-        fn remove_trusted_peer(&self, _host: &HostName) -> Result<bool, AtmError> {
+        fn remove_trusted_peer(&self, _host: &HostName) -> Result<bool, Error> {
             unreachable!("doctor test never mutates peer configuration")
         }
     }
 
     impl atm_storage::MessageStore for UnusedMailStore {
-        fn save_message(&self, _message: &atm_storage::Message) -> Result<(), AtmError> {
+        fn save_message(&self, _message: &atm_storage::Message) -> Result<(), Error> {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
 
@@ -1343,7 +1342,7 @@ mod tests {
             &self,
             _message: &atm_storage::Message,
             _provenance: atm_storage::MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error>
         {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
@@ -1351,31 +1350,31 @@ mod tests {
         fn save_messages_atomically(
             &self,
             _messages: &[atm_storage::Message],
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
 
         fn load_message(
             &self,
             _message_key: &atm_storage::MessageKey,
-        ) -> Result<Option<atm_storage::Message>, AtmError> {
+        ) -> Result<Option<atm_storage::Message>, Error> {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
 
         fn list_messages(
             &self,
             _query: &atm_storage::MessageQuery,
-        ) -> Result<Vec<atm_storage::Message>, AtmError> {
+        ) -> Result<Vec<atm_storage::Message>, Error> {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
 
-        fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), AtmError> {
+        fn delete_message(&self, _key: &atm_storage::MessageKey) -> Result<(), Error> {
             unreachable!("doctor tests do not touch the mail store boundary")
         }
     }
 
     impl atm_storage::RosterStore for TestRosterStore {
-        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, AtmError> {
+        fn load_roster(&self, team: &TeamName) -> Result<atm_storage::RosterSnapshot, Error> {
             Ok(atm_storage::RosterSnapshot {
                 team_name: team.clone(),
                 members: self
@@ -1388,11 +1387,11 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), AtmError> {
+        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
             unreachable!("doctor tests do not mutate the roster store boundary")
         }
 
-        fn list_teams(&self) -> Result<Vec<TeamName>, AtmError> {
+        fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             // Runtime construction hydrates the RAM roster from the durable
             // store exactly once at startup, so a real durable store's
             // `list_teams` is exercised here even though doctor itself never
@@ -1416,7 +1415,7 @@ mod tests {
         fn list_stale_template_override_kinds(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, AtmError> {
+        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, Error> {
             self.stale_list_calls.fetch_add(1, Ordering::Relaxed);
             Ok(self
                 .stale_kind
@@ -1433,7 +1432,7 @@ mod tests {
         fn list_template_overrides(
             &self,
             team: &TeamName,
-        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             self.typed_list_calls.fetch_add(1, Ordering::Relaxed);
             Ok(self.disabled_kind.map_or_else(Vec::new, |kind| {
                 vec![crate::boundary::TeamNudgeTemplateOverrideRow {
@@ -1449,7 +1448,7 @@ mod tests {
             &self,
             team: &TeamName,
             kind: crate::boundary::BuiltInNudgeTemplateKind,
-        ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+        ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             self.load_calls.fetch_add(1, Ordering::Relaxed);
             Ok((self.disabled_kind == Some(kind)).then(|| {
                 crate::boundary::TeamNudgeTemplateOverrideRow {
@@ -1466,7 +1465,7 @@ mod tests {
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
             _template_body: &str,
-        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
             unreachable!("doctor finding store is read-only")
         }
 
@@ -1474,11 +1473,11 @@ mod tests {
             &self,
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
-        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
             unreachable!("doctor finding store is read-only")
         }
 
-        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, AtmError> {
+        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, Error> {
             unreachable!("doctor finding store is read-only")
         }
     }
@@ -1487,14 +1486,14 @@ mod tests {
         fn list_stale_template_override_kinds(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, AtmError> {
+        ) -> Result<Vec<crate::boundary::StaleNudgeTemplateOverrideKind>, Error> {
             Ok(Vec::new())
         }
 
         fn list_template_overrides(
             &self,
             _team: &TeamName,
-        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+        ) -> Result<Vec<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             Ok(Vec::new())
         }
 
@@ -1502,7 +1501,7 @@ mod tests {
             &self,
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
-        ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, AtmError> {
+        ) -> Result<Option<crate::boundary::TeamNudgeTemplateOverrideRow>, Error> {
             Ok(None)
         }
 
@@ -1511,7 +1510,7 @@ mod tests {
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
             _template_body: &str,
-        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
             unreachable!("doctor tests do not touch the override-store boundary")
         }
 
@@ -1519,11 +1518,11 @@ mod tests {
             &self,
             _team: &TeamName,
             _kind: crate::boundary::BuiltInNudgeTemplateKind,
-        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, AtmError> {
+        ) -> Result<crate::boundary::TeamNudgeTemplateOverrideRow, Error> {
             unreachable!("doctor tests do not touch the override-store boundary")
         }
 
-        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, AtmError> {
+        fn clear_template_override(&self, _team: &TeamName, _kind: &str) -> Result<bool, Error> {
             unreachable!("doctor tests do not touch the override-store boundary")
         }
     }
@@ -1910,7 +1909,7 @@ mod tests {
         paths: &TestPaths,
         query: DoctorQuery,
         observability: &dyn ObservabilityPort,
-    ) -> Result<DoctorReport, AtmError> {
+    ) -> Result<DoctorReport, Error> {
         let runtime = test_runtime(paths);
         run_doctor_with_runtime_ports(
             query,
@@ -2008,7 +2007,10 @@ mod tests {
 
         assert_eq!(report.summary.status, DoctorStatus::Healthy);
         assert_eq!(report.findings[0].severity, DoctorSeverity::Info);
-        assert_eq!(report.findings[0].code, AtmErrorCode::ObservabilityHealthOk);
+        assert_eq!(
+            report.findings[0].code,
+            atm_error::ATM_OBSERVABILITY_HEALTH_OK
+        );
         assert_eq!(report.team_scope, "single");
     }
 
@@ -2081,7 +2083,7 @@ mod tests {
             .iter()
             .find(|finding| finding.message.contains("shared-herdr-name"))
             .expect("duplicate effective-name finding");
-        assert_eq!(finding.code, AtmErrorCode::WarningRosterDrift);
+        assert_eq!(finding.code, atm_error::ATM_WARNING_ROSTER_DRIFT);
         assert!(finding.message.contains("remote-member@other"));
         assert!(
             finding
@@ -2121,7 +2123,7 @@ mod tests {
         let warnings = report
             .findings
             .iter()
-            .filter(|finding| finding.code == AtmErrorCode::WarningRosterDrift)
+            .filter(|finding| finding.code == atm_error::ATM_WARNING_ROSTER_DRIFT)
             .map(|finding| finding.message.as_str())
             .collect::<Vec<_>>();
 
@@ -2197,7 +2199,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .any(|finding| finding.code == AtmErrorCode::AddressParseFailed),
+                .any(|finding| finding.code == atm_error::ATM_ADDRESS_PARSE_FAILED),
             "{report:#?}"
         );
     }
@@ -2217,7 +2219,10 @@ mod tests {
         super::push_retired_hook_warning(Some(&config), &mut findings);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, DoctorSeverity::Warning);
-        assert_eq!(findings[0].code, AtmErrorCode::ConfigRetiredLegacyHookKeys);
+        assert_eq!(
+            findings[0].code,
+            atm_error::ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS
+        );
         assert!(findings[0].message.contains("[[atm.post_send_hooks]]"));
     }
 
@@ -2252,13 +2257,19 @@ mod tests {
 
         assert_eq!(report.summary.status, DoctorStatus::Warning);
         assert_eq!(report.findings[0].severity, DoctorSeverity::Warning);
-        assert_eq!(report.findings[0].code, AtmErrorCode::WarningIdentityDrift);
+        assert_eq!(
+            report.findings[0].code,
+            atm_error::ATM_WARNING_IDENTITY_DRIFT
+        );
         assert!(
             report.findings[0]
                 .message
                 .contains("obsolete config identity")
         );
-        assert_eq!(report.findings[1].code, AtmErrorCode::ObservabilityHealthOk);
+        assert_eq!(
+            report.findings[1].code,
+            atm_error::ATM_OBSERVABILITY_HEALTH_OK
+        );
     }
 
     #[test]
@@ -2289,7 +2300,7 @@ mod tests {
         let finding = report
             .findings
             .iter()
-            .find(|finding| finding.code == AtmErrorCode::WarningObservabilityHealthDegraded)
+            .find(|finding| finding.code == atm_error::ATM_WARNING_OBSERVABILITY_HEALTH_DEGRADED)
             .expect("observability finding");
         assert_eq!(finding.severity, DoctorSeverity::Warning);
     }
@@ -2322,7 +2333,7 @@ mod tests {
         let finding = report
             .findings
             .iter()
-            .find(|finding| finding.code == AtmErrorCode::ObservabilityHealthFailed)
+            .find(|finding| finding.code == atm_error::ATM_OBSERVABILITY_HEALTH_FAILED)
             .expect("observability finding");
         assert_eq!(finding.severity, DoctorSeverity::Error);
     }
@@ -2335,7 +2346,7 @@ mod tests {
             &paths,
             query(&paths),
             &StubObservability {
-                health: StubHealth::Err(AtmError::observability_health(
+                health: StubHealth::Err(atm_error::atm_observability_health_failed(
                     "health check transport failed",
                 )),
             },
@@ -2346,7 +2357,7 @@ mod tests {
         let finding = report
             .findings
             .iter()
-            .find(|finding| finding.code == AtmErrorCode::ObservabilityHealthFailed)
+            .find(|finding| finding.code == atm_error::ATM_OBSERVABILITY_HEALTH_FAILED)
             .expect("observability finding");
         assert_eq!(finding.severity, DoctorSeverity::Error);
         assert_eq!(
@@ -2384,7 +2395,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .all(|finding| finding.code != AtmErrorCode::TeamNotFound),
+                .all(|finding| finding.code != atm_error::ATM_TEAM_NOT_FOUND),
             "{report:#?}"
         );
     }
@@ -2418,7 +2429,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .all(|finding| finding.code != AtmErrorCode::ConfigTeamParseFailed),
+                .all(|finding| finding.code != atm_error::ATM_CONFIG_TEAM_PARSE_FAILED),
             "{report:#?}"
         );
     }
@@ -2452,7 +2463,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .all(|finding| finding.code != AtmErrorCode::MailboxWriteFailed),
+                .all(|finding| finding.code != atm_error::ATM_MAILBOX_WRITE_FAILED),
             "{report:#?}"
         );
     }
@@ -2489,7 +2500,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .all(|finding| finding.code != AtmErrorCode::WarningRosterDrift),
+                .all(|finding| finding.code != atm_error::ATM_WARNING_ROSTER_DRIFT),
             "{report:#?}"
         );
         let member_roster = report.member_roster.expect("member roster");
@@ -2631,7 +2642,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .all(|finding| finding.code != AtmErrorCode::WarningStaleMailboxLock),
+                .all(|finding| finding.code != atm_error::ATM_WARNING_STALE_MAILBOX_LOCK),
             "{report:#?}"
         );
     }
@@ -2871,7 +2882,7 @@ mod tests {
         assert_eq!(findings.len(), 2);
         assert!(findings.iter().all(|finding| {
             finding.severity == DoctorSeverity::Warning
-                && finding.code == AtmErrorCode::PeerConfigValidationFailed
+                && finding.code == atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED
         }));
         assert!(findings.iter().any(|finding| {
             finding
@@ -2888,17 +2899,20 @@ mod tests {
     #[test]
     fn peer_config_doctor_projects_configuration_failure_without_aborting() {
         let (report, findings) = peer_config_doctor_report(&StubPeerConfigStore::failing(
-            AtmError::peer_config_validation("missing certificate reference"),
+            atm_error::atm_peer_config_validation_failed("missing certificate reference"),
         ));
 
         assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].code, AtmErrorCode::PeerConfigValidationFailed);
+        assert_eq!(
+            findings[0].code,
+            atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED
+        );
         assert_eq!(
             report
                 .validation_failure
                 .as_ref()
                 .map(|finding| finding.code),
-            Some(AtmErrorCode::PeerConfigValidationFailed)
+            Some(atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED)
         );
     }
 
@@ -2970,12 +2984,12 @@ mod tests {
         let mut findings = Vec::new();
         super::ax6::team_findings(&team, &roster, &[assigned_task], &mut findings);
         let codes: Vec<_> = findings.iter().map(|finding| finding.code).collect();
-        assert!(codes.contains(&AtmErrorCode::RosterMultipleLeads));
-        assert!(codes.contains(&AtmErrorCode::RosterReservedName));
-        assert!(codes.contains(&AtmErrorCode::TaskStalled));
+        assert!(codes.contains(&atm_error::ATM_ROSTER_MULTIPLE_LEADS));
+        assert!(codes.contains(&atm_error::ATM_ROSTER_RESERVED_NAME));
+        assert!(codes.contains(&atm_error::ATM_TASK_STALLED));
         let stalled = findings
             .iter()
-            .find(|finding| finding.code == AtmErrorCode::TaskStalled)
+            .find(|finding| finding.code == atm_error::ATM_TASK_STALLED)
             .expect("stalled task finding");
         assert_eq!(
             stalled.remediation.as_deref(),
@@ -3024,7 +3038,7 @@ mod tests {
 
         let no_lead: Vec<_> = findings
             .iter()
-            .filter(|finding| finding.code == AtmErrorCode::RosterNoLead)
+            .filter(|finding| finding.code == atm_error::ATM_ROSTER_NO_LEAD)
             .collect();
         assert_eq!(no_lead.len(), 1, "one aggregated warning per team");
         assert_eq!(no_lead[0].severity, DoctorSeverity::Warning);
@@ -3071,7 +3085,7 @@ mod tests {
         };
         let findings = super::runtime_condition_findings(&snapshot);
         assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].code, AtmErrorCode::MemberBlocked);
+        assert_eq!(findings[0].code, atm_error::ATM_MEMBER_BLOCKED);
         assert!(findings[0].message.contains("blocked@ax6-doctor"));
         assert!(
             findings[0]

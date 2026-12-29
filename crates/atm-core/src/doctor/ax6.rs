@@ -7,7 +7,7 @@ use super::{
     push_doctor_error,
 };
 use crate::boundary::{DurableRosterStore, TaskState, TaskStore};
-use crate::error_codes::AtmErrorCode;
+
 use crate::service_runtime::LocalServiceRuntime;
 use crate::types::TeamName;
 use atm_storage::{DAEMON_ACTOR_NAME, EscalationScope, RosterMember, RosterSnapshot, TaskRow};
@@ -144,7 +144,7 @@ pub(super) fn team_findings(
     if lead_count == 0 {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::RosterNoLead,
+            code: atm_error::ATM_ROSTER_NO_LEAD,
             message: team_message(team, "has no lead member"),
             remediation: Some(
                 "assign one lead: atm teams update-member <team> <member> --agent-type lead"
@@ -154,7 +154,7 @@ pub(super) fn team_findings(
     } else if lead_count > 1 {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::RosterMultipleLeads,
+            code: atm_error::ATM_ROSTER_MULTIPLE_LEADS,
             message: team_message(team, format!("has {lead_count} lead members")),
             remediation: Some(
                 "keep one lead: atm teams update-member <team> <member> --agent-type <other type>"
@@ -172,7 +172,7 @@ pub(super) fn team_findings(
     }) {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::TaskStalled,
+            code: atm_error::ATM_TASK_STALLED,
             message: format!(
                 "task {} assigned to {} has been reminded {} times",
                 task.task_id, task.assignee, task.reminder_count
@@ -195,7 +195,7 @@ fn reserved_name_findings(
         if member.agent_name.as_str() == DAEMON_ACTOR_NAME {
             findings.push(DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: AtmErrorCode::RosterReservedName,
+                code: atm_error::ATM_ROSTER_RESERVED_NAME,
                 message: team_message(
                     team,
                     format!("contains reserved member name {DAEMON_ACTOR_NAME}"),
@@ -230,7 +230,7 @@ pub(super) fn member_info_findings(
         .join(", ");
     findings.push(DoctorFinding {
         severity: DoctorSeverity::Info,
-        code: AtmErrorCode::ObservabilityHealthOk,
+        code: atm_error::ATM_OBSERVABILITY_HEALTH_OK,
         message: team_message(team, format!("task counts: {counts}")),
         remediation: None,
     });

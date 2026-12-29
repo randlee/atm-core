@@ -328,6 +328,21 @@ time. This check does not prove every possible clock rollback.
   receives 400 where it received 503 stops retrying a request that cannot
   succeed, and the body it reads is unchanged. Finding `atm-phase-bx.2`.
 
+## Alternatives Considered
+
+- **No interface versioning; rely on releasing hosts in lockstep.** Rejected:
+  Rand ruled lockstep upgrades unacceptable, and Herdr releases on its own
+  schedule, so lockstep is not possible for the Herdr IPC.
+- **A major version (2.0) for each breaking change.** Rejected: Rand ruled
+  there is no 2.0. A new major forces every host to upgrade at once, which is
+  the lockstep failure again.
+- **A separate rule set per interface.** Rejected: Rand ruled "all should be
+  managed by the same gates/rules". Separate rules let one interface drift
+  unchecked while the others are gated.
+- **Treat breaking changes as minor bumps when the plan lists them.**
+  Rejected: a plan entry is not approval. Without recorded owner approval,
+  nothing stops an unapproved break from shipping.
+
 ## Consequences
 
 - `HTTP_API_VERSION` first moved to `1.1.0` as the current wire, AY.15 moved it
@@ -348,6 +363,13 @@ time. This check does not prove every possible clock rollback.
   against the previous release binary.
 - Plan documents must list their intended interface changes so phase-end
   drift review has something to diff against.
+- Cost: every governed-interface change carries a version bump and its
+  record; a breaking change waits for Rand's recorded approval, which can
+  hold a phase.
+- Cost: supporting every Herdr release at or above `HERDR_MINIMUM_VERSION`
+  means keeping compatibility code and fixtures for old releases.
+- Cost: the phase bx status and exit changes break scripts that branch on the
+  old 503 or exit 1; they ship only with the approval recorded above.
 
 ### 2026-10-23 — Phase BK.9 tool/cron contract records
 
@@ -388,3 +410,86 @@ This approval supersedes the BK.10 coexistence requirement for this removal; no
 coexistence window is required. Removing `/v1/atm/tool-senders` and its four
 schemas leaves `HTTP_API_VERSION` at 1.18.0 because the endpoints were optional
 and now return 404. Legacy write proof fields remain accepted and ignored.
+
+
+## Phase bx amendment: class-based error outcomes
+
+Rand approved the class-table option at phase-bx intake: “is option 1
+recommended? is so option 1.” (ANC-002, 2026-12-27). CLI exit values and HTTP
+statuses now derive from ATM class tables via `sc_error_cli::exit_code` and
+`sc_error_http::status_or` (default 503). The HTTP body remains `{code,message}`;
+daemon exit values are unchanged. The 70 approved rows whose exit or status
+changes are listed below; each pair is old → new.
+
+| Wire code | Class | CLI exit | HTTP status |
+|---|---|---|---|
+| `ATM_IDENTITY_UNAVAILABLE` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_IDENTITY_INVALID` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_IDENTITY_CONFLICT` | CONFLICT | 3 → 3 | 503 → 400 |
+| `ATM_MEMBER_ALREADY_EXISTS` | CONFLICT | 3 → 3 | 503 → 400 |
+| `ATM_MEMBER_NOT_FOUND` | NOT_FOUND | 3 → 3 | 503 → 400 |
+| `ATM_SOCKET_OVERRIDE_FORBIDDEN` | CONFIG | 4 → 2 | 503 → 503 |
+| `ATM_DAEMON_MAY_HAVE_EXECUTED` | OUTCOME_UNKNOWN | 4 → 1 | 503 → 503 |
+| `ATM_BLOCKING_BRIDGE_DEADLINE_BEFORE_START` | TIMEOUT | 1 → 9 | 503 → 503 |
+| `ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START` | TIMEOUT | 1 → 9 | 503 → 503 |
+| `ATM_PEER_WIRE_MODE_INVALID` | ARGUMENT | 1 → 3 | 400 → 400 |
+| `ATM_PEER_WIRE_MODE_SOURCE_FORBIDDEN` | ARGUMENT | 1 → 3 | 400 → 400 |
+| `ATM_PEER_WIRE_PLAINTEXT_AUTHENTICATION_REQUIRED` | PERMISSION | 1 → 3 | 400 → 400 |
+| `ATM_PEER_CONFIG_VALIDATION_FAILED` | CONFIG | 3 → 2 | 503 → 503 |
+| `ATM_CERTIFICATE_OPERATION_FAILED` | CONFIG | 3 → 2 | 503 → 503 |
+| `ATM_PEER_AUTHENTICATION_FAILED` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TRANSPORT_TIMEOUT` | TIMEOUT | 1 → 9 | 503 → 503 |
+| `ATM_BIND_PREFLIGHT_FAILED` | CONFIG | 3 → 2 | 503 → 503 |
+| `ATM_DAEMON_ADVISORY_SESSION_ALREADY_REGISTERED` | CONFLICT | 4 → 3 | 503 → 400 |
+| `ATM_DAEMON_ADVISORY_SESSION_NOT_REGISTERED` | NOT_FOUND | 4 → 3 | 503 → 400 |
+| `ATM_ADDRESS_PARSE_FAILED` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_TEAM_UNAVAILABLE` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_TEAM_INVALID` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_TEAM_NOT_FOUND` | NOT_FOUND | 3 → 3 | 503 → 400 |
+| `ATM_AGENT_NOT_FOUND` | NOT_FOUND | 3 → 3 | 503 → 400 |
+| `ATM_MAILBOX_LOCK_TIMEOUT` | TIMEOUT | 5 → 9 | 503 → 503 |
+| `ATM_TASK_ALREADY_ACTIVE` | CONFLICT | 1 → 3 | 400 → 400 |
+| `ATM_SEARCH_LOCAL_ONLY` | ARGUMENT | 1 → 3 | 503 → 400 |
+| `ATM_LOCAL_HTTP_CAPABILITY_INVALID` | PERMISSION | 1 → 3 | 400 → 400 |
+| `ATM_LOCAL_HTTP_ENDPOINT_SCHEMA_UNSUPPORTED` | RUNTIME | 1 → 4 | 503 → 503 |
+| `ATM_LOCAL_HTTP_ENDPOINT_MISSING` | RUNTIME | 1 → 4 | 503 → 503 |
+| `ATM_LOCAL_HTTP_ENDPOINT_NON_LOOPBACK` | PERMISSION | 1 → 3 | 400 → 400 |
+| `ATM_LOCAL_HTTP_RUNTIME_DIRECTORY_MISSING` | RUNTIME | 1 → 4 | 503 → 503 |
+| `ATM_LOCAL_HTTP_CAPABILITY_REVOKED` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_MESSAGE_ID_CONFLICT` | CONFLICT | 3 → 3 | 503 → 400 |
+| `ATM_SELF_ADDRESSED_SEND_INVALID` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_NUDGE_TEMPLATE_BODY_EMPTY` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `ATM_CALLER_CONTEXT_REQUEST_INVALID` | ARGUMENT | 3 → 3 | 503 → 400 |
+| `TEMPLATE_CONTENT_NOT_UTF8` | CONFIG | 1 → 2 | 503 → 503 |
+| `DECOMPOSED_TEMPLATE_INCLUDE_FORBIDDEN` | CONFIG | 1 → 2 | 503 → 503 |
+| `TEMPLATE_INSPECTION_PARSE_FAILED` | CONFIG | 1 → 2 | 503 → 503 |
+| `TEMPLATE_REQUIRED_VARIABLE_MISSING` | ARGUMENT | 2 → 3 | 503 → 400 |
+| `TEMPLATE_VARIABLE_RESOLUTION_FAILED` | ARGUMENT | 2 → 3 | 503 → 400 |
+| `TEMPLATE_CLASSIFICATION_INVALID` | CONFIG | 1 → 2 | 503 → 503 |
+| `TEMPLATE_WORKFLOW_INVALID` | CONFIG | 1 → 2 | 503 → 503 |
+| `TEMPLATE_WORKFLOW_VALUE_INVALID` | CONFIG | 1 → 2 | 503 → 503 |
+| `TEMPLATE_TAG_RESERVED` | CONFIG | 1 → 2 | 503 → 503 |
+| `ATM_WORKFLOW_QUERY_INVALID` | ARGUMENT | 1 → 3 | 503 → 400 |
+| `ATM_WORKFLOW_TELEMETRY_CONFIG_INVALID` | CONFIG | 1 → 2 | 503 → 503 |
+| `ATM_TELEMETRY_EXPORT_CONFIG_INVALID` | CONFIG | 1 → 2 | 503 → 503 |
+| `ATM_ACK_INVALID_STATE` | CONFLICT | 3 → 3 | 503 → 400 |
+| `ATM_CLEAR_INVALID_STATE` | CONFLICT | 3 → 3 | 503 → 400 |
+| `ATM_OBSERVABILITY_HEALTH_OK` | ADVISORY | 7 → 1 | 503 → 503 |
+| `ATM_WARNING_SQLITE_HEALTH_DEGRADED` | ADVISORY | 4 → 1 | 503 → 503 |
+| `ATM_GRAFT_RECEIVER_ALREADY_ACTIVE` | CONFLICT | 1 → 3 | 503 → 400 |
+| `ATM_GRAFT_RECEIVER_NOT_OWNER` | CONFLICT | 1 → 3 | 503 → 400 |
+| `ATM_GRAFT_RECEIVER_NOT_REGISTERED` | NOT_FOUND | 1 → 3 | 503 → 400 |
+| `ATM_TEST_FAKE_TRANSPORT_INJECTION_FAILED` | CONFIG | 3 → 2 | 503 → 503 |
+| `ATM_HELP_TOPIC_NOT_FOUND` | NOT_FOUND | 3 → 3 | 503 → 400 |
+| `ATM_HOOK_TIMEOUT` | TIMEOUT | 1 → 9 | 503 → 503 |
+| `ATM_STORE_QUERY_FAILED` | STORE | 1 → 5 | 503 → 503 |
+| `ATM_TOOL_SENDER_UNREGISTERED` | NOT_FOUND | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_SENDER_RESERVED` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_SENDER_UNAUTHORIZED` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_KEY_UNKNOWN` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_KEY_REVOKED` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_NONCE_REPLAY` | CONFLICT | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_HOST_MISMATCH` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_GENERATION_CONFLICT` | CONFLICT | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_SIGNATURE_INVALID` | PERMISSION | 1 → 3 | 503 → 400 |
+| `ATM_TOOL_REQUEST_EXPIRED` | PERMISSION | 1 → 3 | 503 → 400 |

@@ -16,6 +16,9 @@ homepage.workspace = true
 test-support = []
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
+sc-error-http.workspace = true
 sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-herdr.workspace = true
@@ -31,12 +34,11 @@ serde_json.workspace = true
 tokio.workspace = true
 tower.workspace = true
 async-trait.workspace = true
-fs4 = "0.13"
 tracing.workspace = true
 ulid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory"] }
 
 [dev-dependencies]
 atm-core = { workspace = true, features = ["test-utils"] }
@@ -44,5 +46,5 @@ atm-herdr = { workspace = true, features = ["test-utils"] }
 atm-observability.workspace = true
 atm-runtime-test-support.workspace = true
 noyalib.workspace = true
-tempfile = "3"
+tempfile = "3.27.0"
 tracing-subscriber.workspace = true

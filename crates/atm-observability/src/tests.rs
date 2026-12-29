@@ -1,4 +1,3 @@
-use atm_core::error::AtmError;
 use atm_core::test_support::FakeEnvSource;
 use tempfile::TempDir;
 
@@ -117,14 +116,15 @@ fn backend_retained_log_policy_preserves_production_values() {
 #[test]
 fn retained_logger_bootstrap_error_preserves_historical_json_without_cause() {
     let daemon_error = super::map_retained_logger_error("synthetic initialization failure");
-    let historical = AtmError::observability_bootstrap(
+    let historical = atm_error::atm_observability_bootstrap_failed(
         "failed to initialize shared daemon observability logger",
     );
 
-    assert_eq!(daemon_error.cause(), None);
+    assert!(std::error::Error::source(&daemon_error).is_none());
     assert_eq!(
-        serde_json::to_string(&daemon_error).expect("daemon error JSON"),
-        serde_json::to_string(&historical).expect("historical error JSON")
+        serde_json::to_string(&atm_error::ErrorWire::of(&daemon_error)).expect("daemon error JSON"),
+        serde_json::to_string(&atm_error::ErrorWire::of(&historical))
+            .expect("historical error JSON")
     );
 }
 
@@ -132,8 +132,13 @@ fn retained_logger_bootstrap_error_preserves_historical_json_without_cause() {
 fn rejects_invalid_log_levels_with_the_exact_override_name() {
     let error = parse_logger_level("loud").expect_err("invalid level");
 
-    assert!(error.is_observability_bootstrap());
-    assert!(error.message().contains("invalid ATM_LOG value `loud`"));
+    assert!(error.is(atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED));
+    assert!(
+        error
+            .fields()
+            .message
+            .contains("invalid ATM_LOG value `loud`")
+    );
 }
 
 #[test]
@@ -280,10 +285,7 @@ fn typed_facade_rejects_invalid_admission_and_keeps_queue_full_distinct() {
             code: None,
         })
         .expect_err("invalid action must be rejected");
-    assert_eq!(
-        invalid.code(),
-        atm_core::error::AtmErrorCode::ObservabilityEmitFailed
-    );
+    assert_eq!(invalid.code(), atm_error::ATM_OBSERVABILITY_EMIT_FAILED);
     let queue_full = RetainedLogger::force_queue_full_for_test(|| {
         logger.try_log_command(RetainedCommandEvent {
             target: "atm.test",

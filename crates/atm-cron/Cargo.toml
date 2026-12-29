@@ -13,10 +13,12 @@ description = "Persistent cron scheduling through ATM's sealed scheduler boundar
 test-utils = ["atm-core/test-utils"]
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 sc-lint-attributes = { workspace = true }
 async-trait.workspace = true
 atm-core.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4.46", features = ["serde"] }
 cron.workspace = true
 getrandom.workspace = true
 serde_json.workspace = true

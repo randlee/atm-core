@@ -228,7 +228,7 @@ impl<'ast> Visit<'ast> for Implementations<'_> {
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if let Some((_, path, _)) = &item.trait_
+        if let Some((path, _)) = &item.trait_
             && path
                 .segments
                 .last()

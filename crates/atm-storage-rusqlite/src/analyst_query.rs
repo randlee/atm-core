@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use crate::shared_db::{SharedDbTarget, record_opened_connection};
-use atm_storage::{AnalystQueryRow, AnalystQueryStore, AnalystQueryValue, AtmError};
+use atm_storage::{AnalystQueryRow, AnalystQueryStore, AnalystQueryValue};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags, params_from_iter, types::Value};
+use sc_error::Error;
 use sc_lint_attributes::sc_lint;
 
 #[cfg(feature = "test-support")]
@@ -29,7 +30,7 @@ fn fixture_sql(sql: &str) -> String {
 
 pub fn open_analyst_query_store(
     path: impl AsRef<Path>,
-) -> Result<Box<dyn AnalystQueryStore>, AtmError> {
+) -> Result<Box<dyn AnalystQueryStore>, Error> {
     Ok(Box::new(SqliteAnalystQueryStore::new(path.as_ref())))
 }
 
@@ -38,7 +39,7 @@ pub fn open_analyst_query_store(
 /// This test-support helper keeps all SQLite setup inside the SQLite backend;
 /// consumers such as the Python extension never import `rusqlite` directly.
 #[cfg(feature = "test-support")]
-pub fn create_analyst_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(), AtmError> {
+pub fn create_analyst_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     let connection = Connection::open(path.as_ref()).map_err(sql_error)?;
     connection
         .execute_batch(&fixture_sql(
@@ -81,7 +82,7 @@ pub fn create_analyst_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(
 /// It holds real-template-shaped values alongside a deliberately unrelated
 /// vocabulary, while leaving the generic fixture stable for other consumers.
 #[cfg(feature = "test-support")]
-pub fn create_an8_analyst_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(), AtmError> {
+pub fn create_an8_analyst_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     create_analyst_query_fixture_for_test(path.as_ref())?;
     let connection = Connection::open(path.as_ref()).map_err(sql_error)?;
     connection
@@ -141,7 +142,7 @@ pub fn create_an8_analyst_query_fixture_for_test(path: impl AsRef<Path>) -> Resu
 /// lives in the SQLite test-support crate so the Python extension continues to
 /// exercise only its read-only query capability rather than importing SQLite.
 #[cfg(feature = "test-support")]
-pub fn create_an12_workflow_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(), AtmError> {
+pub fn create_an12_workflow_query_fixture_for_test(path: impl AsRef<Path>) -> Result<(), Error> {
     let connection = Connection::open(path.as_ref()).map_err(sql_error)?;
     connection
         .execute_batch(
@@ -205,7 +206,7 @@ impl AnalystQueryStore for SqliteAnalystQueryStore {
         deadline: Duration,
         max_rows: usize,
         max_bytes: usize,
-    ) -> Result<Vec<AnalystQueryRow>, AtmError> {
+    ) -> Result<Vec<AnalystQueryRow>, Error> {
         reject_executable_tail(sql)?;
         let mut connection = open_defensive_connection(&self.path)?;
         install_query_budget(&mut connection, deadline)?;
@@ -213,35 +214,39 @@ impl AnalystQueryStore for SqliteAnalystQueryStore {
     }
 }
 
-fn open_defensive_connection(path: &Path) -> Result<Connection, AtmError> {
+fn open_defensive_connection(path: &Path) -> Result<Connection, Error> {
     let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|error| {
-        AtmError::mailbox_read("analyst query could not open database").with_cause(error)
+        atm_error::atm_mailbox_read_failed("analyst query could not open database")
+            .with_source(error)
     })?;
     connection
         .execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA defensive=ON;")
         .map_err(|error| {
-            AtmError::mailbox_read("analyst query could not configure read-only connection")
-                .with_cause(error)
+            atm_error::atm_mailbox_read_failed(
+                "analyst query could not configure read-only connection",
+            )
+            .with_source(error)
         })?;
     connection.authorizer(Some(authorizer)).map_err(|error| {
-        AtmError::mailbox_read("analyst query could not install authorizer").with_cause(error)
+        atm_error::atm_mailbox_read_failed("analyst query could not install authorizer")
+            .with_source(error)
     })?;
     #[cfg(test)]
     record_opened_connection(&SharedDbTarget::Path(path.to_path_buf()));
     Ok(connection)
 }
 
-fn install_query_budget(connection: &mut Connection, deadline: Duration) -> Result<(), AtmError> {
+fn install_query_budget(connection: &mut Connection, deadline: Duration) -> Result<(), Error> {
     let started = Instant::now();
     connection
         .progress_handler(1_000, Some(move || started.elapsed() > deadline))
         .map_err(|error| {
-            AtmError::mailbox_read("analyst query could not install progress handler")
-                .with_cause(error)
+            atm_error::atm_mailbox_read_failed("analyst query could not install progress handler")
+                .with_source(error)
         })
 }
 
@@ -251,13 +256,13 @@ fn execute_readonly_query(
     parameters: &[AnalystQueryValue],
     max_rows: usize,
     max_bytes: usize,
-) -> Result<Vec<AnalystQueryRow>, AtmError> {
+) -> Result<Vec<AnalystQueryRow>, Error> {
     let mut statement = connection.prepare(sql).map_err(sql_error)?;
     if !statement.readonly() {
-        return Err(AtmError::validation_with_recovery(
+        return Err(atm_error::atm_message_validation_failed(
             "ATM analyst queries must be one SQLite read-only statement",
-            "submit exactly one SQLite SELECT statement",
-        ));
+        )
+        .with_hint("submit exactly one SQLite SELECT statement"));
     }
     let names = statement
         .column_names()
@@ -275,15 +280,15 @@ fn collect_query_rows(
     names: &[String],
     max_rows: usize,
     max_bytes: usize,
-) -> Result<Vec<AnalystQueryRow>, AtmError> {
+) -> Result<Vec<AnalystQueryRow>, Error> {
     let mut output = Vec::new();
     let mut bytes = 0_usize;
     while let Some(row) = rows.next().map_err(sql_error)? {
         if output.len() >= max_rows {
-            return Err(AtmError::validation_with_recovery(
+            return Err(atm_error::atm_message_validation_failed(
                 "ATM analyst query exceeded row budget",
-                "narrow the query or request fewer rows",
-            ));
+            )
+            .with_hint("narrow the query or request fewer rows"));
         }
         output.push(collect_one_row(row, names, &mut bytes, max_bytes)?);
     }
@@ -295,7 +300,7 @@ fn collect_one_row(
     names: &[String],
     bytes: &mut usize,
     max_bytes: usize,
-) -> Result<AnalystQueryRow, AtmError> {
+) -> Result<AnalystQueryRow, Error> {
     names
         .iter()
         .enumerate()
@@ -303,18 +308,18 @@ fn collect_one_row(
             let value = from_sql_value(row.get(index).map_err(sql_error)?);
             *bytes += value_bytes(&value);
             if *bytes > max_bytes {
-                return Err(AtmError::validation_with_recovery(
+                return Err(atm_error::atm_message_validation_failed(
                     "ATM analyst query exceeded result-byte budget",
-                    "narrow the selected columns or reduce the result set",
-                ));
+                )
+                .with_hint("narrow the selected columns or reduce the result set"));
             }
             Ok((name.clone(), value))
         })
         .collect()
 }
 
-fn sql_error(error: rusqlite::Error) -> AtmError {
-    AtmError::mailbox_read("ATM analyst query failed").with_cause(error)
+fn sql_error(error: rusqlite::Error) -> Error {
+    atm_error::atm_mailbox_read_failed("ATM analyst query failed").with_source(error)
 }
 
 fn to_sql_value(value: &AnalystQueryValue) -> Value {
@@ -379,7 +384,7 @@ enum SqlState {
     BlockComment,
 }
 
-fn reject_executable_tail(sql: &str) -> Result<(), AtmError> {
+fn reject_executable_tail(sql: &str) -> Result<(), Error> {
     let mut state = SqlState::Normal;
     let mut ended = false;
     let bytes = sql.as_bytes();
@@ -389,10 +394,10 @@ fn reject_executable_tail(sql: &str) -> Result<(), AtmError> {
         index += 1;
     }
     if state == SqlState::BlockComment {
-        return Err(AtmError::validation_with_recovery(
+        return Err(atm_error::atm_message_validation_failed(
             "ATM analyst query has an unterminated SQL block comment",
-            "close the SQL block comment before submitting",
-        ));
+        )
+        .with_hint("close the SQL block comment before submitting"));
     }
     Ok(())
 }
@@ -402,7 +407,7 @@ fn advance_sql_scanner(
     next: Option<u8>,
     state: &mut SqlState,
     ended: &mut bool,
-) -> Result<usize, AtmError> {
+) -> Result<usize, Error> {
     if *state != SqlState::Normal {
         return advance_nested_sql_state(byte, next, state);
     }
@@ -429,7 +434,7 @@ fn advance_sql_scanner(
     }
 }
 
-fn enter_sql_state(next: SqlState, ended: bool, state: &mut SqlState) -> Result<usize, AtmError> {
+fn enter_sql_state(next: SqlState, ended: bool, state: &mut SqlState) -> Result<usize, Error> {
     if ended {
         return Err(single_statement_error());
     }
@@ -441,7 +446,7 @@ fn advance_nested_sql_state(
     byte: u8,
     next: Option<u8>,
     state: &mut SqlState,
-) -> Result<usize, AtmError> {
+) -> Result<usize, Error> {
     match (*state, byte, next) {
         (SqlState::SingleQuote, b'\'', Some(b'\'')) | (SqlState::DoubleQuote, b'"', Some(b'"')) => {
             Ok(1)
@@ -461,11 +466,11 @@ fn advance_nested_sql_state(
     }
 }
 
-fn single_statement_error() -> AtmError {
-    AtmError::validation_with_recovery(
+fn single_statement_error() -> Error {
+    atm_error::atm_message_validation_failed(
         "ATM analyst queries must contain exactly one statement",
-        "submit exactly one SQLite SELECT statement",
     )
+    .with_hint("submit exactly one SQLite SELECT statement")
 }
 
 #[cfg(test)]
@@ -482,8 +487,11 @@ mod tests {
     #[test]
     fn sqlite_errors_preserve_the_adapter_cause() {
         let error = sql_error(rusqlite::Error::InvalidQuery);
-        assert!(error.message().starts_with("ATM analyst query failed"));
-        assert_eq!(error.cause(), Some("Query is not read-only"));
+        assert!(atm_error::render(&error).starts_with("ATM analyst query failed"));
+        assert_eq!(
+            atm_error::ErrorWire::of(&error).cause.as_deref(),
+            Some("Query is not read-only")
+        );
     }
 
     #[test]

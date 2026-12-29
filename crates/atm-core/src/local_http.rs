@@ -10,8 +10,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-use crate::error::AtmError;
 use crate::types::IsoTimestamp;
+use sc_error::Error;
 
 pub const LOCAL_HTTP_RECORD_FILENAME: &str = "local-http.json";
 pub const LOCAL_CAPABILITY_HEADER: &str = "X-ATM-Local-Capability";
@@ -48,20 +48,22 @@ impl LocalHttpEndpointRecord {
         }
     }
 
-    pub fn capability(&self) -> Result<LocalCapability, AtmError> {
+    pub fn capability(&self) -> Result<LocalCapability, Error> {
         if self.schema_version != 1 {
-            return Err(AtmError::local_http_endpoint_schema_unsupported(format!(
-                "unsupported local HTTP endpoint record schema version {}",
-                self.schema_version
-            )));
+            return Err(atm_error::atm_local_http_endpoint_schema_unsupported(
+                format!(
+                    "unsupported local HTTP endpoint record schema version {}",
+                    self.schema_version
+                ),
+            ));
         }
         if self.revoked_at.is_some() {
-            return Err(AtmError::local_http_capability_revoked());
+            return Err(atm_error::atm_local_http_capability_revoked());
         }
         Self::validate_loopback(self.ipv4_loopback)?;
         Self::validate_loopback(self.ipv6_loopback)?;
         if self.ipv4_loopback.is_none() && self.ipv6_loopback.is_none() {
-            return Err(AtmError::local_http_endpoint_missing(
+            return Err(atm_error::atm_local_http_endpoint_missing(
                 "local HTTP endpoint record has no loopback endpoint",
             ));
         }
@@ -73,11 +75,11 @@ impl LocalHttpEndpointRecord {
         self.revoked_at = Some(IsoTimestamp::now());
     }
 
-    fn validate_loopback(endpoint: Option<SocketAddr>) -> Result<(), AtmError> {
+    fn validate_loopback(endpoint: Option<SocketAddr>) -> Result<(), Error> {
         if let Some(endpoint) = endpoint
             && !endpoint.ip().is_loopback()
         {
-            return Err(AtmError::local_http_endpoint_non_loopback(
+            return Err(atm_error::atm_local_http_endpoint_non_loopback(
                 "local HTTP endpoint record contains a non-loopback address",
             ));
         }
@@ -90,9 +92,9 @@ impl LocalHttpEndpointRecord {
 /// The owner record is deliberately checked by a local TCP client before it
 /// trusts `local-http.json`: a stale runtime record must not connect a client
 /// to a successor daemon instance with a different capability.
-pub fn owner_instance_id_for_local_http_record(record_path: &Path) -> Result<Ulid, AtmError> {
+pub fn owner_instance_id_for_local_http_record(record_path: &Path) -> Result<Ulid, Error> {
     let runtime_dir = record_path.parent().ok_or_else(|| {
-        AtmError::local_http_runtime_directory_missing(
+        atm_error::atm_local_http_runtime_directory_missing(
             "local HTTP endpoint record has no runtime directory",
         )
     })?;
@@ -102,25 +104,27 @@ pub fn owner_instance_id_for_local_http_record(record_path: &Path) -> Result<Uli
     let _pid = fields.next();
     let _token = fields.next();
     let instance = fields.next().ok_or_else(|| {
-        AtmError::daemon_unavailable("daemon owner record has no instance identifier")
+        atm_error::atm_daemon_unavailable_default("daemon owner record has no instance identifier")
     })?;
     instance.parse::<Ulid>().map_err(|source| {
-        AtmError::daemon_unavailable("daemon owner record has an invalid instance identifier")
-            .with_cause(source)
+        atm_error::atm_daemon_unavailable_default(
+            "daemon owner record has an invalid instance identifier",
+        )
+        .with_source(source)
     })
 }
 
-fn read_owner_record(lock_path: &Path) -> Result<String, AtmError> {
+fn read_owner_record(lock_path: &Path) -> Result<String, Error> {
     match fs::read_to_string(lock_path) {
         Ok(record) if !record.trim().is_empty() => Ok(record),
-        Ok(_) => Err(AtmError::daemon_unavailable(
+        Ok(_) => Err(atm_error::atm_daemon_unavailable_default(
             "daemon owner record is empty while local HTTP metadata is present",
         )),
         Err(source) if should_read_owner_shadow(&source) => read_owner_shadow_record(lock_path),
-        Err(source) => Err(AtmError::daemon_unavailable_with_cause(
+        Err(source) => Err(atm_error::atm_daemon_unavailable_default(
             "failed to read daemon owner record for local HTTP metadata",
-            source,
-        )),
+        )
+        .with_source((source).to_string())),
     }
 }
 
@@ -135,7 +139,7 @@ fn should_read_owner_shadow(source: &std::io::Error) -> bool {
 }
 
 #[cfg(windows)]
-fn read_owner_shadow_record(lock_path: &Path) -> Result<String, AtmError> {
+fn read_owner_shadow_record(lock_path: &Path) -> Result<String, Error> {
     let shadow_path = lock_path.with_file_name(format!(
         "{}.meta",
         lock_path
@@ -144,16 +148,16 @@ fn read_owner_shadow_record(lock_path: &Path) -> Result<String, AtmError> {
             .unwrap_or("owner.lock")
     ));
     fs::read_to_string(&shadow_path).map_err(|source| {
-        AtmError::daemon_unavailable_with_cause(
+        atm_error::atm_daemon_unavailable_default(
             "daemon owner record is unavailable while local HTTP metadata is present",
-            source,
         )
+        .with_source((source).to_string())
     })
 }
 
 #[cfg(not(windows))]
-fn read_owner_shadow_record(_lock_path: &Path) -> Result<String, AtmError> {
-    Err(AtmError::daemon_unavailable(
+fn read_owner_shadow_record(_lock_path: &Path) -> Result<String, Error> {
+    Err(atm_error::atm_daemon_unavailable_default(
         "daemon owner record is unavailable while local HTTP metadata is present",
     ))
 }
@@ -161,7 +165,7 @@ fn read_owner_shadow_record(_lock_path: &Path) -> Result<String, AtmError> {
 #[cfg(test)]
 mod tests {
     use super::{LocalCapability, LocalHttpEndpointRecord};
-    use crate::error::AtmErrorCode;
+
     use std::net::SocketAddr;
     use ulid::Ulid;
 
@@ -185,14 +189,14 @@ mod tests {
     fn record_rejects_non_loopback_endpoint() {
         let capability = LocalCapability::generate().expect("capability");
         let record = LocalHttpEndpointRecord::active(
-            Ulid::new(),
+            Ulid::generate(),
             Some("192.168.1.4:43101".parse::<SocketAddr>().expect("address")),
             None,
             &capability,
         );
         assert_eq!(
             record.capability().expect_err("reject non-loopback").code(),
-            AtmErrorCode::LocalHttpEndpointNonLoopback
+            atm_error::ATM_LOCAL_HTTP_ENDPOINT_NON_LOOPBACK
         );
     }
 
@@ -200,7 +204,7 @@ mod tests {
     fn revoked_record_rejects_its_capability() {
         let capability = LocalCapability::generate().expect("capability");
         let mut record = LocalHttpEndpointRecord::active(
-            Ulid::new(),
+            Ulid::generate(),
             Some("127.0.0.1:43101".parse::<SocketAddr>().expect("address")),
             None,
             &capability,
@@ -213,7 +217,7 @@ mod tests {
                 .capability()
                 .expect_err("reject revoked record")
                 .code(),
-            AtmErrorCode::LocalHttpCapabilityRevoked
+            atm_error::ATM_LOCAL_HTTP_CAPABILITY_REVOKED
         );
     }
 
@@ -223,28 +227,28 @@ mod tests {
             LocalCapability::parse_base64url("not-base64url!")
                 .expect_err("reject malformed capability")
                 .code(),
-            AtmErrorCode::LocalHttpCapabilityInvalid
+            atm_error::ATM_LOCAL_HTTP_CAPABILITY_INVALID
         );
 
         let capability = LocalCapability::generate().expect("capability");
-        let mut record = LocalHttpEndpointRecord::active(Ulid::new(), None, None, &capability);
+        let mut record = LocalHttpEndpointRecord::active(Ulid::generate(), None, None, &capability);
         record.schema_version = 2;
         assert_eq!(
             record.capability().expect_err("reject schema").code(),
-            AtmErrorCode::LocalHttpEndpointSchemaUnsupported
+            atm_error::ATM_LOCAL_HTTP_ENDPOINT_SCHEMA_UNSUPPORTED
         );
 
-        let record = LocalHttpEndpointRecord::active(Ulid::new(), None, None, &capability);
+        let record = LocalHttpEndpointRecord::active(Ulid::generate(), None, None, &capability);
         assert_eq!(
             record.capability().expect_err("require endpoint").code(),
-            AtmErrorCode::LocalHttpEndpointMissing
+            atm_error::ATM_LOCAL_HTTP_ENDPOINT_MISSING
         );
 
         assert_eq!(
             super::owner_instance_id_for_local_http_record(std::path::Path::new(""))
                 .expect_err("require record runtime directory")
                 .code(),
-            AtmErrorCode::LocalHttpRuntimeDirectoryMissing
+            atm_error::ATM_LOCAL_HTTP_RUNTIME_DIRECTORY_MISSING
         );
     }
 
@@ -253,14 +257,14 @@ mod tests {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let error =
             super::read_owner_record(tempdir.path()).expect_err("directory is not a lock file");
-        assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
-        assert!(error.cause().is_some());
+        assert!(error.is(atm_error::ATM_DAEMON_UNAVAILABLE));
+        assert!(atm_error::ErrorWire::of(&error).cause.is_some());
     }
 
     #[test]
     fn owner_instance_id_is_read_from_the_runtime_owner_record() {
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let instance_id = Ulid::new();
+        let instance_id = Ulid::generate();
         std::fs::write(
             tempdir.path().join("owner.lock"),
             format!("123:owner-token:{instance_id}\n"),

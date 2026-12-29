@@ -3,13 +3,14 @@
 //! caller. A plain self-addressed send stays invalid.
 
 use super::*;
+use sc_error::Error;
 
 const TEAM: &str = "test-team";
 
 async fn write(
     router: &StorageAndNudgeRouter,
     request: WriteRequest,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     router
         .dispatch(
             ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
@@ -141,8 +142,5 @@ async fn self_addressed_task_assignment_is_tracked_without_delivery() {
     let error = write(&fixture.router, plain)
         .await
         .expect_err("a plain self-addressed send stays invalid");
-    assert_eq!(
-        error.code(),
-        atm_storage::AtmErrorCode::SelfAddressedSendInvalid
-    );
+    assert_eq!(error.code(), atm_error::ATM_SELF_ADDRESSED_SEND_INVALID);
 }

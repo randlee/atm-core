@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::boundary::{CronSchedule, HookName, HookRegistration, PhaseId, TaskCommand};
-use crate::error::AtmError;
 use crate::types::{AgentName, HostName, TeamName};
+use sc_error::Error;
 
 pub const HOOK_SCHEMA_VERSION: &str = "1.1.0";
 pub const HOOK_CUSTOM_MAX_BYTES: usize = 65_536;
@@ -33,15 +33,16 @@ pub struct HookRequest {
     pub custom: Map<String, Value>,
 }
 
-pub(crate) fn custom_object(value: Value) -> Result<Map<String, Value>, AtmError> {
+pub(crate) fn custom_object(value: Value) -> Result<Map<String, Value>, Error> {
     let message =
         format!("custom must be an object of at most {HOOK_CUSTOM_MAX_BYTES} serialized bytes");
     let Value::Object(object) = value else {
-        return Err(AtmError::hook_module_invalid(&message));
+        return Err(atm_error::atm_hook_module_invalid(&message));
     };
-    let bytes = serde_json::to_vec(&object).map_err(|_| AtmError::hook_module_invalid(&message))?;
+    let bytes =
+        serde_json::to_vec(&object).map_err(|_| atm_error::atm_hook_module_invalid(&message))?;
     if bytes.len() > HOOK_CUSTOM_MAX_BYTES {
-        return Err(AtmError::hook_module_invalid(&message));
+        return Err(atm_error::atm_hook_module_invalid(&message));
     }
     Ok(object)
 }
@@ -307,7 +308,7 @@ mod tests {
             json!({"x": "x".repeat(HOOK_CUSTOM_MAX_BYTES - 7)}),
         ] {
             let error = custom_object(value).unwrap_err();
-            let wire = serde_json::to_value(&error).unwrap();
+            let wire = serde_json::to_value(atm_error::ErrorWire::of(&error)).unwrap();
             assert_eq!(wire["code"], "ATM_HOOK_MODULE_INVALID");
             assert!(error.to_string().contains("custom"));
             assert!(error.to_string().contains("65536"));

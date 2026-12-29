@@ -1,13 +1,13 @@
 //! Open-time normalization for pre-Phase-BB assignment marker state.
 
-use atm_storage::AtmError;
+use sc_error::Error;
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
 
 pub(crate) fn normalize_legacy_assignment_markers(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<u64, AtmError> {
+) -> Result<u64, Error> {
     let affected = connection
         .execute(
             "UPDATE mail_message_states
@@ -28,8 +28,9 @@ pub(crate) fn normalize_legacy_assignment_markers(
                 error,
             )
         })?;
-    u64::try_from(affected)
-        .map_err(|_| AtmError::mailbox_write("legacy assignment marker count overflowed u64"))
+    u64::try_from(affected).map_err(|_| {
+        atm_error::atm_mailbox_write_failed("legacy assignment marker count overflowed u64")
+    })
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! the injected storage-backed core write and the injected received-message
 //! hook. The enclosing HTTP route remains async and awaits both operations.
 
+use sc_error::Error;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(test)]
@@ -18,7 +19,7 @@ use atm_core::api::{ApiRequest, ApiResponse, AuthenticatedIngress, RequestDeadli
 use atm_core::boundary::MessageReceivedHookSelector;
 use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
-use atm_core::error::AtmError;
+
 use atm_core::graft_store_error;
 use atm_core::observability::ObservabilityPort;
 use atm_core::observability_counters::{DiagnosticCounters, DiagnosticCountersSource};
@@ -97,7 +98,7 @@ impl StorageAndNudgeRouter {
         request: ApiRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
         self.dispatch_with_request_id(
             request,
             ingress,
@@ -113,7 +114,7 @@ impl StorageAndNudgeRouter {
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
-    ) -> Result<CommittedWrite, AtmError> {
+    ) -> Result<CommittedWrite, Error> {
         let source_preflight = self
             .write_source_preflight_bridge
             .preflight(deadline, self.service_runtime.clone(), request.clone())
@@ -160,7 +161,7 @@ impl StorageAndNudgeRouter {
         &self,
         prepared: atm_core::send::PreparedWrite,
         deadline: RequestDeadline,
-    ) -> Result<CommittedWrite, AtmError> {
+    ) -> Result<CommittedWrite, Error> {
         let mut prepared = prepared;
         let newly_persisted = prepared.is_newly_persisted();
         let canonical_request = prepared.outbound_request();
@@ -224,15 +225,15 @@ impl StorageAndNudgeRouter {
         message_id: atm_core::schema::AtmMessageId,
         timestamp: atm_core::types::IsoTimestamp,
         deadline: RequestDeadline,
-    ) -> Result<WriteOutcome, AtmError> {
+    ) -> Result<WriteOutcome, Error> {
         let Some(host) = request.to.as_ref().and_then(|recipient| recipient.host()) else {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "cross-host delivery requires a host-qualified recipient",
             ));
         };
         let port = self.resolved_peer_port(host, deadline).await?;
         let remaining = deadline.remaining().ok_or_else(|| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "request deadline expired before cross-host acknowledgement delivery",
             )
         })?;
@@ -281,11 +282,11 @@ impl StorageAndNudgeRouter {
                 Ok(WriteOutcome::Acknowledged(outcome))
             }
             ResponseEnvelope::Error(error) => Err(error),
-            response => Err(AtmError::new(
-                atm_core::error_codes::AtmErrorCode::InternalError,
+            response => Err(atm_error::from_code_with_defaults(
+                atm_error::ATM_INTERNAL_ERROR,
                 "cross-host daemon-owned delivery returned a non-write response",
             )
-            .with_cause(format!("received response: {response:?}"))),
+            .with_source(format!("received response: {response:?}"))),
         }
     }
 
@@ -299,7 +300,7 @@ impl StorageAndNudgeRouter {
         request: &atm_core::send::WriteRequest,
         ingress: &AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<Option<WriteOutcome>, AtmError> {
+    ) -> Result<Option<WriteOutcome>, Error> {
         if *ingress != AuthenticatedIngress::Local
             || request
                 .to
@@ -317,11 +318,11 @@ impl StorageAndNudgeRouter {
 
     async fn emit_received_hook(
         &self,
-        dispatches: Result<Vec<atm_core::boundary::BuiltInPostSendDispatch>, AtmError>,
+        dispatches: Result<Vec<atm_core::boundary::BuiltInPostSendDispatch>, Error>,
         deadline: RequestDeadline,
     ) -> Vec<WarningEntry> {
         let Some(deadline) = receiver_hook_deadline(deadline) else {
-            return vec![hook_warning(AtmError::daemon_unavailable(
+            return vec![hook_warning(atm_error::atm_daemon_unavailable_default(
                 "received-message hook was skipped to reserve the durable write response handoff",
             ))];
         };
@@ -335,7 +336,7 @@ impl StorageAndNudgeRouter {
                 continue;
             };
             let Some(remaining) = deadline.remaining() else {
-                warnings.push(hook_warning(AtmError::daemon_unavailable(
+                warnings.push(hook_warning(atm_error::atm_daemon_unavailable_default(
                     "received-message hook was skipped because the request deadline was exhausted after persistence",
                 )));
                 break;
@@ -359,7 +360,7 @@ impl StorageAndNudgeRouter {
                     .await;
                 }
                 Ok(Err(error)) => warnings.push(hook_warning(error)),
-                Err(_) => warnings.push(hook_warning(AtmError::daemon_unavailable(
+                Err(_) => warnings.push(hook_warning(atm_error::atm_daemon_unavailable_default(
                     "received-message hook timed out after durable message persistence",
                 ))),
             }
@@ -372,7 +373,7 @@ impl StorageAndNudgeRouter {
         query: ClearQuery,
         deadline: RequestDeadline,
         origin: atm_core::send::MessageWriteOrigin,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let runtime = self.service_runtime.clone();
         let observability = Arc::clone(&self.observability);
         let home = self.daemon_home.clone();
@@ -396,7 +397,7 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         cron_permit: Option<&atm_core::boundary::CronRunPermit>,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "task move is available only through authenticated local HTTP adapters",
@@ -441,9 +442,11 @@ impl StorageAndNudgeRouter {
         &self,
         query: DoctorQuery,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let doctor_projection = self.doctor_projection.as_ref().ok_or_else(|| {
-            AtmError::daemon_unavailable("doctor projection was not installed at daemon startup")
+            atm_error::atm_daemon_unavailable_default(
+                "doctor projection was not installed at daemon startup",
+            )
         })?;
         let handoff = self
             .async_mailbox_runtime
@@ -515,7 +518,7 @@ impl StorageAndNudgeRouter {
         request: atm_core::search::SearchRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let store = self.service_runtime.async_message_search_store()?;
         atm_core::search::execute_search(ingress, request, store.as_ref(), deadline)
             .await
@@ -528,7 +531,7 @@ impl StorageAndNudgeRouter {
         request: atm_core::protocol::TeamMemberHeartbeatRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "heartbeats are available only through authenticated local HTTP adapters",
@@ -563,7 +566,10 @@ impl StorageAndNudgeRouter {
                     .into_iter()
                     .next()
                     .ok_or_else(|| {
-                        AtmError::agent_not_found(request.member.as_str(), request.team.as_str())
+                        atm_error::atm_agent_not_found(
+                            request.member.as_str(),
+                            request.team.as_str(),
+                        )
                     })?;
                 let transition = (outcome.state_changed
                     && outcome.current.state == atm_core::protocol::RuntimeMemberState::Idle)
@@ -597,7 +603,7 @@ impl StorageAndNudgeRouter {
         request: atm_core::protocol::QueueGetNextRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "bare-CLI queue pulls are available only through authenticated local HTTP adapters",
@@ -624,8 +630,8 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         response: ResponseEnvelope,
-        update: impl FnOnce() -> Result<(), AtmError> + Send + 'static,
-    ) -> Result<ApiResponse, AtmError> {
+        update: impl FnOnce() -> Result<(), Error> + Send + 'static,
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "graft receiver registration is available only through authenticated local HTTP adapters",
@@ -646,7 +652,7 @@ impl StorageAndNudgeRouter {
         request: GraftReceiverRegistration,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
         let team = request.team.clone();
@@ -663,7 +669,7 @@ impl StorageAndNudgeRouter {
                     IpAddr::V6(address) => address == Ipv6Addr::LOCALHOST,
                 };
                 if !local_endpoint {
-                    return Err(AtmError::local_http_endpoint_non_loopback(
+                    return Err(atm_error::atm_local_http_endpoint_non_loopback(
                         "graft receiver endpoint must be loopback",
                     ));
                 }
@@ -676,7 +682,7 @@ impl StorageAndNudgeRouter {
     }
 
     /// Owner-checked liveness keepalive per ADR-056: unlike `register`, this
-    /// rejects with `NotOwner` (mapped to `AtmErrorCode::GraftReceiverNotOwner`)
+    /// rejects with `NotOwner` (mapped to `atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER`)
     /// when the stored lease no longer matches `request.owner_generation`, so a
     /// receiver-side generation mismatch is observable instead of silently
     /// re-upserting over a lease another generation now legitimately owns.
@@ -685,7 +691,7 @@ impl StorageAndNudgeRouter {
         request: atm_core::protocol::GraftReceiverRefreshRequest,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
         let team = request.team.clone();
@@ -715,7 +721,7 @@ impl StorageAndNudgeRouter {
         request: GraftReceiverUnregistration,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         let runtime = self.service_runtime.clone();
         let store = runtime.graft_receiver_endpoint_store()?;
         let team = request.team.clone();
@@ -741,14 +747,15 @@ impl StorageAndNudgeRouter {
         agent: atm_core::types::AgentName,
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         require_local_ingress(
             ingress,
             "graft receiver registration is available only through authenticated local HTTP adapters",
         )?;
         validate_roster_member(&self.service_runtime, &team, &agent)?;
-        let remaining = crate::peer_dial::remaining(deadline)
-            .ok_or_else(|| AtmError::daemon_unavailable(GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED))?;
+        let remaining = crate::peer_dial::remaining(deadline).ok_or_else(|| {
+            atm_error::atm_daemon_unavailable_default(GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED)
+        })?;
         let store = self.service_runtime.graft_receiver_endpoint_store()?;
         let lease = store
             .lookup_with_deadline_async(&team, &agent, remaining)
@@ -782,8 +789,8 @@ struct CommittedWrite {
     message_id: atm_core::schema::AtmMessageId,
     persisted_timestamp: atm_core::types::IsoTimestamp,
     newly_persisted: bool,
-    received_hook_dispatches: Result<Vec<atm_core::boundary::BuiltInPostSendDispatch>, AtmError>,
-    task_rejection: Option<AtmError>,
+    received_hook_dispatches: Result<Vec<atm_core::boundary::BuiltInPostSendDispatch>, Error>,
+    task_rejection: Option<Error>,
 }
 
 impl atm_core::boundary::sealed::Sealed for StorageAndNudgeRouter {}
@@ -795,7 +802,7 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
         Box::pin(async move {
             match request {
                 ApiRequest::Write(request) => {
@@ -818,7 +825,7 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
         Box::pin(async move {
             let Some(commands) = self.hooks.task_commands.clone() else {
                 return self
@@ -847,7 +854,7 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
         self.write_unhooked_with_cron_permit(request, ingress, deadline, request_id, None, false)
     }
 
@@ -859,14 +866,14 @@ impl StorageAndNudgeRouter {
         request_id: RequestId,
         cron_permit: Option<&'a atm_core::boundary::CronRunPermit>,
         cron_sender: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, AtmError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + 'a>> {
         Box::pin(async move {
             #[cfg(test)]
             let expired = self.control_path_sync_bridge.deadline_expired(deadline);
             #[cfg(not(test))]
             let expired = deadline.expired();
             if expired {
-                return Err(AtmError::daemon_unavailable(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "request deadline expired before replacement storage-writer ingress",
                 ));
             }
@@ -901,7 +908,7 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
         request_id: RequestId,
-    ) -> Result<(WriteOutcome, Option<AtmError>), AtmError> {
+    ) -> Result<(WriteOutcome, Option<Error>), Error> {
         // ACK replies may acquire their host-qualified recipient while the
         // write is prepared.  These must be forwarded after their local
         // durable record is created; raw host-qualified sends returned
@@ -975,13 +982,14 @@ pub(crate) fn compatibility_verdict(
             daemon_schema_version,
             client_http_api_version: preflight.http_api_version,
             daemon_http_api_version,
-            code: atm_core::error::AtmErrorCode::ClientDaemonVersionIncompatible,
+            code: atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE,
         }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use sc_error::Error;
     mod bd3_task_telemetry;
     mod self_task_assignment;
 
@@ -1017,7 +1025,7 @@ pub(crate) mod tests {
     };
     use atm_core::test_support as atm_storage;
     use atm_core::types::{AgentName, IsoTimestamp, ModelName, PaneId, TaskId, TeamName};
-    use atm_core::{AuthenticatedIngress, RequestDeadline, api::ApiRequest, error::AtmError};
+    use atm_core::{AuthenticatedIngress, RequestDeadline, api::ApiRequest};
     use atm_runtime::{
         DoctorProjection, DoctorProjectionConfig, DoctorProjectionContext, HandoffConfig,
         StorageDoctorProjection,
@@ -1073,7 +1081,7 @@ pub(crate) mod tests {
         emitted_ids: Mutex<Vec<AtmMessageId>>,
         dispatches: Mutex<Vec<BuiltInPostSendDispatch>>,
         saw_durable_record: AtomicBool,
-        failure: Option<AtmError>,
+        failure: Option<Error>,
         cancelled_on_drop: Option<Arc<AtomicBool>>,
     }
 
@@ -1195,7 +1203,7 @@ pub(crate) mod tests {
             &self,
             dispatch: BuiltInPostSendDispatch,
             _deadline: RequestDeadline,
-        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>>
         {
             let key = MessageKey::from(dispatch.event.message_id);
             self.saw_durable_record.store(
@@ -1217,7 +1225,7 @@ pub(crate) mod tests {
             if let Some(cancelled) = self.cancelled_on_drop.clone() {
                 return Box::pin(async move {
                     let _cleanup = CancellationMarker(cancelled);
-                    std::future::pending::<Result<PostSendEmissionPath, AtmError>>().await
+                    std::future::pending::<Result<PostSendEmissionPath, Error>>().await
                 });
             }
             Box::pin(async move { failure.map_or(Ok(PostSendEmissionPath::GraftPort), Err) })
@@ -1290,7 +1298,7 @@ pub(crate) mod tests {
         fn inspect(
             &self,
             source: &atm_core::TemplateSource,
-        ) -> Result<atm_core::TemplateInspection, AtmError> {
+        ) -> Result<atm_core::TemplateInspection, Error> {
             assert_eq!(source.raw_file_bytes, self.source_bytes);
             Ok(self.inspection.clone())
         }
@@ -1300,7 +1308,7 @@ pub(crate) mod tests {
             source: &atm_core::TemplateSource,
             vars: &serde_json::Map<String, serde_json::Value>,
             _root: &atm_core::TemplateRoot,
-        ) -> Result<atm_core::RenderedBody, AtmError> {
+        ) -> Result<atm_core::RenderedBody, Error> {
             if let Some(required) = self
                 .inspection
                 .frontmatter
@@ -1318,10 +1326,10 @@ pub(crate) mod tests {
                     "ERR_VAL_MISSING_REQUIRED: missing required variable: {} (template {template})",
                     required.as_str()
                 );
-                return Err(AtmError::template_required_variable_missing(&diagnostic));
+                return Err(atm_error::template_required_variable_missing(&diagnostic));
             }
             let text = std::str::from_utf8(&source.raw_file_bytes)
-                .map_err(|_| AtmError::template_content_not_utf8())?
+                .map_err(|_| atm_error::template_content_not_utf8())?
                 .to_owned();
             Ok(atm_core::RenderedBody { text })
         }
@@ -1330,7 +1338,7 @@ pub(crate) mod tests {
             &self,
             _source: &atm_core::TemplateSource,
             _vars: &serde_json::Map<String, serde_json::Value>,
-        ) -> Result<atm_core::RenderedBody, AtmError> {
+        ) -> Result<atm_core::RenderedBody, Error> {
             unreachable!("HTTP runtime tests require confinement-aware rendering")
         }
     }
@@ -1404,7 +1412,7 @@ pub(crate) mod tests {
         fn inspect(
             &self,
             source: &atm_core::TemplateSource,
-        ) -> Result<atm_core::TemplateInspection, AtmError> {
+        ) -> Result<atm_core::TemplateInspection, Error> {
             assert_eq!(source.raw_file_bytes, self.source_bytes);
             self.started.signal();
             let (released, wake) = &*self.release;
@@ -1423,9 +1431,9 @@ pub(crate) mod tests {
             source: &atm_core::TemplateSource,
             _vars: &serde_json::Map<String, serde_json::Value>,
             _root: &atm_core::TemplateRoot,
-        ) -> Result<atm_core::RenderedBody, AtmError> {
+        ) -> Result<atm_core::RenderedBody, Error> {
             let text = std::str::from_utf8(&source.raw_file_bytes)
-                .map_err(|_| AtmError::template_content_not_utf8())?
+                .map_err(|_| atm_error::template_content_not_utf8())?
                 .to_owned();
             Ok(atm_core::RenderedBody { text })
         }
@@ -1434,7 +1442,7 @@ pub(crate) mod tests {
             &self,
             _source: &atm_core::TemplateSource,
             _vars: &serde_json::Map<String, serde_json::Value>,
-        ) -> Result<atm_core::RenderedBody, AtmError> {
+        ) -> Result<atm_core::RenderedBody, Error> {
             unreachable!("HTTP runtime tests require confinement-aware rendering")
         }
     }
@@ -1529,7 +1537,7 @@ pub(crate) mod tests {
 
     pub(crate) fn fixture(
         with_recipient: bool,
-        hook_failure: Option<AtmError>,
+        hook_failure: Option<Error>,
         cancelled_on_drop: Option<Arc<AtomicBool>>,
     ) -> Fixture {
         fixture_with_selector_and_template(
@@ -1632,7 +1640,7 @@ pub(crate) mod tests {
             )
             .await
             .expect_err("peer ingress must reject task move");
-        assert!(error.message().contains("authenticated local HTTP"));
+        assert!(atm_error::render(&error).contains("authenticated local HTTP"));
         let after = fixture
             .task_store
             .list_task_events(&team, &task_id, None)
@@ -1648,7 +1656,7 @@ pub(crate) mod tests {
 
     fn fixture_with_selector<F>(
         with_recipient: bool,
-        hook_failure: Option<AtmError>,
+        hook_failure: Option<Error>,
         cancelled_on_drop: Option<Arc<AtomicBool>>,
         select: F,
     ) -> Fixture
@@ -1666,7 +1674,7 @@ pub(crate) mod tests {
 
     fn fixture_with_selector_and_template<F>(
         with_recipient: bool,
-        hook_failure: Option<AtmError>,
+        hook_failure: Option<Error>,
         cancelled_on_drop: Option<Arc<AtomicBool>>,
         template_composer: Option<Arc<dyn atm_core::TemplateComposer>>,
         select: F,
@@ -1694,7 +1702,7 @@ pub(crate) mod tests {
 
     fn fixture_with_selector_and_template_and_pending<F>(
         with_recipient: bool,
-        hook_failure: Option<AtmError>,
+        hook_failure: Option<Error>,
         cancelled_on_drop: Option<Arc<AtomicBool>>,
         template_composer: Option<Arc<dyn atm_core::TemplateComposer>>,
         select: F,
@@ -1842,7 +1850,7 @@ pub(crate) mod tests {
             if rejected {
                 assert_eq!(
                     execution.operation.err().unwrap().code(),
-                    atm_storage::AtmErrorCode::TaskNotFound
+                    atm_error::ATM_TASK_NOT_FOUND
                 );
             } else {
                 assert!(execution.operation.is_ok());
@@ -1869,7 +1877,7 @@ pub(crate) mod tests {
         match failures {
             Some(failures) => Arc::new(
                 DummyPendingNudgeStore::delegating(Arc::clone(store)).with_mark_failure(
-                    AtmError::daemon_unavailable("test pending-marker store failure"),
+                    atm_error::atm_daemon_unavailable_default("test pending-marker store failure"),
                     failures,
                 ),
             ),
@@ -2073,7 +2081,7 @@ pub(crate) mod tests {
                     )
                     .await
                     .expect_err("cron sender is reserved");
-                assert!(error.message().contains("cron@tool"));
+                assert!(atm_error::render(&error).contains("cron@tool"));
             },
             false,
             None,
@@ -2165,8 +2173,7 @@ pub(crate) mod tests {
             .await
             .expect_err("expired ingress must refuse");
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .contains("deadline expired before replacement storage-writer ingress")
         );
     }
@@ -2286,7 +2293,7 @@ pub(crate) mod tests {
             ._temporary_root
             .path()
             .join("task-lifecycle-http.json");
-        let daemon_instance_id = ulid::Ulid::new();
+        let daemon_instance_id = ulid::Ulid::generate();
         std::fs::write(
             fixture
                 ._temporary_root
@@ -2426,10 +2433,10 @@ pub(crate) mod tests {
         let ResponseEnvelope::Error(error) = refused else {
             panic!("non-assigner reassignment must return a structured refusal");
         };
-        assert_eq!(error.code(), atm_storage::AtmErrorCode::TaskNotCounterparty);
-        assert!(error.detail().contains("task EQ008-T1"));
-        assert!(error.detail().contains("assigned by sender"));
-        assert!(error.detail().contains("caller recipient"));
+        assert_eq!(error.code(), atm_error::ATM_TASK_NOT_COUNTERPARTY);
+        assert!(error.fields().message.contains("task EQ008-T1"));
+        assert!(error.fields().message.contains("assigned by sender"));
+        assert!(error.fields().message.contains("caller recipient"));
         assert_eq!(
             task_events_via_daemon(&fixture, &client, "EQ008-T1").await,
             events_before
@@ -2520,7 +2527,7 @@ pub(crate) mod tests {
             LoopbackTcpConfig::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                 fixture._temporary_root.path().join("local-http.json"),
-                ulid::Ulid::new(),
+                ulid::Ulid::generate(),
             ),
             #[cfg(unix)]
             None,
@@ -2601,7 +2608,7 @@ pub(crate) mod tests {
             .await
             .expect_err("an expired request cannot enter write admission");
 
-        assert_eq!(error.code().as_str(), "ATM_DAEMON_UNAVAILABLE");
+        assert_eq!(error.code().wire(), "ATM_DAEMON_UNAVAILABLE");
         assert!(
             !started.load(Ordering::SeqCst),
             "an expired request must not create a blocking SQLite job"
@@ -2681,7 +2688,7 @@ pub(crate) mod tests {
         let result = retry_deferred_marker(&health, || {
             let attempt = attempts.fetch_add(1, Ordering::SeqCst);
             if attempt == 0 {
-                Err(AtmError::mailbox_write("marker test failure"))
+                Err(atm_error::atm_mailbox_write_failed("marker test failure"))
             } else {
                 Ok(())
             }
@@ -2762,7 +2769,7 @@ pub(crate) mod tests {
         crate::prompt_handoff_record::record_prompt_handoff(
             &bridge,
             RequestDeadline::after(Duration::from_secs(1)),
-            Err(AtmError::daemon_unavailable(
+            Err(atm_error::atm_daemon_unavailable_default(
                 "injected task-store acquisition failure",
             )),
             &dispatch,
@@ -2887,12 +2894,14 @@ pub(crate) mod tests {
         );
         let error = admission
             .run(RequestDeadline::after(Duration::from_secs(1)), || {
-                Err::<(), _>(AtmError::validation("intentional storage failure"))
+                Err::<(), _>(atm_error::atm_message_validation_failed_default(
+                    "intentional storage failure",
+                ))
             })
             .await
             .expect_err("storage failure is preserved");
         assert!(
-            error.message().contains("intentional storage failure"),
+            atm_error::render(&error).contains("intentional storage failure"),
             "the storage error is returned unchanged instead of being replaced by an admission error"
         );
     }
@@ -3053,7 +3062,7 @@ pub(crate) mod tests {
             )
             .await
             .expect_err("a non-roster member must be rejected");
-        assert_eq!(error.code(), atm_core::error::AtmErrorCode::AgentNotFound);
+        assert_eq!(error.code(), atm_error::ATM_AGENT_NOT_FOUND);
     }
 
     /// AC7/AC3: the real `queue_get_next` handler (not the FIFO helper in
@@ -3298,7 +3307,7 @@ pub(crate) mod tests {
         let finding = report
             .findings
             .iter()
-            .find(|finding| finding.code == atm_core::error::AtmErrorCode::StoreQueryFailed)
+            .find(|finding| finding.code == atm_error::ATM_STORE_QUERY_FAILED)
             .expect("a store read error finding");
         assert_eq!(finding.severity, atm_core::doctor::DoctorSeverity::Error);
         let error_findings = report
@@ -3394,7 +3403,7 @@ pub(crate) mod tests {
             .doctor_replies
             .lock()
             .expect("replies")
-            .push_back(Err(AtmError::hook_malformed("doctor reply broken")));
+            .push_back(Err(atm_error::atm_hook_malformed("doctor reply broken")));
 
         let report = doctor_report_with_hooks(&fixture, hooks, runner).await;
 
@@ -3403,7 +3412,7 @@ pub(crate) mod tests {
             .iter()
             .find_map(|entry| entry.error.as_ref())
             .expect("the failed call sets its entry's error");
-        assert_eq!(error.code, atm_core::error::AtmErrorCode::HookMalformed);
+        assert_eq!(error.code, atm_error::ATM_HOOK_MALFORMED);
         assert_eq!(
             report.findings.len(),
             baseline.findings.len(),
@@ -3491,8 +3500,7 @@ pub(crate) mod tests {
                 );
                 assert_eq!(report.observability.degraded, expected_health.degraded);
                 assert!(report.findings.iter().any(|finding| {
-                    finding.code
-                        == atm_core::error::AtmErrorCode::WarningRetainedDiagnosticsDegraded
+                    finding.code == atm_error::ATM_WARNING_RETAINED_DIAGNOSTICS_DEGRADED
                 }));
                 assert_eq!(
                     report
@@ -4120,7 +4128,7 @@ pub(crate) mod tests {
         fixture: &Fixture,
         starts: Arc<TestSignal>,
         deadline: Duration,
-    ) -> tokio::task::JoinSet<Result<atm_core::api::ApiResponse, AtmError>> {
+    ) -> tokio::task::JoinSet<Result<atm_core::api::ApiResponse, Error>> {
         let mut stalled = tokio::task::JoinSet::new();
         for _ in 0..2 {
             let router = fixture.router.clone();
@@ -4192,10 +4200,7 @@ pub(crate) mod tests {
         );
         let blocked =
             blocked.expect_err("a saturated template preflight fails before durable admission");
-        assert_eq!(
-            blocked.code(),
-            atm_core::error_codes::AtmErrorCode::DaemonUnavailable
-        );
+        assert_eq!(blocked.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert!(
             blocked.message().contains("notice.j2"),
             "the bounded error identifies the caller template path"
@@ -4218,7 +4223,7 @@ pub(crate) mod tests {
 
     async fn assert_stalled_template_verifications_fail_closed(
         fixture: &Fixture,
-        stalled: &mut tokio::task::JoinSet<Result<atm_core::api::ApiResponse, AtmError>>,
+        stalled: &mut tokio::task::JoinSet<Result<atm_core::api::ApiResponse, Error>>,
     ) {
         let first_error = stalled
             .join_next()
@@ -4232,14 +4237,8 @@ pub(crate) mod tests {
             .expect("second stalled request is present")
             .expect("second stalled request joins")
             .expect_err("second stalled source preflight fails closed");
-        assert_eq!(
-            first_error.code(),
-            atm_core::error_codes::AtmErrorCode::DaemonUnavailable
-        );
-        assert_eq!(
-            second_error.code(),
-            atm_core::error_codes::AtmErrorCode::DaemonUnavailable
-        );
+        assert_eq!(first_error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
+        assert_eq!(second_error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
             fixture
                 .runtime_health
@@ -4326,11 +4325,8 @@ pub(crate) mod tests {
             },
         );
         let error = error.expect_err("file preflight cannot bypass saturated bounded admission");
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::DaemonUnavailable
-        );
-        assert!(error.message().contains("caller-file.txt"));
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
+        assert!(atm_error::render(&error).contains("caller-file.txt"));
         assert!(
             fixture
                 .message_store
@@ -4687,7 +4683,7 @@ pub(crate) mod tests {
     // generation-checked `GraftReceiverEndpointStore::refresh` keepalive must
     // be reachable through the daemon client route (not only `register`'s
     // unconditional upsert), and a foreign-generation refresh must surface as
-    // `AtmErrorCode::GraftReceiverNotOwner`, not a generic error.
+    // `atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER`, not a generic error.
     #[tokio::test]
     async fn graft_receiver_refresh_round_trips_owner_match_and_rejects_foreign_generation() {
         let fixture = fixture(true, None, None);
@@ -4748,10 +4744,7 @@ pub(crate) mod tests {
             )
             .await
             .expect_err("a foreign generation must be rejected, not silently accepted");
-        assert_eq!(
-            rejected.code(),
-            atm_core::error_codes::AtmErrorCode::GraftReceiverNotOwner
-        );
+        assert_eq!(rejected.code(), atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER);
 
         let non_local_refresh = atm_core::protocol::GraftReceiverRefreshRequest {
             team,
@@ -5166,15 +5159,15 @@ pub(crate) mod tests {
     fn prompt_handoff_failure_classification_uses_codes_not_wording() {
         for (code, expected) in [
             (
-                atm_core::error::AtmErrorCode::BlockingBridgeDeadlineBeforeStart,
+                atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_BEFORE_START,
                 crate::router_support::PromptHandoffFailureReason::Saturated,
             ),
             (
-                atm_core::error::AtmErrorCode::BlockingBridgeDeadlineAfterStart,
+                atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START,
                 crate::router_support::PromptHandoffFailureReason::Timeout,
             ),
         ] {
-            let error = AtmError::new(code, "deliberately unrelated wording");
+            let error = atm_error::from_code_with_defaults(code, "deliberately unrelated wording");
             assert_eq!(
                 crate::prompt_handoff_record::failure_reason(&error),
                 expected
@@ -5684,7 +5677,7 @@ pub(crate) mod tests {
                     // TOCTOU window before the runtime binds.
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
                     fixture._temporary_root.path().join("local-http.json"),
-                    ulid::Ulid::new(),
+                    ulid::Ulid::generate(),
                 ),
                 #[cfg(unix)]
                 Some(UnixSocketConfig::new(
@@ -5776,7 +5769,7 @@ pub(crate) mod tests {
             ._temporary_root
             .path()
             .join("search-local-http.json");
-        let instance_id = ulid::Ulid::new();
+        let instance_id = ulid::Ulid::generate();
         std::fs::write(
             fixture._temporary_root.path().join("owner.lock"),
             format!("1:test-owner:{instance_id}\n"),
@@ -5884,7 +5877,7 @@ pub(crate) mod tests {
                         ._temporary_root
                         .path()
                         .join("template-local-http.json"),
-                    ulid::Ulid::new(),
+                    ulid::Ulid::generate(),
                 ),
                 #[cfg(unix)]
                 Some(UnixSocketConfig::new(
@@ -6158,10 +6151,7 @@ pub(crate) mod tests {
             )
             .await
             .expect_err("missing trusted peer must not dial a default port");
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::PeerConfigValidationFailed
-        );
+        assert_eq!(error.code(), atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6496,7 +6486,7 @@ pub(crate) mod tests {
             .expect_err("post-commit peer acknowledgement forwarding failure reaches the caller");
         assert_eq!(
             error.code(),
-            atm_core::error_codes::AtmErrorCode::RemoteDeliveryUnconfirmed,
+            atm_error::REMOTE_DELIVERY_UNCONFIRMED,
             "a committed acknowledgement still reports that peer acceptance was unconfirmed"
         );
         assert!(
@@ -6522,7 +6512,7 @@ pub(crate) mod tests {
     async fn direct_peer_hook_failure_keeps_the_write_successful_with_a_warning() {
         let fixture = fixture(
             true,
-            Some(AtmError::daemon_unavailable(
+            Some(atm_error::atm_daemon_unavailable_default(
                 "intentional direct peer hook failure",
             )),
             None,
@@ -6591,7 +6581,7 @@ pub(crate) mod tests {
             &self,
             _dispatch: BuiltInPostSendDispatch,
             _deadline: RequestDeadline,
-        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>>
         {
             self.started.send(()).expect("report the hook start");
             let release = Arc::clone(&self.release);
@@ -6599,7 +6589,7 @@ pub(crate) mod tests {
             Box::pin(async move {
                 release.notified().await;
                 completions.fetch_add(1, Ordering::SeqCst);
-                Err(AtmError::daemon_unavailable(
+                Err(atm_error::atm_daemon_unavailable_default(
                     "intentional slow peer receiver hook failure",
                 ))
             })
@@ -6700,7 +6690,12 @@ pub(crate) mod tests {
         let fixture = fixture(false, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
         let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read rejection body");
+        let wire: atm_error::ErrorWire = serde_json::from_slice(&body).expect("decode rejection");
+        assert_eq!(wire.code, atm_error::ATM_AGENT_NOT_FOUND.wire());
         let emissions_after_rejection = fixture
             .received_hook
             .emitted_ids
@@ -6803,7 +6798,7 @@ pub(crate) mod tests {
     async fn axum_route_hook_failure_returns_durable_success_with_warning() {
         let fixture = fixture(
             true,
-            Some(AtmError::daemon_unavailable(
+            Some(atm_error::atm_daemon_unavailable_default(
                 "intentional received-hook failure",
             )),
             None,
@@ -6847,7 +6842,7 @@ pub(crate) mod tests {
         let fixture = route_task_commands(
             fixture(
                 true,
-                Some(AtmError::daemon_unavailable(
+                Some(atm_error::atm_daemon_unavailable_default(
                     "intentional steer sink failure",
                 )),
                 None,
@@ -7026,10 +7021,7 @@ pub(crate) mod tests {
             .await;
 
         assert_eq!(warnings.len(), 1, "one timed-out hook yields one warning");
-        assert_eq!(
-            warnings[0].code,
-            Some(atm_core::error_codes::AtmErrorCode::DaemonUnavailable)
-        );
+        assert_eq!(warnings[0].code, Some(atm_error::ATM_DAEMON_UNAVAILABLE));
         assert!(
             warnings[0].message.contains("timed out"),
             "the hook timeout retains the stable advisory warning text"
@@ -7103,7 +7095,7 @@ pub(crate) mod tests {
             &'a self,
             _stream: tokio::net::TcpStream,
         ) -> PeerStreamFuture<'a, AcceptedPeerStream> {
-            Box::pin(async { Err(AtmError::config("test accepts no peers")) })
+            Box::pin(async { Err(atm_error::atm_config_parse_failed("test accepts no peers")) })
         }
     }
 

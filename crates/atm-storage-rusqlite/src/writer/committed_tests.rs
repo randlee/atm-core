@@ -51,7 +51,7 @@ fn bd2_commit_failure_discards_audit_rows_and_preserves_original_error() {
         vec![rejected, ordinary],
     );
     let error = rejected_reply.recv().unwrap().unwrap_err();
-    assert_eq!(error.code(), AtmErrorCode::TaskNotFound);
+    assert!(error.is(atm_error::ATM_TASK_NOT_FOUND));
     assert!(ordinary_reply.recv().unwrap().is_err());
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM task_events", [], |row| row.get(0))
@@ -75,8 +75,11 @@ fn bd2_audit_failure_preserves_existing_audit_error_selection() {
     let (queued, reply) = super::tests::queued_upsert(missing_close());
     process_batch(&target, &mut connection, &mut cache, vec![queued]);
     let error = reply.recv().unwrap().unwrap_err();
-    assert_eq!(error.code(), AtmError::validation("audit").code());
-    assert!(error.message().contains("failed to append task event"));
+    assert_eq!(
+        error.code(),
+        atm_error::atm_message_validation_failed_default("audit").code()
+    );
+    assert!(atm_error::render(&error).contains("failed to append task event"));
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM task_events", [], |row| row.get(0))
         .unwrap();
@@ -125,7 +128,7 @@ fn bd2_rejection_reply_is_not_sent_before_outer_commit() {
     let committed = result.as_ref().unwrap();
     assert_eq!(
         committed.operation.as_ref().unwrap_err().code(),
-        AtmErrorCode::TaskNotFound
+        atm_error::ATM_TASK_NOT_FOUND
     );
     assert_eq!(committed.task_events.len(), 1);
     transaction.commit().unwrap();
@@ -223,7 +226,7 @@ fn committed_rows_have_exactly_one_owner_on_every_admission_path() {
     let rejected = &replayed[1];
     assert_eq!(
         rejected.operation.as_ref().unwrap_err().code(),
-        AtmErrorCode::TaskNotFound
+        atm_error::ATM_TASK_NOT_FOUND
     );
     assert_eq!(admitted_rows(rejected), 0);
     assert_eq!(rejected.task_events.len(), 1);
@@ -318,7 +321,7 @@ fn task_event_draft_rejects_an_invalid_state_before_inserting() {
         },
     )
     .unwrap_err();
-    assert_eq!(error.code(), AtmErrorCode::MessageValidationFailed);
+    assert!(error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM task_events", [], |row| row.get(0))
         .unwrap();

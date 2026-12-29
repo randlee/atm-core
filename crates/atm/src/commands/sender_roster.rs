@@ -1,7 +1,6 @@
 use atm_core::send::WarningEntry;
 use atm_core::types::{AgentName, TeamName};
 use atm_daemon_bootstrap::with_default_peer_address_stores;
-use atm_storage::AtmError;
 
 /// Return a local, non-blocking advisory when a claimed sender has no inbox.
 ///
@@ -28,7 +27,7 @@ pub(crate) fn unrostered_sender_warning(
 fn unrostered_sender_warning_with_lookup(
     sender: &AgentName,
     team: &TeamName,
-    lookup: impl FnOnce() -> Result<Vec<AgentName>, AtmError>,
+    lookup: impl FnOnce() -> Result<Vec<AgentName>, sc_error::Error>,
 ) -> Option<WarningEntry> {
     let roster_members = lookup().ok()?;
     sender_roster_warning(sender, team, roster_members.iter())
@@ -55,7 +54,7 @@ fn sender_roster_warning<'a>(
 #[cfg(test)]
 mod tests {
     use super::{sender_roster_warning, unrostered_sender_warning_with_lookup};
-    use atm_core::error::AtmError;
+
     use atm_core::test_support::{TEST_SENDER, TEST_TEAM};
 
     #[test]
@@ -96,7 +95,9 @@ mod tests {
         let team = TEST_TEAM.parse().expect("team");
 
         let warning = unrostered_sender_warning_with_lookup(&sender, &team, || {
-            Err(AtmError::daemon_unavailable("test roster lookup failure"))
+            Err(atm_error::atm_daemon_unavailable_default(
+                "test roster lookup failure",
+            ))
         });
 
         assert!(warning.is_none());
