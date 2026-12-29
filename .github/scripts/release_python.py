@@ -29,6 +29,8 @@ def wheel_targets(distribution, *, continuity=False):
             item.update(wheel)
             if not re.fullmatch(r"(?:ubuntu|macos|windows)-[A-Za-z0-9.-]+", item["os"]):
                 raise ValueError("wheel os must name a GitHub runner")
+            if item.get("container_policy") and "-linux-" not in item["target"]:
+                raise ValueError("container policy requires a Linux target")
             if item["target"].endswith("linux-gnu"):
                 manylinux = item.get("manylinux")
                 if continuity:
@@ -40,11 +42,24 @@ def wheel_targets(distribution, *, continuity=False):
                     if not item["os"].startswith("ubuntu-") or item["platform"] not in allowed:
                         raise ValueError("Linux wheel runner/target/platform mismatch")
                 else:
-                    if manylinux != "2_28":
-                        raise ValueError("explicit Linux wheels require manylinux=2_28")
+                    if manylinux not in {"2_17", "2_28"}:
+                        raise ValueError("explicit Linux wheels require manylinux=2_28 or 2_17")
                     arch = item["target"].split("-", 1)[0]
-                    if not item["os"].startswith("ubuntu-") or item["platform"] != f"manylinux_2_28_{arch}":
+                    expected = f"manylinux_{manylinux}_{arch}"
+                    if manylinux == "2_17":
+                        expected += f".manylinux2014_{arch}"
+                    if not item["os"].startswith("ubuntu-") or item["platform"] != expected:
                         raise ValueError("Linux wheel runner/target/platform mismatch")
+                if item.get("container_policy"):
+                    if manylinux != "2_17" or item["container_policy"] != "2014":
+                        raise ValueError("container policy must match manylinux=2_17")
+                    item["container"] = "quay.io/pypa/manylinux2014_aarch64:latest" if arch == "aarch64" else ""
+            elif item["target"] == "x86_64-unknown-linux-musl":
+                if (not item["os"].startswith("ubuntu-") or item["platform"] != "musllinux_1_2_x86_64"
+                        or item.get("manylinux") != "musllinux_1_2"
+                        or item.get("container_policy") != "musllinux_1_2"):
+                    raise ValueError("musllinux wheel runner/target/platform mismatch")
+                item["container"] = ""
             elif item["target"].endswith("apple-darwin"):
                 deployment = item.get("deployment_target")
                 arch = "arm64" if item["target"].startswith("aarch64-") else "x86_64"
@@ -77,7 +92,7 @@ def matrix_entry(distribution):
 def cmd_python_wheel_matrix(args):
     from release_manifest import load_manifest, _python_distribution_entries
     manifest = load_manifest(Path(args.manifest))
-    include = [{**matrix_entry(distribution), **(wheel if wheel["target"] else {"os": wheel["os"]})} for distribution in _python_distribution_entries(manifest) for wheel in wheel_targets(distribution, continuity="publication_continuity" in manifest)]
+    include = [{**matrix_entry(distribution), "container_policy": "", "container": "", **(wheel if wheel["target"] else {"os": wheel["os"]})} for distribution in _python_distribution_entries(manifest) for wheel in wheel_targets(distribution, continuity="publication_continuity" in manifest)]
     print(json.dumps({"include": include}, separators=(",", ":")))
     return 0
 
