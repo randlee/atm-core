@@ -341,6 +341,7 @@ dependencies = [
  "atm-graft",
  "pyo3",
  "sc-error",
+ "sc-error-py",
  "serde_json",
  "tempfile",
  "tokio",

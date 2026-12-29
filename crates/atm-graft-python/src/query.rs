@@ -2,6 +2,7 @@
 
 use super::*;
 use atm_core::read::PeekQuery;
+use sc_error::Error;
 
 /// Read-family operations share one outer Python-to-async bridge. Native
 /// `atm_read` defaults to the canonical mutating read, while `peek=true`
@@ -13,7 +14,7 @@ pub(super) enum ReadOperation {
 }
 
 impl PyGraftSession {
-    pub(super) fn build_read_query(&self, seen_state_update: bool) -> PyResult<ReadQuery> {
+    pub(super) fn build_read_query(&self, seen_state_update: bool) -> Result<ReadQuery, Error> {
         let (home_dir, current_dir) = Self::command_paths()?;
         let team = self.caller_team()?;
         let query = ReadQuery::new(
@@ -31,8 +32,7 @@ impl PyGraftSession {
             None,
             None,
             None,
-        )
-        .map_err(atm_error)?;
+        )?;
         Ok(query
             .with_caller_chat_id(self.caller.chat_id().cloned())
             .with_activity_observation(activity_observation_for_resolved_caller(
@@ -51,16 +51,16 @@ impl PyGraftSession {
         since: Option<&str>,
         from_agent: Option<&str>,
         peek: bool,
-    ) -> PyResult<ReadOperation> {
+    ) -> Result<ReadOperation, Error> {
         let (home_dir, current_dir) = Self::command_paths()?;
         let team = self.caller_team()?;
         let timestamp = since
             .map(str::parse::<IsoTimestamp>)
             .transpose()
             .map_err(|error| {
-                atm_error(atm_error::atm_message_validation_failed_default(format!(
+                atm_error::atm_message_validation_failed_default(format!(
                     "invalid since timestamp: {error}"
-                )))
+                ))
             })?;
         let selection = Self::read_selection(selection)?;
         // Exact-ID reads resolve within the caller's mailbox scope,
@@ -87,7 +87,6 @@ impl PyGraftSession {
                 contains,
                 None,
             )
-            .map_err(atm_error)
             .map(|query| ReadOperation::Peek(query.with_caller_chat_id(caller_chat_id)))
         } else {
             ReadQuery::new(
@@ -106,7 +105,6 @@ impl PyGraftSession {
                 contains,
                 None,
             )
-            .map_err(atm_error)
             .map(|query| {
                 ReadOperation::Read(
                     query
@@ -129,16 +127,16 @@ impl PyGraftSession {
         contains: Option<&str>,
         since: Option<&str>,
         from_agent: Option<&str>,
-    ) -> PyResult<ListQuery> {
+    ) -> Result<ListQuery, Error> {
         let (home_dir, current_dir) = Self::command_paths()?;
         let team = self.caller_team()?;
         let timestamp = since
             .map(str::parse::<IsoTimestamp>)
             .transpose()
             .map_err(|error| {
-                atm_error(atm_error::atm_message_validation_failed_default(format!(
+                atm_error::atm_message_validation_failed_default(format!(
                     "invalid since timestamp: {error}"
-                )))
+                ))
             })?;
         ListQuery::new(
             home_dir,
@@ -154,14 +152,13 @@ impl PyGraftSession {
             task,
             contains,
         )
-        .map_err(atm_error)
     }
 
-    pub(super) fn read_raw(&self, query: ReadQuery) -> PyResult<ReadOutcome> {
+    pub(super) fn read_raw(&self, query: ReadQuery) -> Result<ReadOutcome, Error> {
         self.read_operation_raw(ReadOperation::Read(query))
     }
 
-    fn read_operation_raw(&self, operation: ReadOperation) -> PyResult<ReadOutcome> {
+    fn read_operation_raw(&self, operation: ReadOperation) -> Result<ReadOutcome, Error> {
         let client = self.client()?;
         python_extension_runtime()?
             .lock()
@@ -172,14 +169,16 @@ impl PyGraftSession {
                     ReadOperation::Peek(query) => client.peek_message(query).await,
                 }
             })
-            .map_err(atm_error)
     }
 
-    pub(super) fn read_outcome(&self, query: ReadQuery) -> PyResult<AtmReadResult> {
+    pub(super) fn read_outcome(&self, query: ReadQuery) -> Result<AtmReadResult, Error> {
         self.read_raw(query).and_then(AtmReadResult::from_outcome)
     }
 
-    pub(super) fn tool_read_outcome(&self, operation: ReadOperation) -> PyResult<AtmReadResult> {
+    pub(super) fn tool_read_outcome(
+        &self,
+        operation: ReadOperation,
+    ) -> Result<AtmReadResult, Error> {
         self.read_operation_raw(operation).and_then(|outcome| {
             if outcome.action == atm_core::types::CommandAction::Peek {
                 AtmReadResult::from_peek_outcome(outcome)
@@ -189,13 +188,12 @@ impl PyGraftSession {
         })
     }
 
-    pub(super) fn list_outcome(&self, query: ListQuery) -> PyResult<AtmListResult> {
+    pub(super) fn list_outcome(&self, query: ListQuery) -> Result<AtmListResult, Error> {
         let client = self.client()?;
         python_extension_runtime()?
             .lock()
             .map_err(|_| poisoned_lock_error("ATM Python extension runtime"))?
             .block_on(client.list_messages(query))
             .map(AtmListResult::from)
-            .map_err(atm_error)
     }
 }

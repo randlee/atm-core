@@ -20,7 +20,7 @@ use atm_core::read::{ReadOutcome, ReadQuery};
 use atm_core::schema::AtmMessageId;
 use atm_core::send::{SendMessageSource, SendRequest};
 use atm_core::types::{AgentName, ChatId, IsoTimestamp, ReadSelection, TeamName};
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use sc_error::Error;
 
@@ -37,7 +37,7 @@ pub use tool_types::{
     PyObservabilityPaths,
 };
 
-fn python_extension_runtime() -> PyResult<&'static Mutex<tokio::runtime::Runtime>> {
+fn python_extension_runtime() -> Result<&'static Mutex<tokio::runtime::Runtime>, Error> {
     // Python calls may arrive from arbitrary host threads. Serialize the one
     // current-thread runtime instead of creating a competing runtime per call.
     static RUNTIME: OnceLock<Mutex<tokio::runtime::Runtime>> = OnceLock::new();
@@ -50,53 +50,14 @@ fn python_extension_runtime() -> PyResult<&'static Mutex<tokio::runtime::Runtime
         .build()
         .map(Mutex::new)
         .map_err(|error| {
-            atm_error(
-                atm_error::atm_internal_error("failed to create the ATM Python extension runtime")
-                    .with_source(error),
-            )
+            atm_error::atm_internal_error("failed to create the ATM Python extension runtime")
+                .with_source(error)
         })?;
     Ok(RUNTIME.get_or_init(|| runtime))
 }
 
-// Python projection of ATM's canonical structured error contract. The
-// exception message remains useful in ordinary Python tracebacks, while
-// callers that need machine-readable handling use `code`, `message`, and
-// optional `cause` directly.
-pyo3::create_exception!(atm_graft, AtmGraftError, PyException);
-
-fn atm_error(error: Error) -> PyErr {
-    let code = error.code().wire().to_owned();
-    let message = error.fields().message.into_owned();
-    let cause = error.fields().cause.first().map(|cause| match cause {
-        sc_error::Cause::Error { message, .. }
-        | sc_error::Cause::Io { message, .. }
-        | sc_error::Cause::Other { message } => message.clone(),
-        cause => format!("{cause:?}"),
-    });
-    Python::attach(|py| {
-        let py_error = AtmGraftError::new_err(message.clone());
-        let value = py_error.value(py);
-
-        // Every ATM exception type has an instance dictionary. Failure to set
-        // these fields would be a binding implementation defect, not a caller
-        // error, so retain the canonical traceback rather than masking it.
-        value
-            .setattr("code", code)
-            .expect("ATM Python exception accepts a code field");
-        value
-            .setattr("message", message)
-            .expect("ATM Python exception accepts a message field");
-        value
-            .setattr("cause", cause)
-            .expect("ATM Python exception accepts a cause field");
-        py_error
-    })
-}
-
-fn poisoned_lock_error(lock_name: &'static str) -> PyErr {
-    atm_error(atm_error::atm_internal_error(format!(
-        "{lock_name} lock poisoned"
-    )))
+fn poisoned_lock_error(lock_name: &'static str) -> Error {
+    atm_error::atm_internal_error(format!("{lock_name} lock poisoned"))
 }
 
 fn python_callback_error(error: PyErr) -> Error {
@@ -116,25 +77,21 @@ pub struct PyAgentAddress {
 }
 
 impl PyAgentAddress {
-    fn to_typed(&self) -> PyResult<AgentAddress> {
+    fn to_typed(&self) -> Result<AgentAddress, Error> {
         AgentAddress::new(
-            self.agent.parse::<AgentName>().map_err(atm_error)?,
+            self.agent.parse::<AgentName>()?,
             self.chat_id
                 .as_deref()
                 .map(str::parse::<ChatId>)
-                .transpose()
-                .map_err(atm_error)?,
-            Some(self.team.parse::<TeamName>().map_err(atm_error)?),
+                .transpose()?,
+            Some(self.team.parse::<TeamName>()?),
             None,
         )
-        .map_err(atm_error)
     }
 
-    fn from_typed(address: AgentAddress) -> PyResult<Self> {
+    fn from_typed(address: AgentAddress) -> Result<Self, Error> {
         let team = address.team().cloned().ok_or_else(|| {
-            atm_error(atm_error::atm_message_validation_failed_default(
-                "ATM address requires a team",
-            ))
+            atm_error::atm_message_validation_failed_default("ATM address requires a team")
         })?;
         Ok(Self {
             agent: address.agent().to_string(),
@@ -172,12 +129,14 @@ impl PyGraftSessionOptions {
     #[new]
     fn new(workspace_root: String, agent: String, team: String) -> PyResult<Self> {
         if workspace_root.trim().is_empty() {
-            return Err(atm_error(atm_error::atm_message_validation_failed_default(
-                "workspace_root must not be blank",
-            )));
+            return Err(PyValueError::new_err("workspace_root must not be blank"));
         }
-        let typed_team = team.parse::<TeamName>().map_err(atm_error)?;
-        let typed_agent = agent.parse::<AgentName>().map_err(atm_error)?;
+        let typed_team = team
+            .parse::<TeamName>()
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let typed_agent = agent
+            .parse::<AgentName>()
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
             workspace_root,
             agent,
@@ -197,12 +156,16 @@ impl PyAgentAddress {
             chat_id,
             team,
         };
-        address.to_typed()?;
+        address
+            .to_typed()
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(address)
     }
 
     fn __str__(&self) -> PyResult<String> {
-        Ok(self.to_typed()?.to_string())
+        self.to_typed()
+            .map(|address| address.to_string())
+            .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 }
 
@@ -217,9 +180,9 @@ enum DaemonRecoveryPolicy {
 enum DaemonRecovery<T> {
     Completed(T, observability::ObservabilityStatus),
     Failed {
-        error: PyErr,
+        error: Error,
         refreshed: bool,
-        refresh_error: Option<PyErr>,
+        refresh_error: Option<Error>,
         observability: observability::ObservabilityStatus,
     },
 }
@@ -243,9 +206,11 @@ pub struct PyNudge {
 impl PyNudge {
     pub fn from_post_send(event: &PostSendHookEvent) -> PyResult<Self> {
         let body = event.description.clone();
+        let source = PyAgentAddress::from_typed(event.source_address())
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         Ok(Self {
             message_id: event.message_id.to_string(),
-            source: PyAgentAddress::from_typed(event.source_address())?,
+            source,
             notice_text: body.clone(),
             body,
             kind: NudgeKind::Steer.as_str().to_owned(),
@@ -253,9 +218,11 @@ impl PyNudge {
     }
 
     pub fn from_host_nudge(nudge: &HostNudge) -> PyResult<Self> {
+        let source = PyAgentAddress::from_typed(nudge.event.source_address())
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         Ok(Self {
             message_id: nudge.event.message_id.to_string(),
-            source: PyAgentAddress::from_typed(nudge.event.source_address())?,
+            source,
             body: nudge.body.clone(),
             notice_text: nudge.notice_text.clone(),
             kind: nudge.kind.as_str().to_owned(),
@@ -311,22 +278,16 @@ impl PyNudge {
     fn new(message_id: String, source: PyAgentAddress, body: String, kind: &str) -> PyResult<Self> {
         message_id
             .parse::<atm_core::schema::AtmMessageId>()
-            .map_err(|error| {
-                atm_error(atm_error::atm_message_validation_failed_default(format!(
-                    "invalid message id: {error}"
-                )))
-            })?;
+            .map_err(|error| PyValueError::new_err(format!("invalid message id: {error}")))?;
         if body.trim().is_empty() {
-            return Err(atm_error(atm_error::atm_message_validation_failed_default(
-                "nudge body must not be blank",
-            )));
+            return Err(PyValueError::new_err("nudge body must not be blank"));
         }
         let kind = match kind {
             "steer" | "queue" => kind.to_owned(),
             _ => {
-                return Err(atm_error(atm_error::atm_message_validation_failed_default(
+                return Err(PyValueError::new_err(
                     "nudge kind must be `steer` or `queue`",
-                )));
+                ));
             }
         };
         Ok(Self {
@@ -449,28 +410,22 @@ pub struct PyGraftSession {
     reconnect_fallback_attempts: std::sync::atomic::AtomicUsize,
 }
 
-fn observability_log_dir() -> PyResult<(std::path::PathBuf, &'static str)> {
+fn observability_log_dir() -> Result<(std::path::PathBuf, &'static str), Error> {
     if std::env::var_os("ATM_LOG_DIR").is_some_and(|value| !value.is_empty()) {
-        return atm_core::home::host_log_dir()
-            .map(|path| (path, "env:ATM_LOG_DIR"))
-            .map_err(atm_error);
+        return atm_core::home::host_log_dir().map(|path| (path, "env:ATM_LOG_DIR"));
     }
     if std::env::var_os("ATM_HOME").is_some_and(|value| !value.is_empty()) {
-        let home = atm_home().map_err(atm_error)?;
+        let home = atm_home()?;
         return Ok((
             atm_core::home::host_log_dir_from_home(&home),
             "env:ATM_HOME",
         ));
     }
-    atm_core::home::host_log_dir()
-        .map(|path| (path, "default"))
-        .map_err(atm_error)
+    atm_core::home::host_log_dir().map(|path| (path, "default"))
 }
 
-#[pyfunction]
-fn observability_paths() -> PyResult<PyObservabilityPaths> {
-    let (log_dir, source) = observability_log_dir()?;
-    Ok(PyObservabilityPaths {
+fn observability_paths_result() -> Result<PyObservabilityPaths, Error> {
+    observability_log_dir().map(|(log_dir, source)| PyObservabilityPaths {
         canonical_log_path: log_dir
             .join(atm_core::observability::CANONICAL_LOG_FILE_NAME)
             .display()
@@ -483,6 +438,11 @@ fn observability_paths() -> PyResult<PyObservabilityPaths> {
     })
 }
 
+#[pyfunction(name = "observability_paths")]
+fn observability_paths_py(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    sc_error_py::into_py_return(observability_paths_result(), py)
+}
+
 /// Return the debug runtime root selected for process-pair integration tests.
 ///
 /// This private diagnostic is deliberately compiled only into debug extension
@@ -490,26 +450,22 @@ fn observability_paths() -> PyResult<PyObservabilityPaths> {
 /// native session when a release wheel would ignore its isolated test scope.
 #[cfg(debug_assertions)]
 #[pyfunction]
-fn _debug_runtime_scope() -> PyResult<String> {
-    atm_core::home::current_host_runtime_scope()
-        .map(|scope| scope.runtime_root.as_ref().display().to_string())
-        .map_err(atm_error)
+fn _debug_runtime_scope(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let result = atm_core::home::current_host_runtime_scope()
+        .map(|scope| scope.runtime_root.as_ref().display().to_string());
+    sc_error_py::into_py_return(result, py)
 }
 
 impl PyGraftSession {
-    fn client(&self) -> PyResult<GraftClient> {
+    fn client(&self) -> Result<GraftClient, Error> {
         self.client
             .lock()
             .map_err(|_| poisoned_lock_error("ATM graft session"))?
             .clone()
-            .ok_or_else(|| {
-                atm_error(atm_error::atm_daemon_unavailable_default(
-                    "ATM graft session is closed",
-                ))
-            })
+            .ok_or_else(|| atm_error::atm_daemon_unavailable_default("ATM graft session is closed"))
     }
 
-    fn reconnect_client(&self) -> PyResult<()> {
+    fn reconnect_client(&self) -> Result<(), Error> {
         // These are intentionally two recovery layers with different
         // questions and ownership. Request scope in atm-http-runtime asks
         // whether this connection is stale for a still-configured endpoint:
@@ -527,9 +483,9 @@ impl PyGraftSession {
                 .lock()
                 .map_err(|_| poisoned_lock_error("ATM graft session"))?;
             if client.is_none() {
-                return Err(atm_error(atm_error::atm_daemon_unavailable_default(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "ATM graft session is closed",
-                )));
+                ));
             }
         }
 
@@ -548,48 +504,45 @@ impl PyGraftSession {
                 .unwrap_or_else(|| {
                     self.reconnect_fallback_attempts
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    GraftClient::connect_existing().map_err(atm_error)
+                    GraftClient::connect_existing()
                 })?
         };
         #[cfg(not(test))]
-        let replacement = GraftClient::connect_existing().map_err(atm_error)?;
+        let replacement = GraftClient::connect_existing()?;
         let mut client = self
             .client
             .lock()
             .map_err(|_| poisoned_lock_error("ATM graft session"))?;
         if client.is_none() {
-            return Err(atm_error(atm_error::atm_daemon_unavailable_default(
+            return Err(atm_error::atm_daemon_unavailable_default(
                 "ATM graft session is closed",
-            )));
+            ));
         }
         *client = Some(replacement);
         Ok(())
     }
 
-    fn command_paths() -> PyResult<(std::path::PathBuf, std::path::PathBuf)> {
-        Ok((
-            atm_home().map_err(atm_error)?,
-            command_invocation_dir().map_err(atm_error)?,
-        ))
+    fn command_paths() -> Result<(std::path::PathBuf, std::path::PathBuf), Error> {
+        Ok((atm_home()?, command_invocation_dir()?))
     }
 
-    fn caller_team(&self) -> PyResult<TeamName> {
+    fn caller_team(&self) -> Result<TeamName, Error> {
         self.caller.team().cloned().ok_or_else(|| {
-            atm_error(atm_error::atm_message_validation_failed_default(
+            atm_error::atm_message_validation_failed_default(
                 "ATM graft caller identity requires a team",
-            ))
+            )
         })
     }
 
-    fn read_selection(selection: &str) -> PyResult<ReadSelection> {
+    fn read_selection(selection: &str) -> Result<ReadSelection, Error> {
         match selection {
             "actionable" => Ok(ReadSelection::Actionable),
             "all" => Ok(ReadSelection::All),
             "unread" => Ok(ReadSelection::Unread),
             "pending_ack" => Ok(ReadSelection::PendingAck),
-            _ => Err(atm_error(atm_error::atm_message_validation_failed_default(
+            _ => Err(atm_error::atm_message_validation_failed_default(
                 "selection must be actionable, all, unread, or pending_ack",
-            ))),
+            )),
         }
     }
 
@@ -599,11 +552,11 @@ impl PyGraftSession {
         body: String,
         requires_ack: bool,
         acknowledges_message_id: Option<String>,
-    ) -> PyResult<AtmSendResult> {
+    ) -> Result<AtmSendResult, Error> {
         if to.is_none() && acknowledges_message_id.is_none() {
-            return Err(atm_error(atm_error::atm_message_validation_failed_default(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "ATM send requires either a destination or acknowledges_message_id",
-            )));
+            ));
         }
         let (home_dir, current_dir) = Self::command_paths()?;
         let caller_team = self.caller_team()?;
@@ -612,9 +565,9 @@ impl PyGraftSession {
             .map(str::parse::<AtmMessageId>)
             .transpose()
             .map_err(|error| {
-                atm_error(atm_error::atm_message_validation_failed_default(format!(
+                atm_error::atm_message_validation_failed_default(format!(
                     "invalid acknowledges_message_id: {error}"
-                )))
+                ))
             })?;
         let fallback_destination = self.caller.to_string();
         let request = SendRequest::new(
@@ -628,8 +581,7 @@ impl PyGraftSession {
             requires_ack,
             None,
             false,
-        )
-        .map_err(atm_error)?
+        )?
         .with_caller_chat_id(self.caller.chat_id().cloned())
         .with_activity_observation(activity_observation_for_resolved_caller(
             self.caller.agent(),
@@ -645,12 +597,10 @@ impl PyGraftSession {
             .map_err(|_| poisoned_lock_error("ATM Python extension runtime"))?
             .block_on(client.write_message(request))
             .map(AtmSendResult::from)
-            .map_err(atm_error)
     }
 
     #[allow(clippy::result_large_err)]
     fn tool_error_from_recovery<T>(
-        py: Python<'_>,
         policy: DaemonRecoveryPolicy,
         recovery: DaemonRecovery<T>,
     ) -> Result<(T, observability::ObservabilityStatus), AtmToolError> {
@@ -662,21 +612,27 @@ impl PyGraftSession {
                 refresh_error: None,
                 observability,
             } if matches!(policy, DaemonRecoveryPolicy::RefreshOnly) => {
-                Err(AtmToolError::from_native_error(py, &error).with_recovery(
+                let error = error.with_hint(
                     "the native ATM session was refreshed after a transient failure; retry this send once. The failed send was not replayed to avoid duplicate delivery",
-                ).with_observability(observability))
+                );
+                Err(AtmToolError::from_native_error(&error).with_observability(observability))
             }
             DaemonRecovery::Failed {
                 error,
                 refresh_error: Some(refresh_error),
                 observability,
                 ..
-            } => Err(AtmToolError::from_native_error(py, &error).with_recovery(format!(
-                "the native ATM session could not reconnect; verify the managed daemon is healthy, then retry ({refresh_error})"
-            )).with_observability(observability)),
-            DaemonRecovery::Failed { error, observability, .. } => {
-                Err(AtmToolError::from_native_error(py, &error).with_observability(observability))
+            } => {
+                let error = error.with_hint(format!(
+                    "the native ATM session could not reconnect; verify the managed daemon is healthy, then retry ({refresh_error})"
+                ));
+                Err(AtmToolError::from_native_error(&error).with_observability(observability))
             }
+            DaemonRecovery::Failed {
+                error,
+                observability,
+                ..
+            } => Err(AtmToolError::from_native_error(&error).with_observability(observability)),
         }
     }
 }
@@ -685,12 +641,18 @@ impl PyGraftSession {
 impl PyGraftSession {
     #[new]
     fn new(caller: PyAgentAddress) -> PyResult<Self> {
-        let (log_dir, _) = observability_log_dir()?;
+        let (log_dir, _) =
+            observability_log_dir().map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         Ok(Self {
-            caller: caller.to_typed()?,
+            caller: caller
+                .to_typed()
+                .map_err(|error| PyValueError::new_err(error.to_string()))?,
             // A Python-embedded host must attach to the one runtime already
             // selected for this machine; it must never auto-start another one.
-            client: Mutex::new(Some(GraftClient::connect_existing().map_err(atm_error)?)),
+            client: Mutex::new(Some(
+                GraftClient::connect_existing()
+                    .map_err(|error| PyRuntimeError::new_err(error.to_string()))?,
+            )),
             receiver: Mutex::new(None),
             fallback_logger: Arc::new(observability::GraftFallbackLogger::new(
                 atm_core::observability::graft_fallback_log_path(&log_dir),
@@ -711,49 +673,58 @@ impl PyGraftSession {
         to: PyAgentAddress,
         body: String,
         requires_ack: bool,
-    ) -> PyResult<AtmSendResult> {
-        let to = to.to_typed()?.to_string();
-        // `detach` is PyO3 0.29's replacement for `allow_threads`: all
-        // runtime blocking happens without holding the Python GIL.
-        match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RefreshOnly, "send", || {
-            self.send_outcome(Some(to.clone()), body.clone(), requires_ack, None)
-        }) {
-            DaemonRecovery::Completed(outcome, status) => Ok(outcome.with_observability(status)),
-            DaemonRecovery::Failed { error, .. } => Err(error),
-        }
-    }
-
-    fn read(&self, py: Python<'_>) -> PyResult<Vec<PyMessage>> {
-        let query = self.build_read_query(true)?;
-        let outcome =
-            match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "read", || {
-                self.read_outcome(query.clone())
+    ) -> PyResult<Py<PyAny>> {
+        let result = to.to_typed().map(|to| to.to_string()).and_then(|to| {
+            match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RefreshOnly, "send", || {
+                self.send_outcome(Some(to.clone()), body.clone(), requires_ack, None)
             }) {
-                DaemonRecovery::Completed(outcome, status) => outcome.with_observability(status),
-                DaemonRecovery::Failed { error, .. } => return Err(error),
-            };
-        outcome
-            .message
-            .map_or_else(|| Ok(Vec::new()), |message| Ok(vec![message]))
+                DaemonRecovery::Completed(outcome, status) => {
+                    Ok(outcome.with_observability(status))
+                }
+                DaemonRecovery::Failed { error, .. } => Err(error),
+            }
+        });
+        sc_error_py::into_py_return(result, py)
     }
 
-    fn list(&self, py: Python<'_>) -> PyResult<usize> {
-        let query = self.build_list_query("actionable", None, None, None, None, None)?;
-        match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "list", || {
-            self.list_outcome(query.clone())
-                .map(|outcome| outcome.count_value())
-        }) {
-            DaemonRecovery::Completed(count, _) => Ok(count),
-            DaemonRecovery::Failed { error, .. } => Err(error),
-        }
+    fn read(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result = self.build_read_query(true).and_then(|query| {
+            let outcome =
+                match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "read", || {
+                    self.read_outcome(query.clone())
+                }) {
+                    DaemonRecovery::Completed(outcome, status) => {
+                        outcome.with_observability(status)
+                    }
+                    DaemonRecovery::Failed { error, .. } => return Err(error),
+                };
+            Ok(outcome.message.into_iter().collect::<Vec<_>>())
+        });
+        sc_error_py::into_py_return(result, py)
+    }
+
+    fn list(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result = self
+            .build_list_query("actionable", None, None, None, None, None)
+            .and_then(|query| {
+                match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "list", || {
+                    self.list_outcome(query.clone())
+                        .map(|outcome| outcome.count_value())
+                }) {
+                    DaemonRecovery::Completed(count, _) => Ok(count),
+                    DaemonRecovery::Failed { error, .. } => Err(error),
+                }
+            });
+        sc_error_py::into_py_return(result, py)
     }
 
     /// Refresh the selected same-host client after a managed daemon cycle.
     ///
     /// This refreshes only this embedded session's transport; it never starts
     /// or changes the operator-owned daemon lifecycle.
-    fn reconnect(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.reconnect_client())
+    fn reconnect(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result = py.detach(|| self.reconnect_client()).map(|()| py.None());
+        sc_error_py::into_py_return(result, py)
     }
 
     /// Native-tool ingress delegates to the same canonical send implementation.
@@ -767,7 +738,6 @@ impl PyGraftSession {
         acknowledges_message_id: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         match Self::tool_error_from_recovery(
-            py,
             DaemonRecoveryPolicy::RefreshOnly,
             self.with_daemon_recovery(
                 py,
@@ -813,7 +783,7 @@ impl PyGraftSession {
         from_agent: Option<String>,
         peek: bool,
     ) -> PyResult<Py<PyAny>> {
-        let query = self.build_tool_read_query(
+        let query = match self.build_tool_read_query(
             selection,
             message_id.as_deref(),
             task.as_deref(),
@@ -821,9 +791,13 @@ impl PyGraftSession {
             since.as_deref(),
             from_agent.as_deref(),
             peek,
-        )?;
+        ) {
+            Ok(query) => query,
+            Err(error) => {
+                return Ok(Py::new(py, AtmToolError::from_native_error(&error))?.into_any());
+            }
+        };
         match Self::tool_error_from_recovery(
-            py,
             DaemonRecoveryPolicy::RetryOnce,
             self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "read", || {
                 self.tool_read_outcome(query.clone())
@@ -848,16 +822,20 @@ impl PyGraftSession {
         since: Option<String>,
         from_agent: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        let query = self.build_list_query(
+        let query = match self.build_list_query(
             selection,
             limit,
             task.as_deref(),
             contains.as_deref(),
             since.as_deref(),
             from_agent.as_deref(),
-        )?;
+        ) {
+            Ok(query) => query,
+            Err(error) => {
+                return Ok(Py::new(py, AtmToolError::from_native_error(&error))?.into_any());
+            }
+        };
         match Self::tool_error_from_recovery(
-            py,
             DaemonRecoveryPolicy::RetryOnce,
             self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "list", || {
                 self.list_outcome(query.clone())
@@ -870,85 +848,92 @@ impl PyGraftSession {
         }
     }
 
-    fn mailbox_work_counts(&self, py: Python<'_>) -> PyResult<PyMailboxWorkCounts> {
-        let query = self.build_read_query(false)?;
-        match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "read", || {
-            self.read_raw(query.clone())
-                .map(|outcome| PyMailboxWorkCounts {
-                    unread: outcome.bucket_counts.unread,
-                    pending_ack: outcome.bucket_counts.pending_ack,
-                })
-        }) {
-            DaemonRecovery::Completed(counts, _) => Ok(counts),
-            DaemonRecovery::Failed { error, .. } => Err(error),
-        }
+    fn mailbox_work_counts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result = self.build_read_query(false).and_then(|query| {
+            match self.with_daemon_recovery(py, DaemonRecoveryPolicy::RetryOnce, "read", || {
+                self.read_raw(query.clone())
+                    .map(|outcome| PyMailboxWorkCounts {
+                        unread: outcome.bucket_counts.unread,
+                        pending_ack: outcome.bucket_counts.pending_ack,
+                    })
+            }) {
+                DaemonRecovery::Completed(counts, _) => Ok(counts),
+                DaemonRecovery::Failed { error, .. } => Err(error),
+            }
+        });
+        sc_error_py::into_py_return(result, py)
     }
 
     fn activate_receiver(
         &self,
+        py: Python<'_>,
         options: PyGraftSessionOptions,
         on_nudge: Py<PyAny>,
-    ) -> PyResult<()> {
-        let client = self.client()?;
-        let mut receiver = self
-            .receiver
-            .lock()
-            .map_err(|_| poisoned_lock_error("ATM graft receiver"))?;
-        if receiver.is_some() {
-            return Err(atm_error(atm_error::atm_graft_receiver_already_active(
-                "ATM graft receiver is already active",
-            )));
-        }
-        let session = client
-            .activate_session(
+    ) -> PyResult<Py<PyAny>> {
+        let result: Result<Py<PyAny>, Error> = (|| {
+            let client = self.client()?;
+            let mut receiver = self
+                .receiver
+                .lock()
+                .map_err(|_| poisoned_lock_error("ATM graft receiver"))?;
+            if receiver.is_some() {
+                return Err(atm_error::atm_graft_receiver_already_active(
+                    "ATM graft receiver is already active",
+                ));
+            }
+            let session = client.activate_session(
                 options
                     .to_typed()
                     .with_owner_chat_id(self.caller.chat_id().cloned()),
                 Arc::new(PythonNudgeInjector { callback: on_nudge }),
-            )
-            .map_err(atm_error)?;
-        *receiver = Some(session);
-        Ok(())
+            )?;
+            *receiver = Some(session);
+            Ok(py.None())
+        })();
+        sc_error_py::into_py_return(result, py)
     }
 
-    fn snapshot(&self) -> PyResult<PyGraftSessionSnapshot> {
-        let receiver = self
-            .receiver
-            .lock()
-            .map_err(|_| poisoned_lock_error("ATM graft receiver"))?;
-        receiver
-            .as_ref()
-            .ok_or_else(|| {
-                atm_error(atm_error::atm_daemon_unavailable_default(
-                    "ATM graft receiver is not active",
-                ))
-            })?
-            .snapshot()
-            .map(PyGraftSessionSnapshot::from)
-            .map_err(atm_error)
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result: Result<PyGraftSessionSnapshot, Error> = (|| {
+            let receiver = self
+                .receiver
+                .lock()
+                .map_err(|_| poisoned_lock_error("ATM graft receiver"))?;
+            receiver
+                .as_ref()
+                .ok_or_else(|| {
+                    atm_error::atm_daemon_unavailable_default("ATM graft receiver is not active")
+                })?
+                .snapshot()
+                .map(PyGraftSessionSnapshot::from)
+        })();
+        sc_error_py::into_py_return(result, py)
     }
 
-    fn close(&self) -> PyResult<()> {
-        let receiver = self
-            .receiver
-            .lock()
-            .map_err(|_| poisoned_lock_error("ATM graft receiver"))?
-            .take();
-        if let Some(receiver) = receiver {
-            receiver.close().map_err(atm_error)?;
-        }
-        self.client
-            .lock()
-            .map_err(|_| poisoned_lock_error("ATM graft session"))?
-            .take();
-        Ok(())
+    fn close(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result: Result<Py<PyAny>, Error> = (|| {
+            let receiver = self
+                .receiver
+                .lock()
+                .map_err(|_| poisoned_lock_error("ATM graft receiver"))?
+                .take();
+            if let Some(receiver) = receiver {
+                receiver.close()?;
+            }
+            self.client
+                .lock()
+                .map_err(|_| poisoned_lock_error("ATM graft session"))?
+                .take();
+            Ok(py.None())
+        })();
+        sc_error_py::into_py_return(result, py)
     }
 }
 
 #[pymodule]
 fn _atm_graft(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("AtmGraftError", m.py().get_type::<AtmGraftError>())?;
-    m.add_function(wrap_pyfunction!(observability_paths, m)?)?;
+    sc_error_py::register(m)?;
+    m.add_function(wrap_pyfunction!(observability_paths_py, m)?)?;
     #[cfg(debug_assertions)]
     m.add_function(wrap_pyfunction!(_debug_runtime_scope, m)?)?;
     m.add_class::<PyObservability>()?;
@@ -973,9 +958,9 @@ fn _atm_graft(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        _atm_graft, AtmGraftError, AtmToolError, PyAgentAddress, PyGraftSession,
-        PyGraftSessionOptions, PyMailboxWorkCounts, PyNudge, PythonNudgeInjector, atm_error,
-        observability, observability_paths,
+        _atm_graft, AtmToolError, PyAgentAddress, PyGraftSession, PyGraftSessionOptions,
+        PyMailboxWorkCounts, PyNudge, PythonNudgeInjector, observability,
+        observability_paths_result,
     };
     use atm_core::boundary::{
         CronGeneration, CronNoticeKey, CronScheduleId, DeliveryReceipt, NudgeKind,
@@ -1213,7 +1198,12 @@ mod tests {
                     let start = Arc::clone(&start);
                     scope.spawn(move || {
                         start.wait();
-                        Python::attach(|py| session.list(py).map_err(|error| error.to_string()))
+                        Python::attach(|py| {
+                            session
+                                .list(py)
+                                .and_then(|value| value.bind(py).extract::<usize>())
+                                .map_err(|error| error.to_string())
+                        })
                     })
                 })
                 .collect::<Vec<_>>()
@@ -1272,7 +1262,7 @@ mod tests {
                 ("ATM_LOG_DIR", Some(log_dir_text)),
                 ("ATM_HOME", Some(atm_home_text)),
             ]);
-            let paths = observability_paths().expect("ATM_LOG_DIR paths");
+            let paths = observability_paths_result().expect("ATM_LOG_DIR paths");
             assert_eq!(paths.log_dir, log_dir.display().to_string());
             assert_eq!(paths.log_dir_source, "env:ATM_LOG_DIR");
             assert!(paths.canonical_log_path.starts_with(&paths.log_dir));
@@ -1282,7 +1272,7 @@ mod tests {
         {
             let _env =
                 EnvGuard::set_many([("ATM_LOG_DIR", None), ("ATM_HOME", Some(atm_home_text))]);
-            let paths = observability_paths().expect("ATM_HOME paths");
+            let paths = observability_paths_result().expect("ATM_HOME paths");
             let expected = atm_home.join(".atm").join("logs");
             assert_eq!(paths.log_dir, expected.display().to_string());
             assert_eq!(paths.log_dir_source, "env:ATM_HOME");
@@ -1292,7 +1282,7 @@ mod tests {
 
         {
             let _env = EnvGuard::set_many([("ATM_LOG_DIR", None), ("ATM_HOME", None)]);
-            let paths = observability_paths().expect("default paths");
+            let paths = observability_paths_result().expect("default paths");
             let expected = atm_core::home::host_log_dir()
                 .expect("default host log directory")
                 .display()
@@ -1511,9 +1501,6 @@ mod tests {
 
     #[test]
     fn closed_python_session_rejects_reconnect() {
-        // reconnect_client converts the closed-session error into PyErr, so
-        // this test must not rely on another parallel test initializing PyO3.
-        Python::initialize();
         let caller = PyAgentAddress::new(TEST_SENDER.to_string(), TEST_TEAM.to_string(), None)
             .expect("caller");
         let session = PyGraftSession {
@@ -1698,7 +1685,7 @@ mod tests {
     }
 
     #[test]
-    fn receiver_callback_error_is_an_atm_error() {
+    fn receiver_callback_error_is_an_() {
         Python::initialize();
         let event = PostSendHookEvent {
             sender: AgentName::from_validated(TEST_SENDER),
@@ -1751,13 +1738,18 @@ mod tests {
     fn canonical_atm_errors_preserve_structured_fields_for_python() {
         Python::initialize();
         Python::attach(|py| {
-            let error = atm_error(
-                atm_error::atm_daemon_unavailable_default("daemon socket is unavailable")
-                    .with_source(std::io::Error::other("connection refused")),
-            );
-            let value = error.value(py);
+            let error = atm_error::atm_daemon_unavailable_default("daemon socket is unavailable")
+                .with_source(std::io::Error::other("connection refused"));
+            let value = Py::new(py, sc_error_py::ScError::from(&error))
+                .expect("ScError value")
+                .into_bound(py);
 
-            assert!(value.is_instance_of::<AtmGraftError>());
+            sc_error_py::assert_sc_error(
+                &value,
+                atm_error::ATM_DAEMON_UNAVAILABLE.wire(),
+                "RUNTIME",
+            )
+            .expect("ScError value");
             assert_eq!(
                 value
                     .getattr("code")
@@ -1775,14 +1767,12 @@ mod tests {
                     .starts_with("daemon socket is unavailable"),
                 "the binding preserves the canonical message without owning its catalog text"
             );
-            assert_eq!(
-                value
-                    .getattr("cause")
-                    .expect("cause field")
-                    .extract::<Option<String>>()
-                    .expect("optional cause"),
-                Some("connection refused".to_string())
-            );
+            let document: String = value
+                .call_method0("to_json")
+                .expect("serialized error")
+                .extract()
+                .expect("error document text");
+            assert!(document.contains("connection refused"));
         });
     }
 
@@ -1988,7 +1978,7 @@ mod tests {
                 .expect("recovery")
                 .extract::<String>()
                 .expect("string recovery");
-            assert!(recovery.contains("inspect mailbox"));
+            assert!(recovery.contains("Inspect the mailbox"));
             assert!(!recovery.contains("retry this send"));
         });
 
@@ -2069,11 +2059,13 @@ mod tests {
         Python::attach(|py| {
             let error = session
                 .send(py, recipient, "do not replay".to_owned(), false)
-                .expect_err("plain write reports the potentially ambiguous failure");
-            assert_eq!(
-                AtmToolError::from_native_error(py, &error).code,
-                atm_error::ATM_DAEMON_UNAVAILABLE.wire()
-            );
+                .expect("plain write returns its ScError value");
+            sc_error_py::assert_sc_error(
+                error.bind(py),
+                atm_error::ATM_DAEMON_UNAVAILABLE.wire(),
+                "RUNTIME",
+            )
+            .expect("ScError value");
         });
         assert_eq!(initial_calls.load(Ordering::SeqCst), 1);
         assert_eq!(session.reconnect_attempts.load(Ordering::SeqCst), 1);
@@ -2423,11 +2415,43 @@ mod tests {
             let session = test_session(initial, replacement);
 
             Python::attach(|py| match operation {
-                "read" => assert!(session.read(py).expect("plain read recovery").is_empty()),
-                "list" => assert_eq!(session.list(py).expect("plain list recovery"), 0),
+                "read" => assert_eq!(
+                    session
+                        .read(py)
+                        .expect("plain read recovery")
+                        .bind(py)
+                        .len()
+                        .expect("read list length"),
+                    0
+                ),
+                "list" => assert_eq!(
+                    session
+                        .list(py)
+                        .expect("plain list recovery")
+                        .bind(py)
+                        .extract::<usize>()
+                        .expect("list count"),
+                    0
+                ),
                 "counts" => {
                     let counts = session.mailbox_work_counts(py).expect("count recovery");
-                    assert_eq!((counts.unread, counts.pending_ack), (2, 3));
+                    let counts = counts.bind(py);
+                    assert_eq!(
+                        counts
+                            .getattr("unread")
+                            .expect("unread")
+                            .extract::<usize>()
+                            .expect("unread count"),
+                        2
+                    );
+                    assert_eq!(
+                        counts
+                            .getattr("pending_ack")
+                            .expect("pending ack")
+                            .extract::<usize>()
+                            .expect("pending ack count"),
+                        3
+                    );
                 }
                 _ => unreachable!(),
             });
@@ -2498,11 +2522,17 @@ mod tests {
     fn receiver_ownership_conflict_is_a_typed_python_error() {
         Python::initialize();
         Python::attach(|py| {
-            let error = atm_error(atm_error::atm_graft_receiver_already_active(
-                "receiver already active for qa@test",
-            ));
-            let value = error.value(py);
-            assert!(value.is_instance_of::<AtmGraftError>());
+            let error =
+                atm_error::atm_graft_receiver_already_active("receiver already active for qa@test");
+            let value = Py::new(py, sc_error_py::ScError::from(&error))
+                .expect("ScError value")
+                .into_bound(py);
+            sc_error_py::assert_sc_error(
+                &value,
+                atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE.wire(),
+                "CONFLICT",
+            )
+            .expect("ScError value");
             assert_eq!(
                 value
                     .getattr("code")
@@ -2566,17 +2596,27 @@ mod tests {
             .expect("callback")
             .unbind();
             session
-                .activate_receiver(options.clone(), callback.clone_ref(py))
+                .activate_receiver(py, options.clone(), callback.clone_ref(py))
                 .expect("bare workspace receiver activation");
+            let snapshot = session.snapshot(py).expect("active snapshot");
             assert_eq!(
-                session.snapshot().expect("active snapshot").state,
+                snapshot
+                    .bind(py)
+                    .getattr("state")
+                    .expect("state")
+                    .extract::<String>()
+                    .expect("state text"),
                 "listening"
             );
             let error = session
-                .activate_receiver(options, callback)
-                .expect_err("second activation must be rejected at the Python API boundary");
-            assert!(error.is_instance_of::<AtmGraftError>(py));
-            assert!(error.to_string().contains("already active"));
+                .activate_receiver(py, options, callback)
+                .expect("second activation returns an ScError value");
+            sc_error_py::assert_sc_error(
+                error.bind(py),
+                atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE.wire(),
+                "CONFLICT",
+            )
+            .expect("ScError value");
         });
     }
 }

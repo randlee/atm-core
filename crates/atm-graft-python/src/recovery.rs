@@ -2,9 +2,11 @@
 
 use std::time::Instant;
 
-use pyo3::prelude::*;
+use pyo3::prelude::Python;
+use sc_error::Error;
 
-use super::{AtmToolError, DaemonRecovery, DaemonRecoveryPolicy, PyGraftSession};
+use super::{DaemonRecovery, DaemonRecoveryPolicy, PyGraftSession};
+use crate::tool_types::is_daemon_unavailable;
 
 struct RecoveryContext {
     strategy: &'static str,
@@ -28,13 +30,13 @@ impl PyGraftSession {
         py: Python<'_>,
         policy: DaemonRecoveryPolicy,
         action: &'static str,
-        mut operation: impl FnMut() -> PyResult<T> + Send,
+        mut operation: impl FnMut() -> Result<T, Error> + Send,
     ) -> DaemonRecovery<T> {
         let error = match py.detach(&mut operation) {
             Ok(value) => return DaemonRecovery::Completed(value, Default::default()),
             Err(error) => error,
         };
-        if !AtmToolError::from_native_error(py, &error).is_daemon_unavailable() {
+        if !is_daemon_unavailable(&error) {
             return DaemonRecovery::Failed {
                 error,
                 refreshed: false,
@@ -50,8 +52,8 @@ impl PyGraftSession {
         py: Python<'_>,
         policy: DaemonRecoveryPolicy,
         action: &'static str,
-        mut operation: impl FnMut() -> PyResult<T> + Send,
-        error: PyErr,
+        mut operation: impl FnMut() -> Result<T, Error> + Send,
+        error: Error,
     ) -> DaemonRecovery<T> {
         let context = RecoveryContext {
             strategy: policy.strategy(),
@@ -62,7 +64,7 @@ impl PyGraftSession {
         let mut observability = self.recovery_attempt(action, &context);
         match py.detach(|| self.reconnect_client()) {
             Err(refresh_error) => {
-                let refresh_error_code = AtmToolError::from_native_error(py, &refresh_error).code;
+                let refresh_error_code = refresh_error.code().wire().to_owned();
                 observability.merge(self.recovery_outcome(
                     action,
                     &context,

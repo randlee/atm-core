@@ -5,8 +5,9 @@ use atm_core::read::ReadOutcome;
 use atm_core::schema::ThreadMode;
 use pyo3::prelude::*;
 
-use super::{PyAgentAddress, atm_error};
+use super::PyAgentAddress;
 use crate::tool_types::canonical_timestamp;
+use sc_error::Error;
 
 #[pyclass]
 #[derive(Clone, Debug)]
@@ -53,20 +54,17 @@ pub struct PyMessage {
 }
 
 impl PyMessage {
-    pub(crate) fn from_read(outcome: ReadOutcome) -> PyResult<Vec<Self>> {
+    pub(crate) fn from_read(outcome: ReadOutcome) -> Result<Vec<Self>, Error> {
         outcome
             .message
             .map(|message| {
                 let envelope = message.envelope;
-                PyAgentAddress::from_typed(
-                    AgentAddress::new(
-                        envelope.from.clone(),
-                        envelope.source_chat_id.clone(),
-                        envelope.source_team.clone(),
-                        None,
-                    )
-                    .map_err(atm_error)?,
-                )
+                PyAgentAddress::from_typed(AgentAddress::new(
+                    envelope.from.clone(),
+                    envelope.source_chat_id.clone(),
+                    envelope.source_team.clone(),
+                    None,
+                )?)
                 .map(|source| Self {
                     message_id: envelope.message_id.map(|id| id.to_string()),
                     source,
