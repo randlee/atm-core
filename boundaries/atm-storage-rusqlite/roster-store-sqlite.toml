@@ -29,6 +29,7 @@ io_forbidden = [
 [dependencies]
 allowed_dependents = ["atm-daemon-bootstrap", "atm-runtime-test-support"]
 allowed_dependencies = [
+  "atm-error",
   "atm-storage",
   "rusqlite",
 ]

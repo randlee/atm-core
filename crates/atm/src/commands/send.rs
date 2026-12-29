@@ -276,11 +276,7 @@ impl SendCommand {
             )
             .map_err(|error| {
                 if task_alias {
-                    anyhow::anyhow!(
-                        error
-                            .downcast_ref::<sc_error::Error>()
-                            .map_or_else(|| error.to_string(), atm_error::render)
-                    )
+                    Self::render_task_alias_error(error)
                 } else {
                     error
                 }
@@ -325,6 +321,14 @@ impl SendCommand {
             Some(peer_host) => output::print_send_result_to_peer(&outcome, json, peer_host),
             None => output::print_send_result(&outcome, json),
         }
+    }
+
+    fn render_task_alias_error(error: anyhow::Error) -> anyhow::Error {
+        anyhow::anyhow!(
+            error
+                .downcast_ref::<sc_error::Error>()
+                .map_or_else(|| error.to_string(), atm_error::render)
+        )
     }
 
     /// Lands this invocation's `--attach` files (if any) for the single

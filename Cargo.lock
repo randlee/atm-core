@@ -243,7 +243,6 @@ dependencies = [
 name = "atm-daemon"
 version = "1.7.2"
 dependencies = [
- "agent-team-mail-core",
  "atm-daemon-bootstrap",
  "atm-error",
  "sc-error",

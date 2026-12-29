@@ -616,6 +616,13 @@ fn parse_and(tokens: &[Token]) -> Result<SearchExpression, Error> {
             }
         }
     }
+    finish_and(items, needs_term)
+}
+
+fn finish_and(
+    mut items: Vec<SearchExpression>,
+    needs_term: bool,
+) -> Result<SearchExpression, Error> {
     if needs_term {
         return Err(atm_error::atm_message_validation_failed_default(
             "--raw-match cannot end with an operator",

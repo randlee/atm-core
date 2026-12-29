@@ -201,7 +201,7 @@ impl<'de> Deserialize<'de> for LocalCapability {
     {
         let value = String::deserialize(deserializer)?;
         Self::parse_base64url(&value)
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -248,7 +248,7 @@ impl<'de> Deserialize<'de> for OwnerGeneration {
         D: Deserializer<'de>,
     {
         Self::new(String::deserialize(deserializer)?)
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -436,7 +436,7 @@ impl<'de> Deserialize<'de> for AgentName {
         let value = String::deserialize(deserializer)?;
         value
             .parse()
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -507,7 +507,7 @@ impl<'de> Deserialize<'de> for ChatId {
         let value = String::deserialize(deserializer)?;
         value
             .parse()
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -572,7 +572,7 @@ impl<'de> Deserialize<'de> for HostName {
         let value = String::deserialize(deserializer)?;
         value
             .parse()
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -673,7 +673,7 @@ impl<'de> Deserialize<'de> for AgentId {
         let value = String::deserialize(deserializer)?;
         value
             .parse()
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -740,7 +740,7 @@ impl<'de> Deserialize<'de> for TeamName {
         let value = String::deserialize(deserializer)?;
         value
             .parse()
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -812,7 +812,7 @@ impl<'de> Deserialize<'de> for TaskId {
         let value = String::deserialize(deserializer)?;
         value
             .parse()
-            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+            .map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -879,7 +879,7 @@ impl<'de> Deserialize<'de> for ModelName {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+        Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 
@@ -960,7 +960,7 @@ impl<'de> Deserialize<'de> for PaneId {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+        Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::Rendered(error)))
     }
 }
 

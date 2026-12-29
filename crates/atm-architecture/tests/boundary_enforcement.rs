@@ -2944,12 +2944,8 @@ fn al8_active_daemon_root_cannot_reach_frozen_server_composition() {
         dependencies
             .get("atm-daemon")
             .expect("active daemon package must exist"),
-        &BTreeSet::from([
-            "agent-team-mail-core".to_string(),
-            "atm-daemon-bootstrap".to_string(),
-            "atm-error".to_string(),
-        ]),
-        "the active daemon executable may reach ATM code only through core contracts and the replacement bootstrap"
+        &BTreeSet::from(["atm-daemon-bootstrap".to_string(), "atm-error".to_string(),]),
+        "the active daemon executable may reach ATM code only through the error registry and the replacement bootstrap"
     );
 
     let selector =
