@@ -200,8 +200,19 @@ jobs:
         run: >-
           maturin build --release --manifest-path ${{ matrix.cargo_manifest }} --out dist
           --compatibility manylinux2014 --zig
+      - name: Build Linux wheel in policy container
+        if: ${{ matrix.build_system == 'maturin' && matrix.container_policy != '' }}
+        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        with:
+          command: build
+          maturin-version: v1.16.0
+          rust-toolchain: ${{ needs.plan.outputs.rust_toolchain }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.container_policy }}
+          container: ${{ matrix.container }}
+          args: --release --locked --compatibility pypi -i python3.11 --manifest-path ${{ matrix.cargo_manifest }} --out dist
       - name: Build declared wheel target (maturin)
-        if: ${{ matrix.build_system == 'maturin' && matrix.target != '' }}
+        if: ${{ matrix.build_system == 'maturin' && matrix.target != '' && matrix.container_policy == '' }}
         shell: bash
         env:
           WHEEL_TARGET: ${{ matrix.target }}
