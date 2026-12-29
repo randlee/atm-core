@@ -1,0 +1,143 @@
+{
+  "reviewer": "fenix (hexide-bd-architect)",
+  "mode": "retrospective",
+  "scope": [
+    "phase-bx"
+  ],
+  "frozen_head": "829377cdf0c28b2d65cb748cbb99810057789c86",
+  "crates": [
+    {
+      "crate": "atm",
+      "lines": 10009,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-core",
+      "lines": 23368,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-cron",
+      "lines": 1894,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon",
+      "lines": 33,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon-bootstrap",
+      "lines": 6001,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon-client",
+      "lines": 436,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-error",
+      "lines": 996,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-graft",
+      "lines": 1749,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-graft-python",
+      "lines": 1917,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-herdr",
+      "lines": 2283,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-http-runtime",
+      "lines": 12469,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-observability",
+      "lines": 2121,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-peer-tls-interop",
+      "lines": 110,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-query-python",
+      "lines": 116,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-runtime",
+      "lines": 1793,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-runtime-test-support",
+      "lines": 746,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage",
+      "lines": 7599,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 16410,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage-sqlserver-proof",
+      "lines": 60,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-template-sc-compose",
+      "lines": 344,
+      "limit": 1000
+    },
+    {
+      "crate": "peer-tls",
+      "lines": 380,
+      "limit": 1000
+    }
+  ],
+  "findings": [],
+  "net_line_delta": -88,
+  "summary": "Phase bx delivered its intent: atm-core is on sc-error, with one error_codes! table, class-driven exit and HTTP status, ScError returns from the Python wheels, and current dependencies on Rust 1.101 and pyo3 0.30.1. sc-lint production lines fell by only 88 net from base dc42cc5a5 to 829377cdf. atm-storage lost 686 lines, but atm-error gained 415 and atm-core gained 120, so most of the deduplication moved code rather than deleting it. Hexide as a process caught real defects late rather than early. The wave-2 migration was gated on clippy and tests, not the full lint gate, so landing hit five lint failures and a chain of about a dozen boundary and lock follow-ons. The atm_query Windows wheel, which ships to PyPI, had never been imported in CI. A flaky admission test asserted a client-timeout outcome. The phase review then found two semantic regressions that the wave reviews missed: .66 (wire decode adds a local hint) and .68 (uncertain-delivery recovery now advises retry). .66 needs an upstream sc-error 0.2.5. Reviewer removal estimates were badly calibrated: 874 lines estimated, 41 measured as landed, and 525 carried out of scope. Wave 5 (.66, .68, .69) was still in progress at this head, and this retrospective does not cover its outcome. Per-crate limits are listed as the sc-lint per-file production limit (1000).",
+  "retrospective": {
+    "went_sideways": "1) The wave-2 dev beads ran clippy and tests but not just lint. That cost a fix-only wave and six architect scope rulings at landing: boundaries, function-length, nudge taxonomy, 91 sc-boundary findings, cargo-shear, then record locks, a stale ConfigDoctor/ConfigIngress dependent, and the al8 dependency-set test. 2) The Windows atm_query wheel had never been built or imported in CI; the failure appeared only once .63 wired the wheel smoke into CI. 3) The admission test raced a 25 ms client timeout. The reqwest bump exposed it, and the old assertion described client behaviour, not server behaviour. 4) Wave 2 shipped a test that locked in the wrong wire behaviour (.66, contrary to wave-2.md:65-68), and no wave review caught the change in uncertain-delivery recovery (.68). The phase review found both. 5) Removal estimates of 305 lines on landed fixes measured 41 net. 6) Aggressive reviews on atm-storage-rusqlite and atm-http-runtime filed 36 out-of-scope findings (525 lines estimated); all were carried, and the audit contract forced them closed as rejections. 7) Architect errors: I first ordered the phase-end gates wrongly, and I reversed my own rulings on .58 and .63. ADR-061 failed Jev before it was amended, and judge-jev setup failed twice (DECIDR.CONFIG, then a missing requirements include).",
+    "helped": "Keeping wheel_smoke.py (.63) and wiring it into CI, instead of deleting it: it is the only installed-wheel coverage, and it caught the PyTuple::iter crash and the Windows DLL failure. Fix-only waves for landing blockers, which kept frozen waves untouched. Fast line-budget overrun triage under rules (a), (b) and (c): most rulings took one message. Measuring every removal with sc-lint line-counts rather than trusting estimates, which made the accounting honest. Filing upstream issues instead of working around them locally (sc-error#23 and #26, hexide-bd#410). Amending ADR-061 against Jev's named failures (alternatives and costs) until it passed. Deterministic redesign of the flaky test (a scripted acceptor and permit proof) instead of retrying it or widening the assertion.",
+    "real_issues": "atm-phase-bx.66: wire decode adds local recovery text, so round-trip changes bytes; this needs sc-error 0.2.5 without_row_hint (sc-error#26). atm-phase-bx.68: recovery for uncertain-delivery tool sends advises retry, risking duplicate writes. atm-phase-bx.69: a FIFO test spawns a process and violates the boundary rules on macOS. The atm_query Windows wheel fails to import (DLL load failed). The admission test was flaky by construction. The workspace was not lint-clean after wave 2.",
+    "recommendations": "Make the repo's full lint gate part of every dev and fix bead's commands (hxd-hqwe). Build and import every shipped artifact on every shipped OS in the wave review (hxd-xs4w). Require reviewers to estimate net workspace line change, destination included, and flag low estimate-to-landed ratios (hxd-9vqd). Scope aggressive reviews to plan.reduce, or let the findings audit accept a carried disposition (hxd-qtk3). For error and wire migrations, require byte round-trip and absent-field tests across versions in the plan bead (atm-ctjh). Any recovery or hint refactor must assert the uncertain-delivery guidance (atm-3s8d). Check that an upstream dependency's API can express the design (here, hint suppression) before the wave that depends on it, not at phase end.",
+    "beads": [
+      {
+        "repo": "/Users/randlee/github/hexide-bd",
+        "ids": [
+          "hxd-hqwe",
+          "hxd-xs4w",
+          "hxd-9vqd",
+          "hxd-qtk3"
+        ]
+      },
+      {
+        "repo": ".",
+        "ids": [
+          "atm-ctjh",
+          "atm-3s8d"
+        ]
+      }
+    ],
+    "cancelled": []
+  }
+}

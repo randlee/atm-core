@@ -1,0 +1,123 @@
+{
+  "reviewer": "fenix (hexide-bd-architect)",
+  "mode": "triage",
+  "scope": [
+    "workspace",
+    "atm-http-runtime",
+    "atm-query-python",
+    "atm-graft-python"
+  ],
+  "frozen_head": "829377cdf0c28b2d65cb748cbb99810057789c86",
+  "crates": [
+    {
+      "crate": "atm",
+      "lines": 10009,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-core",
+      "lines": 23368,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-cron",
+      "lines": 1894,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon",
+      "lines": 33,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon-bootstrap",
+      "lines": 6001,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon-client",
+      "lines": 436,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-error",
+      "lines": 996,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-graft",
+      "lines": 1749,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-graft-python",
+      "lines": 1917,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-herdr",
+      "lines": 2283,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-http-runtime",
+      "lines": 12469,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-observability",
+      "lines": 2121,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-peer-tls-interop",
+      "lines": 110,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-query-python",
+      "lines": 116,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-runtime",
+      "lines": 1793,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-runtime-test-support",
+      "lines": 746,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage",
+      "lines": 7599,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 16410,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage-sqlserver-proof",
+      "lines": 60,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-template-sc-compose",
+      "lines": 344,
+      "limit": 1000
+    },
+    {
+      "crate": "peer-tls",
+      "lines": 380,
+      "limit": 1000
+    }
+  ],
+  "findings": [],
+  "net_line_delta": 2,
+  "overages": [],
+  "limit_changes": [],
+  "summary": "Wave 4 was a fix-only wave that I opened under role step 4. Fix beads: fix_w3_query_py (.60/.65 plus wiring the wheel smoke into CI, measured -7), fix_w3_graft_py (.61, net 0 after the helper was reverted), lintfix-fix_bx_lint (+11 approved: helper extraction forced by the function-length ruling), admitfix-fix_admission_test (deterministic rewrite of the admission test) and winwheel-fix_win_query_wheel (atm_query Windows wheel DLL failure). The wave-3 head ee4487539 to 829377cdf measures +2 sc-lint production lines (atm +3, atm-core +6, atm-query-python -7). No new review findings."
+}

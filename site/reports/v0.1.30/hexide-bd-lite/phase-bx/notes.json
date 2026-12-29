@@ -1,0 +1,5 @@
+{
+  "H1": "delivered: crates.io floors, toolchain 1.101.0, pyo3 0.30.1, ulid compatibility test, schema review (wave 1)",
+  "H2": "partly: error_codes! table, AtmError -> sc_error::Error and class tables landed; .66 wire-decode hint fix is pending sc-error 0.2.5 (sc-error#26)",
+  "H3": "partly: ScError returns via sc-error-py and assert_sc_error upstreamed (sc-error 0.2.4); .68 recovery fix and the Windows atm_query wheel fix are in progress"
+}

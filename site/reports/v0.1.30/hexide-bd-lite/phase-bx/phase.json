@@ -1,0 +1,578 @@
+{
+ "phase": "bx",
+ "pr": null,
+ "base": "dc42cc5a5643e720f74edc008b601753aab95418",
+ "final": "829377cdf0c28b2d65cb748cbb99810057789c86",
+ "start": "2026-12-28 01:15 UTC",
+ "end": "2026-12-29 04:35 UTC",
+ "wall_h": 27.3,
+ "headline": {
+  "history": "unavailable: bd command failed: bd sql 'select id,status,assignee,min(commit_date) f,max(commit_date) l from dolt_history_issues where id in ('\"'\"'atm-3s8d'\"'\"','\"'\"'atm-ctjh'\"'\"','\"'\"'atm-phase-bx'\"'\"','\"'\"'atm-phase-bx-ph-s1-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-001'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-002'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-003'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-004'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-005'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-006'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m3'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m4'\"'\"','\"'\"'atm-phase-bx-ph-s3-c1'\"'\"','\"'\"'atm-phase-bx-ph-s3-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-004'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-005'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-006'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-007'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-008'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-009'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m3'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m4'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m2'\"'\"','\"'\"'atm-phase-bx-ph-s5-c1'\"'\"','\"'\"'atm-phase-bx-ph-s5-c2'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f001'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f002'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f003'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f004'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f005'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f006'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f007'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f008'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f009'\"'\"','\"'\"'atm-phase-bx.1'\"'\"','\"'\"'atm-phase-bx.10'\"'\"','\"'\"'atm-phase-bx.11'\"'\"','\"'\"'atm-phase-bx.12'\"'\"','\"'\"'atm-phase-bx.13'\"'\"','\"'\"'atm-phase-bx.14'\"'\"','\"'\"'atm-phase-bx.15'\"'\"','\"'\"'atm-phase-bx.16'\"'\"','\"'\"'atm-phase-bx.17'\"'\"','\"'\"'atm-phase-bx.18'\"'\"','\"'\"'atm-phase-bx.19'\"'\"','\"'\"'atm-phase-bx.2'\"'\"','\"'\"'atm-phase-bx.20'\"'\"','\"'\"'atm-phase-bx.21'\"'\"','\"'\"'atm-phase-bx.22'\"'\"','\"'\"'atm-phase-bx.23'\"'\"','\"'\"'atm-phase-bx.24'\"'\"','\"'\"'atm-phase-bx.25'\"'\"','\"'\"'atm-phase-bx.26'\"'\"','\"'\"'atm-phase-bx.27'\"'\"','\"'\"'atm-phase-bx.28'\"'\"','\"'\"'atm-phase-bx.29'\"'\"','\"'\"'atm-phase-bx.3'\"'\"','\"'\"'atm-phase-bx.30'\"'\"','\"'\"'atm-phase-bx.31'\"'\"','\"'\"'atm-phase-bx.32'\"'\"','\"'\"'atm-phase-bx.33'\"'\"','\"'\"'atm-phase-bx.34'\"'\"','\"'\"'atm-phase-bx.35'\"'\"','\"'\"'atm-phase-bx.36'\"'\"','\"'\"'atm-phase-bx.37'\"'\"','\"'\"'atm-phase-bx.38'\"'\"','\"'\"'atm-phase-bx.39'\"'\"','\"'\"'atm-phase-bx.4'\"'\"','\"'\"'atm-phase-bx.40'\"'\"','\"'\"'atm-phase-bx.41'\"'\"','\"'\"'atm-phase-bx.42'\"'\"','\"'\"'atm-phase-bx.43'\"'\"','\"'\"'atm-phase-bx.44'\"'\"','\"'\"'atm-phase-bx.45'\"'\"','\"'\"'atm-phase-bx.46'\"'\"','\"'\"'atm-phase-bx.47'\"'\"','\"'\"'atm-phase-bx.48'\"'\"','\"'\"'atm-phase-bx.49'\"'\"','\"'\"'atm-phase-bx.5'\"'\"','\"'\"'atm-phase-bx.50'\"'\"','\"'\"'atm-phase-bx.51'\"'\"','\"'\"'atm-phase-bx.52'\"'\"','\"'\"'atm-phase-bx.53'\"'\"','\"'\"'atm-phase-bx.54'\"'\"','\"'\"'atm-phase-bx.55'\"'\"','\"'\"'atm-phase-bx.56'\"'\"','\"'\"'atm-phase-bx.57'\"'\"','\"'\"'atm-phase-bx.58'\"'\"','\"'\"'atm-phase-bx.59'\"'\"','\"'\"'atm-phase-bx.6'\"'\"','\"'\"'atm-phase-bx.60'\"'\"','\"'\"'atm-phase-bx.61'\"'\"','\"'\"'atm-phase-bx.62'\"'\"','\"'\"'atm-phase-bx.63'\"'\"','\"'\"'atm-phase-bx.64'\"'\"','\"'\"'atm-phase-bx.65'\"'\"','\"'\"'atm-phase-bx.66'\"'\"','\"'\"'atm-phase-bx.67'\"'\"','\"'\"'atm-phase-bx.68'\"'\"','\"'\"'atm-phase-bx.69'\"'\"','\"'\"'atm-phase-bx.7'\"'\"','\"'\"'atm-phase-bx.70'\"'\"','\"'\"'atm-phase-bx.8'\"'\"','\"'\"'atm-phase-bx.9'\"'\"','\"'\"'atm-phase-bx.decision-atmerror-shape'\"'\"','\"'\"'atm-phase-bx.decision-error-record'\"'\"','\"'\"'atm-phase-bx.decision-pyo3-wave'\"'\"','\"'\"'atm-phase-bx.decision-sc-error-blocker'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-022'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py-helpers'\"'\"','\"'\"'atm-phase-bx.phase_end-architect_final_review'\"'\"','\"'\"'atm-phase-bx.phase_end-complete_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-create_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-findings_audit'\"'\"','\"'\"'atm-phase-bx.phase_end-fixes_re_review'\"'\"','\"'\"'atm-phase-bx.phase_end-hexide_retrospective'\"'\"','\"'\"'atm-phase-bx.phase_end-land_stack'\"'\"','\"'\"'atm-phase-bx.phase_end-phase_review'\"'\"','\"'\"'atm-phase-bx.phase_end-stop_phase'\"'\"','\"'\"'atm-phase-bx.plan-plan_records'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_1'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_2'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_3'\"'\"','\"'\"'atm-phase-bx.plan-plan_skeleton'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_1_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_2_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_3_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_cut'\"'\"','\"'\"'atm-phase-bx.stack'\"'\"','\"'\"'atm-phase-bx.waves-wave_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.schema-review-rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_manifests'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tls_provider'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.10'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.11'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.12'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.3'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.4'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.5'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.6'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.7'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.8'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.9'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_client'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_codes'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_daemon'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_herdr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_minor'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_sqlserver'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-fix_sc_error_http_023'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_build'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_code'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_record'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-fix_admission_test'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-fix_bx_lint'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-fix_win_query_wheel'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.1'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_fifo_test_spawn'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_tool_uncertain_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_wire_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-wave_pr'\"'\"') group by id,status,assignee' --json: Warning: the shared Dolt server is running without secure_file_priv, likely started by an older bd, so LOAD_FILE, LOAD DATA and SELECT ... INTO OUTFILE on it are not confined.\nUpgrade every bd that uses the shared server first (other installs, and tools that bundle bd:\nan older bd that starts it again leaves the setting out), then restart it once,\nfrom any workspace that uses it:\n  bd dolt stop && bd dolt start\n[mysql] 2026/12/28 20:38:27 packets.go:58 read tcp 127.0.0.1:54187->127.0.0.1:3308: i/o timeout. Run `bd sql 'select id,status,assignee,min(commit_date) f,max(commit_date) l from dolt_history_issues where id in ('\"'\"'atm-3s8d'\"'\"','\"'\"'atm-ctjh'\"'\"','\"'\"'atm-phase-bx'\"'\"','\"'\"'atm-phase-bx-ph-s1-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-001'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-002'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-003'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-004'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-005'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-006'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m3'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m4'\"'\"','\"'\"'atm-phase-bx-ph-s3-c1'\"'\"','\"'\"'atm-phase-bx-ph-s3-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-004'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-005'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-006'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-007'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-008'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-009'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m3'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m4'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m2'\"'\"','\"'\"'atm-phase-bx-ph-s5-c1'\"'\"','\"'\"'atm-phase-bx-ph-s5-c2'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f001'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f002'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f003'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f004'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f005'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f006'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f007'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f008'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f009'\"'\"','\"'\"'atm-phase-bx.1'\"'\"','\"'\"'atm-phase-bx.10'\"'\"','\"'\"'atm-phase-bx.11'\"'\"','\"'\"'atm-phase-bx.12'\"'\"','\"'\"'atm-phase-bx.13'\"'\"','\"'\"'atm-phase-bx.14'\"'\"','\"'\"'atm-phase-bx.15'\"'\"','\"'\"'atm-phase-bx.16'\"'\"','\"'\"'atm-phase-bx.17'\"'\"','\"'\"'atm-phase-bx.18'\"'\"','\"'\"'atm-phase-bx.19'\"'\"','\"'\"'atm-phase-bx.2'\"'\"','\"'\"'atm-phase-bx.20'\"'\"','\"'\"'atm-phase-bx.21'\"'\"','\"'\"'atm-phase-bx.22'\"'\"','\"'\"'atm-phase-bx.23'\"'\"','\"'\"'atm-phase-bx.24'\"'\"','\"'\"'atm-phase-bx.25'\"'\"','\"'\"'atm-phase-bx.26'\"'\"','\"'\"'atm-phase-bx.27'\"'\"','\"'\"'atm-phase-bx.28'\"'\"','\"'\"'atm-phase-bx.29'\"'\"','\"'\"'atm-phase-bx.3'\"'\"','\"'\"'atm-phase-bx.30'\"'\"','\"'\"'atm-phase-bx.31'\"'\"','\"'\"'atm-phase-bx.32'\"'\"','\"'\"'atm-phase-bx.33'\"'\"','\"'\"'atm-phase-bx.34'\"'\"','\"'\"'atm-phase-bx.35'\"'\"','\"'\"'atm-phase-bx.36'\"'\"','\"'\"'atm-phase-bx.37'\"'\"','\"'\"'atm-phase-bx.38'\"'\"','\"'\"'atm-phase-bx.39'\"'\"','\"'\"'atm-phase-bx.4'\"'\"','\"'\"'atm-phase-bx.40'\"'\"','\"'\"'atm-phase-bx.41'\"'\"','\"'\"'atm-phase-bx.42'\"'\"','\"'\"'atm-phase-bx.43'\"'\"','\"'\"'atm-phase-bx.44'\"'\"','\"'\"'atm-phase-bx.45'\"'\"','\"'\"'atm-phase-bx.46'\"'\"','\"'\"'atm-phase-bx.47'\"'\"','\"'\"'atm-phase-bx.48'\"'\"','\"'\"'atm-phase-bx.49'\"'\"','\"'\"'atm-phase-bx.5'\"'\"','\"'\"'atm-phase-bx.50'\"'\"','\"'\"'atm-phase-bx.51'\"'\"','\"'\"'atm-phase-bx.52'\"'\"','\"'\"'atm-phase-bx.53'\"'\"','\"'\"'atm-phase-bx.54'\"'\"','\"'\"'atm-phase-bx.55'\"'\"','\"'\"'atm-phase-bx.56'\"'\"','\"'\"'atm-phase-bx.57'\"'\"','\"'\"'atm-phase-bx.58'\"'\"','\"'\"'atm-phase-bx.59'\"'\"','\"'\"'atm-phase-bx.6'\"'\"','\"'\"'atm-phase-bx.60'\"'\"','\"'\"'atm-phase-bx.61'\"'\"','\"'\"'atm-phase-bx.62'\"'\"','\"'\"'atm-phase-bx.63'\"'\"','\"'\"'atm-phase-bx.64'\"'\"','\"'\"'atm-phase-bx.65'\"'\"','\"'\"'atm-phase-bx.66'\"'\"','\"'\"'atm-phase-bx.67'\"'\"','\"'\"'atm-phase-bx.68'\"'\"','\"'\"'atm-phase-bx.69'\"'\"','\"'\"'atm-phase-bx.7'\"'\"','\"'\"'atm-phase-bx.70'\"'\"','\"'\"'atm-phase-bx.8'\"'\"','\"'\"'atm-phase-bx.9'\"'\"','\"'\"'atm-phase-bx.decision-atmerror-shape'\"'\"','\"'\"'atm-phase-bx.decision-error-record'\"'\"','\"'\"'atm-phase-bx.decision-pyo3-wave'\"'\"','\"'\"'atm-phase-bx.decision-sc-error-blocker'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-022'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py-helpers'\"'\"','\"'\"'atm-phase-bx.phase_end-architect_final_review'\"'\"','\"'\"'atm-phase-bx.phase_end-complete_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-create_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-findings_audit'\"'\"','\"'\"'atm-phase-bx.phase_end-fixes_re_review'\"'\"','\"'\"'atm-phase-bx.phase_end-hexide_retrospective'\"'\"','\"'\"'atm-phase-bx.phase_end-land_stack'\"'\"','\"'\"'atm-phase-bx.phase_end-phase_review'\"'\"','\"'\"'atm-phase-bx.phase_end-stop_phase'\"'\"','\"'\"'atm-phase-bx.plan-plan_records'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_1'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_2'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_3'\"'\"','\"'\"'atm-phase-bx.plan-plan_skeleton'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_1_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_2_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_3_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_cut'\"'\"','\"'\"'atm-phase-bx.stack'\"'\"','\"'\"'atm-phase-bx.waves-wave_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.schema-review-rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_manifests'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tls_provider'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.10'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.11'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.12'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.3'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.4'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.5'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.6'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.7'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.8'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.9'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_client'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_codes'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_daemon'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_herdr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_minor'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_sqlserver'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-fix_sc_error_http_023'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_build'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_code'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_record'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-fix_admission_test'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-fix_bx_lint'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-fix_win_query_wheel'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.1'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_fifo_test_spawn'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_tool_uncertain_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_wire_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-wave_pr'\"'\"') group by id,status,assignee' --json` in the repo; check bd is on PATH and the phase beads db opens.",
+  "prod_base": 90922,
+  "prod_final": 90834,
+  "prod_delta": -88,
+  "dev_hours": 19.6,
+  "findings": 53,
+  "fixed": 14,
+  "fix_beads": 23
+ },
+ "deliverables": [
+  {
+   "id": "1",
+   "what": "Wave 1: crates.io dependency bumps (floors only), toolchain and rust-version 1.101.0, pyo3 0.30.1 (Rand: \"wave 1\"), ulid stored-ID compatibility test, schema-reviewer pass on rusqlite.",
+   "wave": "",
+   "status": ""
+  },
+  {
+   "id": "2",
+   "what": "Wave 2: AtmErrorCode as one sc_error::error_codes! table with verbatim wire strings; AtmError becomes sc_error::Error; CLI exit and HTTP status come from class tables (ANC-002). Starts when sc-error 0.2.2 is published.",
+   "wave": "",
+   "status": ""
+  },
+  {
+   "id": "3",
+   "what": "Wave 3: Python wheels return ScError values through sc-error-py; IntoPyReturn and assert_sc_error contributed upstream under REQ-SEP-0005 (ANC-006).",
+   "wave": "",
+   "status": ""
+  }
+ ],
+ "notes": {
+  "H1": "delivered: crates.io floors, toolchain 1.101.0, pyo3 0.30.1, ulid compatibility test, schema review (wave 1)",
+  "H2": "partly: error_codes! table, AtmError -> sc_error::Error and class tables landed; .66 wire-decode hint fix is pending sc-error 0.2.5 (sc-error#26)",
+  "H3": "partly: ScError returns via sc-error-py and assert_sc_error upstreamed (sc-error 0.2.4); .68 recovery fix and the Windows atm_query wheel fix are in progress"
+ },
+ "agents": [
+  {
+   "agent": "trinity",
+   "dev_h": 14.8
+  },
+  {
+   "agent": "arch-ctm",
+   "dev_h": 2.8
+  },
+  {
+   "agent": "cipher",
+   "dev_h": 1.2
+  },
+  {
+   "agent": "lumen",
+   "dev_h": 0.7
+  },
+  {
+   "agent": "quality-mgr",
+   "dev_h": 0.1
+  }
+ ],
+ "waves": [],
+ "points": [
+  "base",
+  "w1",
+  "w2",
+  "w3",
+  "w4",
+  "final"
+ ],
+ "crates": [
+  {
+   "crate": "atm",
+   "limit": "",
+   "sizes": [
+    10077,
+    10077,
+    9999,
+    10006,
+    10009,
+    10009
+   ],
+   "delta": -68
+  },
+  {
+   "crate": "atm-core",
+   "limit": "",
+   "sizes": [
+    23248,
+    23245,
+    23355,
+    23362,
+    23368,
+    23368
+   ],
+   "delta": 120
+  },
+  {
+   "crate": "atm-cron",
+   "limit": "",
+   "sizes": [
+    1900,
+    1900,
+    1894,
+    1894,
+    1894,
+    1894
+   ],
+   "delta": -6
+  },
+  {
+   "crate": "atm-daemon",
+   "limit": "",
+   "sizes": [
+    38,
+    38,
+    33,
+    33,
+    33,
+    33
+   ],
+   "delta": -5
+  },
+  {
+   "crate": "atm-daemon-bootstrap",
+   "limit": "",
+   "sizes": [
+    5932,
+    5936,
+    6001,
+    6001,
+    6001,
+    6001
+   ],
+   "delta": 69
+  },
+  {
+   "crate": "atm-daemon-client",
+   "limit": "",
+   "sizes": [
+    440,
+    440,
+    436,
+    436,
+    436,
+    436
+   ],
+   "delta": -4
+  },
+  {
+   "crate": "atm-error",
+   "limit": "",
+   "sizes": [
+    581,
+    581,
+    855,
+    996,
+    996,
+    996
+   ],
+   "delta": 415
+  },
+  {
+   "crate": "atm-graft",
+   "limit": "",
+   "sizes": [
+    1735,
+    1735,
+    1749,
+    1749,
+    1749,
+    1749
+   ],
+   "delta": 14
+  },
+  {
+   "crate": "atm-graft-python",
+   "limit": "",
+   "sizes": [
+    1945,
+    1945,
+    1943,
+    1917,
+    1917,
+    1917
+   ],
+   "delta": -28
+  },
+  {
+   "crate": "atm-herdr",
+   "limit": "",
+   "sizes": [
+    2298,
+    2298,
+    2283,
+    2283,
+    2283,
+    2283
+   ],
+   "delta": -15
+  },
+  {
+   "crate": "atm-http-runtime",
+   "limit": "",
+   "sizes": [
+    12405,
+    12409,
+    12469,
+    12469,
+    12469,
+    12469
+   ],
+   "delta": 64
+  },
+  {
+   "crate": "atm-observability",
+   "limit": "",
+   "sizes": [
+    2116,
+    2116,
+    2121,
+    2121,
+    2121,
+    2121
+   ],
+   "delta": 5
+  },
+  {
+   "crate": "atm-peer-tls-interop",
+   "limit": "",
+   "sizes": [
+    102,
+    106,
+    110,
+    110,
+    110,
+    110
+   ],
+   "delta": 8
+  },
+  {
+   "crate": "atm-query-python",
+   "limit": "",
+   "sizes": [
+    123,
+    123,
+    129,
+    123,
+    116,
+    116
+   ],
+   "delta": -7
+  },
+  {
+   "crate": "atm-runtime",
+   "limit": "",
+   "sizes": [
+    1807,
+    1807,
+    1793,
+    1793,
+    1793,
+    1793
+   ],
+   "delta": -14
+  },
+  {
+   "crate": "atm-runtime-test-support",
+   "limit": "",
+   "sizes": [
+    737,
+    737,
+    746,
+    746,
+    746,
+    746
+   ],
+   "delta": 9
+  },
+  {
+   "crate": "atm-storage",
+   "limit": "",
+   "sizes": [
+    8285,
+    8291,
+    7782,
+    7599,
+    7599,
+    7599
+   ],
+   "delta": -686
+  },
+  {
+   "crate": "atm-storage-rusqlite",
+   "limit": "",
+   "sizes": [
+    16373,
+    16373,
+    16410,
+    16410,
+    16410,
+    16410
+   ],
+   "delta": 37
+  },
+  {
+   "crate": "atm-storage-sqlserver-proof",
+   "limit": "",
+   "sizes": [
+    60,
+    60,
+    60,
+    60,
+    60,
+    60
+   ],
+   "delta": 0
+  },
+  {
+   "crate": "atm-template-sc-compose",
+   "limit": "",
+   "sizes": [
+    347,
+    358,
+    344,
+    344,
+    344,
+    344
+   ],
+   "delta": -3
+  },
+  {
+   "crate": "crates",
+   "limit": null,
+   "sizes": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+   ],
+   "delta": 0
+  },
+  {
+   "crate": "peer-tls",
+   "limit": "",
+   "sizes": [
+    373,
+    382,
+    380,
+    380,
+    380,
+    380
+   ],
+   "delta": 7
+  },
+  {
+   "crate": "targets",
+   "limit": null,
+   "sizes": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+   ],
+   "delta": 0
+  }
+ ],
+ "totals": [
+  90922,
+  90957,
+  90892,
+  90832,
+  90834,
+  90834
+ ],
+ "growth": [
+  {
+   "crate": "atm",
+   "delta": -68,
+   "top_growth": "atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup (+7), atm-phase-bx.waves4-wave_4.lintfix-fix_bx_lint (+3)",
+   "top_title": "One source of truth for atm-error text: delete duplicate storage tests, the post-send"
+  },
+  {
+   "crate": "atm-core",
+   "delta": 120,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_core (+110), atm-phase-bx.waves-wave_3.w2fix-fix_w2_build (+7), atm-phase-bx.waves4-wave_4.lintfix-fix_bx_lint (+6)",
+   "top_title": "Use sc_error::Error (atm-core)"
+  },
+  {
+   "crate": "atm-cron",
+   "delta": -6,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-daemon",
+   "delta": -5,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-daemon-bootstrap",
+   "delta": 69,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_bootstrap (+66), atm-phase-bx.waves-wave_1.wave-w1_bootstrap (+4)",
+   "top_title": "Use sc_error::Error (atm-daemon-bootstrap)"
+  },
+  {
+   "crate": "atm-daemon-client",
+   "delta": -4,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-error",
+   "delta": 415,
+   "top_growth": "atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup (+142), atm-phase-bx.waves-wave_2.5 (+97), atm-phase-bx.waves-wave_2.6 (+54)",
+   "top_title": "One source of truth for atm-error text: delete duplicate storage tests, the post-send"
+  },
+  {
+   "crate": "atm-graft",
+   "delta": 14,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_minor (+14)",
+   "top_title": "Use sc_error::Error (atm-graft)"
+  },
+  {
+   "crate": "atm-graft-python",
+   "delta": -28,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-herdr",
+   "delta": -15,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-http-runtime",
+   "delta": 64,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_http (+60), atm-phase-bx.waves-wave_1.wave-w1_http (+4)",
+   "top_title": "HTTP status from ATM_STATUS default 503 (atm-http-runtime)"
+  },
+  {
+   "crate": "atm-observability",
+   "delta": 5,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_obs (+5)",
+   "top_title": "Use sc_error::Error (atm-observability)"
+  },
+  {
+   "crate": "atm-peer-tls-interop",
+   "delta": 8,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_tlsinterop (+4), atm-phase-bx.waves-wave_1.wave-w1_tlsinterop (+4)",
+   "top_title": "Use sc_error::Error (atm-peer-tls-interop)"
+  },
+  {
+   "crate": "atm-query-python",
+   "delta": -7,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_query_py (+6)",
+   "top_title": "Use sc_error::Error (atm-query-python)"
+  },
+  {
+   "crate": "atm-runtime",
+   "delta": -14,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-runtime-test-support",
+   "delta": 9,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_rts (+9)",
+   "top_title": "Use sc_error::Error (atm-runtime-test-support)"
+  },
+  {
+   "crate": "atm-storage",
+   "delta": -686,
+   "top_growth": "atm-phase-bx.waves-wave_1.wave-w1_storage (+6)",
+   "top_title": "Breaking bumps, try_update and ulid stored-ID compatibility test (atm-storage)"
+  },
+  {
+   "crate": "atm-storage-rusqlite",
+   "delta": 37,
+   "top_growth": "atm-phase-bx.waves-wave_2.wave-w2_rusqlite (+49)",
+   "top_title": "Use sc_error::Error (atm-storage-rusqlite)"
+  },
+  {
+   "crate": "atm-storage-sqlserver-proof",
+   "delta": 0,
+   "top_growth": "",
+   "top_title": ""
+  },
+  {
+   "crate": "atm-template-sc-compose",
+   "delta": -3,
+   "top_growth": "atm-phase-bx.waves-wave_1.wave-w1_template (+11)",
+   "top_title": "base64 0.23, sc-composer and sc-sha 1.11.0 (atm-template-sc-compose)"
+  },
+  {
+   "crate": "peer-tls",
+   "delta": 7,
+   "top_growth": "atm-phase-bx.waves-wave_1.wave-w1_peertls (+9)",
+   "top_title": "rcgen 0.14 (peer-tls)"
+  }
+ ],
+ "reviewers": [
+  {
+   "reviewer": "hexide-bd-reviewer",
+   "findings": 50,
+   "fixed": 11,
+   "declined": 1,
+   "duplicate": 1,
+   "decline_rate": "2%"
+  },
+  {
+   "reviewer": "quality-mgr",
+   "findings": 3,
+   "fixed": 3,
+   "declined": 0,
+   "duplicate": 0,
+   "decline_rate": "0%"
+  }
+ ],
+ "repeats": [],
+ "verify": {
+  "fix does not touch file": 5,
+  "fix touches file": 9
+ },
+ "caused": [
+  {
+   "bead": "pre-phase or unlabelled",
+   "findings": 42,
+   "title": ""
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_1.wave-w1_manifests",
+   "findings": 4,
+   "title": "Toolchain 1.101.0, workspace floors and non-breaking bumps (workspace)"
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_3.wave-w3_query_py",
+   "findings": 2,
+   "title": "Return ScError values via sc-error-py (atm-query-python)"
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_2.wave-w2_storage",
+   "findings": 1,
+   "title": "Delete AtmError; use sc_error::Error and atm_error (atm-storage)"
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_2.11",
+   "findings": 1,
+   "title": "Fix: hint-free rows + defaults for PostSend pane/tmux/graft codes (ruling .51"
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_2.5",
+   "findings": 1,
+   "title": "Fix: move hook/cron detail prefixes into atm-error rows (ruling atm-phase-bx.52)"
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_2.wave-w2_core",
+   "findings": 1,
+   "title": "Use sc_error::Error (atm-core)"
+  },
+  {
+   "bead": "atm-phase-bx.waves-wave_3.wave-w3_graft_py",
+   "findings": 1,
+   "title": "Return ScError values via sc-error-py (atm-graft-python)"
+  }
+ ],
+ "phase_report": "unavailable: bd command failed: bd sql 'select id,status,assignee,min(commit_date) f,max(commit_date) l from dolt_history_issues where id in ('\"'\"'atm-phase-bx'\"'\"','\"'\"'atm-phase-bx-ph-s1-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-001'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-002'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-003'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-004'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-005'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-006'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m3'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m4'\"'\"','\"'\"'atm-phase-bx-ph-s3-c1'\"'\"','\"'\"'atm-phase-bx-ph-s3-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-004'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-005'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-006'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-007'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-008'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-009'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m3'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m4'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m2'\"'\"','\"'\"'atm-phase-bx-ph-s5-c1'\"'\"','\"'\"'atm-phase-bx-ph-s5-c2'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f001'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f002'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f003'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f004'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f005'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f006'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f007'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f008'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f009'\"'\"','\"'\"'atm-phase-bx.1'\"'\"','\"'\"'atm-phase-bx.10'\"'\"','\"'\"'atm-phase-bx.11'\"'\"','\"'\"'atm-phase-bx.12'\"'\"','\"'\"'atm-phase-bx.13'\"'\"','\"'\"'atm-phase-bx.14'\"'\"','\"'\"'atm-phase-bx.15'\"'\"','\"'\"'atm-phase-bx.16'\"'\"','\"'\"'atm-phase-bx.17'\"'\"','\"'\"'atm-phase-bx.18'\"'\"','\"'\"'atm-phase-bx.19'\"'\"','\"'\"'atm-phase-bx.2'\"'\"','\"'\"'atm-phase-bx.20'\"'\"','\"'\"'atm-phase-bx.21'\"'\"','\"'\"'atm-phase-bx.22'\"'\"','\"'\"'atm-phase-bx.23'\"'\"','\"'\"'atm-phase-bx.24'\"'\"','\"'\"'atm-phase-bx.25'\"'\"','\"'\"'atm-phase-bx.26'\"'\"','\"'\"'atm-phase-bx.27'\"'\"','\"'\"'atm-phase-bx.28'\"'\"','\"'\"'atm-phase-bx.29'\"'\"','\"'\"'atm-phase-bx.3'\"'\"','\"'\"'atm-phase-bx.30'\"'\"','\"'\"'atm-phase-bx.31'\"'\"','\"'\"'atm-phase-bx.32'\"'\"','\"'\"'atm-phase-bx.33'\"'\"','\"'\"'atm-phase-bx.34'\"'\"','\"'\"'atm-phase-bx.35'\"'\"','\"'\"'atm-phase-bx.36'\"'\"','\"'\"'atm-phase-bx.37'\"'\"','\"'\"'atm-phase-bx.38'\"'\"','\"'\"'atm-phase-bx.39'\"'\"','\"'\"'atm-phase-bx.4'\"'\"','\"'\"'atm-phase-bx.40'\"'\"','\"'\"'atm-phase-bx.41'\"'\"','\"'\"'atm-phase-bx.42'\"'\"','\"'\"'atm-phase-bx.43'\"'\"','\"'\"'atm-phase-bx.44'\"'\"','\"'\"'atm-phase-bx.45'\"'\"','\"'\"'atm-phase-bx.46'\"'\"','\"'\"'atm-phase-bx.47'\"'\"','\"'\"'atm-phase-bx.48'\"'\"','\"'\"'atm-phase-bx.49'\"'\"','\"'\"'atm-phase-bx.5'\"'\"','\"'\"'atm-phase-bx.50'\"'\"','\"'\"'atm-phase-bx.51'\"'\"','\"'\"'atm-phase-bx.52'\"'\"','\"'\"'atm-phase-bx.53'\"'\"','\"'\"'atm-phase-bx.54'\"'\"','\"'\"'atm-phase-bx.55'\"'\"','\"'\"'atm-phase-bx.56'\"'\"','\"'\"'atm-phase-bx.57'\"'\"','\"'\"'atm-phase-bx.58'\"'\"','\"'\"'atm-phase-bx.59'\"'\"','\"'\"'atm-phase-bx.6'\"'\"','\"'\"'atm-phase-bx.60'\"'\"','\"'\"'atm-phase-bx.61'\"'\"','\"'\"'atm-phase-bx.62'\"'\"','\"'\"'atm-phase-bx.63'\"'\"','\"'\"'atm-phase-bx.64'\"'\"','\"'\"'atm-phase-bx.65'\"'\"','\"'\"'atm-phase-bx.66'\"'\"','\"'\"'atm-phase-bx.67'\"'\"','\"'\"'atm-phase-bx.68'\"'\"','\"'\"'atm-phase-bx.69'\"'\"','\"'\"'atm-phase-bx.7'\"'\"','\"'\"'atm-phase-bx.70'\"'\"','\"'\"'atm-phase-bx.8'\"'\"','\"'\"'atm-phase-bx.9'\"'\"','\"'\"'atm-phase-bx.decision-atmerror-shape'\"'\"','\"'\"'atm-phase-bx.decision-error-record'\"'\"','\"'\"'atm-phase-bx.decision-pyo3-wave'\"'\"','\"'\"'atm-phase-bx.decision-sc-error-blocker'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-022'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py-helpers'\"'\"','\"'\"'atm-phase-bx.phase_end-architect_final_review'\"'\"','\"'\"'atm-phase-bx.phase_end-complete_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-create_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-findings_audit'\"'\"','\"'\"'atm-phase-bx.phase_end-fixes_re_review'\"'\"','\"'\"'atm-phase-bx.phase_end-hexide_retrospective'\"'\"','\"'\"'atm-phase-bx.phase_end-land_stack'\"'\"','\"'\"'atm-phase-bx.phase_end-phase_review'\"'\"','\"'\"'atm-phase-bx.phase_end-stop_phase'\"'\"','\"'\"'atm-phase-bx.plan-plan_records'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_1'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_2'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_3'\"'\"','\"'\"'atm-phase-bx.plan-plan_skeleton'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_1_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_2_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_3_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_cut'\"'\"','\"'\"'atm-phase-bx.stack'\"'\"','\"'\"'atm-phase-bx.waves-wave_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.schema-review-rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_manifests'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tls_provider'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.10'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.11'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.12'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.3'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.4'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.5'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.6'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.7'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.8'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.9'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_client'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_codes'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_daemon'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_herdr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_minor'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_sqlserver'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-fix_sc_error_http_023'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_build'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_code'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_record'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-fix_admission_test'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-fix_bx_lint'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-fix_win_query_wheel'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.1'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_fifo_test_spawn'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_tool_uncertain_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_wire_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-wave_pr'\"'\"') group by id,status,assignee' --json: Warning: the shared Dolt server is running without secure_file_priv, likely started by an older bd, so LOAD_FILE, LOAD DATA and SELECT ... INTO OUTFILE on it are not confined.\nUpgrade every bd that uses the shared server first (other installs, and tools that bundle bd:\nan older bd that starts it again leaves the setting out), then restart it once,\nfrom any workspace that uses it:\n  bd dolt stop && bd dolt start\n[mysql] 2026/12/28 20:44:28 packets.go:58 read tcp 127.0.0.1:58820->127.0.0.1:3308: i/o timeout. Run `bd sql 'select id,status,assignee,min(commit_date) f,max(commit_date) l from dolt_history_issues where id in ('\"'\"'atm-phase-bx'\"'\"','\"'\"'atm-phase-bx-ph-s1-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-001'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-002'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-003'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-004'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-005'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-006'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m1'\"'\"','\"'\"'atm-phase-bx-ph-s2-c1-plan-scope-m2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m3'\"'\"','\"'\"'atm-phase-bx-ph-s2-c2-plan-scope-m4'\"'\"','\"'\"'atm-phase-bx-ph-s3-c1'\"'\"','\"'\"'atm-phase-bx-ph-s3-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-004'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-005'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-006'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-007'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-008'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-009'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m3'\"'\"','\"'\"'atm-phase-bx-ph-s4-c1-plan-crit-m4'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-001'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-002'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-003'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m1'\"'\"','\"'\"'atm-phase-bx-ph-s4-c2-plan-crit-r2-m2'\"'\"','\"'\"'atm-phase-bx-ph-s5-c1'\"'\"','\"'\"'atm-phase-bx-ph-s5-c2'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f001'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f002'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f003'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f004'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f005'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f006'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f007'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f008'\"'\"','\"'\"'atm-phase-bx-ph-s6-c1-cqa-f009'\"'\"','\"'\"'atm-phase-bx.1'\"'\"','\"'\"'atm-phase-bx.10'\"'\"','\"'\"'atm-phase-bx.11'\"'\"','\"'\"'atm-phase-bx.12'\"'\"','\"'\"'atm-phase-bx.13'\"'\"','\"'\"'atm-phase-bx.14'\"'\"','\"'\"'atm-phase-bx.15'\"'\"','\"'\"'atm-phase-bx.16'\"'\"','\"'\"'atm-phase-bx.17'\"'\"','\"'\"'atm-phase-bx.18'\"'\"','\"'\"'atm-phase-bx.19'\"'\"','\"'\"'atm-phase-bx.2'\"'\"','\"'\"'atm-phase-bx.20'\"'\"','\"'\"'atm-phase-bx.21'\"'\"','\"'\"'atm-phase-bx.22'\"'\"','\"'\"'atm-phase-bx.23'\"'\"','\"'\"'atm-phase-bx.24'\"'\"','\"'\"'atm-phase-bx.25'\"'\"','\"'\"'atm-phase-bx.26'\"'\"','\"'\"'atm-phase-bx.27'\"'\"','\"'\"'atm-phase-bx.28'\"'\"','\"'\"'atm-phase-bx.29'\"'\"','\"'\"'atm-phase-bx.3'\"'\"','\"'\"'atm-phase-bx.30'\"'\"','\"'\"'atm-phase-bx.31'\"'\"','\"'\"'atm-phase-bx.32'\"'\"','\"'\"'atm-phase-bx.33'\"'\"','\"'\"'atm-phase-bx.34'\"'\"','\"'\"'atm-phase-bx.35'\"'\"','\"'\"'atm-phase-bx.36'\"'\"','\"'\"'atm-phase-bx.37'\"'\"','\"'\"'atm-phase-bx.38'\"'\"','\"'\"'atm-phase-bx.39'\"'\"','\"'\"'atm-phase-bx.4'\"'\"','\"'\"'atm-phase-bx.40'\"'\"','\"'\"'atm-phase-bx.41'\"'\"','\"'\"'atm-phase-bx.42'\"'\"','\"'\"'atm-phase-bx.43'\"'\"','\"'\"'atm-phase-bx.44'\"'\"','\"'\"'atm-phase-bx.45'\"'\"','\"'\"'atm-phase-bx.46'\"'\"','\"'\"'atm-phase-bx.47'\"'\"','\"'\"'atm-phase-bx.48'\"'\"','\"'\"'atm-phase-bx.49'\"'\"','\"'\"'atm-phase-bx.5'\"'\"','\"'\"'atm-phase-bx.50'\"'\"','\"'\"'atm-phase-bx.51'\"'\"','\"'\"'atm-phase-bx.52'\"'\"','\"'\"'atm-phase-bx.53'\"'\"','\"'\"'atm-phase-bx.54'\"'\"','\"'\"'atm-phase-bx.55'\"'\"','\"'\"'atm-phase-bx.56'\"'\"','\"'\"'atm-phase-bx.57'\"'\"','\"'\"'atm-phase-bx.58'\"'\"','\"'\"'atm-phase-bx.59'\"'\"','\"'\"'atm-phase-bx.6'\"'\"','\"'\"'atm-phase-bx.60'\"'\"','\"'\"'atm-phase-bx.61'\"'\"','\"'\"'atm-phase-bx.62'\"'\"','\"'\"'atm-phase-bx.63'\"'\"','\"'\"'atm-phase-bx.64'\"'\"','\"'\"'atm-phase-bx.65'\"'\"','\"'\"'atm-phase-bx.66'\"'\"','\"'\"'atm-phase-bx.67'\"'\"','\"'\"'atm-phase-bx.68'\"'\"','\"'\"'atm-phase-bx.69'\"'\"','\"'\"'atm-phase-bx.7'\"'\"','\"'\"'atm-phase-bx.70'\"'\"','\"'\"'atm-phase-bx.8'\"'\"','\"'\"'atm-phase-bx.9'\"'\"','\"'\"'atm-phase-bx.decision-atmerror-shape'\"'\"','\"'\"'atm-phase-bx.decision-error-record'\"'\"','\"'\"'atm-phase-bx.decision-pyo3-wave'\"'\"','\"'\"'atm-phase-bx.decision-sc-error-blocker'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-022'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py'\"'\"','\"'\"'atm-phase-bx.gate-sc-error-py-helpers'\"'\"','\"'\"'atm-phase-bx.phase_end-architect_final_review'\"'\"','\"'\"'atm-phase-bx.phase_end-complete_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-create_pr'\"'\"','\"'\"'atm-phase-bx.phase_end-findings_audit'\"'\"','\"'\"'atm-phase-bx.phase_end-fixes_re_review'\"'\"','\"'\"'atm-phase-bx.phase_end-hexide_retrospective'\"'\"','\"'\"'atm-phase-bx.phase_end-land_stack'\"'\"','\"'\"'atm-phase-bx.phase_end-phase_review'\"'\"','\"'\"'atm-phase-bx.phase_end-stop_phase'\"'\"','\"'\"'atm-phase-bx.plan-plan_records'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_1'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_2'\"'\"','\"'\"'atm-phase-bx.plan-plan_records_pass_3'\"'\"','\"'\"'atm-phase-bx.plan-plan_skeleton'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_1_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_2_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_3_design'\"'\"','\"'\"'atm-phase-bx.plan-plan_wave_cut'\"'\"','\"'\"'atm-phase-bx.stack'\"'\"','\"'\"'atm-phase-bx.waves-wave_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.schema-review-rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_manifests'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tls_provider'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-w1_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_review_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_1.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.10'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.11'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.12'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.2'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.3'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.4'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.5'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.6'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.7'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.8'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.9'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_rusqlite_tests'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-fix_w1_toolchain'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.w1fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_arch'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_bootstrap'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cli'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_client'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_codes'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_core'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_cron'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_daemon'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_herdr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_http'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_minor'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_obs'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_peertls'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rts'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_runtime'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_rusqlite'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_sqlserver'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_storage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_template'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-w2_tlsinterop'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_2.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves-wave_3'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-fix_sc_error_http_023'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.sch023-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_build'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-fix_w2_error_dedup'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.w2fix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_code'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-w3_sep_record'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_report'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_review_1'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage'\"'\"','\"'\"'atm-phase-bx.waves-wave_3.wave_end-quality_wave_review'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-fix_admission_test'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.admitfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-fix_bx_lint'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.lintfix-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.wave-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-fix_win_query_wheel'\"'\"','\"'\"'atm-phase-bx.waves4-wave_4.winwheel-wave_pr'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.1'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_fifo_test_spawn'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_tool_uncertain_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-fix_wire_recovery'\"'\"','\"'\"'atm-phase-bx.waves5-wave_5.pe-wave_pr'\"'\"') group by id,status,assignee' --json` in the repo; check bd is on PATH and the phase beads db opens."
+}
