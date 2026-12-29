@@ -1937,16 +1937,19 @@ mod tests {
             atm_error::REMOTE_DELIVERY_UNCONFIRMED,
             atm_error::ATM_WAIT_TIMEOUT,
         ] {
+            let transport_calls = Arc::new(AtomicUsize::new(0));
+            let transport_calls_for_call = Arc::clone(&transport_calls);
             let session = test_session(
-                Arc::new(FakeClientTransport::new(Box::new(move |_| {
+                Arc::new(FakeClientTransport::new(move |_| {
+                    transport_calls_for_call.fetch_add(1, Ordering::SeqCst);
                     Err(sc_error::Error::from_code(
                         code,
                         "request outcome is uncertain",
                     ))
-                }))),
-                Arc::new(FakeClientTransport::new(Box::new(|_| {
+                })),
+                Arc::new(FakeClientTransport::new(|_| {
                     panic!("delivery-uncertain send must not reconnect")
-                }))),
+                })),
             );
 
             Python::attach(|py| {
@@ -1960,24 +1963,16 @@ mod tests {
                     )
                     .expect("typed uncertainty result");
                 let result = result.bind(py);
+                let string = |name| result.getattr(name).unwrap().extract::<String>().unwrap();
                 assert!(result.is_instance_of::<AtmToolError>());
+                assert_eq!(string("code"), code.wire());
                 assert_eq!(
-                    result
-                        .getattr("code")
-                        .expect("code")
-                        .extract::<String>()
-                        .expect("string code"),
-                    code.wire()
-                );
-                assert_eq!(
-                    result
-                        .getattr("recovery")
-                        .expect("recovery")
-                        .extract::<String>()
-                        .expect("string recovery"),
+                    string("recovery"),
                     crate::tool_types::DELIVERY_UNCERTAIN_RECOVERY
                 );
             });
+            assert_eq!(transport_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(session.reconnect_attempts.load(Ordering::SeqCst), 0);
         }
     }
 
