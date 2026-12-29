@@ -69,20 +69,13 @@ fn python_parameters(
     let Some(values) = parameters else {
         return Ok(Vec::new());
     };
-    let iterator = values.as_any().try_iter().map_err(|error| {
+    let parameter_error = |error| {
         atm_error::atm_message_validation_failed_default("ATM analyst parameters could not be read")
             .with_source(error)
-    })?;
+    };
+    let iterator = values.as_any().try_iter().map_err(parameter_error)?;
     iterator
-        .map(|value| {
-            let value = value.map_err(|error| {
-                atm_error::atm_message_validation_failed_default(
-                    "ATM analyst parameters could not be read",
-                )
-                .with_source(error)
-            })?;
-            python_value(value)
-        })
+        .map(|value| python_value(value.map_err(parameter_error)?))
         .collect()
 }
 
@@ -154,6 +147,26 @@ mod tests {
     const SELECTIVE_TEAM: &str = "fixture-team";
     const UNMATCHED_TEAM: &str = "fixture-no-match";
 
+    fn error_document(value: &Bound<'_, PyAny>) -> (String, String) {
+        let document = value
+            .py()
+            .import("json")
+            .unwrap()
+            .call_method1("loads", (value.call_method0("to_json").unwrap(),))
+            .unwrap();
+        let message = document.get_item("message").unwrap().extract().unwrap();
+        let cause = document
+            .get_item("cause")
+            .unwrap()
+            .get_item(0)
+            .unwrap()
+            .get_item("message")
+            .unwrap()
+            .extract()
+            .unwrap();
+        (message, cause)
+    }
+
     #[test]
     fn storage_errors_preserve_structured_fields_for_python() {
         Python::initialize();
@@ -163,21 +176,7 @@ mod tests {
             let value = sc_error_py::into_py_return::<(), _>(Err(error), py).unwrap();
             sc_error_py::assert_sc_error(value.bind(py), "ATM_MAILBOX_READ_FAILED", "STORE")
                 .unwrap();
-            let document = py
-                .import("json")
-                .unwrap()
-                .call_method1("loads", (value.bind(py).call_method0("to_json").unwrap(),))
-                .unwrap();
-            let message: String = document.get_item("message").unwrap().extract().unwrap();
-            let cause: String = document
-                .get_item("cause")
-                .unwrap()
-                .get_item(0)
-                .unwrap()
-                .get_item("message")
-                .unwrap()
-                .extract()
-                .unwrap();
+            let (message, cause) = error_document(value.bind(py));
             assert!(message.starts_with("analyst query failed"));
             assert_eq!(cause, "database is locked");
         });
@@ -701,20 +700,7 @@ mod tests {
             let value = sc_error_py::into_py_return::<(), _>(Err(error), py).unwrap();
             sc_error_py::assert_sc_error(value.bind(py), "ATM_DAEMON_UNAVAILABLE", "RUNTIME")
                 .unwrap();
-            let document = py
-                .import("json")
-                .unwrap()
-                .call_method1("loads", (value.bind(py).call_method0("to_json").unwrap(),))
-                .unwrap();
-            let cause: String = document
-                .get_item("cause")
-                .unwrap()
-                .get_item(0)
-                .unwrap()
-                .get_item("message")
-                .unwrap()
-                .extract()
-                .unwrap();
+            let (_, cause) = error_document(value.bind(py));
             assert_eq!(cause, "permission denied");
         });
     }

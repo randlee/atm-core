@@ -412,6 +412,7 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check maturin==1.14.1
           maturin build --locked -i python --manifest-path crates/atm-graft-python/Cargo.toml --out release-wheels
+          maturin build --locked -i python --manifest-path crates/atm-query-python/Cargo.toml --out release-wheels
           python -m pip wheel --no-deps --wheel-dir release-wheels crates/hermes-atm
 
       - name: Select host release atm-graft wheel
@@ -438,10 +439,11 @@ jobs:
 
           wheels = Path("release-wheels")
           graft = sorted(wheels.glob("atm_graft*.whl"))
+          query = sorted(wheels.glob("atm_query*.whl"))
           hermes = sorted(wheels.glob("hermes_atm*.whl"))
-          if len(graft) != 1 or len(hermes) != 1:
+          if len(graft) != 1 or len(query) != 1 or len(hermes) != 1:
               raise RuntimeError(
-                  f"expected one atm-graft and one hermes-atm wheel, found {graft=} {hermes=}"
+                  f"expected one wheel for each package, found {graft=} {query=} {hermes=}"
               )
           subprocess.run(
               [
@@ -457,11 +459,14 @@ jobs:
               check=True,
           )
           subprocess.run(
-              [sys.executable, "-m", "pip", "install", "--no-deps", str(graft[0]), str(hermes[0])],
+              [sys.executable, "-m", "pip", "install", "--no-deps", str(graft[0]), str(query[0]), str(hermes[0])],
               check=True,
           )
           subprocess.run(
-              [sys.executable, "-c", "import atm_graft, hermes_atm"], check=True
+              [sys.executable, "-c", "import atm_graft, atm_query, hermes_atm"], check=True
+          )
+          subprocess.run(
+              [sys.executable, "crates/atm-query-python/tests/wheel_smoke.py"], check=True
           )
 
       - name: Run Hermes graft steer boundary tests
