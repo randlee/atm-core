@@ -1,0 +1,15 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "wave 3 quality validation and four development bead completions",
+    "base 5d0e51f132ca725090eb61529edd7aaaec46bac2",
+    "atm-graft-python: 1917 sc-lint production lines; no crate-level limit configured (per-file limit 1000)",
+    "atm-query-python: 123 sc-lint production lines; no crate-level limit configured (per-file limit 1000)"
+  ],
+  "frozen_head": "ee44875397e5a0ec51912eb0ad2329d1a2b8e43e",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Locked metadata, workspace all-targets clippy, workspace tests and both maturin wheel builds passed on frozen checkout; no new quality findings. No reviewer agents selected; zero ceremony drops; no blast-radius rulings required. Six separate hexide findings atm-phase-bx.60 through .65 remain open for triage and are not a QA pass on those findings. sc-lint config has only a per-file 1000-line limit, not crate-level limits; existing overages are atm-cron/src/engine.rs 1552 and atm-http-runtime/src/unix_socket.rs 1033. Graft production lines fell 26 from immediate parent; query budget exception was approved by fenix per dev bead. Published upstream sc-error PR #24 records Jev PASS; full cross-record review remains pending per its description. Wheel artifacts were built but not independently installed or smoke-tested."
+}

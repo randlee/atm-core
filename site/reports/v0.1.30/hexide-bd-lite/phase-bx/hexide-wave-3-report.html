@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>phase bx wave 3</title>
+  <style type="text/css">
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; padding: 24px; color: #1f2937; background: #ffffff; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e5e7eb; } .section { background: #111827; border-color: #1f2937; } th, td { border-color: #1f2937 !important; } thead th, code { background: #1f2937; } a { color: #93c5fd; } }
+    header { border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .subtitle, .fragment-source { color: #6b7280; }
+    .status { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.8em; border: 1px solid transparent; }
+    .status-info { color: #1e40af; background: #dbeafe; border-color: #3b82f6; }
+    .status-fail { color: #991b1b; background: #fee2e2; border-color: #ef4444; }
+    .section { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .section-head { display: flex; justify-content: space-between; gap: 12px; }
+    .section-head h2 { margin: 0; font-size: 1.15rem; }
+    .section-summary { font-style: italic; }
+    .icon-button { width: 30px; height: 30px; border-radius: 999px; border: 1px solid #cbd5e1; background: transparent; color: inherit; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; display: block; overflow-x: auto; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; vertical-align: top; font-size: 0.9rem; }
+    code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    .finding { border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; min-width: 180px; color: #6b7280; font-size: 0.85rem; }
+    .big { font-size: 1.6rem; font-weight: 700; color: inherit; }
+    td.over { color: #991b1b; font-weight: 700; }
+    .bar-dev { fill: #3b82f6; background: #3b82f6; } .bar-fix { fill: #f59e0b; background: #f59e0b; } .bar-review { fill: #8b5cf6; background: #8b5cf6; }
+    .bar-qa { fill: #10b981; background: #10b981; } .bar-triage { fill: #ef4444; background: #ef4444; } .bar-land { fill: #6b7280; background: #6b7280; } .bar-decision { fill: #ec4899; background: #ec4899; }
+    .legend span { color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; margin-right: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>phase bx wave 3</h1>
+  </header>
+  <table>
+    <thead><tr><th scope="col">Panel</th><th scope="col">Findings / rulings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decision</th><th scope="col">Open</th><th scope="col">Fix beads</th><th scope="col">Net line delta</th><th scope="col">Crates over limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="#panel-001">wave-3 hexide-bd-reviewer</a></th><td>6</td><td>0</td><td>0</td><td>0</td><td>0</td><td>6</td><td></td><td>-85</td><td>atm-query-python, atm-graft-python</td></tr>
+      <tr><th scope="row"><a href="#panel-002">wave-3 quality-mgr</a></th><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td>0</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-003">wave-3 fenix (hexide-bd-architect)</a></th><td>6</td><td>0</td><td>0</td><td>0</td><td>0</td><td>6</td><td>2</td><td>-47</td><td>atm, atm-core, atm-error, atm-graft-python, atm-query-python, atm-storage</td></tr>
+    </tbody>
+  </table>
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-001">
+  <div class="section-head">
+    <h2>hexide-bd-reviewer <span class="status status-info">conservative</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-reviewer&quot;,&quot;mode&quot;:&quot;conservative&quot;,&quot;scope&quot;:[&quot;crates/atm-query-python&quot;,&quot;crates/atm-graft-python&quot;],&quot;frozen_head&quot;:&quot;ee44875397e5a0ec51912eb0ad2329d1a2b8e43e&quot;,&quot;crates&quot;:[{&quot;crate&quot;:&quot;atm-query-python&quot;,&quot;lines&quot;:142,&quot;limit&quot;:0},{&quot;crate&quot;:&quot;atm-graft-python&quot;,&quot;lines&quot;:2201,&quot;limit&quot;:0}],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-bx.63&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-query-python/tests/wheel_smoke.py:1&quot;,&quot;summary&quot;:&quot;wheel_smoke.py has no consumer&quot;,&quot;net_line_delta&quot;:-34,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.65&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-query-python/src/lib.rs:72&quot;,&quot;summary&quot;:&quot;python_parameters builds the same validation error twice&quot;,&quot;net_line_delta&quot;:-5,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.60&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-query-python/src/lib.rs:158&quot;,&quot;summary&quot;:&quot;Tests repeat the cause-message extraction&quot;,&quot;net_line_delta&quot;:-18,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.64&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-graft-python/src/lib.rs:132&quot;,&quot;summary&quot;:&quot;Constructors still raise ad-hoc Python exceptions (11 sites)&quot;,&quot;net_line_delta&quot;:-10,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.62&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-graft-python/tests/python_api.rs:6&quot;,&quot;summary&quot;:&quot;python_api.rs asserts only the package name&quot;,&quot;net_line_delta&quot;:-9,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.61&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-graft-python/src/tool_types.rs:602&quot;,&quot;summary&quot;:&quot;Test name says unstructured Python errors but tests a native error&quot;,&quot;net_line_delta&quot;:-9,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-85}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>ee44875397e5a0ec51912eb0ad2329d1a2b8e43e</code> · scope crates/atm-query-python, crates/atm-graft-python · net line delta -85</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-query-python</th><td>142</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-graft-python</th><td>2201</td><td><span class="status status-fail">0</span></td></tr>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.63</th><td>minor</td><td><code>crates/atm-query-python/tests/wheel_smoke.py:1</code></td><td>wheel_smoke.py has no consumer</td><td>-34</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.65</th><td>minor</td><td><code>crates/atm-query-python/src/lib.rs:72</code></td><td>python_parameters builds the same validation error twice</td><td>-5</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.60</th><td>minor</td><td><code>crates/atm-query-python/src/lib.rs:158</code></td><td>Tests repeat the cause-message extraction</td><td>-18</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.64</th><td>minor</td><td><code>crates/atm-graft-python/src/lib.rs:132</code></td><td>Constructors still raise ad-hoc Python exceptions (11 sites)</td><td>-10</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.62</th><td>minor</td><td><code>crates/atm-graft-python/tests/python_api.rs:6</code></td><td>python_api.rs asserts only the package name</td><td>-9</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.61</th><td>minor</td><td><code>crates/atm-graft-python/src/tool_types.rs:602</code></td><td>Test name says unstructured Python errors but tests a native error</td><td>-9</td><td>open</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-002">
+  <div class="section-head">
+    <h2>quality-mgr <span class="status status-info">quality</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;quality-mgr&quot;,&quot;mode&quot;:&quot;quality&quot;,&quot;scope&quot;:[&quot;wave 3 quality validation and four development bead completions&quot;,&quot;base 5d0e51f132ca725090eb61529edd7aaaec46bac2&quot;,&quot;atm-graft-python: 1917 sc-lint production lines; no crate-level limit configured (per-file limit 1000)&quot;,&quot;atm-query-python: 123 sc-lint production lines; no crate-level limit configured (per-file limit 1000)&quot;],&quot;frozen_head&quot;:&quot;ee44875397e5a0ec51912eb0ad2329d1a2b8e43e&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[],&quot;net_line_delta&quot;:0,&quot;summary&quot;:&quot;Locked metadata, workspace all-targets clippy, workspace tests and both maturin wheel builds passed on frozen checkout; no new quality findings. No reviewer agents selected; zero ceremony drops; no blast-radius rulings required. Six separate hexide findings atm-phase-bx.60 through .65 remain open for triage and are not a QA pass on those findings. sc-lint config has only a per-file 1000-line limit, not crate-level limits; existing overages are atm-cron/src/engine.rs 1552 and atm-http-runtime/src/unix_socket.rs 1033. Graft production lines fell 26 from immediate parent; query budget exception was approved by fenix per dev bead. Published upstream sc-error PR #24 records Jev PASS; full cross-record review remains pending per its description. Wheel artifacts were built but not independently installed or smoke-tested.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>ee44875397e5a0ec51912eb0ad2329d1a2b8e43e</code> · scope wave 3 quality validation and four development bead completions, base 5d0e51f132ca725090eb61529edd7aaaec46bac2, atm-graft-python: 1917 sc-lint production lines; no crate-level limit configured (per-file limit 1000), atm-query-python: 123 sc-lint production lines; no crate-level limit configured (per-file limit 1000) · net line delta 0</p>
+  <p class="section-summary">Locked metadata, workspace all-targets clippy, workspace tests and both maturin wheel builds passed on frozen checkout; no new quality findings. No reviewer agents selected; zero ceremony drops; no blast-radius rulings required. Six separate hexide findings atm-phase-bx.60 through .65 remain open for triage and are not a QA pass on those findings. sc-lint config has only a per-file 1000-line limit, not crate-level limits; existing overages are atm-cron/src/engine.rs 1552 and atm-http-runtime/src/unix_socket.rs 1033. Graft production lines fell 26 from immediate parent; query budget exception was approved by fenix per dev bead. Published upstream sc-error PR #24 records Jev PASS; full cross-record review remains pending per its description. Wheel artifacts were built but not independently installed or smoke-tested.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><td colspan="6">No findings.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-003">
+  <div class="section-head">
+    <h2>fenix (hexide-bd-architect) <span class="status status-info">triage</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;fenix (hexide-bd-architect)&quot;,&quot;mode&quot;:&quot;triage&quot;,&quot;scope&quot;:[&quot;atm-query-python&quot;,&quot;atm-graft-python&quot;,&quot;workspace&quot;],&quot;frozen_head&quot;:&quot;ee44875397e5a0ec51912eb0ad2329d1a2b8e43e&quot;,&quot;crates&quot;:[{&quot;crate&quot;:&quot;atm&quot;,&quot;lines&quot;:10006,&quot;limit&quot;:0,&quot;wave_delta&quot;:7},{&quot;crate&quot;:&quot;atm-core&quot;,&quot;lines&quot;:23362,&quot;limit&quot;:0,&quot;wave_delta&quot;:7},{&quot;crate&quot;:&quot;atm-error&quot;,&quot;lines&quot;:996,&quot;limit&quot;:0,&quot;wave_delta&quot;:141},{&quot;crate&quot;:&quot;atm-graft-python&quot;,&quot;lines&quot;:1917,&quot;limit&quot;:0,&quot;wave_delta&quot;:-26},{&quot;crate&quot;:&quot;atm-query-python&quot;,&quot;lines&quot;:123,&quot;limit&quot;:0,&quot;wave_delta&quot;:-6},{&quot;crate&quot;:&quot;atm-storage&quot;,&quot;lines&quot;:7599,&quot;limit&quot;:0,&quot;wave_delta&quot;:-183}],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-bx.60&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-query-python/src/lib.rs:158&quot;,&quot;summary&quot;:&quot;atm-query-python tests repeat the cause-message extraction&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.61&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-graft-python/src/tool_types.rs:602&quot;,&quot;summary&quot;:&quot;atm-graft-python test name says unstructured Python errors but tests a native error&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.62&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-graft-python/tests/python_api.rs:6&quot;,&quot;summary&quot;:&quot;atm-graft-python tests/python_api.rs asserts only the package name&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.63&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-query-python/tests/wheel_smoke.py:1&quot;,&quot;summary&quot;:&quot;atm-query-python wheel_smoke.py has no consumer&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.64&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-graft-python/src/lib.rs:132&quot;,&quot;summary&quot;:&quot;atm-graft-python constructors still raise ad-hoc Python exceptions&quot;,&quot;net_line_delta&quot;:-8,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-bx.65&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-query-python/src/lib.rs:72&quot;,&quot;summary&quot;:&quot;atm-query-python python_parameters builds the same validation error twice&quot;,&quot;net_line_delta&quot;:-5,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-47,&quot;triage&quot;:[{&quot;finding&quot;:&quot;atm-phase-bx.60&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py&quot;,&quot;reason&quot;:&quot;Copied pattern this phase: lib.rs:158-182 and 696-720 repeat the json.loads cause[0].message chain.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.61&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py&quot;,&quot;reason&quot;:&quot;tool_types.rs:602 duplicates the from_native_error coverage at lib.rs:618-635.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.62&quot;,&quot;call&quot;:&quot;decision&quot;,&quot;fix_bead&quot;:&quot;&quot;,&quot;reason&quot;:&quot;Pre-existing (tests/python_api.rs:6 predates phase bx); not a defect in this phase&#x27;s changes. Deferred to phase-by-carry.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.63&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py&quot;,&quot;reason&quot;:&quot;tests/wheel_smoke.py:1 has no consumer; the in-crate deterministic regression test covers the crash it found.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.64&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py&quot;,&quot;reason&quot;:&quot;11 copied map_err sites (lib.rs:132 and others) become one helper; constructors and __str__ keep raising (they can&#x27;t return ScError), under the REQ-SEP-0005 exemption.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-bx.65&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py&quot;,&quot;reason&quot;:&quot;lib.rs:72-86 builds the same validation error twice; one closure.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage&quot;}],&quot;overages&quot;:[{&quot;crate&quot;:&quot;atm-error&quot;,&quot;plan_followed&quot;:&quot;yes&quot;,&quot;over_designed&quot;:&quot;no&quot;,&quot;wrong_layer&quot;:&quot;no&quot;,&quot;missed_in_plan&quot;:&quot;no&quot;,&quot;action&quot;:&quot;+141 is error-contract tests relocated from atm-storage (-183) by fix_w2_error_dedup; sc-lint counts src/tests.rs as production.&quot;}],&quot;limit_changes&quot;:[],&quot;wave&quot;:{&quot;net_production_delta&quot;:-60,&quot;budget_sum&quot;:40,&quot;dev_design_questions&quot;:7},&quot;removal_accounting&quot;:&quot;| Crate | Estimated | Landed | Kept | Obsolete | Pending |\n|---|---:|---:|---:|---:|---:|\n| atm-error | 48 | 0 | 0 | 0 | 48 |\n| atm-graft-python | 28 | 0 | 0 | 0 | 28 |\n| atm-http-runtime | 190 | 0 | 0 | 0 | 190 |\n| atm-query-python | 57 | 0 | 0 | 0 | 57 |\n| atm-storage | 220 | 0 | 0 | 0 | 220 |\n| atm-storage-rusqlite | 321 | 0 | 0 | 0 | 321 |\n| workspace | 10 | 0 | 0 | 0 | 5 |\n&quot;,&quot;summary&quot;:&quot;Wave-3 triage at frozen head ee44875397e5a0ec51912eb0ad2329d1a2b8e43e. Decider/triage bead for every finding: atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage. quality-mgr: no new findings (locked metadata, workspace clippy and tests, both wheel builds passed).\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-bx.60 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py | Copied pattern this phase: lib.rs:158-182 and 696-720 repeat the json.loads cause[0].message chain. |\n| atm-phase-bx.61 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py | tool_types.rs:602 duplicates the from_native_error coverage at lib.rs:618-635. |\n| atm-phase-bx.62 | decision | - | Pre-existing (tests/python_api.rs:6 predates phase bx); not a defect in this phase&#x27;s changes. Deferred to phase-by-carry. |\n| atm-phase-bx.63 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py | tests/wheel_smoke.py:1 has no consumer; the in-crate deterministic regression test covers the crash it found. |\n| atm-phase-bx.64 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py | 11 copied map_err sites (lib.rs:132 and others) become one helper; constructors and __str__ keep raising (they can&#x27;t return ScError), under the REQ-SEP-0005 exemption. |\n| atm-phase-bx.65 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py | lib.rs:72-86 builds the same validation error twice; one closure. |\n\nCounts, wave 3: 6 findings triaged, 5 fix calls, 2 fix beads (fix_w3_query_py: .60, .63, .65; fix_w3_graft_py: .61, .64), 1 deferred (.62, pre-existing, phase-by-carry). Phase total: 47 findings triaged, 16 fix calls, 6 fix beads.\n\nWave 3 had no next planned wave, so per the architect role (step 4: \&quot;If wave n+1 is absent, open a fix-only wave\&quot;) I opened fix-only wave 4 (atm-phase-bx.waves4-wave_4) with those two beads. Its wave_pr blocks phase_end-land_stack. The phase-end review and fixes_re_review serve as finder QA for it; it has no separate wave-end chain.\n\nCritical evaluation: wave 3 came in under budget: measured -60 net production lines against a budget sum of +40. The external work landed cleanly upstream (sc-error 0.2.3, then 0.2.4 with into_py_return and assert_sc_error, both records passing judge-jev). In-repo, the bead found two real defects outside the plan: query(sql) without parameters contradicted the README, and any non-empty parameters crashed the process on Python 3.14/3.15. Both were fixed in w3_query_py with deterministic tests. The atm-error +141 / atm-storage -183 split is the fix_w2_error_dedup move of error-contract assertions into atm-error (sc-lint counts atm-error/src/tests.rs as production), not new production logic. All six review findings are small copied patterns or dead tests. .64 is the only design question: PyO3 constructors and __str__ cannot return an ScError value, so they keep raising under REQ-SEP-0005&#x27;s construction exemption, consolidated into one helper. Discrepancies: none.\n\nRemoval accounting, phase-wide (estimates; landed = measured):\n| Crate | Estimated | Landed | Kept | Obsolete | Pending |\n|---|---:|---:|---:|---:|---:|\n| atm-error | 48 | 0 | 0 | 0 | 48 |\n| atm-graft-python | 28 | 0 | 0 | 0 | 28 |\n| atm-http-runtime | 190 | 0 | 0 | 0 | 190 |\n| atm-query-python | 57 | 0 | 0 | 0 | 57 |\n| atm-storage | 220 | 0 | 0 | 0 | 220 |\n| atm-storage-rusqlite | 321 | 0 | 0 | 0 | 321 |\n| workspace | 10 | 0 | 0 | 0 | 5 |\n&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>ee44875397e5a0ec51912eb0ad2329d1a2b8e43e</code> · scope atm-query-python, atm-graft-python, workspace · net line delta -47</p>
+  <p class="section-summary">Wave-3 triage at frozen head ee44875397e5a0ec51912eb0ad2329d1a2b8e43e. Decider/triage bead for every finding: atm-phase-bx.waves-wave_3.wave_end-hexide_wave_triage. quality-mgr: no new findings (locked metadata, workspace clippy and tests, both wheel builds passed).
+
+| finding | call | fix bead | reason |
+|---|---|---|---|
+| atm-phase-bx.60 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py | Copied pattern this phase: lib.rs:158-182 and 696-720 repeat the json.loads cause[0].message chain. |
+| atm-phase-bx.61 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py | tool_types.rs:602 duplicates the from_native_error coverage at lib.rs:618-635. |
+| atm-phase-bx.62 | decision | - | Pre-existing (tests/python_api.rs:6 predates phase bx); not a defect in this phase&#x27;s changes. Deferred to phase-by-carry. |
+| atm-phase-bx.63 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py | tests/wheel_smoke.py:1 has no consumer; the in-crate deterministic regression test covers the crash it found. |
+| atm-phase-bx.64 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py | 11 copied map_err sites (lib.rs:132 and others) become one helper; constructors and __str__ keep raising (they can&#x27;t return ScError), under the REQ-SEP-0005 exemption. |
+| atm-phase-bx.65 | fix | atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py | lib.rs:72-86 builds the same validation error twice; one closure. |
+
+Counts, wave 3: 6 findings triaged, 5 fix calls, 2 fix beads (fix_w3_query_py: .60, .63, .65; fix_w3_graft_py: .61, .64), 1 deferred (.62, pre-existing, phase-by-carry). Phase total: 47 findings triaged, 16 fix calls, 6 fix beads.
+
+Wave 3 had no next planned wave, so per the architect role (step 4: &quot;If wave n+1 is absent, open a fix-only wave&quot;) I opened fix-only wave 4 (atm-phase-bx.waves4-wave_4) with those two beads. Its wave_pr blocks phase_end-land_stack. The phase-end review and fixes_re_review serve as finder QA for it; it has no separate wave-end chain.
+
+Critical evaluation: wave 3 came in under budget: measured -60 net production lines against a budget sum of +40. The external work landed cleanly upstream (sc-error 0.2.3, then 0.2.4 with into_py_return and assert_sc_error, both records passing judge-jev). In-repo, the bead found two real defects outside the plan: query(sql) without parameters contradicted the README, and any non-empty parameters crashed the process on Python 3.14/3.15. Both were fixed in w3_query_py with deterministic tests. The atm-error +141 / atm-storage -183 split is the fix_w2_error_dedup move of error-contract assertions into atm-error (sc-lint counts atm-error/src/tests.rs as production), not new production logic. All six review findings are small copied patterns or dead tests. .64 is the only design question: PyO3 constructors and __str__ cannot return an ScError value, so they keep raising under REQ-SEP-0005&#x27;s construction exemption, consolidated into one helper. Discrepancies: none.
+
+Removal accounting, phase-wide (estimates; landed = measured):
+| Crate | Estimated | Landed | Kept | Obsolete | Pending |
+|---|---:|---:|---:|---:|---:|
+| atm-error | 48 | 0 | 0 | 0 | 48 |
+| atm-graft-python | 28 | 0 | 0 | 0 | 28 |
+| atm-http-runtime | 190 | 0 | 0 | 0 | 190 |
+| atm-query-python | 57 | 0 | 0 | 0 | 57 |
+| atm-storage | 220 | 0 | 0 | 0 | 220 |
+| atm-storage-rusqlite | 321 | 0 | 0 | 0 | 321 |
+| workspace | 10 | 0 | 0 | 0 | 5 |
+</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm</th><td>10006</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-core</th><td>23362</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-error</th><td>996</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-graft-python</th><td>1917</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-query-python</th><td>123</td><td><span class="status status-fail">0</span></td></tr>
+      <tr><th scope="row">atm-storage</th><td>7599</td><td><span class="status status-fail">0</span></td></tr>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.60</th><td>minor</td><td><code>crates/atm-query-python/src/lib.rs:158</code></td><td>atm-query-python tests repeat the cause-message extraction</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.61</th><td>minor</td><td><code>crates/atm-graft-python/src/tool_types.rs:602</code></td><td>atm-graft-python test name says unstructured Python errors but tests a native error</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.62</th><td>minor</td><td><code>crates/atm-graft-python/tests/python_api.rs:6</code></td><td>atm-graft-python tests/python_api.rs asserts only the package name</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.63</th><td>minor</td><td><code>crates/atm-query-python/tests/wheel_smoke.py:1</code></td><td>atm-query-python wheel_smoke.py has no consumer</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.64</th><td>minor</td><td><code>crates/atm-graft-python/src/lib.rs:132</code></td><td>atm-graft-python constructors still raise ad-hoc Python exceptions</td><td>-8</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-bx.65</th><td>minor</td><td><code>crates/atm-query-python/src/lib.rs:72</code></td><td>atm-query-python python_parameters builds the same validation error twice</td><td>-5</td><td>open</td></tr>
+    </tbody>
+  </table>
+  <h3>Triage</h3>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Call</th><th scope="col">Fix bead</th><th scope="col">Reason</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-bx.60</th><td>fix</td><td>atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py</td><td>Copied pattern this phase: lib.rs:158-182 and 696-720 repeat the json.loads cause[0].message chain.</td></tr>
+      <tr><th scope="row">atm-phase-bx.61</th><td>fix</td><td>atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py</td><td>tool_types.rs:602 duplicates the from_native_error coverage at lib.rs:618-635.</td></tr>
+      <tr><th scope="row">atm-phase-bx.62</th><td>decision</td><td></td><td>Pre-existing (tests/python_api.rs:6 predates phase bx); not a defect in this phase&#x27;s changes. Deferred to phase-by-carry.</td></tr>
+      <tr><th scope="row">atm-phase-bx.63</th><td>fix</td><td>atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py</td><td>tests/wheel_smoke.py:1 has no consumer; the in-crate deterministic regression test covers the crash it found.</td></tr>
+      <tr><th scope="row">atm-phase-bx.64</th><td>fix</td><td>atm-phase-bx.waves4-wave_4.wave-fix_w3_graft_py</td><td>11 copied map_err sites (lib.rs:132 and others) become one helper; constructors and __str__ keep raising (they can&#x27;t return ScError), under the REQ-SEP-0005 exemption.</td></tr>
+      <tr><th scope="row">atm-phase-bx.65</th><td>fix</td><td>atm-phase-bx.waves4-wave_4.wave-fix_w3_query_py</td><td>lib.rs:72-86 builds the same validation error twice; one closure.</td></tr>
+    </tbody>
+  </table>
+  <article class="finding">
+    <h4>Limit overage: atm-error</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes</dd>
+      <dt>Over-designed</dt><dd>no</dd>
+      <dt>Wrong layer</dt><dd>no</dd>
+      <dt>Missed in plan</dt><dd>no</dd>
+      <dt>Action</dt><dd>+141 is error-contract tests relocated from atm-storage (-183) by fix_w2_error_dedup; sc-lint counts src/tests.rs as production.</dd>
+    </dl>
+  </article>
+</section>
+
+  <script>
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-copy-text]");
+      if (!button) return;
+      try { await navigator.clipboard.writeText(button.getAttribute("data-copy-text") || ""); button.setAttribute("title", "Copied"); }
+      catch (err) { button.setAttribute("title", "Copy failed"); }
+    });
+  </script>
+</body>
+</html>
