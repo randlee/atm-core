@@ -1,5 +1,6 @@
 //! Shared router-local async support primitives.
 
+use sc_error::Error;
 use std::future::Future;
 
 use std::num::NonZeroUsize;
@@ -12,7 +13,6 @@ use atm_core::send::{
     SendMessageSource, WriteRequest, WriteSourcePreflight, preflight_write_source_request,
 };
 
-use atm_core::error::AtmError;
 use atm_core::request_budget::RESPONSE_HANDOFF_GRACE;
 
 use atm_core::protocol::{RequestId, ResponseEnvelope, SendResponseEnvelope};
@@ -22,9 +22,9 @@ use atm_core::types::{AgentName, TeamName};
 
 use crate::RuntimeHealth;
 
-pub(crate) fn retry_deferred_marker<F>(health: &RuntimeHealth, mut mark: F) -> Result<(), AtmError>
+pub(crate) fn retry_deferred_marker<F>(health: &RuntimeHealth, mut mark: F) -> Result<(), Error>
 where
-    F: FnMut() -> Result<(), AtmError>,
+    F: FnMut() -> Result<(), Error>,
 {
     match mark() {
         Ok(()) => Ok(()),
@@ -34,7 +34,7 @@ where
                 subsystem = "atm_core.queue",
                 action = "queue_marker_set",
                 outcome = "failed",
-                %error,
+                error = %atm_error::render(&error),
                 "retrying deferred write queue marker"
             );
             match mark() {
@@ -110,7 +110,7 @@ enum BlockingBridgeError {
     DeadlineAfterStart,
     Closed,
     Join(tokio::task::JoinError),
-    Operation(AtmError),
+    Operation(Error),
 }
 
 impl BoundedBlockingBridge {
@@ -168,10 +168,10 @@ impl BoundedBlockingBridge {
     /// A job which has already started remains alive with its permit held
     /// until it exits. This bounds stalled work without pretending Tokio can
     /// cancel a running blocking closure.
-    pub async fn run<T, F>(&self, deadline: RequestDeadline, job: F) -> Result<T, AtmError>
+    pub async fn run<T, F>(&self, deadline: RequestDeadline, job: F) -> Result<T, Error>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<T, AtmError> + Send + 'static,
+        F: FnOnce() -> Result<T, Error> + Send + 'static,
     {
         self.run_with_policy(
             deadline,
@@ -192,7 +192,7 @@ impl BoundedBlockingBridge {
     ) -> Result<T, BlockingBridgeError>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<T, AtmError> + Send + 'static,
+        F: FnOnce() -> Result<T, Error> + Send + 'static,
     {
         #[cfg(test)]
         let remaining = self
@@ -285,24 +285,24 @@ impl BoundedBlockingBridge {
     }
 }
 
-fn blocking_bridge_error(error: BlockingBridgeError) -> AtmError {
+fn blocking_bridge_error(error: BlockingBridgeError) -> Error {
     match error {
-        BlockingBridgeError::DeadlineBeforeStart => AtmError::new(
-            atm_core::error::AtmErrorCode::BlockingBridgeDeadlineBeforeStart,
+        BlockingBridgeError::DeadlineBeforeStart => atm_error::from_code_with_defaults(
+            atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_BEFORE_START,
             "blocking work did not start before its request deadline",
         ),
-        BlockingBridgeError::DeadlineAfterStart => AtmError::new(
-            atm_core::error::AtmErrorCode::BlockingBridgeDeadlineAfterStart,
+        BlockingBridgeError::DeadlineAfterStart => atm_error::from_code_with_defaults(
+            atm_error::ATM_BLOCKING_BRIDGE_DEADLINE_AFTER_START,
             "blocking work timed out before its request deadline",
         ),
         BlockingBridgeError::Closed => {
-            AtmError::daemon_unavailable("bounded blocking bridge is shutting down")
+            atm_error::atm_daemon_unavailable_default("bounded blocking bridge is shutting down")
         }
-        BlockingBridgeError::Join(source) => AtmError::new(
-            atm_core::error::AtmErrorCode::InternalError,
+        BlockingBridgeError::Join(source) => atm_error::from_code_with_defaults(
+            atm_error::ATM_INTERNAL_ERROR,
             "blocking task ended unexpectedly",
         )
-        .with_cause(source),
+        .with_source(source),
         BlockingBridgeError::Operation(error) => error,
     }
 }
@@ -336,7 +336,7 @@ impl WriteSourcePreflightBridge {
         deadline: RequestDeadline,
         runtime: LocalServiceRuntime,
         request: WriteRequest,
-    ) -> Result<WriteSourcePreflight, AtmError> {
+    ) -> Result<WriteSourcePreflight, Error> {
         if matches!(request.message_source, SendMessageSource::Inline(_)) {
             return preflight_write_source_request(&runtime, &request);
         };
@@ -363,21 +363,25 @@ fn source_preflight_description(request: &WriteRequest) -> String {
     }
 }
 
-fn source_preflight_error(description: &str, error: BlockingBridgeError) -> AtmError {
+fn source_preflight_error(description: &str, error: BlockingBridgeError) -> Error {
     match error {
-        BlockingBridgeError::DeadlineBeforeStart => AtmError::daemon_unavailable(format!(
-            "write source preflight for {description} did not start before the request deadline"
-        )),
-        BlockingBridgeError::DeadlineAfterStart => AtmError::daemon_unavailable(format!(
-            "write source preflight for {description} did not finish before the request deadline"
-        )),
-        BlockingBridgeError::Closed => {
-            AtmError::daemon_unavailable("write source preflight bridge is shutting down")
+        BlockingBridgeError::DeadlineBeforeStart => {
+            atm_error::atm_daemon_unavailable_default(format!(
+                "write source preflight for {description} did not start before the request deadline"
+            ))
         }
-        BlockingBridgeError::Join(source) => {
-            AtmError::daemon_unavailable("write source preflight task ended unexpectedly")
-                .with_cause(source)
+        BlockingBridgeError::DeadlineAfterStart => {
+            atm_error::atm_daemon_unavailable_default(format!(
+                "write source preflight for {description} did not finish before the request deadline"
+            ))
         }
+        BlockingBridgeError::Closed => atm_error::atm_daemon_unavailable_default(
+            "write source preflight bridge is shutting down",
+        ),
+        BlockingBridgeError::Join(source) => atm_error::atm_daemon_unavailable_default(
+            "write source preflight task ended unexpectedly",
+        )
+        .with_source(source),
         BlockingBridgeError::Operation(error) => error,
     }
 }
@@ -418,10 +422,10 @@ impl ControlPathSyncBridge {
         &self.bridge
     }
 
-    pub(crate) async fn run<T, F>(&self, deadline: RequestDeadline, job: F) -> Result<T, AtmError>
+    pub(crate) async fn run<T, F>(&self, deadline: RequestDeadline, job: F) -> Result<T, Error>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<T, AtmError> + Send + 'static,
+        F: FnOnce() -> Result<T, Error> + Send + 'static,
     {
         self.bridge
             .run_with_policy(
@@ -432,20 +436,22 @@ impl ControlPathSyncBridge {
             )
             .await
             .map_err(|error| match error {
-                BlockingBridgeError::DeadlineBeforeStart => AtmError::daemon_unavailable(
-                    "request deadline expired before replacement blocking core operation",
-                ),
+                BlockingBridgeError::DeadlineBeforeStart => {
+                    atm_error::atm_daemon_unavailable_default(
+                        "request deadline expired before replacement blocking core operation",
+                    )
+                }
                 BlockingBridgeError::DeadlineAfterStart => {
                     unreachable!("durable control work awaits completion")
                 }
-                BlockingBridgeError::Closed => AtmError::daemon_unavailable(
+                BlockingBridgeError::Closed => atm_error::atm_daemon_unavailable_default(
                     "replacement blocking core bridge is shutting down",
                 ),
-                BlockingBridgeError::Join(source) => AtmError::new(
-                    atm_core::error::AtmErrorCode::InternalError,
+                BlockingBridgeError::Join(source) => atm_error::from_code_with_defaults(
+                    atm_error::ATM_INTERNAL_ERROR,
                     "replacement storage write task ended unexpectedly",
                 )
-                .with_cause(source),
+                .with_source(source),
                 BlockingBridgeError::Operation(error) => error,
             })
     }
@@ -529,7 +535,7 @@ pub(super) fn write_response(outcome: WriteOutcome) -> ResponseEnvelope {
     }
 }
 
-pub(super) fn hook_warning(error: AtmError) -> WarningEntry {
+pub(super) fn hook_warning(error: Error) -> WarningEntry {
     WarningEntry::with_code(
         error.code(),
         format!("message received successfully, but its receiver hook did not run: {error}"),
@@ -541,9 +547,12 @@ pub(super) fn validate_roster_member(
     runtime: &LocalServiceRuntime,
     team: &TeamName,
     agent: &AgentName,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if runtime.load_roster_member(team, agent).is_none() {
-        return Err(AtmError::agent_not_found(agent.as_str(), team.as_str()));
+        return Err(atm_error::atm_agent_not_found(
+            agent.as_str(),
+            team.as_str(),
+        ));
     }
     Ok(())
 }
@@ -551,9 +560,9 @@ pub(super) fn validate_roster_member(
 pub(super) fn require_local_ingress(
     ingress: AuthenticatedIngress,
     message: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if ingress != AuthenticatedIngress::Local {
-        return Err(AtmError::validation(message));
+        return Err(atm_error::atm_message_validation_failed_default(message));
     }
     Ok(())
 }

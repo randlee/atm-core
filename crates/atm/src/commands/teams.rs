@@ -330,7 +330,7 @@ impl TeamsCommand {
                 tracing::warn!(
                     event = "picker_runtime_status_unavailable",
                     team = %team,
-                    error = %error,
+                    error = %error.downcast_ref::<sc_error::Error>().map_or_else(|| error.to_string(), atm_error::render),
                     "runtime status unavailable; emitting roster with explicit unavailable state"
                 );
                 None
@@ -666,7 +666,7 @@ mod tests {
     use std::path::PathBuf;
 
     use atm_core::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::home;
     use atm_core::schema::{AgentMember, TeamConfig};
     use atm_core::test_support::{EnvGuard, ROLE_TEAM_LEAD, TEST_SENDER, TEST_TEAM};
@@ -977,8 +977,10 @@ mod tests {
             .build_request(".".into(), ".".into())
             .expect_err("invalid team");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::AddressParseFailed);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_ADDRESS_PARSE_FAILED);
     }
 
     #[test]
@@ -1003,8 +1005,10 @@ mod tests {
             .build_request(".".into(), ".".into())
             .expect_err("invalid member");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::AddressParseFailed);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_ADDRESS_PARSE_FAILED);
     }
 
     #[test]
@@ -1025,8 +1029,10 @@ mod tests {
             })
             .expect_err("invalid kind");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::MessageValidationFailed);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
     }
 
     #[test]
@@ -1053,15 +1059,17 @@ mod tests {
                 })
                 .expect_err("retired kind");
 
-            let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-            assert_eq!(atm_error.code(), AtmErrorCode::MessageValidationFailed);
+            let atm_error = error
+                .downcast_ref::<sc_error::Error>()
+                .expect("sc_error::Error");
+            assert_eq!(atm_error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
             assert!(
                 atm_error.message().contains(&format!(
                     "unsupported built-in nudge template kind `{kind}`"
                 )),
                 "{atm_error}"
             );
-            assert_eq!(crate::exit_code_for_atm_error(atm_error), 3);
+            assert_eq!(crate::exit_for_test(atm_error), 3);
         }
     }
 
@@ -1107,8 +1115,10 @@ mod tests {
             })
             .expect_err("empty body");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::EmptyNudgeTemplateBody);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_NUDGE_TEMPLATE_BODY_EMPTY);
     }
 
     #[test]
@@ -1399,9 +1409,9 @@ mod tests {
             .build_request(update_member_caller())
             .expect_err("--max-tasks 0 must be rejected before mutation");
         let atm_error = error
-            .downcast_ref::<AtmError>()
-            .expect("an AtmError validation failure");
-        assert_eq!(atm_error.code(), AtmErrorCode::MessageValidationFailed);
+            .downcast_ref::<sc_error::Error>()
+            .expect("an sc_error::Error validation failure");
+        assert_eq!(atm_error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
     }
 
     #[test]
@@ -1446,8 +1456,10 @@ mod tests {
                     activity_observation: None,
                 }))
                 .expect_err("cross-team caller");
-            let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-            assert_eq!(atm_error.code(), AtmErrorCode::MessageValidationFailed);
+            let atm_error = error
+                .downcast_ref::<sc_error::Error>()
+                .expect("sc_error::Error");
+            assert_eq!(atm_error.code(), atm_error::ATM_MESSAGE_VALIDATION_FAILED);
             assert!(atm_error.message().contains("caller team"));
         });
     }
@@ -1791,8 +1803,10 @@ mod tests {
             .block_on(command.run(&CliObservability::fallback()))
             .expect_err("missing identity");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::IdentityUnavailable);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_IDENTITY_UNAVAILABLE);
     }
 
     #[test]
@@ -1813,8 +1827,10 @@ mod tests {
             .block_on(command.run(&CliObservability::fallback()))
             .expect_err("missing team");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::TeamUnavailable);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_TEAM_UNAVAILABLE);
     }
 
     #[test]
@@ -1835,8 +1851,10 @@ mod tests {
             .block_on(command.run(&CliObservability::fallback()))
             .expect_err("invalid identity");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::IdentityInvalid);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_IDENTITY_INVALID);
     }
 
     #[test]
@@ -1857,8 +1875,10 @@ mod tests {
             .block_on(command.run(&CliObservability::fallback()))
             .expect_err("invalid team");
 
-        let atm_error = error.downcast_ref::<AtmError>().expect("AtmError");
-        assert_eq!(atm_error.code(), AtmErrorCode::TeamInvalid);
+        let atm_error = error
+            .downcast_ref::<sc_error::Error>()
+            .expect("sc_error::Error");
+        assert_eq!(atm_error.code(), atm_error::ATM_TEAM_INVALID);
     }
 
     #[derive(clap::Parser)]

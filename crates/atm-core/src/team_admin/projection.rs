@@ -4,7 +4,6 @@ use serde_json::Value;
 
 use crate::boundary::RosterEntry;
 use crate::delivery_channel::local_message_received_backend;
-use crate::error::AtmError;
 use crate::roles::ROLE_TEAM_LEAD;
 #[cfg(test)]
 use crate::schema::{AgentMember, TeamConfig};
@@ -13,6 +12,7 @@ use crate::schema::{HOME_DIR_METADATA_KEY, canonical_home_dir};
 use crate::types::AgentId;
 use crate::types::AgentName;
 use atm_storage::RosterStore;
+use sc_error::Error;
 
 const LEGACY_CWD_METADATA_KEY: &str = "cwd";
 
@@ -21,10 +21,10 @@ use super::{MemberSummary, MembersList, MembersQuery};
 pub(super) fn list_members_from_roster_store(
     roster_store: &dyn RosterStore,
     query: MembersQuery,
-) -> Result<MembersList, AtmError> {
+) -> Result<MembersList, Error> {
     let roster = load_team_roster(roster_store, &query.team)?;
     if roster.is_empty() {
-        return Err(AtmError::team_not_found(&query.team));
+        return Err(atm_error::atm_team_not_found(&query.team));
     }
 
     Ok(MembersList {
@@ -40,7 +40,7 @@ pub(super) fn list_members_from_roster_store(
 pub(super) fn load_team_roster(
     roster_store: &dyn RosterStore,
     team: &crate::types::TeamName,
-) -> Result<Vec<RosterEntry>, AtmError> {
+) -> Result<Vec<RosterEntry>, Error> {
     roster_store
         .load_roster(team)
         .map(|snapshot| snapshot.members)
@@ -50,7 +50,7 @@ pub(super) fn load_team_roster(
 pub(super) fn project_team_config_from_roster(
     extra: serde_json::Map<String, Value>,
     records: &[RosterEntry],
-) -> Result<TeamConfig, AtmError> {
+) -> Result<TeamConfig, Error> {
     let mut members = Vec::with_capacity(records.len());
     if let Some(team_lead) = records
         .iter()
@@ -127,7 +127,7 @@ fn member_registered_host(record: &RosterEntry) -> Option<crate::types::HostName
 }
 
 #[cfg(test)]
-fn agent_member_from_roster_record(record: &RosterEntry) -> Result<AgentMember, AtmError> {
+fn agent_member_from_roster_record(record: &RosterEntry) -> Result<AgentMember, Error> {
     let mut extra = compatibility_extra_fields(&record.metadata_json);
     Ok(AgentMember {
         name: record.agent_name.clone(),
@@ -148,11 +148,11 @@ fn agent_member_from_roster_record(record: &RosterEntry) -> Result<AgentMember, 
 }
 
 #[cfg(test)]
-fn roster_record_agent_id(record: &RosterEntry) -> Result<AgentId, AtmError> {
+fn roster_record_agent_id(record: &RosterEntry) -> Result<AgentId, Error> {
     let raw_agent_id = metadata_string(&record.metadata_json, "agentId")
         .unwrap_or_else(|| format!("{}@{}", record.agent_name, record.team_name));
     AgentId::new(raw_agent_id.clone()).map_err(|error| {
-        AtmError::validation(format!(
+        atm_error::atm_message_validation_failed_default(format!(
             "roster member {}@{} has invalid persisted agentId '{}': {error}",
             record.agent_name, record.team_name, raw_agent_id
         ))

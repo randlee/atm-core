@@ -8,11 +8,11 @@ use crate::delivery_plan::{
 use crate::delivery_policy::{
     DeliveryEventFamily, DeliveryPolicyCoordinator, DeliveryRecipientSnapshot,
 };
-use crate::error::AtmError;
 use crate::schema::AtmMessageId;
 use crate::service_runtime::RetainedServiceRuntime;
 use crate::service_runtime_store::RetainedMailboxRuntime;
 use crate::types::{AgentName, CommandAction, TaskId};
+use sc_error::Error;
 
 use super::{
     DeliveryPersistenceResult, ResolvedRecipient, SendCommandOutcome, SendOutcome, SendRequest,
@@ -61,7 +61,7 @@ pub(super) fn build_send_delivery_plan(
     requires_ack: bool,
     is_ack: bool,
     persistence: &DeliveryPersistenceResult,
-) -> Result<DeliveryPlan, AtmError> {
+) -> Result<DeliveryPlan, Error> {
     Ok(DeliveryPlan::new(
         crate::delivery_plan::DeliveryPlanKind::Send,
         delivery_plan_disposition(persistence.disposition),
@@ -71,7 +71,7 @@ pub(super) fn build_send_delivery_plan(
         ),
         context.recipient.clone(),
         logical_messages_from_persistence(persistence, requires_ack, is_ack)
-            .map_err(|error| AtmError::mailbox_write(error.to_string()))?,
+            .map_err(|error| atm_error::atm_mailbox_write_failed(error.to_string()))?,
         persistence.warnings.clone(),
     ))
 }
@@ -92,7 +92,7 @@ pub(crate) fn prepare_send_context<
 >(
     runtime: &R,
     request: &mut SendRequest,
-) -> Result<SendExecutionContext, AtmError> {
+) -> Result<SendExecutionContext, Error> {
     prepare_send_context_with_cron_sender(runtime, request, false)
 }
 
@@ -102,7 +102,7 @@ pub(crate) fn prepare_send_context_with_cron_sender<
     runtime: &R,
     request: &mut SendRequest,
     cron_sender: bool,
-) -> Result<SendExecutionContext, AtmError> {
+) -> Result<SendExecutionContext, Error> {
     // This is the durable-admission half of the pipeline. A daemon must not
     // inspect caller workspace or hook configuration before a durable reply.
     let warnings = Vec::new();
@@ -120,7 +120,9 @@ pub(crate) fn prepare_send_context_with_cron_sender<
     let (canonical_sender, canonical_sender_team, canonical_sender_chat_id) =
         canonical_sender_identity(request, cron_sender)?;
     let target = request.to.as_ref().ok_or_else(|| {
-        AtmError::validation("write request destination must be resolved before persistence")
+        atm_error::atm_message_validation_failed_default(
+            "write request destination must be resolved before persistence",
+        )
     })?;
     let provenance = crate::provenance::validate_write_provenance(
         crate::provenance::WriteIngress::Canonical,
@@ -181,7 +183,7 @@ fn canonical_sender_identity(
         crate::types::TeamName,
         Option<crate::types::ChatId>,
     ),
-    AtmError,
+    Error,
 > {
     if cron_sender {
         return Ok((
@@ -196,10 +198,10 @@ fn canonical_sender_identity(
     if request.caller_team == crate::types::TeamName::from_validated("tool")
         && request.caller_identity.as_str() == "cron"
     {
-        return Err(AtmError::validation_with_recovery(
+        return Err(atm_error::atm_message_validation_failed(
             "cron@tool is the daemon-owned scheduler principal",
-            "use a different ordinary sender identity",
-        ));
+        )
+        .with_hint("use a different ordinary sender identity"));
     }
     Ok((
         request.caller_identity.clone(),

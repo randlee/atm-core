@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use crate::address::AgentAddress;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::boundary;
-use crate::error::AtmError;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::mailbox::source::resolve_target;
 #[cfg(any(test, feature = "test-utils"))]
@@ -46,6 +45,7 @@ use metadata_selection::{
     filter_metadata_backed_contains_candidates, load_durable_metadata_message,
     selection_state_for_mailbox_metadata_rows, sort_and_limit_selected,
 };
+use sc_error::Error;
 
 pub(crate) use request::normalize_contains_filter;
 pub use request::{
@@ -165,16 +165,16 @@ pub struct ReadOutcome {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::IdentityUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AgentNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AddressParseFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxReadFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxWriteFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxLockFailed`], or
-/// [`crate::error_codes::AtmErrorCode::MailboxLockTimeout`] when actor or
+/// Returns [`Error`] with
+/// [`atm_error::ATM_IDENTITY_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_NOT_FOUND`],
+/// [`atm_error::ATM_AGENT_NOT_FOUND`],
+/// [`atm_error::ATM_ADDRESS_PARSE_FAILED`],
+/// [`atm_error::ATM_MAILBOX_READ_FAILED`],
+/// [`atm_error::ATM_MAILBOX_WRITE_FAILED`],
+/// [`atm_error::ATM_MAILBOX_LOCK_FAILED`], or
+/// [`atm_error::ATM_MAILBOX_LOCK_TIMEOUT`] when actor or
 /// target resolution fails, the team or agent cannot be validated, shared
 /// mailbox locks cannot be acquired, or the selected mailbox state cannot be
 /// reloaded or persisted safely.
@@ -182,7 +182,7 @@ pub struct ReadOutcome {
 pub fn read_mail(
     query: ReadQuery,
     observability: &dyn ObservabilityPort,
-) -> Result<ReadOutcome, AtmError> {
+) -> Result<ReadOutcome, Error> {
     let runtime = default_runtime()?;
     read_mail_with_runtime_impl(query, observability, &runtime)
 }
@@ -191,7 +191,7 @@ pub fn read_mail(
 pub fn peek_mail(
     query: PeekQuery,
     observability: &dyn ObservabilityPort,
-) -> Result<ReadOutcome, AtmError> {
+) -> Result<ReadOutcome, Error> {
     let runtime = default_runtime()?;
     peek_mail_with_runtime(query, observability, &runtime)
 }
@@ -201,7 +201,7 @@ pub fn read_mail_with_runtime(
     query: ReadQuery,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<ReadOutcome, AtmError> {
+) -> Result<ReadOutcome, Error> {
     read_mail_with_runtime_impl(query, observability, runtime)
 }
 
@@ -210,7 +210,7 @@ pub fn peek_mail_with_runtime(
     query: PeekQuery,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<ReadOutcome, AtmError> {
+) -> Result<ReadOutcome, Error> {
     peek_mail_with_runtime_impl(query, observability, runtime)
 }
 
@@ -219,7 +219,7 @@ fn peek_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
     mut query: PeekQuery,
     observability: &dyn ObservabilityPort,
     runtime: &R,
-) -> Result<ReadOutcome, AtmError> {
+) -> Result<ReadOutcome, Error> {
     canonicalize_peek_roster_aliases(&mut query, |team, member, allow_database_wide_alias| {
         runtime.resolve_roster_member_at_ingress(team, member, allow_database_wide_alias)
     });
@@ -277,7 +277,7 @@ fn peek_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
         error_code: None,
         error_message: None,
     }) {
-        tracing::warn!(%error, command = "peek", action = "peek", "failed to emit peek command event");
+        tracing::warn!(error = %atm_error::render(&error), command = "peek", action = "peek", "failed to emit peek command event");
     }
 
     Ok(outcome)
@@ -288,7 +288,7 @@ fn read_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
     mut query: ReadQuery,
     observability: &dyn ObservabilityPort,
     runtime: &R,
-) -> Result<ReadOutcome, AtmError> {
+) -> Result<ReadOutcome, Error> {
     canonicalize_roster_aliases(&mut query, |team, member, allow_database_wide_alias| {
         runtime.resolve_roster_member_at_ingress(team, member, allow_database_wide_alias)
     });
@@ -354,7 +354,7 @@ fn read_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
         error_code: None,
         error_message: None,
     }) {
-        tracing::warn!(%error, command = "read", action = "read", "failed to emit read command event");
+        tracing::warn!(error = %atm_error::render(&error), command = "read", action = "read", "failed to emit read command event");
     }
 
     Ok(outcome)
@@ -391,7 +391,7 @@ fn load_read_selection<R: RetainedMailboxRuntime>(
     query: &ReadQuery,
     target: &crate::mailbox::source::ResolvedTarget,
     seen_watermark: Option<IsoTimestamp>,
-) -> Result<ReadSelectionState, AtmError> {
+) -> Result<ReadSelectionState, Error> {
     let contains_needle = query.mailbox.contains_filter.as_deref();
     let mut metadata_rows = load_checked_read_metadata(
         runtime,
@@ -449,7 +449,7 @@ fn resolve_read_display<R: RetainedMailboxRuntime>(
     _own_inbox: bool,
     mutation_mode: DisplayMutationMode,
     mut selection: ReadSelectionState,
-) -> Result<ReadDisplayState, AtmError> {
+) -> Result<ReadDisplayState, Error> {
     let summary = ReadSelectionSummary {
         match_count: selection.selected.len(),
         selected_message_id: selection
@@ -503,7 +503,7 @@ fn wait_for_selection_candidates<R: RetainedMailboxRuntime>(
     seen_watermark: Option<IsoTimestamp>,
     contains_needle: Option<&str>,
     timeout_secs: u64,
-) -> Result<WaitedSelection, AtmError> {
+) -> Result<WaitedSelection, Error> {
     let wait_satisfied = wait::wait_for_eligible_message(
         timeout_secs,
         || {
@@ -558,7 +558,7 @@ fn build_unmodified_read_display<R: RetainedMailboxRuntime>(
     target: &crate::mailbox::source::ResolvedTarget,
     selection: ReadSelectionState,
     summary: ReadSelectionSummary,
-) -> Result<ReadDisplayState, AtmError> {
+) -> Result<ReadDisplayState, Error> {
     let output_message = output_messages_from_metadata_selection(
         runtime,
         &query.mailbox.home_dir,
@@ -590,7 +590,7 @@ fn build_mutated_read_display<R: RetainedMailboxRuntime>(
     selection: ReadSelectionState,
     summary: ReadSelectionSummary,
     mutation_applied: bool,
-) -> Result<ReadDisplayState, AtmError> {
+) -> Result<ReadDisplayState, Error> {
     let refreshed_rows = load_checked_read_metadata(
         runtime,
         &query.mailbox.home_dir,
@@ -646,7 +646,7 @@ fn resolve_read_context<R: RetainedServiceRuntime>(
     query: &ReadQuery,
     runtime: &R,
     owner_only: bool,
-) -> Result<ReadRuntimeContext, AtmError> {
+) -> Result<ReadRuntimeContext, Error> {
     let config = runtime.load_config(&query.mailbox.current_dir)?;
     let actor = query.caller_identity.clone();
     let actor_team = Some(query.caller_team.clone());
@@ -682,14 +682,14 @@ fn ensure_owner_only_read_target(
     actor: &AgentName,
     actor_team: &TeamName,
     target: &crate::mailbox::source::ResolvedTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if target.explicit
         && (!actor.as_str().eq_ignore_ascii_case(target.agent.as_str())
             || !actor_team
                 .as_str()
                 .eq_ignore_ascii_case(target.team.as_str()))
     {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "owner-only `atm read` may not target '{}' in team '{}'; run the command as the mailbox owner or use `atm peek --as` for inspection",
             target.agent, target.team
         )));
@@ -699,13 +699,10 @@ fn ensure_owner_only_read_target(
 }
 
 #[cfg(any(test, feature = "test-utils"))]
-fn message_key_for_classified(
-    message: &ClassifiedMessage,
-) -> Result<boundary::MessageKey, AtmError> {
-    let message_id = message
-        .envelope
-        .message_id
-        .ok_or_else(|| AtmError::validation("read message is missing a message_id"))?;
+fn message_key_for_classified(message: &ClassifiedMessage) -> Result<boundary::MessageKey, Error> {
+    let message_id = message.envelope.message_id.ok_or_else(|| {
+        atm_error::atm_message_validation_failed_default("read message is missing a message_id")
+    })?;
     Ok(boundary::MessageKey::from(message_id))
 }
 
@@ -715,7 +712,7 @@ fn load_checked_read_metadata(
     home_dir: &Path,
     team: &TeamName,
     agent: &AgentName,
-) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
+) -> Result<Vec<boundary::MailboxMetadataRow>, Error> {
     let metadata_rows = runtime.query_mailbox_metadata_rows(home_dir, team, agent, None)?;
     Ok(metadata_rows)
 }
@@ -729,7 +726,7 @@ fn output_messages_from_metadata_selection<R: RetainedMailboxRuntime>(
     metadata_rows: &[boundary::MailboxMetadataRow],
     selected: &[ClassifiedMessage],
     exact_message_id: Option<AtmMessageId>,
-) -> Result<Vec<ClassifiedMessage>, AtmError> {
+) -> Result<Vec<ClassifiedMessage>, Error> {
     selected
         .iter()
         .map(|selected_message| {
@@ -752,7 +749,7 @@ fn apply_display_mutations_to_store<R: RetainedMailboxRuntime>(
     team: &TeamName,
     agent: &AgentName,
     displayed_messages: &[ClassifiedMessage],
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let mut changed = false;
     let now = IsoTimestamp::now();
 
@@ -846,7 +843,6 @@ mod tests {
         peek_mail_with_runtime_impl, read_mail_with_runtime_impl, state,
     };
     use crate::boundary::{self, MessageKey, RosterEntry, RosterHarness, RosterMemberKind};
-    use crate::error::AtmError;
     use crate::mailbox::source::SourcedMessage;
     use crate::observability::NullObservability;
     use crate::read::selection;
@@ -859,6 +855,7 @@ mod tests {
     use crate::test_support::{TEST_SENDER, TEST_TEAM};
     use crate::threading::ThreadIndex;
     use crate::types::{AgentName, ChatId, CommandAction, IsoTimestamp, ReadSelection, TeamName};
+    use sc_error::Error;
 
     #[test]
     fn read_ingress_canonicalizes_alias_caller_target_and_from_filter() {
@@ -1225,7 +1222,7 @@ mod tests {
         fn load_config(
             &self,
             _current_dir: &Path,
-        ) -> Result<Option<crate::config::AtmConfig>, crate::error::AtmError> {
+        ) -> Result<Option<crate::config::AtmConfig>, Error> {
             Ok(None)
         }
 
@@ -1234,7 +1231,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<PathBuf, crate::error::AtmError> {
+        ) -> Result<PathBuf, Error> {
             unreachable!("read roster-truth tests do not resolve inbox paths")
         }
 
@@ -1243,7 +1240,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<Option<IsoTimestamp>, crate::error::AtmError> {
+        ) -> Result<Option<IsoTimestamp>, Error> {
             Ok(None)
         }
 
@@ -1253,7 +1250,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _timestamp: IsoTimestamp,
-        ) -> Result<(), crate::error::AtmError> {
+        ) -> Result<(), Error> {
             self.save_seen_watermark_count
                 .fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -1263,7 +1260,7 @@ mod tests {
             &self,
             _recipient: &crate::delivery_policy::DeliveryRecipientSnapshot,
             _messages: &[InboxMessage],
-        ) -> Result<(), crate::error::AtmError> {
+        ) -> Result<(), Error> {
             unreachable!("read roster-truth tests do not route outbound payloads")
         }
 
@@ -1294,7 +1291,7 @@ mod tests {
             &self,
             _source: &atm_storage::contract::AcknowledgementSource,
             _builder: std::sync::Arc<dyn atm_storage::contract::AcknowledgementReplyBuilder>,
-        ) -> Result<atm_storage::contract::AcknowledgementCommit, crate::error::AtmError> {
+        ) -> Result<atm_storage::contract::AcknowledgementCommit, Error> {
             unreachable!("read roster-truth tests do not admit acknowledgements")
         }
 
@@ -1303,10 +1300,8 @@ mod tests {
             _home_dir: &Path,
             _record: boundary::Message,
             _provenance: atm_storage::MessageWriteOrigin,
-        ) -> Result<
-            atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
-            crate::error::AtmError,
-        > {
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error>
+        {
             unreachable!("read roster-truth tests do not admit messages")
         }
 
@@ -1316,7 +1311,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _limit: Option<usize>,
-        ) -> Result<Vec<boundary::MailboxMetadataRow>, crate::error::AtmError> {
+        ) -> Result<Vec<boundary::MailboxMetadataRow>, Error> {
             if let Some(batches) = &self.metadata_row_batches {
                 let index = self
                     .query_mailbox_metadata_rows_count
@@ -1335,28 +1330,22 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             message_key: &boundary::MessageKey,
-        ) -> Result<Option<boundary::Message>, crate::error::AtmError> {
+        ) -> Result<Option<boundary::Message>, Error> {
             self.load_message_record_count
                 .fetch_add(1, Ordering::SeqCst);
             if self.fail_load_message_record {
-                return Err(AtmError::mailbox_read(
+                return Err(atm_error::atm_mailbox_read_failed(
                     "simulated durable reload failure during contains filtering",
                 ));
             }
             Ok(self.message_records.get(message_key).cloned())
         }
 
-        fn persist_message_record(
-            &self,
-            _record: boundary::Message,
-        ) -> Result<(), crate::error::AtmError> {
+        fn persist_message_record(&self, _record: boundary::Message) -> Result<(), Error> {
             unreachable!("read roster-truth tests do not persist message records")
         }
 
-        fn persist_message_state(
-            &self,
-            _state: boundary::MailMessageState,
-        ) -> Result<(), crate::error::AtmError> {
+        fn persist_message_state(&self, _state: boundary::MailMessageState) -> Result<(), Error> {
             self.persist_message_state_count
                 .fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -1597,7 +1586,7 @@ mod tests {
         )
         .expect_err("invalid target");
 
-        assert!(error.message().contains("agent name"));
+        assert!(atm_error::render(&error).contains("agent name"));
     }
 
     #[test]
@@ -1854,11 +1843,11 @@ mod tests {
         .expect_err("cross-agent owner-only read must fail");
 
         assert!(
-            error.code() == crate::error_codes::AtmErrorCode::MessageValidationFailed,
+            error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED),
             "{error:?}"
         );
         assert!(
-            error.message().contains("owner-only `atm read`"),
+            atm_error::render(&error).contains("owner-only `atm read`"),
             "{error:?}"
         );
     }
@@ -1885,11 +1874,8 @@ mod tests {
         )
         .expect_err("peek with explicit missing roster target must fail");
 
-        assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::AgentNotFound
-        );
-        assert!(error.message().contains("recipient"), "{error:?}");
+        assert!(error.is(atm_error::ATM_AGENT_NOT_FOUND));
+        assert!(atm_error::render(&error).contains("recipient"), "{error:?}");
     }
 
     #[test]
@@ -1932,11 +1918,8 @@ mod tests {
         let error = read_mail_with_runtime_impl(query, &NullObservability, &runtime)
             .expect_err("durable reload failure should surface");
 
-        assert!(
-            error.code() == crate::error_codes::AtmErrorCode::MailboxReadFailed,
-            "{error:?}"
-        );
-        assert!(error.message().contains("simulated durable reload failure"));
+        assert!(error.is(atm_error::ATM_MAILBOX_READ_FAILED), "{error:?}");
+        assert!(atm_error::render(&error).contains("simulated durable reload failure"));
     }
 
     #[test]

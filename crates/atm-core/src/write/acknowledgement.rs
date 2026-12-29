@@ -46,15 +46,17 @@ impl AtomicAcknowledgementBuilder {
         }
     }
 
-    fn take(&self) -> Result<AtomicAcknowledgementWrite, AtmError> {
+    fn take(&self) -> Result<AtomicAcknowledgementWrite, Error> {
         self.built
             .lock()
             .map_err(|_| {
-                AtmError::daemon_unavailable("acknowledgement builder state lock poisoned")
+                atm_error::atm_daemon_unavailable_default(
+                    "acknowledgement builder state lock poisoned",
+                )
             })?
             .take()
             .ok_or_else(|| {
-                AtmError::daemon_unavailable(
+                atm_error::atm_daemon_unavailable_default(
                     "acknowledgement transaction completed without a reply",
                 )
             })
@@ -62,7 +64,7 @@ impl AtomicAcknowledgementBuilder {
 }
 
 impl AcknowledgementReplyBuilder for AtomicAcknowledgementBuilder {
-    fn build_reply(&self, source: &StoredMessage) -> Result<StoredMessage, AtmError> {
+    fn build_reply(&self, source: &StoredMessage) -> Result<StoredMessage, Error> {
         let built = match &self.kind {
             AtomicAcknowledgementKind::Local(request) => {
                 let actor = request.caller_identity.clone();
@@ -92,7 +94,9 @@ impl AcknowledgementReplyBuilder for AtomicAcknowledgementBuilder {
             }
             AtomicAcknowledgementKind::Received(request) => {
                 let target = request.to.clone().ok_or_else(|| {
-                    AtmError::validation("received peer acknowledgement is missing a destination")
+                    atm_error::atm_message_validation_failed_default(
+                        "received peer acknowledgement is missing a destination",
+                    )
                 })?;
                 let actor = target.agent().clone();
                 let team = target
@@ -102,12 +106,14 @@ impl AcknowledgementReplyBuilder for AtomicAcknowledgementBuilder {
                 let reply_target =
                     ReplyTarget::new(actor.clone(), team.clone(), target.host().cloned());
                 let message_id = request.acknowledges_message_id.ok_or_else(|| {
-                    AtmError::validation("acknowledgement write is missing acknowledges_message_id")
+                    atm_error::atm_message_validation_failed_default(
+                        "acknowledgement write is missing acknowledges_message_id",
+                    )
                 })?;
                 let reply_text = match &request.message_source {
                     SendMessageSource::Inline(value) => value.clone(),
                     SendMessageSource::File { .. } | SendMessageSource::Template(_) => {
-                        return Err(AtmError::validation(
+                        return Err(atm_error::atm_message_validation_failed_default(
                             "acknowledgement reply body must be inline",
                         ));
                     }
@@ -124,7 +130,7 @@ impl AcknowledgementReplyBuilder for AtomicAcknowledgementBuilder {
             }
         };
         let mut slot = self.built.lock().map_err(|_| {
-            AtmError::daemon_unavailable("acknowledgement builder state lock poisoned")
+            atm_error::atm_daemon_unavailable_default("acknowledgement builder state lock poisoned")
         })?;
         *slot = Some(built.clone());
         Ok(built.reply)
@@ -136,7 +142,7 @@ pub(crate) fn admit_acknowledgement_write<
 >(
     mut request: SendRequest,
     runtime: &R,
-) -> Result<AtomicAcknowledgementWrite, AtmError> {
+) -> Result<AtomicAcknowledgementWrite, Error> {
     canonicalize_local_acknowledgement_caller(runtime, &mut request);
     let provenance = validate_write_provenance(
         if request.to.is_some() {
@@ -153,12 +159,14 @@ pub(crate) fn admit_acknowledgement_write<
     )?;
     let (source, builder) = if let Some(target) = request.to.as_ref() {
         if !provenance.is_authenticated_peer() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "acknowledgement write must not include a client-supplied destination",
             ));
         }
         let message_id = request.acknowledges_message_id.ok_or_else(|| {
-            AtmError::validation("acknowledgement write is missing acknowledges_message_id")
+            atm_error::atm_message_validation_failed_default(
+                "acknowledgement write is missing acknowledges_message_id",
+            )
         })?;
         let team = target
             .team()
@@ -206,7 +214,7 @@ pub(crate) async fn admit_acknowledgement_write_async(
     mut request: SendRequest,
     runtime: &LocalServiceRuntime,
     origin: atm_storage::MessageWriteOrigin,
-) -> Result<atm_storage::CommittedTaskWrite<AtomicAcknowledgementWrite>, AtmError> {
+) -> Result<atm_storage::CommittedTaskWrite<AtomicAcknowledgementWrite>, Error> {
     canonicalize_local_acknowledgement_caller(runtime, &mut request);
     let provenance = validate_write_provenance(
         if request.to.is_some() {
@@ -223,12 +231,14 @@ pub(crate) async fn admit_acknowledgement_write_async(
     )?;
     let (source, builder) = if let Some(target) = request.to.as_ref() {
         if !provenance.is_authenticated_peer() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "acknowledgement write must not include a client-supplied destination",
             ));
         }
         let message_id = request.acknowledges_message_id.ok_or_else(|| {
-            AtmError::validation("acknowledgement write is missing acknowledges_message_id")
+            atm_error::atm_message_validation_failed_default(
+                "acknowledgement write is missing acknowledges_message_id",
+            )
         })?;
         let team = target
             .team()
@@ -306,18 +316,20 @@ pub(crate) fn build_atomic_acknowledgement(
     reply_text: String,
     acknowledged_message_id: AtmMessageId,
     source_task_id: Option<TaskId>,
-) -> Result<AtomicAcknowledgementWrite, AtmError> {
+) -> Result<AtomicAcknowledgementWrite, Error> {
     if canonical_request.authenticated_source_host.is_none()
         && reply_target.host.is_none()
         && actor == reply_target.agent
         && team == reply_target.team
     {
-        return Err(AtmError::self_addressed_send_invalid(format!(
+        return Err(atm_error::atm_self_addressed_send_invalid(format!(
             "self-addressed messages are invalid ATM input: '{actor}@{team}' may not send to itself"
         )));
     }
     let destination = canonical_request.to.as_ref().ok_or_else(|| {
-        AtmError::validation("acknowledgement reply is missing a canonical destination")
+        atm_error::atm_message_validation_failed_default(
+            "acknowledgement reply is missing a canonical destination",
+        )
     })?;
     let message_id = canonical_request.origin_message_id.unwrap_or_default();
     let timestamp = canonical_request
@@ -350,7 +362,9 @@ pub(crate) fn build_atomic_acknowledgement(
     persist_direct_peer_target(&canonical_request, destination, &mut envelope);
     let reply = StoredMessage {
         team: destination.team().cloned().ok_or_else(|| {
-            AtmError::validation("acknowledgement reply destination is missing a team")
+            atm_error::atm_message_validation_failed_default(
+                "acknowledgement reply destination is missing a team",
+            )
         })?,
         agent: destination.agent().clone(),
         message_key: MessageKey::from(message_id),
@@ -384,7 +398,7 @@ fn persist_direct_peer_target(
 fn reply_target_from_source(
     source: &InboxMessage,
     current_team: &TeamName,
-) -> Result<ReplyTarget, AtmError> {
+) -> Result<ReplyTarget, Error> {
     let team = source
         .source_team
         .clone()
@@ -405,7 +419,7 @@ impl ResolvedAcknowledgement {
         _runtime: &R,
         observability: &dyn ObservabilityPort,
         send_outcome: SendOutcome,
-    ) -> Result<AckOutcome, AtmError> {
+    ) -> Result<AckOutcome, Error> {
         let outcome = AckOutcome {
             action: CommandAction::Ack,
             team: self.team.clone(),
@@ -436,7 +450,7 @@ pub(crate) fn canonical_ack_write_request(
     team: &TeamName,
     target: &ReplyTarget,
     source: &boundary::Message,
-) -> Result<SendRequest, AtmError> {
+) -> Result<SendRequest, Error> {
     Ok(SendRequest {
         placement: None,
         task_op: None,
@@ -480,10 +494,10 @@ fn ensure_roster_member_exists<R: RetainedServiceRuntime>(
     team: &TeamName,
     agent: &AgentName,
     recovery: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if runtime.load_roster_member(team, agent).is_none() {
-        return Err(AtmError::new(
-            crate::error_codes::AtmErrorCode::AgentNotFound,
+        return Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_AGENT_NOT_FOUND,
             format!("agent '{agent}' was not found in team '{team}'\n  Recovery: {recovery}"),
         ));
     }
@@ -492,7 +506,7 @@ fn ensure_roster_member_exists<R: RetainedServiceRuntime>(
 
 pub(crate) fn reply_target_host(
     source: &InboxMessage,
-) -> Result<Option<crate::types::HostName>, AtmError> {
+) -> Result<Option<crate::types::HostName>, Error> {
     let authenticated = authenticated_source_host(source)?;
     let outbound = peer_delivery_target(source)?;
     let validated = validate_write_provenance(
@@ -532,6 +546,6 @@ fn record_ack_telemetry(
         error_code: None,
         error_message: None,
     }) {
-        tracing::warn!(%error, command = "ack", "failed to emit acknowledgement telemetry");
+        tracing::warn!(error = %atm_error::render(&error), command = "ack", "failed to emit acknowledgement telemetry");
     }
 }

@@ -6,16 +6,24 @@
 
 use std::{fmt, num::NonZeroU16, sync::Arc, time::Duration};
 
+use atm_error::{
+    atm_certificate_operation_failed as certificate_error,
+    atm_peer_authentication_failed as peer_auth_error,
+    atm_peer_config_validation_failed as peer_config_error,
+    atm_transport_protocol_failed as protocol_error, atm_transport_timeout as timeout_error,
+};
 use atm_storage::{
-    AtmError, HostName, HttpsInterface, PeerConfigStore, PinnedClientVerifier, TlsIdentity,
-    TrustedPeer, TrustedPeerCatalogAudit, certificate_fingerprint, certificate_valid_now,
-    install_tls_provider, normalize_fingerprint,
+    HostName, HttpsInterface, PeerConfigStore, PinnedClientVerifier, TlsIdentity, TrustedPeer,
+    TrustedPeerCatalogAudit, certificate_fingerprint, certificate_valid_now, install_tls_provider,
+    normalize_fingerprint,
 };
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, Error, ServerConfig, SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, ServerConfig,
+    SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
+use sc_error::Error;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -103,7 +111,7 @@ impl MtlsPeerStreamAdapter {
     /// This is the convenience default used by every normal daemon launch;
     /// see [`Self::from_peer_config_with_policy`] for the explicit,
     /// testing/benchmarking-only skip opt-out.
-    pub fn from_peer_config(store: &(dyn PeerConfigStore + Send + Sync)) -> Result<Self, AtmError> {
+    pub fn from_peer_config(store: &(dyn PeerConfigStore + Send + Sync)) -> Result<Self, Error> {
         Self::from_peer_config_with_policy(store, LegacyLiteralIpPolicy::FailClosed)
     }
 
@@ -111,7 +119,7 @@ impl MtlsPeerStreamAdapter {
     /// plane under an explicit legacy literal-IP admission `policy`.
     ///
     /// # Errors
-    /// Returns [`AtmError`] when the daemon has no enabled peer interface, no
+    /// Returns [`sc_error::Error`] when the daemon has no enabled peer interface, no
     /// valid local identity, or (under [`LegacyLiteralIpPolicy::FailClosed`])
     /// any enabled trusted peer uses a literal-IP authority. The error names
     /// every offending host and carries the exact `atm peer trust migrate`
@@ -119,20 +127,20 @@ impl MtlsPeerStreamAdapter {
     pub fn from_peer_config_with_policy(
         store: &(dyn PeerConfigStore + Send + Sync),
         policy: LegacyLiteralIpPolicy,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let interfaces = store.list_interfaces()?;
         let has_enabled_interface = interfaces.iter().any(|interface| interface.enabled);
         if !has_enabled_interface {
-            return Err(AtmError::peer_config_validation(
+            return Err(peer_config_error(
                 "mTLS requires one enabled peer interface",
             ));
         }
-        let certificate = store.local_certificate()?.ok_or_else(|| {
-            AtmError::peer_config_validation("mTLS requires a configured local identity")
-        })?;
+        let certificate = store
+            .local_certificate()?
+            .ok_or_else(|| peer_config_error("mTLS requires a configured local identity"))?;
         let identity = TlsIdentity::load(&certificate).map_err(|error| {
-            AtmError::certificate_operation("configured mTLS identity is invalid")
-                .with_cause(error.detail())
+            certificate_error("configured mTLS identity is invalid")
+                .with_source(error.fields().message)
         })?;
         let trusted_peers = Self::admit_trusted_peers(store.list_trusted_peers()?, policy)?;
         for (host, port) in loopback_port_collisions(&trusted_peers, &interfaces) {
@@ -153,7 +161,7 @@ impl MtlsPeerStreamAdapter {
                     config: Arc::new(Self::build_client_config(&identity, peer)?),
                 })
             })
-            .collect::<Result<Vec<_>, AtmError>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         let client_verifier = Arc::new(PinnedClientVerifier::new(trusted_peers));
         let server_config = Arc::new(Self::build_server_config(
             &identity,
@@ -175,7 +183,7 @@ impl MtlsPeerStreamAdapter {
     fn admit_trusted_peers(
         trusted_peers: Vec<TrustedPeer>,
         policy: LegacyLiteralIpPolicy,
-    ) -> Result<Vec<TrustedPeer>, AtmError> {
+    ) -> Result<Vec<TrustedPeer>, Error> {
         let audit = TrustedPeerCatalogAudit::from_peers(&trusted_peers);
         warn_disabled_legacy_literal_ip_rows(&audit);
         if audit.legacy_literal_enabled_hosts().is_empty() {
@@ -205,24 +213,22 @@ impl MtlsPeerStreamAdapter {
         &self,
         tcp: TcpStream,
         peer: &HostName,
-    ) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>, AtmError> {
+    ) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>, Error> {
         let port = tcp
             .peer_addr()
             .map_err(|error| {
-                AtmError::peer_authentication("peer stream address unavailable")
-                    .with_cause(error.to_string())
+                peer_auth_error("peer stream address unavailable").with_source(error.to_string())
             })?
             .port();
-        let port = NonZeroU16::new(port)
-            .ok_or_else(|| AtmError::peer_authentication("peer stream has invalid port"))?;
+        let port =
+            NonZeroU16::new(port).ok_or_else(|| peer_auth_error("peer stream has invalid port"))?;
         let config = self.client_config_for(peer, port)?;
-        let server_name = ServerName::try_from(peer.as_str().to_owned()).map_err(|_| {
-            AtmError::peer_authentication("configured peer hostname is not valid for mTLS")
-        })?;
+        let server_name = ServerName::try_from(peer.as_str().to_owned())
+            .map_err(|_| peer_auth_error("configured peer hostname is not valid for mTLS"))?;
         let connector = TlsConnector::from(Arc::clone(config));
         timeout(self.handshake_timeout, connector.connect(server_name, tcp))
             .await
-            .map_err(|_| AtmError::transport_timeout("mTLS peer handshake deadline expired"))?
+            .map_err(|_| timeout_error("mTLS peer handshake deadline expired"))?
             .map(TlsStream::Client)
             .map_err(outbound_handshake_error)
     }
@@ -231,18 +237,18 @@ impl MtlsPeerStreamAdapter {
     pub async fn accept(
         &self,
         tcp: TcpStream,
-    ) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>, AtmError> {
+    ) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>, Error> {
         self.accept_server(tcp).await.map(TlsStream::Server)
     }
 
     async fn accept_server(
         &self,
         tcp: TcpStream,
-    ) -> Result<tokio_rustls::server::TlsStream<TcpStream>, AtmError> {
+    ) -> Result<tokio_rustls::server::TlsStream<TcpStream>, Error> {
         let acceptor = TlsAcceptor::from(Arc::clone(&self.server_config));
         timeout(self.handshake_timeout, acceptor.accept(tcp))
             .await
-            .map_err(|_| AtmError::transport_timeout("mTLS peer handshake deadline expired"))?
+            .map_err(|_| timeout_error("mTLS peer handshake deadline expired"))?
             .map_err(inbound_handshake_error)
     }
 
@@ -252,7 +258,7 @@ impl MtlsPeerStreamAdapter {
     pub async fn accept_with_peer(
         &self,
         tcp: TcpStream,
-    ) -> Result<(impl AsyncRead + AsyncWrite + Send + Unpin + use<>, HostName), AtmError> {
+    ) -> Result<(impl AsyncRead + AsyncWrite + Send + Unpin + use<>, HostName), Error> {
         let stream = self.accept_server(tcp).await?;
         let source_host = self
             .client_verifier
@@ -264,13 +270,13 @@ impl MtlsPeerStreamAdapter {
         &self,
         peer: &HostName,
         port: NonZeroU16,
-    ) -> Result<&Arc<ClientConfig>, AtmError> {
+    ) -> Result<&Arc<ClientConfig>, Error> {
         self.client_configs
             .iter()
             .find(|candidate| candidate.authority == *peer && candidate.https_port == port)
             .map(|candidate| &candidate.config)
             .ok_or_else(|| {
-                AtmError::peer_authentication(
+                peer_auth_error(
                     "peer is not an enabled exact mTLS authority; plaintext fallback is forbidden",
                 )
             })
@@ -279,8 +285,12 @@ impl MtlsPeerStreamAdapter {
     fn build_client_config(
         identity: &TlsIdentity,
         peer: &TrustedPeer,
-    ) -> Result<ClientConfig, AtmError> {
-        ClientConfig::builder()
+    ) -> Result<ClientConfig, Error> {
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|source| {
+                certificate_error("invalid mTLS protocol versions").with_source(source)
+            })?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(PinnedServerVerifier::new(peer)?))
             .with_client_auth_cert(
@@ -288,28 +298,28 @@ impl MtlsPeerStreamAdapter {
                 identity.private_key().clone_key(),
             )
             .map_err(|source| {
-                AtmError::certificate_operation(
-                    "configured mTLS identity cannot authenticate clients",
-                )
-                .with_cause(source)
+                certificate_error("configured mTLS identity cannot authenticate clients")
+                    .with_source(source)
             })
     }
 
     fn build_server_config(
         identity: &TlsIdentity,
         client_verifier: Arc<PinnedClientVerifier>,
-    ) -> Result<ServerConfig, AtmError> {
-        ServerConfig::builder()
+    ) -> Result<ServerConfig, Error> {
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|source| {
+                certificate_error("invalid mTLS protocol versions").with_source(source)
+            })?
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(
                 identity.certificates().to_vec(),
                 identity.private_key().clone_key(),
             )
             .map_err(|source| {
-                AtmError::certificate_operation(
-                    "configured mTLS identity cannot authenticate peers",
-                )
-                .with_cause(source)
+                certificate_error("configured mTLS identity cannot authenticate peers")
+                    .with_source(source)
             })
     }
 }
@@ -318,20 +328,20 @@ impl MtlsPeerStreamAdapter {
 /// literal-IP trusted-peer rows. The message names every offending host and
 /// the cause carries the exact migrate/revoke remediation commands, so an
 /// operator never needs a manual SQLite edit to recover.
-fn legacy_literal_ip_fail_closed_error(audit: &TrustedPeerCatalogAudit) -> AtmError {
+fn legacy_literal_ip_fail_closed_error(audit: &TrustedPeerCatalogAudit) -> Error {
     let hosts = audit
         .legacy_literal_enabled_hosts()
         .iter()
         .map(HostName::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    AtmError::peer_config_validation(format!(
+    peer_config_error(format!(
         "mTLS peer authority must use a durable hostname rather than a literal IP; \
          enabled legacy literal-IP trusted peer(s) block startup: {hosts}. Migrate or \
          revoke each row (see cause), or set {LEGACY_LITERAL_IP_SKIP_ENV_VAR}=1 to skip \
          them for testing/benchmarking only."
     ))
-    .with_cause(audit.remediation_text())
+    .with_source(audit.remediation_text())
 }
 
 /// Emits one `tracing::warn!` naming every disabled legacy literal-IP row.
@@ -371,33 +381,29 @@ fn warn_skipped_legacy_literal_ip_rows(audit: &TrustedPeerCatalogAudit) {
     );
 }
 
-fn outbound_handshake_error(source: std::io::Error) -> AtmError {
+fn outbound_handshake_error(source: std::io::Error) -> Error {
     if is_certificate_authentication_error(&source) {
-        AtmError::peer_authentication(
-            "mTLS peer certificate did not satisfy the configured hostname or pin",
-        )
+        peer_auth_error("mTLS peer certificate did not satisfy the configured hostname or pin")
     } else {
-        AtmError::transport_protocol("mTLS peer handshake failed before application processing")
-            .with_cause(source)
+        protocol_error("mTLS peer handshake failed before application processing")
+            .with_source(source)
     }
 }
 
-fn inbound_handshake_error(source: std::io::Error) -> AtmError {
+fn inbound_handshake_error(source: std::io::Error) -> Error {
     if is_certificate_authentication_error(&source) {
-        AtmError::peer_authentication(
-            "mTLS client certificate did not satisfy the configured trust record",
-        )
+        peer_auth_error("mTLS client certificate did not satisfy the configured trust record")
     } else {
-        AtmError::transport_protocol("mTLS client handshake failed before application processing")
-            .with_cause(source)
+        protocol_error("mTLS client handshake failed before application processing")
+            .with_source(source)
     }
 }
 
 fn is_certificate_authentication_error(source: &std::io::Error) -> bool {
     source
         .get_ref()
-        .and_then(|cause| cause.downcast_ref::<Error>())
-        .is_some_and(|cause| matches!(cause, Error::InvalidCertificate(_)))
+        .and_then(|cause| cause.downcast_ref::<TlsError>())
+        .is_some_and(|cause| matches!(cause, TlsError::InvalidCertificate(_)))
 }
 
 /// Exact fingerprint verifier for the selected outbound peer. The registered
@@ -411,16 +417,17 @@ struct PinnedServerVerifier {
 }
 
 impl PinnedServerVerifier {
-    fn new(peer: &TrustedPeer) -> Result<Self, AtmError> {
+    fn new(peer: &TrustedPeer) -> Result<Self, Error> {
         if !peer.host.is_durable_hostname() {
-            return Err(AtmError::peer_authentication(
+            return Err(peer_auth_error(
                 "mTLS peer authority must use a durable hostname rather than a literal IP",
             ));
         }
         Ok(Self {
             hostname: peer.host.as_str().to_owned(),
             fingerprint: normalize_fingerprint(peer.fingerprint.as_str()),
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
         })
     }
 }
@@ -433,7 +440,7 @@ impl ServerCertVerifier for PinnedServerVerifier {
         server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         _now: UnixTime,
-    ) -> Result<ServerCertVerified, Error> {
+    ) -> Result<ServerCertVerified, TlsError> {
         let presented_name = server_name.to_str();
         if certificate_valid_now(end_entity).is_err()
             || presented_name != self.hostname
@@ -449,7 +456,7 @@ impl ServerCertVerifier for PinnedServerVerifier {
         message: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
+    ) -> Result<HandshakeSignatureValid, TlsError> {
         rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
     }
 
@@ -458,7 +465,7 @@ impl ServerCertVerifier for PinnedServerVerifier {
         message: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
+    ) -> Result<HandshakeSignatureValid, TlsError> {
         rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
 
@@ -485,31 +492,31 @@ mod tests {
     }
     impl atm_storage::contract::sealed::Sealed for TestStore {}
     impl PeerConfigStore for TestStore {
-        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, AtmError> {
+        fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, Error> {
             Ok(self.interfaces.clone())
         }
-        fn save_interface(&self, _: &HttpsInterface) -> Result<(), AtmError> {
+        fn save_interface(&self, _: &HttpsInterface) -> Result<(), Error> {
             unreachable!()
         }
-        fn remove_interface(&self, _: SocketAddr) -> Result<bool, AtmError> {
+        fn remove_interface(&self, _: SocketAddr) -> Result<bool, Error> {
             unreachable!()
         }
-        fn local_certificate(&self) -> Result<Option<LocalCertificate>, AtmError> {
+        fn local_certificate(&self) -> Result<Option<LocalCertificate>, Error> {
             Ok(self.certificate.clone())
         }
-        fn save_local_certificate(&self, _: &LocalCertificate) -> Result<(), AtmError> {
+        fn save_local_certificate(&self, _: &LocalCertificate) -> Result<(), Error> {
             unreachable!()
         }
-        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, AtmError> {
+        fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, Error> {
             Ok(self.peers.clone())
         }
-        fn trusted_peer(&self, _: &HostName) -> Result<Option<TrustedPeer>, AtmError> {
+        fn trusted_peer(&self, _: &HostName) -> Result<Option<TrustedPeer>, Error> {
             unreachable!()
         }
-        fn save_trusted_peer(&self, _: &TrustedPeer) -> Result<(), AtmError> {
+        fn save_trusted_peer(&self, _: &TrustedPeer) -> Result<(), Error> {
             unreachable!()
         }
-        fn remove_trusted_peer(&self, _: &HostName) -> Result<bool, AtmError> {
+        fn remove_trusted_peer(&self, _: &HostName) -> Result<bool, Error> {
             unreachable!()
         }
     }
@@ -523,7 +530,7 @@ mod tests {
             format!(
                 "{}{}",
                 generated.cert.pem(),
-                generated.key_pair.serialize_pem()
+                generated.signing_key.serialize_pem()
             ),
         )
         .expect("PEM");
@@ -692,7 +699,7 @@ mod tests {
             peers: vec![],
         })
         .expect_err("missing interface");
-        assert_eq!(error.code().as_str(), "ATM_PEER_CONFIG_VALIDATION_FAILED");
+        assert!(error.is(atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED));
     }
 
     #[test]
@@ -703,7 +710,7 @@ mod tests {
             peers: vec![],
         })
         .expect_err("missing identity");
-        assert_eq!(error.code().as_str(), "ATM_PEER_CONFIG_VALIDATION_FAILED");
+        assert!(error.is(atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED));
     }
 
     #[test]
@@ -721,7 +728,7 @@ mod tests {
         let error = adapter
             .client_config_for(&host, NonZeroU16::new(443).unwrap())
             .expect_err("disabled peer");
-        assert_eq!(error.code().as_str(), "ATM_PEER_AUTHENTICATION_FAILED");
+        assert!(error.is(atm_error::ATM_PEER_AUTHENTICATION_FAILED));
     }
 
     #[test]
@@ -738,7 +745,7 @@ mod tests {
         let error = adapter
             .client_config_for(&mismatched_host, NonZeroU16::new(443).unwrap())
             .expect_err("mismatched hostname");
-        assert_eq!(error.code().as_str(), "ATM_PEER_AUTHENTICATION_FAILED");
+        assert!(error.is(atm_error::ATM_PEER_AUTHENTICATION_FAILED));
     }
 
     #[test]
@@ -792,7 +799,7 @@ mod tests {
         let error = adapter
             .client_config_for(&localhost, NonZeroU16::new(43101).expect("port"))
             .expect_err("a different localhost port must not select the foreign pin");
-        assert_eq!(error.code().as_str(), "ATM_PEER_AUTHENTICATION_FAILED");
+        assert!(error.is(atm_error::ATM_PEER_AUTHENTICATION_FAILED));
         assert!(
             adapter
                 .client_config_for(&localhost, NonZeroU16::new(43102).expect("port"))
@@ -811,8 +818,8 @@ mod tests {
             peers: vec![],
         })
         .expect_err("bad key");
-        assert_eq!(error.code().as_str(), "ATM_CERTIFICATE_OPERATION_FAILED");
-        assert!(!error.message().contains("not a PEM bundle"));
+        assert!(error.is(atm_error::ATM_CERTIFICATE_OPERATION_FAILED));
+        assert!(!atm_error::render(&error).contains("not a PEM bundle"));
     }
 
     #[test]
@@ -824,7 +831,7 @@ mod tests {
             peers: vec![],
         })
         .expect_err("expired certificate");
-        assert_eq!(error.code().as_str(), "ATM_CERTIFICATE_OPERATION_FAILED");
+        assert!(error.is(atm_error::ATM_CERTIFICATE_OPERATION_FAILED));
     }
 
     #[test]
@@ -935,10 +942,7 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("untrusted client must not complete mTLS"),
         };
-        assert_eq!(
-            server_error.code().as_str(),
-            "ATM_PEER_AUTHENTICATION_FAILED"
-        );
+        assert!(server_error.is(atm_error::ATM_PEER_AUTHENTICATION_FAILED));
         // TLS 1.3 can let the client receive the server Finished before the
         // server observes and rejects its certificate. The authoritative
         // inbound decision above nevertheless fails before any stream is
@@ -978,7 +982,7 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("handshake deadline must fail"),
         };
-        assert_eq!(error.code().as_str(), "ATM_TRANSPORT_TIMEOUT");
+        assert!(error.is(atm_error::ATM_TRANSPORT_TIMEOUT));
         raw_client.abort();
     }
 
@@ -1008,7 +1012,7 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("malformed handshake must fail"),
         };
-        assert_eq!(error.code().as_str(), "ATM_TRANSPORT_PROTOCOL_FAILED");
+        assert!(error.is(atm_error::ATM_TRANSPORT_PROTOCOL_FAILED));
         raw_client.await.expect("raw client");
     }
 
@@ -1027,12 +1031,11 @@ mod tests {
             ],
         })
         .expect_err("enabled legacy literal-IP peer must fail closed");
-        assert_eq!(error.code().as_str(), "ATM_PEER_CONFIG_VALIDATION_FAILED");
-        assert!(error.message().contains("192.168.128.29"));
+        assert!(error.is(atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED));
+        assert!(atm_error::render(&error).contains("192.168.128.29"));
         assert!(
-            error
-                .cause()
-                .is_some_and(|cause| cause.contains("192.168.128.29"))
+            std::error::Error::source(&error)
+                .is_some_and(|cause| cause.to_string().contains("192.168.128.29"))
         );
     }
 
@@ -1089,6 +1092,6 @@ mod tests {
         let error = adapter
             .client_config_for(&literal_ip, NonZeroU16::new(443).unwrap())
             .expect_err("skipped literal-IP row must not be an authority");
-        assert_eq!(error.code().as_str(), "ATM_PEER_AUTHENTICATION_FAILED");
+        assert!(error.is(atm_error::ATM_PEER_AUTHENTICATION_FAILED));
     }
 }

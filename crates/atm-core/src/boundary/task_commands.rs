@@ -2,11 +2,11 @@ use async_trait::async_trait;
 
 use super::{HookName, TaskHook, TaskOp, sealed};
 use crate::api::{ApiRequest, ApiResponse, AuthenticatedIngress, RequestDeadline};
-use crate::error::AtmError;
 use crate::list::{ListQuery, TaskLedgerQuery};
 use crate::protocol::{RequestId, TaskMoveRequest};
 use crate::send::WriteRequest;
 use crate::types::{AgentName, HostName, TeamName};
+use sc_error::Error;
 
 #[derive(Clone, Debug)]
 pub struct TaskCallCtx {
@@ -35,16 +35,16 @@ pub struct TaskEvents(pub ListQuery);
 
 #[async_trait]
 pub trait TaskCommands: sealed::Sealed + Send + Sync {
-    async fn assign(&self, req: TaskAssign, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError>;
-    async fn start(&self, req: TaskStart, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError>;
-    async fn close(&self, req: TaskClose, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError>;
+    async fn assign(&self, req: TaskAssign, ctx: &TaskCallCtx) -> Result<ApiResponse, Error>;
+    async fn start(&self, req: TaskStart, ctx: &TaskCallCtx) -> Result<ApiResponse, Error>;
+    async fn close(&self, req: TaskClose, ctx: &TaskCallCtx) -> Result<ApiResponse, Error>;
     async fn move_task(
         &self,
         req: TaskMoveRequest,
         ctx: &TaskCallCtx,
-    ) -> Result<ApiResponse, AtmError>;
-    async fn list(&self, req: TaskList, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError>;
-    async fn events(&self, req: TaskEvents, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError>;
+    ) -> Result<ApiResponse, Error>;
+    async fn list(&self, req: TaskList, ctx: &TaskCallCtx) -> Result<ApiResponse, Error>;
+    async fn events(&self, req: TaskEvents, ctx: &TaskCallCtx) -> Result<ApiResponse, Error>;
 }
 
 #[derive(Clone, Debug)]
@@ -134,7 +134,7 @@ impl TaskCommand {
         self,
         commands: &dyn TaskCommands,
         ctx: &TaskCallCtx,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         match self {
             Self::Assign(request) => commands.assign(request, ctx).await,
             Self::Start(request) => commands.start(request, ctx).await,
@@ -158,7 +158,7 @@ impl sealed::Sealed for RecordingTaskCommands {}
 
 #[cfg(any(test, feature = "test-utils"))]
 impl RecordingTaskCommands {
-    fn record(&self, command: TaskCommand) -> Result<ApiResponse, AtmError> {
+    fn record(&self, command: TaskCommand) -> Result<ApiResponse, Error> {
         self.calls
             .lock()
             .expect("recording calls mutex poisoned")
@@ -168,10 +168,8 @@ impl RecordingTaskCommands {
             .expect("recording response mutex poisoned")
             .clone()
             .ok_or_else(|| {
-                AtmError::validation_with_recovery(
-                    "RecordingTaskCommands has no response",
-                    "set the test double's response before calling it",
-                )
+                atm_error::atm_message_validation_failed("RecordingTaskCommands has no response")
+                    .with_hint("set the test double's response before calling it")
             })
     }
 }
@@ -179,26 +177,26 @@ impl RecordingTaskCommands {
 #[cfg(any(test, feature = "test-utils"))]
 #[async_trait]
 impl TaskCommands for RecordingTaskCommands {
-    async fn assign(&self, req: TaskAssign, _ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn assign(&self, req: TaskAssign, _ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.record(TaskCommand::Assign(req))
     }
-    async fn start(&self, req: TaskStart, _ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn start(&self, req: TaskStart, _ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.record(TaskCommand::Start(req))
     }
-    async fn close(&self, req: TaskClose, _ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn close(&self, req: TaskClose, _ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.record(TaskCommand::Close(req))
     }
     async fn move_task(
         &self,
         req: TaskMoveRequest,
         _ctx: &TaskCallCtx,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         self.record(TaskCommand::Move(req))
     }
-    async fn list(&self, req: TaskList, _ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn list(&self, req: TaskList, _ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.record(TaskCommand::List(req))
     }
-    async fn events(&self, req: TaskEvents, _ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn events(&self, req: TaskEvents, _ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.record(TaskCommand::Events(req))
     }
 }
@@ -443,7 +441,7 @@ mod tests {
             request_id: RequestId::new(1).unwrap(),
         };
         for command in commands_to_call {
-            let mut future = Box::pin(command.call(&commands, &ctx));
+            let mut future = std::pin::pin!(command.call(&commands, &ctx));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(matches!(
                 std::future::Future::poll(future.as_mut(), &mut context),

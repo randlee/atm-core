@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::delivery_channel::HerdrSession;
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
+
 use crate::types::AgentName;
 
 use super::DoctorFinding;
@@ -50,27 +50,27 @@ impl HerdrEndpointDisplay {
         root: HerdrEndpointDisplayRoot,
         relative: &Path,
         named_pipe: bool,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let components = relative
             .components()
             .map(|component| match component {
                 Component::Normal(component) => {
                     component.to_str().map(str::to_owned).ok_or_else(|| {
-                        AtmError::new(
-                            AtmErrorCode::ConfigParseFailed,
+                        atm_error::from_code_with_defaults(
+                            atm_error::ATM_CONFIG_PARSE_FAILED,
                             "Herdr endpoint contains a non-Unicode component",
                         )
                     })
                 }
-                _ => Err(AtmError::new(
-                    AtmErrorCode::ConfigParseFailed,
+                _ => Err(atm_error::from_code_with_defaults(
+                    atm_error::ATM_CONFIG_PARSE_FAILED,
                     "Herdr endpoint must contain only relative normal components",
                 )),
             })
             .collect::<Result<Vec<_>, _>>()?;
         if components.is_empty() {
-            return Err(AtmError::new(
-                AtmErrorCode::ConfigParseFailed,
+            return Err(atm_error::from_code_with_defaults(
+                atm_error::ATM_CONFIG_PARSE_FAILED,
                 "Herdr endpoint must not be empty",
             ));
         }
@@ -102,7 +102,7 @@ impl HerdrEndpointDisplay {
 }
 
 impl TryFrom<String> for HerdrEndpointDisplay {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let display = value.strip_prefix(r"\\.\pipe\").unwrap_or(&value);
@@ -120,7 +120,7 @@ impl TryFrom<String> for HerdrEndpointDisplay {
                     || component.contains('\\')
             })
         {
-            return Err(invalid_endpoint_display(&value));
+            return Err(invalid_endpoint_display(&value).into());
         }
         Ok(Self(value))
     }
@@ -132,9 +132,9 @@ impl From<HerdrEndpointDisplay> for String {
     }
 }
 
-fn invalid_endpoint_display(value: &str) -> AtmError {
-    AtmError::new(
-        AtmErrorCode::ConfigParseFailed,
+fn invalid_endpoint_display(value: &str) -> Error {
+    atm_error::from_code_with_defaults(
+        atm_error::ATM_CONFIG_PARSE_FAILED,
         format!("Herdr endpoint display is not a supported symbolic path: {value}"),
     )
 }
@@ -156,8 +156,14 @@ pub struct HerdrBinaryResolution {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HerdrPresenceOutcome {
     Visible,
-    Finding { finding: DoctorFinding },
-    Infrastructure { code: AtmErrorCode, detail: String },
+    Finding {
+        finding: DoctorFinding,
+    },
+    Infrastructure {
+        #[serde(with = "atm_error::code_serde")]
+        code: sc_error::Code,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,11 +174,11 @@ pub struct HerdrVersion {
 }
 
 impl HerdrVersion {
-    pub fn parse(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn parse(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let version = semver::Version::parse(&value).map_err(|_| {
-            AtmError::new(
-                AtmErrorCode::HerdrUnavailable,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_HERDR_UNAVAILABLE,
                 "Herdr returned an invalid semantic version",
             )
         })?;
@@ -194,10 +200,10 @@ impl HerdrVersion {
 }
 
 impl TryFrom<String> for HerdrVersion {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(value)
+        Self::parse(value).map_err(Into::into)
     }
 }
 
@@ -274,7 +280,8 @@ pub enum HerdrDoctorState {
         detail: String,
     },
     Other {
-        code: AtmErrorCode,
+        #[serde(with = "atm_error::code_serde")]
+        code: sc_error::Code,
         detail: String,
     },
 }
@@ -332,7 +339,6 @@ mod tests {
     use std::path::Path;
 
     use super::{HerdrEndpointDisplay, HerdrEndpointDisplayRoot, HerdrVersion};
-    use crate::error_codes::AtmErrorCode;
 
     #[test]
     fn endpoint_display_redacts_roots_and_keeps_only_normal_components() {
@@ -360,7 +366,7 @@ mod tests {
                 HerdrEndpointDisplay::from_relative(HerdrEndpointDisplayRoot::Home, invalid, false)
                     .expect_err("non-normal path must fail")
                     .code(),
-                AtmErrorCode::ConfigParseFailed
+                atm_error::ATM_CONFIG_PARSE_FAILED
             );
         }
     }

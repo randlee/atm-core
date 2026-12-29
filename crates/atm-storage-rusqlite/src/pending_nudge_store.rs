@@ -1,10 +1,10 @@
 use crate::shared_db::SharedDb;
 use atm_storage::contract::{MessageKey, NudgeClaim};
-use atm_storage::error::AtmError;
 use atm_storage::schema::AtmMessageId;
 use atm_storage::types::{IsoTimestamp, MemberKey};
 use atm_storage::{MAX_NUDGE_ATTEMPTS, PendingNudgeStore, next_reminder_due};
 use rusqlite::{OptionalExtension, Params, params};
+use sc_error::Error;
 use std::sync::Arc;
 
 /// A queue item is open while unread, or while an acknowledgement is owed.
@@ -23,11 +23,7 @@ impl SqlitePendingNudgeStore {
         Self { db }
     }
 
-    fn claim_at(
-        &self,
-        member: &MemberKey,
-        now: IsoTimestamp,
-    ) -> Result<Option<NudgeClaim>, AtmError> {
+    fn claim_at(&self, member: &MemberKey, now: IsoTimestamp) -> Result<Option<NudgeClaim>, Error> {
         self.db
             .with_transaction(|connection| self.claim_in_transaction(connection, member, now))
     }
@@ -37,7 +33,7 @@ impl SqlitePendingNudgeStore {
         connection: &rusqlite::Transaction<'_>,
         member: &MemberKey,
         now: IsoTimestamp,
-    ) -> Result<Option<NudgeClaim>, AtmError> {
+    ) -> Result<Option<NudgeClaim>, Error> {
         let at_raw = now.to_string();
         let next_due = next_reminder_due(now).to_string();
         connection
@@ -76,7 +72,7 @@ impl SqlitePendingNudgeStore {
         sql: &str,
         params: impl Params,
         context: &str,
-    ) -> Result<usize, AtmError> {
+    ) -> Result<usize, Error> {
         self.db.with_transaction(|connection| {
             connection
                 .execute(sql, params)
@@ -93,7 +89,7 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         member: &MemberKey,
         msg: &AtmMessageId,
         at: IsoTimestamp,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let message_key = MessageKey::from(*msg);
         let at_raw = at.to_string();
         // An IMMEDIATE transaction (rather than an ad-hoc connection) so
@@ -118,11 +114,11 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         .map(|changed| changed == 1)
     }
 
-    fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, AtmError> {
+    fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, Error> {
         self.claim_at(member, IsoTimestamp::now())
     }
 
-    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
+    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
         let message_key = MessageKey::from(claim.msg);
         let now = IsoTimestamp::now();
         let at_raw = now.to_string();
@@ -148,7 +144,7 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         ).map(|_| ())
     }
 
-    fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), AtmError> {
+    fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
         let message_key = MessageKey::from(claim.msg);
         let at_raw = IsoTimestamp::now().to_string();
         self.update_pending(
@@ -172,7 +168,7 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         member: &MemberKey,
         msg: &AtmMessageId,
         next_due: IsoTimestamp,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         let message_key = MessageKey::from(*msg);
         let next_due_raw = next_due.to_string();
         let now_raw = IsoTimestamp::now().to_string();
@@ -198,7 +194,7 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         &self,
         member: &MemberKey,
         claim: &NudgeClaim,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         // A message key is immutable. Matching the current claim attempt
         // prevents an old successful handoff from clearing a marker that a
         // retry/requeue has since replaced for that same message. Duplicate
@@ -230,7 +226,7 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         &self,
         member: &MemberKey,
         claim: &NudgeClaim,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let message_key = MessageKey::from(claim.msg);
         let now_raw = IsoTimestamp::now().to_string();
         self.update_pending(
@@ -253,7 +249,7 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         .map(|changed| changed == 1)
     }
 
-    fn list_pending_members(&self) -> Result<Vec<MemberKey>, AtmError> {
+    fn list_pending_members(&self) -> Result<Vec<MemberKey>, Error> {
         let db = Arc::clone(&self.db);
         self.db.read(move |connection| {
             let mut statement = connection
@@ -274,10 +270,10 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
                 let parsed = (|| {
                     let parsed_team = team
                         .parse()
-                        .map_err(|error: AtmError| ("team", error.to_string()))?;
+                        .map_err(|error: Error| ("team", atm_error::render(&error)))?;
                     let parsed_agent = agent
                         .parse()
-                        .map_err(|error: AtmError| ("agent", error.to_string()))?;
+                        .map_err(|error: Error| ("agent", atm_error::render(&error)))?;
                     Ok(MemberKey::new(parsed_team, parsed_agent))
                 })();
                 if let Some(member) =
@@ -517,7 +513,7 @@ mod tests {
                        ('test-team', '../bad', 'bad-2', 0, '2026-01-01T00:00:00Z');
                 PRAGMA foreign_keys = ON;",
                 )
-                .map_err(|e| atm_storage::AtmError::validation(e.to_string()))?;
+                .map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))?;
             Ok(())
         })
         .unwrap();
@@ -1061,6 +1057,7 @@ mod tests {
     #[test]
     fn two_concurrent_claims_race_to_exactly_one_winner() {
         use atm_storage::testing::HANG_GUARD;
+        use sc_error::Error;
         type BusyControl = (mpsc::Sender<()>, mpsc::Receiver<()>);
         static BUSY: Mutex<Option<BusyControl>> = Mutex::new(None);
         fn on_busy(_: i32) -> bool {
@@ -1076,11 +1073,8 @@ mod tests {
         struct Cleanup {
             release: mpsc::Sender<()>,
             resume: mpsc::Sender<()>,
-            threads: Vec<
-                thread::JoinHandle<
-                    Result<Option<atm_storage::contract::NudgeClaim>, atm_storage::AtmError>,
-                >,
-            >,
+            threads:
+                Vec<thread::JoinHandle<Result<Option<atm_storage::contract::NudgeClaim>, Error>>>,
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1116,7 +1110,7 @@ mod tests {
             .with_connection(|connection| {
                 connection
                     .busy_handler(Some(on_busy))
-                    .map_err(|e| atm_storage::AtmError::validation(e.to_string()))
+                    .map_err(|e| atm_error::atm_message_validation_failed_default(e.to_string()))
             })
             .unwrap();
         let (held_tx, held_rx) = mpsc::channel();

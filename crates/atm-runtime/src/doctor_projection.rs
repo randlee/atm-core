@@ -17,7 +17,6 @@ use atm_core::doctor::{
 use atm_core::herdr_configured::herdr_is_configured;
 use atm_core::observability::ObservabilityPort;
 use atm_core::protocol::RuntimeStatusSnapshot;
-use atm_storage::AtmError;
 
 use crate::{StateHandoffDiagnostics, SupervisorState};
 
@@ -56,7 +55,7 @@ pub trait DoctorProjection: Send + Sync {
         query: DoctorQuery,
         context: DoctorProjectionContext,
         deadline: RequestDeadline,
-    ) -> Result<DoctorReport, AtmError>;
+    ) -> Result<DoctorReport, sc_error::Error>;
 }
 
 /// Composition-owned bounded control lane.  Worker tasks are aborted when
@@ -86,7 +85,7 @@ impl Drop for DoctorWorkers {
 
 struct DoctorJob {
     query: DoctorQuery,
-    response: tokio::sync::oneshot::Sender<Result<DoctorReport, AtmError>>,
+    response: tokio::sync::oneshot::Sender<Result<DoctorReport, sc_error::Error>>,
 }
 
 impl StorageDoctorProjection {
@@ -95,18 +94,19 @@ impl StorageDoctorProjection {
         runtime: LocalServiceRuntime,
         doctor_ports: RuntimeDoctorPorts,
         observability: Arc<dyn ObservabilityPort + Send + Sync>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         if config.worker_count == 0 || config.queue_depth == 0 {
-            return Err(AtmError::validation_with_recovery(
+            return Err(atm_error::atm_message_validation_failed(
                 "doctor projection worker count and queue depth must be non-zero",
+            ).with_hint(
                 "configure at least one doctor worker and one queue slot, then restart the runtime.",
             ));
         }
         tokio::runtime::Handle::try_current().map_err(|_| {
-            AtmError::daemon_unavailable_with_recovery(
+            atm_error::atm_daemon_unavailable(
                 "doctor projection must start inside the Tokio runtime",
-                "start the HTTP runtime under Tokio and retry the doctor request.",
             )
+            .with_hint("start the HTTP runtime under Tokio and retry the doctor request.")
         })?;
         let (sender, receiver) = tokio::sync::mpsc::channel(config.queue_depth);
         let endpoint_doctor = Arc::clone(&doctor_ports.herdr_endpoint);
@@ -140,32 +140,28 @@ impl DoctorProjection for StorageDoctorProjection {
         query: DoctorQuery,
         context: DoctorProjectionContext,
         deadline: RequestDeadline,
-    ) -> Result<DoctorReport, AtmError> {
+    ) -> Result<DoctorReport, sc_error::Error> {
         #[cfg(test)]
         let remaining = self.test_remaining(deadline);
         #[cfg(not(test))]
         let remaining = deadline.remaining();
         let remaining = remaining.ok_or_else(|| {
-            AtmError::daemon_unavailable_with_recovery(
+            atm_error::atm_daemon_unavailable(
                 "doctor request deadline expired before control-lane admission",
-                "increase the request deadline or retry when the daemon is ready.",
             )
+            .with_hint("increase the request deadline or retry when the daemon is ready.")
         })?;
         let (response, response_receiver) = tokio::sync::oneshot::channel();
         self.sender
             .try_send(DoctorJob { query, response })
             .map_err(|error| match error {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
-                    AtmError::daemon_connection_saturated_with_recovery(
-                        "doctor control lane is saturated",
-                        "wait for an in-flight doctor request to finish, then retry.",
-                    )
+                    atm_error::atm_daemon_connection_saturated("doctor control lane is saturated")
+                        .with_hint("wait for an in-flight doctor request to finish, then retry.")
                 }
                 tokio::sync::mpsc::error::TrySendError::Closed(_) => {
-                    AtmError::daemon_unavailable_with_recovery(
-                        "doctor control lane is unavailable",
-                        "restart the HTTP runtime and retry the doctor request.",
-                    )
+                    atm_error::atm_daemon_unavailable("doctor control lane is unavailable")
+                        .with_hint("restart the HTTP runtime and retry the doctor request.")
                 }
             })?;
         #[cfg(test)]
@@ -174,16 +170,12 @@ impl DoctorProjection for StorageDoctorProjection {
         let response = tokio::time::timeout(remaining, response_receiver).await;
         let mut report = response
             .map_err(|_| {
-                AtmError::daemon_unavailable_with_recovery(
-                    "doctor request deadline expired",
-                    "increase the request deadline or retry when the daemon is ready.",
-                )
+                atm_error::atm_daemon_unavailable("doctor request deadline expired")
+                    .with_hint("increase the request deadline or retry when the daemon is ready.")
             })?
             .map_err(|_| {
-                AtmError::daemon_unavailable_with_recovery(
-                    "doctor control lane stopped",
-                    "restart the HTTP runtime and retry the doctor request.",
-                )
+                atm_error::atm_daemon_unavailable("doctor control lane stopped")
+                    .with_hint("restart the HTTP runtime and retry the doctor request.")
             })??;
         let rosters = report
             .member_roster
@@ -235,9 +227,9 @@ impl StorageDoctorProjection {
     async fn test_response(
         &self,
         remaining: std::time::Duration,
-        receiver: tokio::sync::oneshot::Receiver<Result<DoctorReport, AtmError>>,
+        receiver: tokio::sync::oneshot::Receiver<Result<DoctorReport, sc_error::Error>>,
     ) -> Result<
-        Result<Result<DoctorReport, AtmError>, tokio::sync::oneshot::error::RecvError>,
+        Result<Result<DoctorReport, sc_error::Error>, tokio::sync::oneshot::error::RecvError>,
         tokio::time::error::Elapsed,
     > {
         if self.frozen_clock.is_some() {
@@ -295,7 +287,7 @@ impl StorageDoctorProjection {
 fn herdr_deadline_finding() -> DoctorFinding {
     DoctorFinding {
         severity: DoctorSeverity::Warning,
-        code: atm_storage::AtmErrorCode::DaemonUnavailable,
+        code: atm_error::ATM_DAEMON_UNAVAILABLE,
         message: "Herdr presence projection exceeded its per-team doctor budget".to_owned(),
         remediation: Some("Inspect the Herdr service, then rerun `atm doctor`.".to_owned()),
     }
@@ -304,7 +296,7 @@ fn herdr_deadline_finding() -> DoctorFinding {
 fn append_deadline_finding(report: &mut DoctorReport, message: &str) {
     let finding = DoctorFinding {
         severity: DoctorSeverity::Warning,
-        code: atm_storage::AtmErrorCode::DaemonUnavailable,
+        code: atm_error::ATM_DAEMON_UNAVAILABLE,
         message: message.to_owned(),
         remediation: Some(
             "Increase the doctor request deadline, then rerun `atm doctor`.".to_owned(),
@@ -329,7 +321,7 @@ fn append_context_findings(report: &mut DoctorReport, context: DoctorProjectionC
             report,
             vec![DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: atm_storage::AtmErrorCode::DaemonUnavailable,
+                code: atm_error::ATM_DAEMON_UNAVAILABLE,
                 message: format!(
                     "mailbox read-state handoff is {:?}; buffered={}, restarts={}, rejected_full={}, rejected_unavailable={}, retry_deadline_exhaustions={}",
                     handoff.state,
@@ -384,10 +376,8 @@ async fn run_doctor_worker(
         })
         .await
         .map_err(|error| {
-            AtmError::daemon_unavailable_with_recovery(
-                format!("doctor worker failed: {error}"),
-                "restart the HTTP runtime and retry the doctor request.",
-            )
+            atm_error::atm_daemon_unavailable(format!("doctor worker failed: {error}"))
+                .with_hint("restart the HTTP runtime and retry the doctor request.")
         });
         let _ = job.response.send(result.and_then(|report| report));
     }
@@ -454,7 +444,7 @@ mod tests {
     #[derive(Debug)]
     enum GateEntryFailure {
         GateClosed,
-        RequestFailed(atm_storage::AtmErrorCode),
+        RequestFailed(sc_error::Code),
         RequestPanicked(String),
         RequestCompletedBeforeEntry,
     }
@@ -462,7 +452,7 @@ mod tests {
     async fn wait_for_doctor_entry(
         entered: tokio::sync::oneshot::Receiver<()>,
         request: &mut tokio::task::JoinHandle<
-            Result<atm_core::doctor::DoctorReport, atm_storage::AtmError>,
+            Result<atm_core::doctor::DoctorReport, sc_error::Error>,
         >,
     ) -> Result<(), GateEntryFailure> {
         tokio::select! {
@@ -538,8 +528,8 @@ mod tests {
             .await
             .expect_err("full queue rejects the third request");
         assert_eq!(
-            error.code(),
-            atm_storage::AtmErrorCode::DaemonConnectionSaturated
+            error.fields().code,
+            atm_error::ATM_DAEMON_CONNECTION_SATURATED
         );
 
         release.send(()).expect("release doctor worker");
@@ -592,7 +582,7 @@ mod tests {
             .expect_err("worker exit is reported");
         match failure {
             GateEntryFailure::RequestFailed(code) => {
-                assert_eq!(code, atm_storage::AtmErrorCode::DaemonUnavailable)
+                assert_eq!(code, atm_error::ATM_DAEMON_UNAVAILABLE)
             }
             other => panic!("unexpected gate failure: {other:?}"),
         }
@@ -602,7 +592,7 @@ mod tests {
     async fn doctor_gate_reports_request_panic_before_entry() {
         let (_sender, entered) = tokio::sync::oneshot::channel();
         let mut request: tokio::task::JoinHandle<
-            Result<atm_core::doctor::DoctorReport, atm_storage::AtmError>,
+            Result<atm_core::doctor::DoctorReport, sc_error::Error>,
         > = tokio::spawn(async { panic!("injected request panic") });
         match wait_for_doctor_entry(entered, &mut request).await {
             Err(GateEntryFailure::RequestPanicked(reason)) => {
@@ -671,13 +661,10 @@ mod tests {
         let queued_error = queued
             .await
             .expect_err("queued request reports worker exit");
+        assert_eq!(held_error.fields().code, atm_error::ATM_DAEMON_UNAVAILABLE);
         assert_eq!(
-            held_error.code(),
-            atm_storage::AtmErrorCode::DaemonUnavailable
-        );
-        assert_eq!(
-            queued_error.code(),
-            atm_storage::AtmErrorCode::DaemonUnavailable
+            queued_error.fields().code,
+            atm_error::ATM_DAEMON_UNAVAILABLE
         );
     }
 

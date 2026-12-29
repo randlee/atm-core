@@ -4,10 +4,10 @@
 //! daemon bootstrap composes the concrete security adapter; this module never
 //! imports TLS, certificates, or peer configuration.
 
+use sc_error::Error;
 use std::future::Future;
 use std::pin::Pin;
 
-use atm_core::error::AtmError;
 use atm_core::types::HostName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -24,7 +24,7 @@ pub type EstablishedPeerStream = Box<dyn AuthenticatedPeerStream>;
 
 /// Boxed asynchronous peer-stream establishment operation.
 pub type PeerStreamFuture<'a, Output> =
-    Pin<Box<dyn Future<Output = Result<Output, AtmError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Output, Error>> + Send + 'a>>;
 
 /// One established authenticated inbound connection.
 pub struct AcceptedPeerStream {

@@ -1,7 +1,7 @@
 //! Database-wide schema version governed by ADR-061.
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
-use atm_storage::AtmError;
+use sc_error::Error;
 
 /// Semver for the SQLite schema installed by this crate.
 ///
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS atm_storage_schema_version (
 pub(crate) fn ensure_schema_version(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     connection
         .execute_batch(STORAGE_SCHEMA_VERSION_DDL)
         .map_err(|error| {

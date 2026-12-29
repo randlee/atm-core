@@ -1,10 +1,10 @@
 use crate::shared_db_support::{SharedDbTarget, SqliteConnection, ensure_column, sqlite_error};
-use atm_storage::error::AtmError;
+use sc_error::Error;
 
 pub(crate) fn ensure_team_nudge_template_override_columns(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     ensure_column(
         connection,
         target,
@@ -32,7 +32,7 @@ pub(crate) fn ensure_team_nudge_template_override_columns(
 fn create_unconstrained_kind_override_table(
     transaction: &rusqlite::Transaction<'_>,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction
         .execute_batch(
             "CREATE TABLE team_template_overrides_rebuild (
@@ -57,7 +57,7 @@ fn create_unconstrained_kind_override_table(
 fn copy_template_override_rows(
     transaction: &rusqlite::Transaction<'_>,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction
         .execute(
             "INSERT INTO team_template_overrides_rebuild
@@ -79,7 +79,7 @@ fn copy_template_override_rows(
 fn replace_override_table(
     transaction: rusqlite::Transaction<'_>,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction
         .execute_batch(
             "DROP TABLE team_nudge_template_overrides;
@@ -106,7 +106,7 @@ fn replace_override_table(
 pub(crate) fn remove_template_override_kind_check(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let table_sql = read_override_table_sql(connection, target)?;
     let Some(table_sql) = table_sql else {
         return Ok(());
@@ -132,7 +132,7 @@ fn has_template_kind_check(table_sql: &str) -> bool {
 fn read_override_table_sql(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<Option<String>, AtmError> {
+) -> Result<Option<String>, Error> {
     connection
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'team_nudge_template_overrides';",
@@ -151,7 +151,7 @@ fn read_override_table_sql(
 fn begin_override_migration<'a>(
     connection: &'a mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<rusqlite::Transaction<'a>, AtmError> {
+) -> Result<rusqlite::Transaction<'a>, Error> {
     connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| {

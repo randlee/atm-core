@@ -104,12 +104,12 @@ async fn non_assigner_reassign_returns_structured_cli_error() {
         .await
         .expect_err("non-assigner CLI reassignment must fail");
     let error = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("typed task refusal");
-    assert_eq!(error.code(), atm_storage::AtmErrorCode::TaskNotCounterparty);
-    assert!(error.detail().contains("task EQ008-CLI"));
-    assert!(error.detail().contains(TEST_LEAD));
-    assert!(error.detail().contains(TEST_SENDER));
+    assert_eq!(error.code(), atm_error::ATM_TASK_NOT_COUNTERPARTY);
+    assert!(error.fields().message.contains("task EQ008-CLI"));
+    assert!(error.fields().message.contains(TEST_LEAD));
+    assert!(error.fields().message.contains(TEST_SENDER));
 }
 
 #[tokio::test]

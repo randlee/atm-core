@@ -3,12 +3,12 @@ use crate::delivery_channel::{
     DeliveryChannel, GraftLeaseState, classify_delivery_channel, graft_lease_state,
     local_message_received_backend,
 };
-use crate::error::AtmError;
 use crate::provenance::ValidatedWriteProvenance;
 use crate::schema::{AtmMessageId, ThreadMode};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, PaneId, TeamName};
 use crate::{HerdrAgentName, HerdrSession};
+use sc_error::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeliveryEventFamily {
@@ -213,10 +213,10 @@ impl DeliveryPolicyCoordinator {
         runtime: &R,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<DeliveryRecipientSnapshot, AtmError> {
+    ) -> Result<DeliveryRecipientSnapshot, Error> {
         let member = runtime
             .load_roster_member(team, agent)
-            .ok_or_else(|| AtmError::agent_not_found(agent, team))?;
+            .ok_or_else(|| atm_error::atm_agent_not_found(agent, team))?;
         let lease =
             runtime.graft_receiver_lease(team, agent, GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE)?;
         Ok(DeliveryRecipientSnapshot::from_roster(
@@ -238,7 +238,7 @@ impl DeliveryPolicyCoordinator {
         runtime: &R,
         recipient: &crate::send::ResolvedRecipient,
         provenance: ValidatedWriteProvenance,
-    ) -> Result<DeliveryRecipientSnapshot, AtmError> {
+    ) -> Result<DeliveryRecipientSnapshot, Error> {
         if provenance.is_remote_origin() {
             return Ok(DeliveryRecipientSnapshot::remote(
                 recipient.agent.clone(),

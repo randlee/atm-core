@@ -3,12 +3,13 @@
 //! These values are deliberately independent of any workflow engine.  ATM
 //! validates their durable shape but treats the vocabulary as opaque.
 
+use sc_error::Error;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{AtmError, AtmErrorCode, TemplateFrontmatter};
+use crate::TemplateFrontmatter;
 
 const MAX_IDENTIFIER_BYTES: usize = 128;
 const MAX_TAG_BYTES: usize = 256;
@@ -32,13 +33,13 @@ macro_rules! workflow_identifier {
         pub struct $name(String);
 
         impl $name {
-            pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+            pub fn new(value: impl Into<String>) -> Result<Self, Error> {
                 let value = value.into();
                 if !is_lower_kebab_identifier(&value) {
-                    return Err(AtmError::new(
-                        AtmErrorCode::TemplateWorkflowInvalid,
-                        concat!($label, " must be a bounded lower-kebab-case identifier"),
-                    ));
+                    return Err(atm_error::template_workflow_invalid(concat!(
+                        $label,
+                        " must be a bounded lower-kebab-case identifier"
+                    )));
                 }
                 Ok(Self(value))
             }
@@ -60,8 +61,10 @@ macro_rules! workflow_identifier {
             where
                 D: serde::Deserializer<'de>,
             {
-                String::deserialize(deserializer)
-                    .and_then(|value| Self::new(value).map_err(serde::de::Error::custom))
+                String::deserialize(deserializer).and_then(|value| {
+                    Self::new(value)
+                        .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+                })
             }
         }
     };
@@ -78,7 +81,7 @@ workflow_identifier!(WorkflowTransition, "workflow transition");
 pub struct TemplateVariableName(String);
 
 impl TemplateVariableName {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let valid = !value.is_empty()
             && value.len() <= MAX_IDENTIFIER_BYTES
@@ -90,8 +93,7 @@ impl TemplateVariableName {
                 .next()
                 .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_');
         if !valid {
-            return Err(AtmError::new(
-                AtmErrorCode::TemplateWorkflowInvalid,
+            return Err(atm_error::template_workflow_invalid(
                 "workflow variable names must be bounded identifier names",
             ));
         }
@@ -109,8 +111,9 @@ impl<'de> Deserialize<'de> for TemplateVariableName {
     where
         D: serde::Deserializer<'de>,
     {
-        String::deserialize(deserializer)
-            .and_then(|value| Self::new(value).map_err(serde::de::Error::custom))
+        String::deserialize(deserializer).and_then(|value| {
+            Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+        })
     }
 }
 
@@ -121,21 +124,19 @@ impl<'de> Deserialize<'de> for TemplateVariableName {
 pub struct TemplateTag(String);
 
 impl TemplateTag {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.is_empty()
             || value.len() > MAX_TAG_BYTES
             || value.chars().any(char::is_control)
             || contains_template_expression(&value)
         {
-            return Err(AtmError::new(
-                AtmErrorCode::TemplateWorkflowInvalid,
+            return Err(atm_error::template_workflow_invalid(
                 "template tags must be bounded literal text without template expressions",
             ));
         }
         if has_reserved_derived_prefix(&value) {
-            return Err(AtmError::new(
-                AtmErrorCode::TemplateTagReserved,
+            return Err(atm_error::template_tag_reserved(
                 "template tags cannot use an ATM-reserved derived-tag prefix",
             ));
         }
@@ -153,8 +154,9 @@ impl<'de> Deserialize<'de> for TemplateTag {
     where
         D: serde::Deserializer<'de>,
     {
-        String::deserialize(deserializer)
-            .and_then(|value| Self::new(value).map_err(serde::de::Error::custom))
+        String::deserialize(deserializer).and_then(|value| {
+            Self::new(value).map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+        })
     }
 }
 
@@ -166,19 +168,19 @@ macro_rules! provenance_tag {
         pub struct $name(String);
 
         impl $name {
-            pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+            pub fn new(value: impl Into<String>) -> Result<Self, Error> {
                 let value = value.into();
                 if !is_literal_tag(&value) {
-                    return Err(AtmError::new(
-                        AtmErrorCode::TemplateWorkflowInvalid,
-                        concat!($label, " must be bounded literal tag text"),
-                    ));
+                    return Err(atm_error::template_workflow_invalid(concat!(
+                        $label,
+                        " must be bounded literal tag text"
+                    )));
                 }
                 if $reject_reserved && has_reserved_derived_prefix(&value) {
-                    return Err(AtmError::new(
-                        AtmErrorCode::TemplateTagReserved,
-                        concat!($label, " cannot use an ATM-reserved derived-tag prefix"),
-                    ));
+                    return Err(atm_error::template_tag_reserved(concat!(
+                        $label,
+                        " cannot use an ATM-reserved derived-tag prefix"
+                    )));
                 }
                 Ok(Self(value))
             }
@@ -194,8 +196,10 @@ macro_rules! provenance_tag {
             where
                 D: serde::Deserializer<'de>,
             {
-                String::deserialize(deserializer)
-                    .and_then(|value| Self::new(value).map_err(serde::de::Error::custom))
+                String::deserialize(deserializer).and_then(|value| {
+                    Self::new(value)
+                        .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+                })
             }
         }
     };
@@ -245,15 +249,14 @@ impl TemplateTagDeclaration {
     /// Parses the supported `metadata.tags` and `metadata.workflow` values.
     ///
     /// Any malformed workflow is rejected before a catalog transaction begins.
-    pub fn from_frontmatter(frontmatter: &TemplateFrontmatter) -> Result<Self, AtmError> {
+    pub fn from_frontmatter(frontmatter: &TemplateFrontmatter) -> Result<Self, Error> {
         let tags = match frontmatter.metadata.get("tags") {
             None => Vec::new(),
             Some(Value::Array(values)) => values
                 .iter()
                 .map(|value| {
                     value.as_str().ok_or_else(|| {
-                        AtmError::new(
-                            AtmErrorCode::TemplateWorkflowInvalid,
+                        atm_error::template_workflow_invalid(
                             "metadata.tags must contain only literal strings",
                         )
                     })
@@ -261,8 +264,7 @@ impl TemplateTagDeclaration {
                 .map(|value| value.and_then(|value| TemplateTag::new(value.to_owned())))
                 .collect::<Result<Vec<_>, _>>()?,
             Some(_) => {
-                return Err(AtmError::new(
-                    AtmErrorCode::TemplateWorkflowInvalid,
+                return Err(atm_error::template_workflow_invalid(
                     "metadata.tags must be an array of literal strings",
                 ));
             }
@@ -270,8 +272,7 @@ impl TemplateTagDeclaration {
         let mut tags = tags;
         tags.sort();
         if tags.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(AtmError::new(
-                AtmErrorCode::TemplateWorkflowInvalid,
+            return Err(atm_error::template_workflow_invalid(
                 "metadata.tags must not contain duplicates",
             ));
         }
@@ -280,8 +281,7 @@ impl TemplateTagDeclaration {
             None => None,
             Some(Value::Object(workflow)) => Some(parse_workflow(workflow)?),
             Some(_) => {
-                return Err(AtmError::new(
-                    AtmErrorCode::TemplateWorkflowInvalid,
+                return Err(atm_error::template_workflow_invalid(
                     "metadata.workflow must be a complete object when present",
                 ));
             }
@@ -331,16 +331,16 @@ macro_rules! snapshot_value {
         pub struct $name(String);
 
         impl $name {
-            pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+            pub fn new(value: impl Into<String>) -> Result<Self, Error> {
                 let value = value.into();
                 if value.trim().is_empty()
                     || value.len() > MAX_SNAPSHOT_VALUE_BYTES
                     || value.chars().any(char::is_control)
                 {
-                    return Err(AtmError::new(
-                        AtmErrorCode::TemplateWorkflowValueInvalid,
-                        concat!($label, " must be non-empty bounded scalar text"),
-                    ));
+                    return Err(atm_error::template_workflow_value_invalid(concat!(
+                        $label,
+                        " must be non-empty bounded scalar text"
+                    )));
                 }
                 Ok(Self(value))
             }
@@ -356,8 +356,10 @@ macro_rules! snapshot_value {
             where
                 D: serde::Deserializer<'de>,
             {
-                String::deserialize(deserializer)
-                    .and_then(|value| Self::new(value).map_err(serde::de::Error::custom))
+                String::deserialize(deserializer).and_then(|value| {
+                    Self::new(value)
+                        .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
+                })
             }
         }
     };
@@ -405,13 +407,12 @@ fn is_literal_tag(value: &str) -> bool {
         && !contains_template_expression(value)
 }
 
-fn parse_workflow(workflow: &Map<String, Value>) -> Result<TemplateWorkflowDeclaration, AtmError> {
+fn parse_workflow(workflow: &Map<String, Value>) -> Result<TemplateWorkflowDeclaration, Error> {
     let scope = workflow
         .get("scope")
         .and_then(Value::as_object)
         .ok_or_else(|| {
-            AtmError::new(
-                AtmErrorCode::TemplateWorkflowInvalid,
+            atm_error::template_workflow_invalid(
                 "metadata.workflow.scope must be an object with kind and variable",
             )
         })?;
@@ -421,8 +422,7 @@ fn parse_workflow(workflow: &Map<String, Value>) -> Result<TemplateWorkflowDecla
         None => None,
         Some(Value::String(value)) => Some(TemplateVariableName::new(value.clone())?),
         Some(_) => {
-            return Err(AtmError::new(
-                AtmErrorCode::TemplateWorkflowInvalid,
+            return Err(atm_error::template_workflow_invalid(
                 "metadata.workflow.iteration_variable must be a variable name",
             ));
         }
@@ -440,12 +440,11 @@ fn parse_workflow(workflow: &Map<String, Value>) -> Result<TemplateWorkflowDecla
     })
 }
 
-fn required_string<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, AtmError> {
+fn required_string<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, Error> {
     object.get(key).and_then(Value::as_str).ok_or_else(|| {
-        AtmError::new(
-            AtmErrorCode::TemplateWorkflowInvalid,
-            format!("metadata.workflow.{key} must be a literal string"),
-        )
+        atm_error::template_workflow_invalid(format!(
+            "metadata.workflow.{key} must be a literal string"
+        ))
     })
 }
 

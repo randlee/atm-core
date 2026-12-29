@@ -224,6 +224,9 @@ explicitly **deferred**, not silently dropped, and is enforced by
 `nudge-taxonomy` step of `sc-lint.toml`): any *new*
 `nudge`-family identifier introduced outside the script's frozen inventory
 fails CI, so the deferred breadth below cannot grow by accident.
+The phase-bx error migration renames frozen `empty_nudge_template_body` to
+`atm_nudge_template_body_empty`; see the `ATM_NUDGE_TEMPLATE_BODY_EMPTY` row
+in ADR-061’s phase-bx amendment.
 
 | Deferred item | Why | Owner |
 | --- | --- | --- |

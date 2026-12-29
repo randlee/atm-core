@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use std::{env, process};
 
-use atm_core::error::AtmError;
 use atm_core::observability::NullObservability;
 use atm_core::send::{
     SendMessageSource, WriteRequest, preflight_write_source_request,
@@ -92,21 +91,23 @@ async fn main() {
     std::process::exit(exit_code);
 }
 
-fn benchmark_invocation_from_args() -> Result<BenchmarkInvocation, AtmError> {
+fn benchmark_invocation_from_args() -> Result<BenchmarkInvocation, sc_error::Error> {
     parse_benchmark_invocation(std::env::args().skip(1))
 }
 
 fn parse_benchmark_invocation(
     args: impl IntoIterator<Item = String>,
-) -> Result<BenchmarkInvocation, AtmError> {
+) -> Result<BenchmarkInvocation, sc_error::Error> {
     let mut args = args.into_iter();
     match args.next().as_deref() {
         Some("--hook-mode") => {
             let mode = args.next().ok_or_else(|| {
-                AtmError::config("usage: atm-daemon-benchmark --hook-mode <active|disabled>")
+                atm_error::atm_config_parse_failed(
+                    "usage: atm-daemon-benchmark --hook-mode <active|disabled>",
+                )
             })?;
             if args.next().is_some() {
-                return Err(AtmError::config(
+                return Err(atm_error::atm_config_parse_failed(
                     "usage: atm-daemon-benchmark --hook-mode <active|disabled>",
                 ));
             }
@@ -140,7 +141,7 @@ fn parse_benchmark_invocation(
                 target_duration_seconds,
             })
         }
-        _ => Err(AtmError::config(
+        _ => Err(atm_error::atm_config_parse_failed(
             "usage: atm-daemon-benchmark --hook-mode <active|disabled> | --direct-storage-admission <count> --workers <count> [--intervals <count> --seconds <count>] | --direct-core-write <count> --workers <count> [--intervals <count> --seconds <count>]",
         )),
     }
@@ -150,29 +151,33 @@ fn parse_timed_write_arguments(
     mut args: impl Iterator<Item = String>,
     mode: &str,
     usage: &str,
-) -> Result<(NonZeroUsize, NonZeroUsize, NonZeroUsize, u64), AtmError> {
+) -> Result<(NonZeroUsize, NonZeroUsize, NonZeroUsize, u64), sc_error::Error> {
     let messages = parse_nonzero_argument(args.next(), &format!("{mode} message count"))?;
     if args.next().as_deref() != Some("--workers") {
-        return Err(AtmError::config(usage));
+        return Err(atm_error::atm_config_parse_failed(usage));
     }
     let workers = parse_nonzero_argument(args.next(), &format!("{mode} worker count"))?;
     let Some(option) = args.next() else {
         return Ok((messages, workers, NonZeroUsize::MIN, 0));
     };
     if option != "--intervals" {
-        return Err(AtmError::config(usage));
+        return Err(atm_error::atm_config_parse_failed(usage));
     }
     let minimum_intervals = parse_nonzero_argument(args.next(), &format!("{mode} interval count"))?;
     if args.next().as_deref() != Some("--seconds") {
-        return Err(AtmError::config(usage));
+        return Err(atm_error::atm_config_parse_failed(usage));
     }
     let target_duration_seconds = args
         .next()
-        .ok_or_else(|| AtmError::config(format!("{mode} duration is required")))?
+        .ok_or_else(|| atm_error::atm_config_parse_failed(format!("{mode} duration is required")))?
         .parse::<u64>()
-        .map_err(|_| AtmError::config(format!("{mode} duration must be a non-negative integer")))?;
+        .map_err(|_| {
+            atm_error::atm_config_parse_failed(format!(
+                "{mode} duration must be a non-negative integer"
+            ))
+        })?;
     if args.next().is_some() {
-        return Err(AtmError::config(usage));
+        return Err(atm_error::atm_config_parse_failed(usage));
     }
     Ok((
         messages,
@@ -182,14 +187,20 @@ fn parse_timed_write_arguments(
     ))
 }
 
-fn parse_nonzero_argument(value: Option<String>, name: &str) -> Result<NonZeroUsize, AtmError> {
+fn parse_nonzero_argument(
+    value: Option<String>,
+    name: &str,
+) -> Result<NonZeroUsize, sc_error::Error> {
     value
-        .ok_or_else(|| AtmError::config(format!("{name} is required")))?
+        .ok_or_else(|| atm_error::atm_config_parse_failed(format!("{name} is required")))?
         .parse::<usize>()
-        .map_err(|_| AtmError::config(format!("{name} must be a positive integer")))
+        .map_err(|_| {
+            atm_error::atm_config_parse_failed(format!("{name} must be a positive integer"))
+        })
         .and_then(|value| {
-            NonZeroUsize::new(value)
-                .ok_or_else(|| AtmError::config(format!("{name} must be a positive integer")))
+            NonZeroUsize::new(value).ok_or_else(|| {
+                atm_error::atm_config_parse_failed(format!("{name} must be a positive integer"))
+            })
         })
 }
 
@@ -205,7 +216,7 @@ async fn run_direct_storage_admission(
     workers: NonZeroUsize,
     minimum_intervals: NonZeroUsize,
     target_duration_seconds: u64,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let runtime = atm_daemon_bootstrap::assemble_default_runtime()?
         .for_daemon()
         .service_runtime;
@@ -238,10 +249,10 @@ async fn run_timed_intervals<F, Fut>(
     minimum_intervals: NonZeroUsize,
     target_duration_seconds: u64,
     mut run_interval: F,
-) -> Result<(), AtmError>
+) -> Result<(), sc_error::Error>
 where
     F: FnMut(usize) -> Fut,
-    Fut: std::future::Future<Output = Result<(usize, f64), AtmError>>,
+    Fut: std::future::Future<Output = Result<(usize, f64), sc_error::Error>>,
 {
     let started = Instant::now();
     let mut accepted = 0_usize;
@@ -282,7 +293,7 @@ async fn run_direct_storage_admission_interval(
     messages: NonZeroUsize,
     workers: NonZeroUsize,
     sequence_offset: usize,
-) -> Result<(usize, f64), AtmError> {
+) -> Result<(usize, f64), sc_error::Error> {
     let next = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
     let mut tasks = JoinSet::new();
@@ -297,7 +308,7 @@ async fn run_direct_storage_admission_interval(
             loop {
                 let sequence = next.fetch_add(1, Ordering::Relaxed);
                 if sequence >= messages.get() {
-                    return Ok::<usize, AtmError>(accepted);
+                    return Ok::<usize, sc_error::Error>(accepted);
                 }
                 let duplicate = runtime
                     .save_message_if_absent_async(direct_storage_message(
@@ -307,7 +318,7 @@ async fn run_direct_storage_admission_interval(
                     ))
                     .await?;
                 if duplicate.is_some() {
-                    return Err(AtmError::daemon_unavailable(
+                    return Err(atm_error::atm_daemon_unavailable_default(
                         "direct storage benchmark generated a duplicate message key",
                     ));
                 }
@@ -319,7 +330,9 @@ async fn run_direct_storage_admission_interval(
     let mut accepted = 0_usize;
     while let Some(result) = tasks.join_next().await {
         accepted += result.map_err(|error| {
-            AtmError::daemon_unavailable(format!("direct storage benchmark task failed: {error}"))
+            atm_error::atm_daemon_unavailable_default(format!(
+                "direct storage benchmark task failed: {error}"
+            ))
         })??;
     }
     Ok((accepted, started.elapsed().as_secs_f64()))
@@ -333,7 +346,7 @@ struct DirectStorageTarget {
 }
 
 impl DirectStorageTarget {
-    fn from_environment() -> Result<Self, AtmError> {
+    fn from_environment() -> Result<Self, sc_error::Error> {
         let team = env::var("ATM_CAPACITY_STORAGE_TEAM")
             .unwrap_or_else(|_| DIRECT_STORAGE_TEAM.to_owned());
         let recipient = env::var("ATM_CAPACITY_STORAGE_RECIPIENT")
@@ -348,14 +361,17 @@ impl DirectStorageTarget {
     }
 }
 
-fn parse_capacity_team(variable: &str, value: &str) -> Result<TeamName, AtmError> {
-    TeamName::from_str(value)
-        .map_err(|error| AtmError::config(format!("{variable} must be a valid team name: {error}")))
+fn parse_capacity_team(variable: &str, value: &str) -> Result<TeamName, sc_error::Error> {
+    TeamName::from_str(value).map_err(|error| {
+        atm_error::atm_config_parse_failed(format!("{variable} must be a valid team name: {error}"))
+    })
 }
 
-fn parse_capacity_agent(variable: &str, value: &str) -> Result<AgentName, AtmError> {
+fn parse_capacity_agent(variable: &str, value: &str) -> Result<AgentName, sc_error::Error> {
     AgentName::from_str(value).map_err(|error| {
-        AtmError::config(format!("{variable} must be a valid agent name: {error}"))
+        atm_error::atm_config_parse_failed(format!(
+            "{variable} must be a valid agent name: {error}"
+        ))
     })
 }
 
@@ -400,7 +416,7 @@ async fn run_direct_core_write(
     workers: NonZeroUsize,
     minimum_intervals: NonZeroUsize,
     target_duration_seconds: u64,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let runtime = atm_daemon_bootstrap::assemble_default_runtime()?
         .for_daemon()
         .service_runtime;
@@ -424,7 +440,7 @@ async fn run_direct_core_write_interval(
     messages: NonZeroUsize,
     workers: NonZeroUsize,
     sequence_offset: usize,
-) -> Result<(usize, f64), AtmError> {
+) -> Result<(usize, f64), sc_error::Error> {
     let next = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
     let mut tasks = JoinSet::new();
@@ -437,7 +453,7 @@ async fn run_direct_core_write_interval(
             loop {
                 let sequence = next.fetch_add(1, Ordering::Relaxed);
                 if sequence >= messages.get() {
-                    return Ok::<usize, AtmError>(accepted);
+                    return Ok::<usize, sc_error::Error>(accepted);
                 }
                 let request = direct_core_write_request(&home, sequence_offset + sequence)?;
                 let source_preflight = preflight_write_source_request(&runtime, &request)?;
@@ -455,7 +471,7 @@ async fn run_direct_core_write_interval(
     let mut accepted = 0_usize;
     while let Some(result) = tasks.join_next().await {
         accepted += result.map_err(|error| {
-            AtmError::daemon_unavailable(format!(
+            atm_error::atm_daemon_unavailable_default(format!(
                 "direct core-write benchmark task failed: {error}"
             ))
         })??;
@@ -465,7 +481,9 @@ async fn run_direct_core_write_interval(
 
 /// Counts a committed write as accepted only when its operation succeeded:
 /// an operation failure commits a rejection audit and still returns `Ok`.
-fn count_accepted<T>(execution: atm_storage::CommittedTaskWrite<T>) -> Result<usize, AtmError> {
+fn count_accepted<T>(
+    execution: atm_storage::CommittedTaskWrite<T>,
+) -> Result<usize, sc_error::Error> {
     execution.operation?;
     Ok(1)
 }
@@ -473,7 +491,7 @@ fn count_accepted<T>(execution: atm_storage::CommittedTaskWrite<T>) -> Result<us
 fn direct_core_write_request(
     home: &std::path::Path,
     sequence: usize,
-) -> Result<WriteRequest, AtmError> {
+) -> Result<WriteRequest, sc_error::Error> {
     let team = env::var("ATM_CAPACITY_CORE_TEAM").unwrap_or_else(|_| CORE_WRITE_TEAM.to_owned());
     let sender =
         env::var("ATM_CAPACITY_CORE_AGENT").unwrap_or_else(|_| CORE_WRITE_SENDER.to_owned());
@@ -496,8 +514,12 @@ fn direct_core_write_request(
     )
 }
 
-fn replacement_exit_code(error: &AtmError) -> i32 {
-    if error.is_validation() || error.code() == atm_core::error::AtmErrorCode::DaemonUnavailable {
+fn replacement_exit_code(error: &sc_error::Error) -> i32 {
+    if atm_error::DAEMON_USAGE_EXIT_CODES
+        .iter()
+        .any(|code| error.is(*code))
+        || error.is(atm_error::ATM_DAEMON_UNAVAILABLE)
+    {
         64
     } else {
         1
@@ -511,7 +533,7 @@ mod tests {
         direct_core_write_request, direct_storage_message, parse_benchmark_invocation,
         parse_capacity_agent, parse_capacity_team, parse_nonzero_argument, run_timed_intervals,
     };
-    use atm_core::error::AtmError;
+
     use atm_core::types::{AgentName, TeamName};
     use atm_storage::CommittedTaskWrite;
 
@@ -527,7 +549,9 @@ mod tests {
             |offset| {
                 offsets.push(offset);
                 std::future::ready(if offset == 10 {
-                    Err(AtmError::daemon_unavailable("controlled failure"))
+                    Err(atm_error::atm_daemon_unavailable_default(
+                        "controlled failure",
+                    ))
                 } else {
                     Ok((5, 1.0))
                 })
@@ -549,7 +573,7 @@ mod tests {
         };
         assert_eq!(count_accepted(ok).expect("successful write"), 1);
         let failed = CommittedTaskWrite::<()> {
-            operation: Err(AtmError::daemon_unavailable("insert failed")),
+            operation: Err(atm_error::atm_daemon_unavailable_default("insert failed")),
             task_events: Vec::new(),
         };
         let error = count_accepted(failed).expect_err("a failed operation must not count");

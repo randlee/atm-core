@@ -1,5 +1,6 @@
 //! Production adapters for persisted cron delivery intents.
 
+use sc_error::Error;
 use std::sync::Arc;
 
 use crate::StorageAndNudgeRouter;
@@ -10,7 +11,7 @@ use atm_core::boundary::{
     CronName, CronNoticeIntent, CronNoticeKey, CronRunPermit, CronSchedule, DeliveryReceipt,
     ResolvedBuiltInNudgeTemplate, sealed,
 };
-use atm_core::error::AtmError;
+
 use atm_core::send::{default_template, render_cron_lifecycle_nudge};
 
 /// Routes committed lifecycle notices through the dedicated direct-prompt port.
@@ -29,7 +30,7 @@ impl CronLifecycleNudgerAdapter {
 
 #[async_trait::async_trait]
 impl CronLifecycleNudger for CronLifecycleNudgerAdapter {
-    async fn deliver(&self, intent: &CronNoticeIntent) -> Result<DeliveryReceipt, AtmError> {
+    async fn deliver(&self, intent: &CronNoticeIntent) -> Result<DeliveryReceipt, Error> {
         self.deliver_event(
             intent.key(),
             intent.team(),
@@ -45,7 +46,7 @@ impl CronLifecycleNudger for CronLifecycleNudgerAdapter {
         key: CronNoticeKey,
         schedule: &CronSchedule,
         failure: &CronFailure,
-    ) -> Result<DeliveryReceipt, AtmError> {
+    ) -> Result<DeliveryReceipt, Error> {
         let name = CronName::parse(&schedule.name)?;
         self.deliver_event(
             key,
@@ -68,9 +69,9 @@ impl CronLifecycleNudgerAdapter {
         recipient: &atm_core::types::AgentName,
         name: &CronName,
         event: &CronLifecycleEvent,
-    ) -> Result<DeliveryReceipt, AtmError> {
+    ) -> Result<DeliveryReceipt, Error> {
         if let Err(error) = validate_roster_member(&self.router.service_runtime, team, recipient) {
-            if error.code() == atm_core::error::AtmErrorCode::AgentNotFound {
+            if error.code() == atm_error::ATM_AGENT_NOT_FOUND {
                 return Ok(DeliveryReceipt::RecipientUnavailable);
             }
             return Err(error);
@@ -131,7 +132,7 @@ impl CronModuleMailDelivery for CronModuleMailDeliveryAdapter {
         &self,
         intent: &CronModuleMailIntent,
         permit: &CronRunPermit,
-    ) -> Result<DeliveryReceipt, AtmError> {
+    ) -> Result<DeliveryReceipt, Error> {
         self.router.deliver_cron_module_mail(intent, permit).await
     }
 }

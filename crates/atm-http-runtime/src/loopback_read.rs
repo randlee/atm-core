@@ -1,10 +1,10 @@
 //! Read-only auxiliary-route client for the authenticated local runtime.
 
+use sc_error::Error;
 use std::path::Path;
 use std::time::Duration;
 
 use atm_core::api::{HttpRequest, RequestDeadline};
-use atm_core::error::AtmError;
 
 use crate::client::{HttpRuntimeClientFailure, HttpRuntimeConnector, LoopbackTcpConnector};
 
@@ -12,7 +12,7 @@ pub(crate) async fn get_json(
     endpoint_record_path: &Path,
     path: String,
     request_timeout: Duration,
-) -> Result<Vec<u8>, AtmError> {
+) -> Result<Vec<u8>, Error> {
     let connector = LoopbackTcpConnector::new(endpoint_record_path)?;
     let deadline = RequestDeadline::after(request_timeout);
     let remaining = deadline
@@ -34,7 +34,7 @@ pub(crate) async fn get_json(
     .map_err(|_| connector.deadline_elapsed().into_atm_error())?
     .map_err(HttpRuntimeClientFailure::into_atm_error)?;
     if !response.status().is_success() {
-        return Err(AtmError::daemon_unavailable(format!(
+        return Err(atm_error::atm_daemon_unavailable_default(format!(
             "daemon diagnostic query returned HTTP {}",
             response.status()
         )));

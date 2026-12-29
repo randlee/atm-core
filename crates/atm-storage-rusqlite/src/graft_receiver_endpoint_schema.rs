@@ -8,7 +8,7 @@
 //! `template_catalog_schema` and `search_schema`).
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, ensure_column, sqlite_error};
-use atm_storage::error::AtmError;
+use sc_error::Error;
 
 const GRAFT_RECEIVER_ENDPOINTS_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS graft_receiver_endpoints (
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS graft_receiver_endpoints (
 pub(crate) fn ensure_schema(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     connection
         .execute_batch(GRAFT_RECEIVER_ENDPOINTS_DDL)
         .map_err(|error| {
@@ -43,7 +43,7 @@ pub(crate) fn ensure_schema(
 pub(crate) fn ensure_graft_receiver_endpoint_columns(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     ensure_column(
         connection,
         target,

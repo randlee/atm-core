@@ -1,7 +1,8 @@
 //! Atomic informational message emitted to a task's former assignee.
 
 use atm_storage::contract::{Message, MessageKey};
-use atm_storage::{AgentName, AtmError, AtmMessageId, TaskId};
+use atm_storage::{AgentName, AtmMessageId, TaskId};
+use sc_error::Error;
 
 use super::ops::insert_message_canonical;
 use super::stmt_cache::WriterStatementCache;
@@ -14,7 +15,7 @@ pub(super) fn insert_reassign_notice(
     connection: &SqliteConnection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<Message, AtmError> {
+) -> Result<Message, Error> {
     let (message_id, timestamp) = AtmMessageId::new_with_timestamp();
     let mut envelope = record.envelope.clone();
     envelope.text = format!("task {task_id} was reassigned to {}", record.agent);
@@ -42,7 +43,7 @@ pub(super) fn insert_reassign_notice(
         envelope,
     };
     if !insert_message_canonical(&notice, connection, cache, target)? {
-        return Err(AtmError::mailbox_write(
+        return Err(atm_error::atm_mailbox_write_failed(
             "fresh task reassignment notice collided with an existing message key",
         ));
     }

@@ -23,7 +23,7 @@ io_forbidden = ["socket_io", "process_spawn"]
 # the composition roots that assemble a durable SQLite backend for
 # production or for test-support fixtures may reach this module directly.
 allowed_dependents = ["atm-daemon-bootstrap", "atm-runtime-test-support"]
-allowed_dependencies = ["atm-storage"]
+allowed_dependencies = ["atm-error", "atm-storage"]
 forbidden_edges = [
   "atm -> atm-storage-rusqlite",
   "atm-daemon -> atm-storage-rusqlite",

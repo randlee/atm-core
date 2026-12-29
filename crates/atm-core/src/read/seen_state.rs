@@ -2,29 +2,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::address::validate_path_segment;
-use crate::error::{AtmError, AtmErrorCode};
 use crate::persistence;
 use crate::types::IsoTimestamp;
+use sc_error::Error;
 
 /// Load the last-seen watermark for one agent inbox.
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the watermark file exists but cannot be read or
+/// Returns [`Error`] when the watermark file exists but cannot be read or
 /// parsed as RFC3339.
 pub fn load_seen_watermark(
     home_dir: &Path,
     team: &str,
     agent: &str,
-) -> Result<Option<IsoTimestamp>, AtmError> {
+) -> Result<Option<IsoTimestamp>, Error> {
     let path = seen_state_path(home_dir, team, agent)?;
     if !path.exists() {
         return Ok(None);
     }
 
     let raw = fs::read_to_string(&path).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::MailboxReadFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_MAILBOX_READ_FAILED,
             format!("failed to read seen-state watermark: {error}"),
         )
     })?;
@@ -35,8 +35,8 @@ pub fn load_seen_watermark(
     }
 
     let parsed = chrono::DateTime::parse_from_rfc3339(trimmed).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::SerializationFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_SERIALIZATION_FAILED,
             format!("invalid seen-state watermark: {error}"),
         )
     })?;
@@ -48,25 +48,25 @@ pub fn load_seen_watermark(
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the seen-state directory cannot be created or the
+/// Returns [`Error`] when the seen-state directory cannot be created or the
 /// watermark cannot be atomically replaced.
 pub fn save_seen_watermark(
     home_dir: &Path,
     team: &str,
     agent: &str,
     timestamp: IsoTimestamp,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let path = seen_state_path(home_dir, team, agent)?;
     persistence::atomic_write_string(
         &path,
         &timestamp.into_inner().to_rfc3339(),
-        AtmErrorCode::MailboxWriteFailed,
+        atm_error::ATM_MAILBOX_WRITE_FAILED,
         "seen-state watermark",
         "Check seen-state directory permissions and rerun the read command.",
     )
 }
 
-fn seen_state_path(home_dir: &Path, team: &str, agent: &str) -> Result<PathBuf, AtmError> {
+fn seen_state_path(home_dir: &Path, team: &str, agent: &str) -> Result<PathBuf, Error> {
     validate_path_segment(team, "team")?;
     validate_path_segment(agent, "agent")?;
     Ok(home_dir
@@ -115,7 +115,7 @@ mod tests {
         let error =
             load_seen_watermark(tempdir.path(), "../evil", TEST_SENDER).expect_err("invalid team");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 
     #[test]
@@ -131,6 +131,6 @@ mod tests {
         let error = save_seen_watermark(tempdir.path(), TEST_TEAM, "../evil", timestamp)
             .expect_err("invalid agent");
 
-        assert!(error.code() == crate::error_codes::AtmErrorCode::AddressParseFailed);
+        assert!(error.is(atm_error::ATM_ADDRESS_PARSE_FAILED));
     }
 }

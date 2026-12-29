@@ -136,7 +136,7 @@ impl ReadCommand {
         if let Some(timeout_secs) = self.timeout
             && timeout_secs > MAX_TIMEOUT_SECS
         {
-            return Err(atm_core::error::AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "timeout exceeds the {} second maximum",
                 MAX_TIMEOUT_SECS
             ))
@@ -217,11 +217,11 @@ impl ReadCommand {
     }
 }
 
-fn positional_message_id_error(message_id: &str) -> atm_core::error::AtmError {
-    atm_core::error::AtmError::validation_with_recovery(
-        format!("positional message ID `{message_id}` is not supported by `atm read`"),
-        "use `atm read --message-id <id>`",
-    )
+fn positional_message_id_error(message_id: &str) -> sc_error::Error {
+    atm_error::atm_message_validation_failed(format!(
+        "positional message ID `{message_id}` is not supported by `atm read`"
+    ))
+    .with_hint(String::from("use `atm read --message-id <id>`"))
 }
 
 #[cfg(test)]
@@ -389,7 +389,7 @@ mod tests {
     fn positional_message_id_error_points_to_message_id_option() {
         let error = super::positional_message_id_error("01KX5TEST00000000000000001");
         assert!(error.message().contains("positional message ID"));
-        assert!(error.message().contains("atm read --message-id <id>"));
+        assert!(atm_error::render(&error).contains("atm read --message-id <id>"));
     }
 
     fn base_command() -> ReadCommand {

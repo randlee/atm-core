@@ -4,6 +4,7 @@
 //! Registrations are shared `Arc`s, and each hook request is built only when
 //! its hook actually runs. A command with no registration never spawns a chain.
 
+use sc_error::Error;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
@@ -16,7 +17,7 @@ use atm_core::boundary::{
     HookRegistrationStore, HookRunner, PhaseId, TaskAssign, TaskCallCtx, TaskClose, TaskCommand,
     TaskCommands, TaskEvents, TaskList, TaskStart, sealed,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::hook::{
     HookAction, HookActionsResponse, HookCaller, HookReply, HookRequest, HookTarget,
 };
@@ -56,7 +57,7 @@ impl ActiveHookSnapshot {
         }
     }
 
-    pub fn load(store: Arc<dyn HookRegistrationStore>) -> Result<Self, AtmError> {
+    pub fn load(store: Arc<dyn HookRegistrationStore>) -> Result<Self, Error> {
         let map = build_chains(store.as_ref())?;
         Ok(Self {
             map: RwLock::new(Arc::new(map)),
@@ -66,7 +67,7 @@ impl ActiveHookSnapshot {
     }
 
     /// Replaces the map from the store. A failure marks the snapshot dirty.
-    pub fn refresh(&self) -> Result<(), AtmError> {
+    pub fn refresh(&self) -> Result<(), Error> {
         match build_chains(self.store.as_ref()) {
             Ok(map) => {
                 *self.map.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(map);
@@ -75,7 +76,7 @@ impl ActiveHookSnapshot {
             }
             Err(error) => {
                 self.dirty.store(true, Ordering::SeqCst);
-                tracing::error!(error = %error, "hook snapshot reload failed");
+                tracing::error!(error = %atm_error::render(&error), "hook snapshot reload failed");
                 Err(error)
             }
         }
@@ -91,7 +92,7 @@ impl ActiveHookSnapshot {
         deadline: RequestDeadline,
         team: &TeamName,
         hook: &HookName,
-    ) -> Result<Arc<[Arc<HookRegistration>]>, AtmError> {
+    ) -> Result<Arc<[Arc<HookRegistration>]>, Error> {
         if self.dirty.load(Ordering::SeqCst) {
             let snapshot = Arc::clone(self);
             bridge
@@ -103,7 +104,7 @@ impl ActiveHookSnapshot {
 
     /// Reloads only when the dirty flag is still set once the bridge admits
     /// the job, so a reload that a queued write already performed is skipped.
-    fn reload_if_dirty(&self) -> Result<(), AtmError> {
+    fn reload_if_dirty(&self) -> Result<(), Error> {
         if self.dirty.load(Ordering::SeqCst) {
             self.refresh()
         } else {
@@ -121,7 +122,7 @@ impl ActiveHookSnapshot {
     }
 }
 
-fn build_chains(store: &dyn HookRegistrationStore) -> Result<Chains, AtmError> {
+fn build_chains(store: &dyn HookRegistrationStore) -> Result<Chains, Error> {
     let mut grouped: HashMap<TeamName, HashMap<HookName, Vec<Arc<HookRegistration>>>> =
         HashMap::new();
     for row in store.active_all()? {
@@ -207,7 +208,7 @@ impl<D: HookActionDispatcher> HookedTaskCommands<D> {
 }
 
 impl<D: HookActionDispatcher + 'static> HookedTaskCommands<D> {
-    async fn filter(&self, cmd: TaskCommand, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn filter(&self, cmd: TaskCommand, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         if ctx.ingress != AuthenticatedIngress::Local {
             return cmd.call(&*self.inner, ctx).await;
         }
@@ -237,16 +238,13 @@ impl<D: HookActionDispatcher + 'static> HookedTaskCommands<D> {
         };
         let chain = self.chains.spawn(run_chain(run))?;
         match chain.await {
-            Err(join) if join.is_panic() => Err(AtmError::hook_exit(HookExitCause::Panic(
+            Err(join) if join.is_panic() => Err(atm_error::atm_hook_exit((HookExitCause::Panic(
                 panic_text(join.into_panic()),
-            ))),
-            Err(join) => Err(AtmError::daemon_unavailable_with_recovery(
-                "hook chain was cancelled while the daemon was shutting down",
-                "Retry the task after the daemon is serving again; if cancellation repeats, inspect daemon shutdown logs.",
-            )
-            .with_cause(join)),
+            )).to_string())),
+            Err(join) => Err(atm_error::atm_daemon_unavailable("hook chain was cancelled while the daemon was shutting down").with_hint("Retry the task after the daemon is serving again; if cancellation repeats, inspect daemon shutdown logs.")
+            .with_source(join)),
             Ok(Err(error)) => Err(error),
-            Ok(Ok(Decision::Refused(message))) => Err(AtmError::hook_refused(&message)),
+            Ok(Ok(Decision::Refused(message))) => Err(atm_error::atm_hook_refused(&message)),
             Ok(Ok(Decision::Done(response))) => Ok(*response),
             // Runs outside the spawned chain, so the inner body never runs in it.
             Ok(Ok(Decision::Inner)) => cmd.call(&*self.inner, ctx).await,
@@ -269,7 +267,7 @@ struct ChainRun<D> {
 }
 
 /// Runs the registrations of one hook in order until one decides the command.
-async fn run_chain<D: HookActionDispatcher>(run: ChainRun<D>) -> Result<Decision, AtmError> {
+async fn run_chain<D: HookActionDispatcher>(run: ChainRun<D>) -> Result<Decision, Error> {
     for reg in run.regs.iter() {
         let target = HookTarget::from(&**reg);
         let request =
@@ -315,7 +313,7 @@ async fn dispatch_handled<D: HookActionDispatcher>(
     run: &ChainRun<D>,
     phase: &PhaseId,
     list: Vec<HookAction>,
-) -> Result<Decision, AtmError> {
+) -> Result<Decision, Error> {
     let n = list.len();
     let spec = DispatchSpec {
         hook: run.hook.clone(),
@@ -372,10 +370,10 @@ fn reply_outcome(reply: &HookReply) -> &'static str {
 }
 
 /// The ADR-067 outcome for a runner failure, by its error code.
-fn runner_error_outcome(error: &AtmError) -> &'static str {
+fn runner_error_outcome(error: &Error) -> &'static str {
     match error.code() {
-        AtmErrorCode::HookTimeout => "timeout",
-        AtmErrorCode::HookMalformed => "malformed",
+        code if code == atm_error::ATM_HOOK_TIMEOUT => "timeout",
+        code if code == atm_error::ATM_HOOK_MALFORMED => "malformed",
         _ => "exit",
     }
 }
@@ -411,32 +409,33 @@ impl<D: HookActionDispatcher + 'static> sealed::Sealed for HookedTaskCommands<D>
 
 #[async_trait]
 impl<D: HookActionDispatcher + 'static> TaskCommands for HookedTaskCommands<D> {
-    async fn assign(&self, req: TaskAssign, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn assign(&self, req: TaskAssign, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.filter(TaskCommand::Assign(req), ctx).await
     }
-    async fn start(&self, req: TaskStart, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn start(&self, req: TaskStart, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.filter(TaskCommand::Start(req), ctx).await
     }
-    async fn close(&self, req: TaskClose, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn close(&self, req: TaskClose, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.filter(TaskCommand::Close(req), ctx).await
     }
     async fn move_task(
         &self,
         req: TaskMoveRequest,
         ctx: &TaskCallCtx,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, Error> {
         self.filter(TaskCommand::Move(req), ctx).await
     }
-    async fn list(&self, req: TaskList, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn list(&self, req: TaskList, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.filter(TaskCommand::List(req), ctx).await
     }
-    async fn events(&self, req: TaskEvents, ctx: &TaskCallCtx) -> Result<ApiResponse, AtmError> {
+    async fn events(&self, req: TaskEvents, ctx: &TaskCallCtx) -> Result<ApiResponse, Error> {
         self.filter(TaskCommand::Events(req), ctx).await
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use sc_error::Error;
     use std::sync::Arc;
 
     /// Test-only agent identity; production-like ATM identities are not used in fixtures (RULE-009).
@@ -448,7 +447,7 @@ pub(crate) mod test_support {
         DummyHookRunner, HookName, HookRegistration, HookRegistrationStore, PhaseId,
         RecordingHookActionDispatcher, RecordingTaskCommands, TaskCallCtx,
     };
-    use atm_core::error::AtmError;
+
     use atm_core::hook::HookReply;
     use atm_core::hook::{HookAction, HookActionCommand};
     use atm_core::protocol::{ResponseEnvelope, next_request_id};
@@ -633,7 +632,7 @@ pub(crate) mod test_support {
             }));
     }
 
-    pub fn reply_error(runner: &DummyHookRunner, error: AtmError) {
+    pub fn reply_error(runner: &DummyHookRunner, error: Error) {
         runner
             .replies
             .lock()
@@ -651,7 +650,7 @@ pub(crate) mod test_support {
             .collect()
     }
 
-    pub fn expect_err<T>(result: Result<T, AtmError>) -> AtmError {
+    pub fn expect_err<T>(result: Result<T, Error>) -> Error {
         match result {
             Err(error) => error,
             Ok(_) => panic!("expected an error"),
@@ -669,7 +668,7 @@ mod tests {
         DummyHookRunner, HookCall, HookRegistrationStore, RecordingHookActionDispatcher,
         TaskAssign, TaskClose, TaskCommands, TaskEvents, TaskList, TaskStart,
     };
-    use atm_core::error::{AtmError, AtmErrorCode};
+
     use atm_core::hook::{HookActionCommand, HookReply};
     use atm_core::protocol::ResponseEnvelope;
     use atm_runtime_test_support::InMemoryHookRegistrationStore;
@@ -1088,8 +1087,8 @@ mod tests {
                 )
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookRefused);
-        assert!(error.message().contains("bd not ready"));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_REFUSED);
+        assert!(atm_error::render(&error).contains("bd not ready"));
         assert!(h.inner.calls.lock().expect("calls").is_empty());
     }
 
@@ -1127,7 +1126,7 @@ mod tests {
         reply(&h.runner, HookReply::NotApplicable);
         reply_error(
             &h.runner,
-            AtmError::hook_malformed("runner stdout was not JSON"),
+            atm_error::atm_hook_malformed("runner stdout was not JSON"),
         );
         reply(&h.runner, HookReply::PassThrough);
         let ctx = ctx(deadline());
@@ -1136,8 +1135,8 @@ mod tests {
                 .assign(TaskAssign(Box::new(assign_request(false))), &ctx)
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
-        assert!(error.message().contains("runner stdout was not JSON"));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
+        assert!(atm_error::render(&error).contains("runner stdout was not JSON"));
         let calls = h.runner.calls.lock().expect("calls");
         assert_eq!(calls.len(), 2);
         assert!(
@@ -1219,8 +1218,8 @@ mod tests {
                 )
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookRefused);
-        assert!(error.message().contains("bd not ready"));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_REFUSED);
+        assert!(atm_error::render(&error).contains("bd not ready"));
         assert!(h.actions.calls.lock().expect("calls").is_empty());
         assert!(h.inner.calls.lock().expect("calls").is_empty());
     }
@@ -1261,8 +1260,8 @@ mod tests {
                 )
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookRefused);
-        assert!(error.message().contains("bd not ready"));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_REFUSED);
+        assert!(atm_error::render(&error).contains("bd not ready"));
         assert_eq!(
             ledger(fx.task_store.as_ref()),
             before,
@@ -1390,7 +1389,10 @@ mod tests {
         let store = Arc::new(InMemoryHookRegistrationStore::new());
         register(&store, "task.assign", "bk", 1);
         let h = harness(&store);
-        reply_error(&h.runner, AtmError::hook_malformed("reply is not JSON"));
+        reply_error(
+            &h.runner,
+            atm_error::atm_hook_malformed("reply is not JSON"),
+        );
         let error = expect_err(
             h.commands
                 .assign(
@@ -1399,7 +1401,7 @@ mod tests {
                 )
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
         assert!(h.inner.calls.lock().expect("calls").is_empty());
     }
 
@@ -1482,9 +1484,7 @@ mod tests {
             name == "error" && value.contains("injected hook registration active_all failure")
         }));
         assert!(
-            error
-                .message()
-                .contains("injected hook registration active_all failure")
+            atm_error::render(&error).contains("injected hook registration active_all failure")
         );
         store.fail_active_all.store(false, Ordering::SeqCst);
         let rows = snapshot
@@ -1521,8 +1521,8 @@ mod tests {
                 )
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
-        assert!(error.message().contains("hook runner panicked: "));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
+        assert!(atm_error::render(&error).contains("hook runner panicked: "));
         h.runner.panic_on_run.store(false, Ordering::SeqCst);
         h.commands
             .list(TaskList(list_query()), &ctx(deadline()))
@@ -1552,7 +1552,7 @@ mod tests {
                 .assign(TaskAssign(Box::new(request)), &ctx(deadline()))
                 .await,
         );
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
     }
 
     #[test]

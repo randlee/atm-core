@@ -4,7 +4,7 @@ use atm_core::caller_context::{
     CallerContextOverrides, CallerIdentityOverride, CallerTeamOverride,
     resolve_cli_mutation_caller_context_with_overrides,
 };
-use atm_core::error::AtmError;
+
 use atm_core::protocol::{QueueGetNextRequest, RequestEnvelope, ResponseEnvelope};
 use atm_daemon_client::{DaemonLocalIpcEndpoint, resolve_daemon_local_ipc_endpoint};
 use atm_http_runtime::SAME_HOST_REQUEST_DEADLINE;
@@ -39,7 +39,7 @@ impl InternalQueueGetCommand {
     /// process-wide singleton.
     async fn run_with_endpoint(
         self,
-        endpoint: Result<DaemonLocalIpcEndpoint, AtmError>,
+        endpoint: Result<DaemonLocalIpcEndpoint, sc_error::Error>,
         _observability: &CliObservability,
     ) -> Result<()> {
         let caller = resolve_cli_mutation_caller_context_with_overrides(CallerContextOverrides {
@@ -53,7 +53,7 @@ impl InternalQueueGetCommand {
         });
         let endpoint = match endpoint {
             Ok(endpoint) => endpoint,
-            Err(error) if error.is_daemon_unavailable() => {
+            Err(error) if error.is(atm_error::ATM_DAEMON_UNAVAILABLE) => {
                 if self.require_daemon {
                     return Err(error.into());
                 }
@@ -66,7 +66,7 @@ impl InternalQueueGetCommand {
             SAME_HOST_REQUEST_DEADLINE,
         ) {
             Ok(transport) => transport,
-            Err(error) if error.is_daemon_unavailable() => {
+            Err(error) if error.is(atm_error::ATM_DAEMON_UNAVAILABLE) => {
                 if self.require_daemon {
                     return Err(error.into());
                 }
@@ -76,7 +76,7 @@ impl InternalQueueGetCommand {
         };
         let response = match transport.execute(ApiRequest::new(request)).await {
             Ok(response) => response.into_inner(),
-            Err(error) if error.is_daemon_unavailable() => {
+            Err(error) if error.is(atm_error::ATM_DAEMON_UNAVAILABLE) => {
                 if self.require_daemon {
                     return Err(error.into());
                 }

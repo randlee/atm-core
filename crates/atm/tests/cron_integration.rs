@@ -161,5 +161,5 @@ fn documented_non_object_custom_fixture_is_refused_before_durable_write() {
     let error = documented_start_request(json!([1]))
         .into_spec()
         .expect_err("array custom data must not cross the cron boundary");
-    assert!(error.detail().contains("custom"));
+    assert!(error.fields().message.contains("custom"));
 }

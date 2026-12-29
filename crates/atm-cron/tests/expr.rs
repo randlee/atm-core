@@ -6,7 +6,7 @@ use atm_core::test_support::TEST_SENDER;
 use atm_cron::{AtmCron, AtmCronDeps, ManualClock, SeqJitter};
 use atm_runtime_test_support::{InMemoryCronScheduleStore, RecordingHookActionDispatcher};
 
-async fn parse(expression: &str) -> Result<(), atm_core::error::AtmError> {
+async fn parse(expression: &str) -> Result<(), sc_error::Error> {
     let now = "2026-10-19T00:00:00Z".parse().unwrap();
     let cron = AtmCron::new(
         AtmCronDeps {
@@ -65,7 +65,8 @@ async fn cron_parse_refuses_five_fields_with_named_form() {
         parse("* * * * *")
             .await
             .unwrap_err()
-            .message()
+            .fields()
+            .message
             .contains("6 or 7 fields")
     );
 }
@@ -74,9 +75,9 @@ async fn cron_parse_refuses_five_fields_with_named_form() {
 async fn cron_parse_refuses_garbage_and_out_of_range() {
     for expression in ["x y", "0 0 25 * * *"] {
         let error = parse(expression).await.unwrap_err();
-        assert_eq!(error.code().as_str(), "ATM_CRON_EXPR_INVALID");
+        assert_eq!(error.code().wire(), "ATM_CRON_EXPR_INVALID");
         let parser_error = cron::Schedule::from_str(expression).unwrap_err();
-        assert!(error.message().contains(&parser_error.to_string()));
+        assert!(error.fields().message.contains(&parser_error.to_string()));
     }
 }
 
@@ -86,7 +87,8 @@ async fn cron_parse_refuses_no_future_occurrence() {
         parse("0 0 0 1 1 * 2020")
             .await
             .unwrap_err()
-            .message()
+            .fields()
+            .message
             .contains("no future occurrence")
     );
 }

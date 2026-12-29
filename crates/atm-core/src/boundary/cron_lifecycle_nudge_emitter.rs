@@ -1,6 +1,7 @@
 //! Direct transport boundary for a cron lifecycle nudge.
 
 use async_trait::async_trait;
+use sc_error::Error;
 
 use super::sealed;
 use crate::types::{AgentName, TeamName};
@@ -34,5 +35,5 @@ pub trait CronLifecycleNudgeEmitter: sealed::Sealed + Send + Sync {
         &self,
         nudge: &CronLifecycleNudge,
         target: &CronLifecycleNudgeTarget,
-    ) -> Result<DeliveryReceipt, crate::error::AtmError>;
+    ) -> Result<DeliveryReceipt, Error>;
 }

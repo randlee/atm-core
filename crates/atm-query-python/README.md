@@ -9,19 +9,27 @@ parameterized, read-only SQL statement at a time against the versioned
 the daemon, a peer, or another host.
 
 ```python
-from atm_query import open_readonly
+from atm_query import ScError, open_readonly
 
-rows = open_readonly().query(
+database = open_readonly()
+if isinstance(database, ScError):
+    raise RuntimeError(database.message)
+rows = database.query(
     "SELECT team, agent, template_type FROM decomposed_messages WHERE template_type = ?",
     ("qa-report",),
 )
+if isinstance(rows, ScError):
+    raise RuntimeError(rows.message)
 ```
 
 - `open_readonly(database_path=None)` returns a read-only database handle. With
   no path it opens `~/.atm/db/mail.db`; `ATM_HOME` never selects the database.
 - `ReadonlyDatabase.query(sql, parameters=None)` returns a list of
   column-labelled dict rows.
-- Errors raise `AtmQueryError` with a stable code.
+- Library failures return an `ScError` value instead of raising `AtmQueryError`.
+  Its `code`, `class_`, `message`, `details`, and `hints` expose the structured
+  error; `to_json()` includes the full error document and any cause. Python
+  argument-conversion and object-construction errors can still raise exceptions.
 
 The connection uses `query_only`, SQLite defensive settings, an authorizer that
 allows only the `decomposed_messages` view, and fixed execution, row and

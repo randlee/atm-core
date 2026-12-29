@@ -270,7 +270,7 @@ fn record_sweep_pass_event(
         error_code: None,
         error_message: detail,
     }) {
-        tracing::warn!(%error, "failed to retain atm_temp sweep observability event");
+        tracing::warn!(error = %atm_error::render(&error), "failed to retain atm_temp sweep observability event");
     }
 }
 
@@ -310,20 +310,20 @@ mod tests {
     impl atm_core::boundary::sealed::Sealed for SweepPassCompletionObservability {}
 
     impl ObservabilityPort for SweepPassCompletionObservability {
-        fn emit(&self, _event: CommandEvent) -> Result<(), atm_core::error::AtmError> {
+        fn emit(&self, _event: CommandEvent) -> Result<(), sc_error::Error> {
             self.pass_completed.notify_one();
             Ok(())
         }
 
-        fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, atm_core::error::AtmError> {
+        fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, sc_error::Error> {
             Ok(AtmLogSnapshot::default())
         }
 
-        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, atm_core::error::AtmError> {
+        fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, sc_error::Error> {
             Ok(LogTailSession::empty())
         }
 
-        fn health(&self) -> Result<AtmObservabilityHealth, atm_core::error::AtmError> {
+        fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
             Ok(AtmObservabilityHealth {
                 active_log_path: None,
                 logging_state: AtmObservabilityHealthState::Unavailable,

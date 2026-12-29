@@ -13,7 +13,6 @@ use atm_storage::contract::{
     AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, MailboxScope,
     Message, MessageKey,
 };
-use atm_storage::error::AtmError;
 use atm_storage::schema::MessageEnvelope;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
 use atm_storage::{
@@ -23,6 +22,7 @@ use atm_storage::{
 };
 use atm_storage::{MoveTarget, TaskId};
 use rusqlite::{Connection, OptionalExtension, params};
+use sc_error::Error;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -145,7 +145,7 @@ impl std::fmt::Debug for WriteOp {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) enum WriteOpResult {
     ReadDisplayStateApplied,
     MessageDeleted,
@@ -163,7 +163,7 @@ pub(crate) enum WriteOpResult {
         reassign_notice: Option<Box<Message>>,
         /// Populated when task governance rejected the operation after
         /// retaining its report as ordinary mail.
-        task_rejection: Option<AtmError>,
+        task_rejection: Option<Error>,
         task_events: Vec<atm_storage::TaskEventRow>,
     },
     UpsertMessages,
@@ -177,7 +177,7 @@ pub(crate) enum WriteOpResult {
         task_assignee: Option<AgentName>,
         queued_position: Option<u32>,
         reassign_notice: Option<Box<Message>>,
-        task_rejection: Option<AtmError>,
+        task_rejection: Option<Error>,
         task_events: Vec<atm_storage::TaskEventRow>,
     },
     DiagnosticsRecorded,
@@ -189,7 +189,7 @@ pub(crate) fn execute(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     match op {
         WriteOp::ApplyReadDisplayState { .. } => {
             execute_read_display_state_op(op, connection, cache, target)
@@ -261,7 +261,7 @@ fn execute_read_display_state_op(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     let WriteOp::ApplyReadDisplayState {
         mailbox,
         message_ids,
@@ -287,7 +287,7 @@ fn execute_delete_message(
     provenance: MessageWriteOrigin,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     super::message_admission::validate_cron_generation_fence(provenance, connection)?;
     delete_message_projection(connection, target, key.as_str())?;
     connection
@@ -310,7 +310,7 @@ fn execute_upsert_messages(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     for record in records {
         let _ = super::message_admission::execute_upsert_message(
             record,
@@ -327,7 +327,7 @@ fn execute_diagnostic_batch(
     events: &[DiagnosticEvent],
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     for event in events {
         connection.execute(
             "INSERT INTO diagnostic_events (ts_unix_ms, level, component, code, correlation_id, origin, message, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -341,7 +341,7 @@ fn execute_diagnostic_prune(
     now_unix_ms: i64,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     let cutoff = now_unix_ms - crate::DIAGNOSTIC_MAX_AGE_DAYS * 24 * 60 * 60 * 1_000;
     let expired_rows = connection
         .execute(
@@ -363,7 +363,7 @@ fn execute_template_registration(
     request: &TemplateRegistration,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     request.validate()?;
     let inserted = insert_template_if_absent(request, connection, target)?;
     Ok(WriteOpResult::TemplateRegistration(if inserted {
@@ -377,7 +377,7 @@ fn execute_decomposed_message_admission(
     admission: &DecomposedMessageAdmission,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     admission.validate()?;
     let template_inserted = insert_template_if_absent(&admission.template, connection, target)?;
     let existing_template_sha = connection
@@ -391,7 +391,9 @@ fn execute_decomposed_message_admission(
             sqlite_error(target, "failed to inspect decomposed message target", error)
         })?
         .ok_or_else(|| {
-            AtmError::mailbox_write("decomposed admission requires an existing canonical message")
+            atm_error::atm_mailbox_write_failed(
+                "decomposed admission requires an existing canonical message",
+            )
         })?;
 
     if let Some(existing) = existing_template_sha {
@@ -400,7 +402,7 @@ fn execute_decomposed_message_admission(
                 DecomposedMessageAdmissionOutcome::MessageAlreadyPresent,
             ));
         }
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "an existing decomposed message cannot be rebound to a different template SHA",
         ));
     }
@@ -425,7 +427,7 @@ fn persist_decomposed_message_columns(
     target: &SharedDbTarget,
     vars_json: String,
     tags_json: String,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let (
         workflow_scope_kind,
         workflow_scope_id,
@@ -471,7 +473,7 @@ fn persist_decomposed_message_columns(
             )
         })?;
     if changed != 1 {
-        return Err(AtmError::mailbox_write(
+        return Err(atm_error::atm_mailbox_write_failed(
             "decomposed admission did not update exactly one canonical message",
         ));
     }
@@ -481,7 +483,7 @@ fn persist_decomposed_message_columns(
 
 fn decomposed_workflow_columns(
     admission: &DecomposedMessageAdmission,
-) -> Result<DecomposedWorkflowColumns<'_>, AtmError> {
+) -> Result<DecomposedWorkflowColumns<'_>, Error> {
     match admission.message.workflow.as_ref() {
         Some(workflow) => Ok((
             Some(workflow.snapshot.scope_kind.as_str()),
@@ -511,7 +513,7 @@ fn insert_template_if_absent(
     request: &TemplateRegistration,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let schema_json = serialize_json(&request.frontmatter, "template frontmatter")?;
     let inserted = connection
         .execute(
@@ -549,7 +551,7 @@ fn execute_acknowledgement(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<WriteOpResult, AtmError> {
+) -> Result<WriteOpResult, Error> {
     let source = load_pending_ack_source(source, connection, target)?;
     let reply = builder.build_reply(&source)?;
     let mut acknowledged_source = source.clone();
@@ -590,7 +592,7 @@ pub(super) fn load_pending_ack_source(
     source: &AcknowledgementSource,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<Message, AtmError> {
+) -> Result<Message, Error> {
     let row = load_acknowledgement_source_row(source, connection, target)?;
     reject_acknowledgement_source_with_successor(source, connection, target)?;
     decode_pending_acknowledgement_source(source, row)
@@ -609,7 +611,7 @@ fn load_acknowledgement_source_row(
     source: &AcknowledgementSource,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<AcknowledgementSourceRow, AtmError> {
+) -> Result<AcknowledgementSourceRow, Error> {
     connection
         .query_row(
             "SELECT mail_messages.message_key, mail_messages.envelope_json,
@@ -645,11 +647,11 @@ fn load_acknowledgement_source_row(
             crate::shared_db::sqlite_error(target, "failed to load acknowledgement source", error)
         })?
         .ok_or_else(|| {
-            AtmError::validation_with_recovery(
-                format!(
-                    "message {} was not found in {}@{}; it is unknown or not addressed to the caller",
-                    source.message_id, source.agent, source.team
-                ),
+            atm_error::atm_message_validation_failed(format!(
+                "message {} was not found in {}@{}; it is unknown or not addressed to the caller",
+                source.message_id, source.agent, source.team
+            ))
+            .with_hint(
                 "verify the message ID belongs to the caller's mailbox before retrying `atm ack`",
             )
         })
@@ -659,7 +661,7 @@ fn reject_acknowledgement_source_with_successor(
     source: &AcknowledgementSource,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let has_successor = connection
         .query_row(
             "SELECT 1 FROM mail_messages
@@ -682,7 +684,7 @@ fn reject_acknowledgement_source_with_successor(
         })?
         .is_some();
     if has_successor {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "message {} has been updated; acknowledge the current terminal message instead",
             source.message_id
         )));
@@ -693,10 +695,12 @@ fn reject_acknowledgement_source_with_successor(
 fn decode_pending_acknowledgement_source(
     source: &AcknowledgementSource,
     row: AcknowledgementSourceRow,
-) -> Result<Message, AtmError> {
+) -> Result<Message, Error> {
     let (message_key, envelope_json, read, pending_ack_at, acknowledged_at, expires_at) = row;
     let mut envelope = serde_json::from_str::<atm_storage::schema::MessageEnvelope>(&envelope_json)
-        .map_err(|_| AtmError::mailbox_read("failed to decode acknowledgement source envelope"))?;
+        .map_err(|_| {
+            atm_error::atm_mailbox_read_failed("failed to decode acknowledgement source envelope")
+        })?;
     envelope.read = read != 0;
     envelope.pending_ack_at = parse_timestamp(pending_ack_at, "pending_ack_at")?;
     envelope.acknowledged_at = parse_timestamp(acknowledged_at, "acknowledged_at")?;
@@ -707,10 +711,7 @@ fn decode_pending_acknowledgement_source(
         } else {
             "not pending acknowledgement"
         };
-        return Err(AtmError::validation_with_recovery(
-            format!("message {} is {state}", source.message_id),
-            "only messages with a pending acknowledgement can be acknowledged; use `atm read --pending-ack` to inspect them",
-        ));
+        return Err(atm_error::atm_message_validation_failed(format!("message {} is {state}", source.message_id)).with_hint("only messages with a pending acknowledgement can be acknowledged; use `atm read --pending-ack` to inspect them"));
     }
     Ok(Message {
         team: source.team.clone(),
@@ -720,11 +721,13 @@ fn decode_pending_acknowledgement_source(
     })
 }
 
-fn parse_timestamp(value: Option<String>, field: &str) -> Result<Option<IsoTimestamp>, AtmError> {
+fn parse_timestamp(value: Option<String>, field: &str) -> Result<Option<IsoTimestamp>, Error> {
     value
         .map(|value| value.parse::<IsoTimestamp>())
         .transpose()
-        .map_err(|_| AtmError::mailbox_read(format!("acknowledgement source {field} is invalid")))
+        .map_err(|_| {
+            atm_error::atm_mailbox_read_failed(format!("acknowledgement source {field} is invalid"))
+        })
 }
 
 pub(super) fn insert_message_canonical(
@@ -732,7 +735,7 @@ pub(super) fn insert_message_canonical(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let values = prepare_message_insert_values(record)?;
     let inserted = cache
         .insert_message_row(
@@ -804,7 +807,7 @@ struct MessageInsertValues {
     expires_at: Option<String>,
 }
 
-fn prepare_message_insert_values(record: &Message) -> Result<MessageInsertValues, AtmError> {
+fn prepare_message_insert_values(record: &Message) -> Result<MessageInsertValues, Error> {
     let envelope_json = serialize_json(
         &StorageEnvelope::new(&record.envelope),
         "mail-store envelope",
@@ -865,12 +868,12 @@ struct PlainTemplateClassification {
 
 fn message_classification(
     extra: &serde_json::Map<String, Value>,
-) -> Result<PlainTemplateClassification, AtmError> {
-    let optional_string = |key: &str| -> Result<Option<String>, AtmError> {
+) -> Result<PlainTemplateClassification, Error> {
+    let optional_string = |key: &str| -> Result<Option<String>, Error> {
         match extra.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(value)) => Ok(Some(value.clone())),
-            Some(_) => Err(AtmError::mailbox_write(format!(
+            Some(_) => Err(atm_error::atm_mailbox_write_failed(format!(
                 "message classification metadata '{key}' must be a string or null"
             ))),
         }
@@ -881,14 +884,14 @@ fn message_classification(
             .iter()
             .map(|value| {
                 value.as_str().map(str::to_owned).ok_or_else(|| {
-                    AtmError::mailbox_write(
+                    atm_error::atm_mailbox_write_failed(
                         "message classification metadata 'tags' must be an array of strings",
                     )
                 })
             })
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => {
-            return Err(AtmError::mailbox_write(
+            return Err(atm_error::atm_mailbox_write_failed(
                 "message classification metadata 'tags' must be an array of strings",
             ));
         }
@@ -904,7 +907,7 @@ pub(super) fn load_existing_message(
     requested: &Message,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<Message, AtmError> {
+) -> Result<Message, Error> {
     let row = connection
         .query_row(
             "SELECT mail_messages.team, mail_messages.agent, mail_messages.envelope_json,
@@ -938,25 +941,28 @@ pub(super) fn load_existing_message(
         .optional()
         .map_err(|error| sqlite_error(target, "failed to load duplicate message", error))?
         .ok_or_else(|| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "sqlite writer reported an existing message key but the retained record could not be loaded",
             )
         })?;
     let (team, agent, envelope_json, read, pending_ack_at, acknowledged_at, expires_at) = row;
-    let team = team.parse::<TeamName>().map_err(|error: AtmError| {
-        AtmError::validation(format!(
-            "failed to parse sqlite team for duplicate message {}: {error}",
-            requested.message_key
+    let team = team.parse::<TeamName>().map_err(|error: Error| {
+        atm_error::atm_message_validation_failed_default(format!(
+            "failed to parse sqlite team for duplicate message {}: {}",
+            requested.message_key,
+            atm_error::render(&error)
         ))
     })?;
-    let agent = agent.parse::<AgentName>().map_err(|error: AtmError| {
-        AtmError::validation(format!(
-            "failed to parse sqlite agent for duplicate message {}: {error}",
-            requested.message_key
+    let agent = agent.parse::<AgentName>().map_err(|error: Error| {
+        atm_error::atm_message_validation_failed_default(format!(
+            "failed to parse sqlite agent for duplicate message {}: {}",
+            requested.message_key,
+            atm_error::render(&error)
         ))
     })?;
-    let mut envelope = serde_json::from_str::<MessageEnvelope>(&envelope_json)
-        .map_err(|_| AtmError::mailbox_read("failed to decode duplicate message envelope"))?;
+    let mut envelope = serde_json::from_str::<MessageEnvelope>(&envelope_json).map_err(|_| {
+        atm_error::atm_mailbox_read_failed("failed to decode duplicate message envelope")
+    })?;
     envelope.read = read != 0;
     envelope.pending_ack_at = parse_optional_timestamp(pending_ack_at, "pending_ack_at")?;
     envelope.acknowledged_at = parse_optional_timestamp(acknowledged_at, "acknowledged_at")?;
@@ -972,11 +978,13 @@ pub(super) fn load_existing_message(
 fn parse_optional_timestamp(
     value: Option<String>,
     field: &str,
-) -> Result<Option<IsoTimestamp>, AtmError> {
+) -> Result<Option<IsoTimestamp>, Error> {
     value
         .map(|value| value.parse::<IsoTimestamp>())
         .transpose()
-        .map_err(|_| AtmError::mailbox_read(format!("duplicate message {field} is invalid")))
+        .map_err(|_| {
+            atm_error::atm_mailbox_read_failed(format!("duplicate message {field} is invalid"))
+        })
 }
 
 struct InitialStateTimestamps {
@@ -1006,7 +1014,7 @@ fn insert_initial_message_state(
     target: &SharedDbTarget,
     record: &Message,
     timestamps: InitialStateTimestamps,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     cache
         .upsert_message_state(
             connection,
@@ -1028,16 +1036,16 @@ fn insert_initial_message_state(
     Ok(())
 }
 
-fn validate_message_record(record: &Message, envelope_json_len: usize) -> Result<(), AtmError> {
+fn validate_message_record(record: &Message, envelope_json_len: usize) -> Result<(), Error> {
     if envelope_json_len > MAX_ENVELOPE_JSON_BYTES {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "mail-store envelope JSON exceeded the writer lane limit of {MAX_ENVELOPE_JSON_BYTES} bytes"
         )));
     }
 
     let message_key = record.message_key.as_ref();
     if !message_key.starts_with("atm:") && !message_key.starts_with("ext:") {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "mail-store message_key must start with `atm:` or `ext:`; got `{message_key}`"
         )));
     }
@@ -1045,16 +1053,16 @@ fn validate_message_record(record: &Message, envelope_json_len: usize) -> Result
     Ok(())
 }
 
-fn map_message_insert_error(target: &SharedDbTarget, error: rusqlite::Error) -> AtmError {
+fn map_message_insert_error(target: &SharedDbTarget, error: rusqlite::Error) -> Error {
     if matches!(
         error,
         rusqlite::Error::SqliteFailure(ref failure, _)
             if failure.code == rusqlite::ErrorCode::ConstraintViolation
     ) {
-        return AtmError::validation(
+        return atm_error::atm_message_validation_failed_default(
             "mail-store message violates a durable message-id or successor uniqueness invariant",
         )
-        .with_cause(error);
+        .with_source(error);
     }
     crate::shared_db::sqlite_error(target, "failed to upsert mail-store message", error)
 }

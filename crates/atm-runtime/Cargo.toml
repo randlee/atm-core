@@ -14,8 +14,10 @@ name = "atm_runtime"
 
 [dependencies]
 atm-core.workspace = true
+atm-error.workspace = true
 atm-storage.workspace = true
 async-trait.workspace = true
+sc-error.workspace = true
 sc-lint-attributes.workspace = true
 tokio.workspace = true
 tracing.workspace = true

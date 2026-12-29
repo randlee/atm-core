@@ -5,6 +5,7 @@
 //! and `fail_writes` make those calls return an internal error, for the bk-4
 //! store-error and bk-5 initial-load tests.
 
+use sc_error::Error;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -12,8 +13,7 @@ use crate::contract::sealed;
 use crate::cron_schedule_store::{
     CronGeneration, CronSchedule, CronScheduleId, CronScheduleStore, NewCronSchedule,
 };
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+
 use crate::hook_types::PhaseId;
 use crate::types::{IsoTimestamp, TeamName};
 
@@ -41,28 +41,22 @@ impl InMemoryCronScheduleStore {
         self.writes.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn check_writes(&self) -> Result<(), AtmError> {
+    fn check_writes(&self) -> Result<(), Error> {
         if self.fail_writes.load(Ordering::SeqCst) {
             return Err(injected_failure());
         }
         Ok(())
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Vec<CronSchedule>>, AtmError> {
+    fn lock(&self) -> Result<MutexGuard<'_, Vec<CronSchedule>>, Error> {
         self.rows.lock().map_err(|_| {
-            AtmError::new(
-                AtmErrorCode::InternalError,
-                "in-memory cron schedule rows lock poisoned",
-            )
+            atm_error::atm_internal_error("in-memory cron schedule rows lock poisoned")
         })
     }
 }
 
-fn injected_failure() -> AtmError {
-    AtmError::new(
-        AtmErrorCode::InternalError,
-        "injected cron schedule store failure",
-    )
+fn injected_failure() -> Error {
+    atm_error::atm_internal_error("injected cron schedule store failure")
 }
 
 fn ordered_for_listing(rows: &mut [CronSchedule]) {
@@ -106,7 +100,7 @@ fn schedule_row(
 impl sealed::Sealed for InMemoryCronScheduleStore {}
 
 impl CronScheduleStore for InMemoryCronScheduleStore {
-    fn start(&self, schedule: NewCronSchedule) -> Result<CronSchedule, AtmError> {
+    fn start(&self, schedule: NewCronSchedule) -> Result<CronSchedule, Error> {
         self.record_call();
         self.check_writes()?;
         let mut rows = self.lock()?;
@@ -115,22 +109,21 @@ impl CronScheduleStore for InMemoryCronScheduleStore {
         });
         let row = match index {
             Some(index) if rows[index].active => {
-                return Err(AtmError::validation_with_recovery(
-                    format!(
-                        "cron schedule {} already active for phase {}",
-                        schedule.name, schedule.phase
-                    ),
-                    format!(
-                        "run atm cron end --phase {} {} first",
-                        schedule.phase, schedule.name
-                    ),
-                ));
+                return Err(atm_error::atm_message_validation_failed(format!(
+                    "cron schedule {} already active for phase {}",
+                    schedule.name, schedule.phase
+                ))
+                .with_hint(format!(
+                    "run atm cron end --phase {} {} first",
+                    schedule.phase, schedule.name
+                )));
             }
             Some(index) => {
                 let id = rows[index].id;
-                let generation = rows[index].generation.next().ok_or_else(|| {
-                    AtmError::new(AtmErrorCode::InternalError, "cron generation overflow")
-                })?;
+                let generation = rows[index]
+                    .generation
+                    .next()
+                    .ok_or_else(|| atm_error::atm_internal_error("cron generation overflow"))?;
                 rows[index] = schedule_row(id, generation, schedule);
                 rows[index].clone()
             }
@@ -151,7 +144,7 @@ impl CronScheduleStore for InMemoryCronScheduleStore {
         phase: &PhaseId,
         name: Option<&str>,
         at: IsoTimestamp,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, Error> {
         self.record_call();
         self.check_writes()?;
         let mut rows = self.lock()?;
@@ -176,7 +169,7 @@ impl CronScheduleStore for InMemoryCronScheduleStore {
         &self,
         team: Option<&TeamName>,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<CronSchedule>, AtmError> {
+    ) -> Result<Vec<CronSchedule>, Error> {
         self.record_call();
         let rows = self.lock()?;
         let mut selected: Vec<CronSchedule> = rows
@@ -191,7 +184,7 @@ impl CronScheduleStore for InMemoryCronScheduleStore {
         Ok(selected)
     }
 
-    fn active_all(&self) -> Result<Vec<CronSchedule>, AtmError> {
+    fn active_all(&self) -> Result<Vec<CronSchedule>, Error> {
         self.record_call();
         if self.fail_active_all.load(Ordering::SeqCst) {
             return Err(injected_failure());

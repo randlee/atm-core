@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -110,7 +111,7 @@ impl ReleasePendingOnDrop {
             } else {
                 ("queue_claim_release", "failed to resolve Herdr queue claim")
             };
-            tracing::warn!(subsystem = "herdr_queue_wake", action, outcome = "failed", error = %error, member = %self.member, "{reason}");
+            tracing::warn!(subsystem = "herdr_queue_wake", action, outcome = "failed", error = %atm_error::render(&error), member = %self.member, "{reason}");
         }
     }
 
@@ -171,7 +172,7 @@ impl ReleasePendingOnDrop {
                         subsystem = "herdr_queue_wake",
                         action = "queue_claim_release",
                         outcome = "failed",
-                        error = %error,
+                        error = %atm_error::render(&error),
                         member = %log_member,
                         "failed to resolve Herdr queue claim during drop"
                     );
@@ -189,7 +190,7 @@ impl ReleasePendingOnDrop {
                     subsystem = "herdr_queue_wake",
                     action = "queue_claim_release",
                     outcome = "failed",
-                    error = %error,
+                    error = %atm_error::render(&error),
                     member = %self.member,
                     "failed to resolve Herdr queue claim during drop"
                 );
@@ -218,7 +219,7 @@ fn resolve_claim(
     member: &MemberKey,
     claim: &atm_core::boundary::NudgeClaim,
     requeue: bool,
-) -> Result<(), atm_core::error::AtmError> {
+) -> Result<(), Error> {
     if requeue {
         store.requeue_pending(member, claim)
     } else {

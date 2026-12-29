@@ -1,11 +1,10 @@
 //! Backend-neutral task ledger types and the pure task state machine.
 
+use sc_error::Error;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::num::NonZeroU32;
 
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
 use crate::schema::AtmMessageId;
 use crate::types::{AgentName, IsoTimestamp, TaskId, TeamName};
 use crate::{BuiltInNudgeTemplateKind, MessageKey};
@@ -200,15 +199,19 @@ impl TaskState {
     pub fn from_parts(
         tag: TaskStateTag,
         close_outcome: Option<TaskCloseOutcome>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         match (tag, close_outcome) {
             (TaskStateTag::Assigned, None) => Ok(Self::Assigned),
             (TaskStateTag::Active, None) => Ok(Self::Active),
             (TaskStateTag::Complete, Some(outcome)) => Ok(Self::Complete(outcome)),
             (TaskStateTag::Complete, None) => {
-                Err(AtmError::validation("complete task without close_outcome"))
+                Err(atm_error::atm_message_validation_failed_default(
+                    "complete task without close_outcome",
+                ))
             }
-            (_, Some(_)) => Err(AtmError::validation("open task with close_outcome")),
+            (_, Some(_)) => Err(atm_error::atm_message_validation_failed_default(
+                "open task with close_outcome",
+            )),
         }
     }
 }
@@ -267,7 +270,7 @@ struct TaskRowWire {
 }
 
 impl TryFrom<TaskRowWire> for TaskRow {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(wire: TaskRowWire) -> Result<Self, Self::Error> {
         let close_outcome = if wire.state == TaskStateTag::Complete && wire.close_outcome.is_none()
@@ -278,7 +281,10 @@ impl TryFrom<TaskRowWire> for TaskRow {
         };
         let state = TaskState::from_parts(wire.state, close_outcome)?;
         if !state.is_open() && wire.position.is_some() {
-            return Err(AtmError::validation("complete task with queue position"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "complete task with queue position",
+            )
+            .into());
         }
         Ok(Self {
             team: wire.team,
@@ -325,20 +331,21 @@ impl Serialize for TaskRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskRejected {
-    pub code: AtmErrorCode,
+    #[serde(with = "atm_error::code_serde")]
+    pub code: sc_error::Code,
     pub detail: String,
 }
 
 impl TaskRejected {
-    fn new(code: AtmErrorCode, detail: impl Into<String>) -> Self {
+    fn new(code: sc_error::Code, detail: impl Into<String>) -> Self {
         Self {
             code,
             detail: detail.into(),
         }
     }
 
-    pub fn into_atm_error(self) -> AtmError {
-        AtmError::new(self.code, self.detail)
+    pub fn into_atm_error(self) -> Error {
+        atm_error::from_code_with_defaults(self.code, self.detail)
     }
 }
 
@@ -359,7 +366,7 @@ pub fn transition(
     match (state, event) {
         (None, E::Assigned) => Ok(Transition(S::Assigned)),
         (None, E::Started | E::Completed(_)) => Err(TaskRejected::new(
-            AtmErrorCode::TaskNotFound,
+            atm_error::ATM_TASK_NOT_FOUND,
             format!("no open task {task_id} for {actor}"),
         )),
         (Some(S::Assigned), E::Assigned) if current_assignee == Some(requested_assignee) => {
@@ -389,19 +396,19 @@ pub fn admit(
 ) -> Result<(), TaskRejected> {
     match (row, event) {
         (None, TaskEvent::Completed(_)) => Err(TaskRejected::new(
-            AtmErrorCode::TaskNotFound,
+            atm_error::ATM_TASK_NOT_FOUND,
             format!("no open task {task_id} for {actor}"),
         )),
         (None, TaskEvent::Assigned) => Ok(()),
         (None, TaskEvent::Started) => Err(TaskRejected::new(
-            AtmErrorCode::TaskNotFound,
+            atm_error::ATM_TASK_NOT_FOUND,
             format!("no open task {task_id} for {actor}"),
         )),
         (Some(row), TaskEvent::Completed(_))
             if actor != &row.assignee && actor != &row.assigner =>
         {
             Err(TaskRejected::new(
-                AtmErrorCode::TaskNotCounterparty,
+                atm_error::ATM_TASK_NOT_COUNTERPARTY,
                 format!("task {} is not assigned to or by {actor}", row.task_id),
             ))
         }
@@ -511,7 +518,7 @@ struct TaskEventRowWire {
 }
 
 impl TryFrom<TaskEventRowWire> for TaskEventRow {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(wire: TaskEventRowWire) -> Result<Self, Self::Error> {
         let outcome_for = |tag: TaskStateTag| {
@@ -525,9 +532,10 @@ impl TryFrom<TaskEventRowWire> for TaskEventRow {
             && wire.from_state != Some(TaskStateTag::Complete)
             && wire.to_state != Some(TaskStateTag::Complete)
         {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "task event close_outcome without complete state",
-            ));
+            )
+            .into());
         }
         if wire.from_state == Some(TaskStateTag::Complete)
             && wire
@@ -535,9 +543,10 @@ impl TryFrom<TaskEventRowWire> for TaskEventRow {
                 .is_some_and(|state| state != TaskStateTag::Complete)
             && wire.event != TaskEventKind::Reopened
         {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "only a reopened event may transition a complete task to an open state",
-            ));
+            )
+            .into());
         }
         Ok(Self {
             team: wire.team,
@@ -872,7 +881,7 @@ mod tests {
             &intruder,
         )
         .expect_err("third-party close");
-        assert_eq!(error.code, AtmErrorCode::TaskNotCounterparty);
+        assert_eq!(error.code, atm_error::ATM_TASK_NOT_COUNTERPARTY);
     }
 
     #[test]

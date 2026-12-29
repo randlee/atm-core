@@ -1,6 +1,7 @@
 //! Cron message admission rechecks the opaque run's generation fence in the
 //! same ordered SQLite transaction as insertion and duplicate classification.
 
+use sc_error::Error;
 #[path = "common/transition_support.rs"]
 mod transition_support;
 
@@ -362,7 +363,7 @@ struct AckReplyBuilder {
 }
 
 impl atm_storage::AcknowledgementReplyBuilder for AckReplyBuilder {
-    fn build_reply(&self, source: &Message) -> Result<Message, atm_storage::AtmError> {
+    fn build_reply(&self, source: &Message) -> Result<Message, Error> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut reply = source.clone();
         let id = AtmMessageId::new();

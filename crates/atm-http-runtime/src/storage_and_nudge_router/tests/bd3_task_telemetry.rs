@@ -5,6 +5,7 @@ use crate::task_telemetry::{record_from_event, record_from_handoff};
 use atm_core::TaskTelemetryRecord;
 use atm_runtime::TaskTelemetryRuntime;
 use atm_runtime_test_support::{RecordingTaskTelemetrySink, StalledTaskTelemetrySink};
+use sc_error::Error;
 
 const TEAM: &str = "test-team";
 
@@ -16,7 +17,7 @@ fn recording_runtime(sink: &Arc<RecordingTaskTelemetrySink>) -> TaskTelemetryRun
 async fn write(
     router: &StorageAndNudgeRouter,
     request: WriteRequest,
-) -> Result<ResponseEnvelope, AtmError> {
+) -> Result<ResponseEnvelope, Error> {
     router
         .dispatch(
             ApiRequest::new(RequestEnvelope::Write(Box::new(request))),
@@ -222,7 +223,7 @@ async fn router_producers_project_exactly_their_committed_rows() {
     )
     .await
     .expect_err("closing an unknown task is refused");
-    assert_eq!(rejected.code(), atm_storage::AtmErrorCode::TaskNotFound);
+    assert_eq!(rejected.code(), atm_error::ATM_TASK_NOT_FOUND);
 
     let mut t2_assignment = assignment_request(&fixture, "sender", "recipient", "BD3-T2");
     t2_assignment.requires_ack = true;
@@ -474,7 +475,7 @@ async fn router_handoff_sqlite_failure_emits_nothing_and_keeps_the_write_success
 
 #[derive(Debug, PartialEq)]
 struct Observed {
-    responses: Vec<Result<&'static str, atm_storage::AtmErrorCode>>,
+    responses: Vec<Result<&'static str, sc_error::Code>>,
     kinds: Vec<&'static str>,
 }
 
@@ -529,10 +530,7 @@ async fn drive(runtime: TaskTelemetryRuntime) -> Observed {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failing_stalled_and_full_sinks_never_change_the_task_outcome() {
     let baseline = drive(TaskTelemetryRuntime::disabled()).await;
-    assert_eq!(
-        baseline.responses[2],
-        Err(atm_storage::AtmErrorCode::TaskNotFound)
-    );
+    assert_eq!(baseline.responses[2], Err(atm_error::ATM_TASK_NOT_FOUND));
 
     let failing = Arc::new(RecordingTaskTelemetrySink::answering(Err(
         atm_core::TaskTelemetryError::Unavailable,

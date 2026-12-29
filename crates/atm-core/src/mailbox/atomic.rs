@@ -2,10 +2,10 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-use crate::error::{AtmError, AtmErrorCode};
+use sc_error::Error;
 
-pub fn append_jsonl_record<T: serde::Serialize>(path: &Path, record: &T) -> Result<(), AtmError> {
-    let mut bytes = serde_json::to_vec(record)?;
+pub fn append_jsonl_record<T: serde::Serialize>(path: &Path, record: &T) -> Result<(), Error> {
+    let mut bytes = serde_json::to_vec(record).map_err(atm_error::json_error)?;
     bytes.push(b'\n');
 
     let mut file = OpenOptions::new()
@@ -13,8 +13,8 @@ pub fn append_jsonl_record<T: serde::Serialize>(path: &Path, record: &T) -> Resu
         .append(true)
         .open(path)
         .map_err(|error| {
-            AtmError::new(
-                AtmErrorCode::MailboxWriteFailed,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_MAILBOX_WRITE_FAILED,
                 format!(
                     "failed to open mailbox file {} for append: {error}",
                     path.display()
@@ -22,8 +22,8 @@ pub fn append_jsonl_record<T: serde::Serialize>(path: &Path, record: &T) -> Resu
             )
         })?;
     file.write_all(&bytes).map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::MailboxWriteFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_MAILBOX_WRITE_FAILED,
             format!(
                 "failed to append mailbox record {}: {error}",
                 path.display()
@@ -31,8 +31,8 @@ pub fn append_jsonl_record<T: serde::Serialize>(path: &Path, record: &T) -> Resu
         )
     })?;
     file.sync_data().map_err(|error| {
-        AtmError::new(
-            AtmErrorCode::MailboxWriteFailed,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_MAILBOX_WRITE_FAILED,
             format!(
                 "failed to sync appended mailbox record {}: {error}",
                 path.display()

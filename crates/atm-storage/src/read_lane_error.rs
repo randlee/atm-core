@@ -1,6 +1,5 @@
+use sc_error::Error;
 use std::fmt;
-
-use crate::error::{AtmError, AtmErrorCode};
 
 /// Explicit resource-management outcomes from a bounded reader lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +17,7 @@ pub enum ReadLaneError {
         message: String,
     },
     Storage {
-        code: AtmErrorCode,
+        code: sc_error::Code,
         message: String,
         cause: Option<String>,
     },
@@ -62,13 +61,13 @@ impl std::error::Error for ReadLaneError {}
 /// Translates the storage-owned reader-lane outcomes exactly once into the
 /// stable ATM error vocabulary. The original lane outcome remains attached as
 /// the machine-visible cause instead of being flattened into unavailability.
-impl From<ReadLaneError> for AtmError {
+impl From<ReadLaneError> for Error {
     fn from(error: ReadLaneError) -> Self {
         let code = match &error {
-            ReadLaneError::UnauthorizedScope => AtmErrorCode::MailboxReadFailed,
-            ReadLaneError::Saturated { .. } => AtmErrorCode::DaemonConnectionSaturated,
-            ReadLaneError::DeadlineExpired { .. } => AtmErrorCode::MailboxLockTimeout,
-            ReadLaneError::Unavailable { .. } => AtmErrorCode::DaemonUnavailable,
+            ReadLaneError::UnauthorizedScope => atm_error::ATM_MAILBOX_READ_FAILED,
+            ReadLaneError::Saturated { .. } => atm_error::ATM_DAEMON_CONNECTION_SATURATED,
+            ReadLaneError::DeadlineExpired { .. } => atm_error::ATM_MAILBOX_LOCK_TIMEOUT,
+            ReadLaneError::Unavailable { .. } => atm_error::ATM_DAEMON_UNAVAILABLE,
             ReadLaneError::Storage { code, .. } => *code,
         };
         let detail = match &error {
@@ -92,6 +91,6 @@ impl From<ReadLaneError> for AtmError {
                 "bounded mailbox reader request failed: variant=storage stage=reader_lane error_code={code}"
             ),
         };
-        AtmError::new(code, detail).with_cause(error)
+        atm_error::from_code_with_defaults(code, detail).with_source(error)
     }
 }

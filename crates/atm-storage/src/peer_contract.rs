@@ -1,6 +1,7 @@
 //! Graft receiver and peer-control-plane storage contracts.
 
 use chrono::{DateTime, Utc};
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::SocketAddr;
@@ -9,7 +10,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::contract::{require_non_blank, sealed};
-use crate::error::AtmError;
+
 use crate::types::{AgentName, HostName, LocalCapability, OwnerGeneration, TeamName};
 
 /// Registration payload for one loopback graft receiver lease.
@@ -47,28 +48,29 @@ pub enum GraftEndpointStoreError {
     Absent,
     /// The backend could not complete the requested operation.
     ///
-    /// Preserves the originating [`AtmError`]'s code and cause chain (RBP-F001)
+    /// Preserves the originating [`Error`]'s code and cause chain (RBP-F001)
     /// instead of flattening it into an opaque string, so callers can
     /// distinguish e.g. a caller-input constraint violation from a true
     /// backend outage rather than collapsing every failure into one generic
     /// presentation.
     Storage {
-        code: crate::error_codes::AtmErrorCode,
+        code: sc_error::Code,
         message: String,
         cause: Option<String>,
     },
 }
 
 impl GraftEndpointStoreError {
-    /// Wraps a structured backend [`AtmError`] as a [`Self::Storage`]
+    /// Wraps a structured backend [`Error`] as a [`Self::Storage`]
     /// variant, preserving its code and cause instead of flattening it into
     /// an opaque string.
     #[must_use]
-    pub fn storage(error: &AtmError) -> Self {
+    pub fn storage(error: &Error) -> Self {
+        let wire = atm_error::ErrorWire::of(error);
         Self::Storage {
             code: error.code(),
-            message: error.message().to_string(),
-            cause: error.cause().map(ToOwned::to_owned),
+            message: wire.message,
+            cause: wire.cause,
         }
     }
 }
@@ -164,7 +166,7 @@ pub trait AsyncGraftReceiverEndpointStore: GraftReceiverEndpointStore {
         _agent: &AgentName,
         _deadline: Duration,
     ) -> Result<Option<GraftReceiverLease>, GraftEndpointStoreError> {
-        let error = AtmError::daemon_unavailable(
+        let error = atm_error::atm_daemon_unavailable_default(
             "graft receiver endpoint store does not implement async lease lookup",
         );
         Err(GraftEndpointStoreError::storage(&error))
@@ -190,7 +192,7 @@ impl fmt::Display for CertificateFingerprint {
 }
 
 impl FromStr for CertificateFingerprint {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         require_non_blank(value.to_owned(), "certificate fingerprint").map(Self)
@@ -198,10 +200,10 @@ impl FromStr for CertificateFingerprint {
 }
 
 impl TryFrom<String> for CertificateFingerprint {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse()
+        value.parse().map_err(Into::into)
     }
 }
 
@@ -229,7 +231,7 @@ impl fmt::Display for PrivateKeyRef {
 }
 
 impl FromStr for PrivateKeyRef {
-    type Err = AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         require_non_blank(value.to_owned(), "certificate key reference").map(Self)
@@ -237,10 +239,10 @@ impl FromStr for PrivateKeyRef {
 }
 
 impl TryFrom<String> for PrivateKeyRef {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse()
+        value.parse().map_err(Into::into)
     }
 }
 
@@ -282,13 +284,13 @@ pub struct TrustedPeer {
 /// and mailbox state. HTTPS adapters consume this contract but never SQLite
 /// implementation types.
 pub trait PeerConfigStore: sealed::Sealed + Send + Sync {
-    fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, AtmError>;
-    fn save_interface(&self, interface: &HttpsInterface) -> Result<(), AtmError>;
-    fn remove_interface(&self, bind_addr: SocketAddr) -> Result<bool, AtmError>;
-    fn local_certificate(&self) -> Result<Option<LocalCertificate>, AtmError>;
-    fn save_local_certificate(&self, certificate: &LocalCertificate) -> Result<(), AtmError>;
-    fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, AtmError>;
-    fn trusted_peer(&self, host: &HostName) -> Result<Option<TrustedPeer>, AtmError>;
-    fn save_trusted_peer(&self, peer: &TrustedPeer) -> Result<(), AtmError>;
-    fn remove_trusted_peer(&self, host: &HostName) -> Result<bool, AtmError>;
+    fn list_interfaces(&self) -> Result<Vec<HttpsInterface>, Error>;
+    fn save_interface(&self, interface: &HttpsInterface) -> Result<(), Error>;
+    fn remove_interface(&self, bind_addr: SocketAddr) -> Result<bool, Error>;
+    fn local_certificate(&self) -> Result<Option<LocalCertificate>, Error>;
+    fn save_local_certificate(&self, certificate: &LocalCertificate) -> Result<(), Error>;
+    fn list_trusted_peers(&self) -> Result<Vec<TrustedPeer>, Error>;
+    fn trusted_peer(&self, host: &HostName) -> Result<Option<TrustedPeer>, Error>;
+    fn save_trusted_peer(&self, peer: &TrustedPeer) -> Result<(), Error>;
+    fn remove_trusted_peer(&self, host: &HostName) -> Result<bool, Error>;
 }

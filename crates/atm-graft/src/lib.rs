@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use atm_core::api::{ApiRequest, DaemonApiClient};
 use atm_core::boundary::{CronNoticeKey, DeliveryReceipt, NudgeKind, PostSendHookEvent};
-use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::graft::AtmGraftClient;
 use atm_core::list::{ListOutcome, ListQuery};
 use atm_core::local_http::LocalCapability;
@@ -101,9 +100,9 @@ pub struct HostCronNudge {
 pub trait HostNudgeInjector: Send + Sync {
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the host cannot safely inject the nudge into
+    /// Returns [`sc_error::Error`] when the host cannot safely inject the nudge into
     /// its between-tool-call context flow.
-    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), AtmError>;
+    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), sc_error::Error>;
 
     /// Inject a committed cron lifecycle notice and return a durable receipt.
     ///
@@ -122,7 +121,12 @@ pub trait GraftObservability: Send + Sync {
 
     fn nudge_delivered(&self, _snapshot: &SessionSnapshot, _nudge: &PostSendHookEvent) {}
 
-    fn session_error(&self, _snapshot: &SessionSnapshot, _action: &'static str, _error: &AtmError) {
+    fn session_error(
+        &self,
+        _snapshot: &SessionSnapshot,
+        _action: &'static str,
+        _error: &sc_error::Error,
+    ) {
     }
 
     /// Records receiver-ownership lifecycle without exposing endpoint capability material.
@@ -209,7 +213,7 @@ impl fmt::Debug for GraftClient {
 
 impl GraftClient {
     /// Return the selected local transport without exposing endpoint details.
-    pub fn local_transport_label(&self) -> Result<&'static str, AtmError> {
+    pub fn local_transport_label(&self) -> Result<&'static str, sc_error::Error> {
         Ok(match atm_daemon_client::local_daemon_transport()? {
             #[cfg(unix)]
             atm_daemon_client::LocalDaemonTransport::UnixDomainSocket => "unix_domain_socket",
@@ -226,17 +230,17 @@ impl GraftClient {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the published local endpoint is absent or the
+    /// Returns [`sc_error::Error`] when the published local endpoint is absent or the
     /// selected daemon cannot be reached. Recover by restoring the one managed
     /// runtime through `/daemon-switch`, then verify `atm doctor --json`.
-    pub fn connect_existing() -> Result<Self, AtmError> {
+    pub fn connect_existing() -> Result<Self, sc_error::Error> {
         let endpoint = resolve_daemon_local_ipc_endpoint()?;
         Self::from_existing_endpoint(endpoint)
     }
 
     fn from_existing_endpoint(
         endpoint: atm_daemon_client::DaemonLocalIpcEndpoint,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         Ok(Self {
             async_transport: atm_http_runtime::preferred_local_client(
                 endpoint.as_ref(),
@@ -257,13 +261,13 @@ impl GraftClient {
 
     /// # Errors
     ///
-    /// Returns [`AtmError`] when graft activation fails after configuration
+    /// Returns [`sc_error::Error`] when graft activation fails after configuration
     /// gating has permitted session startup.
     pub fn activate_session(
         &self,
         options: GraftSessionOptions,
         injector: Arc<dyn HostNudgeInjector>,
-    ) -> Result<GraftSession, AtmError> {
+    ) -> Result<GraftSession, sc_error::Error> {
         GraftSession::activate_with_client(
             options,
             injector,
@@ -275,14 +279,14 @@ impl GraftClient {
     async fn execute_request(
         &self,
         request: RequestEnvelope,
-    ) -> Result<ResponseEnvelope, AtmError> {
+    ) -> Result<ResponseEnvelope, sc_error::Error> {
         Self::execute_transport_request(&self.async_transport, request).await
     }
 
     pub(crate) fn execute_request_sync(
         &self,
         request: RequestEnvelope,
-    ) -> Result<ResponseEnvelope, AtmError> {
+    ) -> Result<ResponseEnvelope, sc_error::Error> {
         Self::verify_transport_compatibility_sync(&self.async_transport)?;
         Self::response_or_error(atm_daemon_client::execute_api_request(
             self.async_transport.clone(),
@@ -296,7 +300,7 @@ impl GraftClient {
     async fn execute_transport_request(
         transport: &Arc<dyn DaemonApiClient + Send + Sync>,
         request: RequestEnvelope,
-    ) -> Result<ResponseEnvelope, AtmError> {
+    ) -> Result<ResponseEnvelope, sc_error::Error> {
         Self::verify_transport_compatibility(transport).await?;
         Self::response_or_error(
             transport
@@ -308,7 +312,7 @@ impl GraftClient {
 
     async fn verify_transport_compatibility(
         transport: &Arc<dyn DaemonApiClient + Send + Sync>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         let response = transport
             .execute(ApiRequest::new(RequestEnvelope::CompatibilityPreflight(
                 Self::compatibility_preflight(),
@@ -320,7 +324,7 @@ impl GraftClient {
 
     fn verify_transport_compatibility_sync(
         transport: &Arc<dyn DaemonApiClient + Send + Sync>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         let transport: Arc<dyn DaemonApiClient> = transport.clone();
         let response = atm_daemon_client::execute_api_request(
             transport,
@@ -337,7 +341,7 @@ impl GraftClient {
         }
     }
 
-    fn validate_compatibility_response(response: ResponseEnvelope) -> Result<(), AtmError> {
+    fn validate_compatibility_response(response: ResponseEnvelope) -> Result<(), sc_error::Error> {
         match response {
             ResponseEnvelope::CompatibilityVerdict(CompatibilityVerdict::Compatible {
                 daemon_release,
@@ -357,7 +361,7 @@ impl GraftClient {
                         daemon_schema_version,
                         preflight.http_api_version,
                         daemon_http_api_version,
-                        AtmErrorCode::ClientDaemonVersionIncompatible,
+                        atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE,
                     ))
                 }
             }
@@ -389,9 +393,9 @@ impl GraftClient {
         daemon_schema_version: u16,
         client_http_api_version: HttpApiVersion,
         daemon_http_api_version: HttpApiVersion,
-        code: AtmErrorCode,
-    ) -> AtmError {
-        AtmError::new(
+        code: sc_error::Code,
+    ) -> sc_error::Error {
+        error_from_code_with_row_hint(
             code,
             format!(
                 "graft compatibility mismatch: client release {client_release}, daemon release {daemon_release}; schema {client_schema_version}/{daemon_schema_version}; HTTP API {client_http_api_version}/{daemon_http_api_version}"
@@ -399,7 +403,7 @@ impl GraftClient {
         )
     }
 
-    fn response_or_error(response: ResponseEnvelope) -> Result<ResponseEnvelope, AtmError> {
+    fn response_or_error(response: ResponseEnvelope) -> Result<ResponseEnvelope, sc_error::Error> {
         match response {
             ResponseEnvelope::Error(error) => Err(error),
             response => Ok(response),
@@ -407,7 +411,7 @@ impl GraftClient {
     }
 
     /// Read a mailbox projection without changing the selected message state.
-    pub async fn peek_message(&self, query: PeekQuery) -> Result<ReadOutcome, AtmError> {
+    pub async fn peek_message(&self, query: PeekQuery) -> Result<ReadOutcome, sc_error::Error> {
         match self.execute_request(RequestEnvelope::Peek(query)).await? {
             ResponseEnvelope::Peek(outcome) => Ok(*outcome),
             other => Err(unexpected_response("peek", other)),
@@ -415,7 +419,10 @@ impl GraftClient {
     }
 
     /// Execute the one canonical write operation, including acknowledgement writes.
-    pub async fn write_message(&self, request: SendRequest) -> Result<WriteOutcome, AtmError> {
+    pub async fn write_message(
+        &self,
+        request: SendRequest,
+    ) -> Result<WriteOutcome, sc_error::Error> {
         let transport =
             atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
         match Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))
@@ -435,10 +442,9 @@ impl GraftClient {
     pub async fn mailbox_work_counts(
         &self,
         query: ReadQuery,
-    ) -> Result<MailboxWorkCounts, AtmError> {
+    ) -> Result<MailboxWorkCounts, sc_error::Error> {
         if query.seen_state_update() {
-            return Err(AtmError::new(
-                AtmErrorCode::CallerContextRequestInvalid,
+            return Err(atm_error::atm_caller_context_request_invalid(
                 "mailbox work counts require a non-mutating read query",
             ));
         }
@@ -465,7 +471,7 @@ impl GraftReceiverLeaseClient for GraftClient {
         endpoint: SocketAddr,
         capability: LocalCapability,
         owner_generation: OwnerGeneration,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         match self.execute_request_sync(RequestEnvelope::GraftReceiverRegister(
             GraftReceiverRegistration {
                 team,
@@ -481,7 +487,7 @@ impl GraftReceiverLeaseClient for GraftClient {
     }
 
     /// Owner-checked liveness keepalive (ADR-056's `refresh`): fails with
-    /// `AtmErrorCode::GraftReceiverNotOwner` when another generation now owns
+    /// `atm_error::ATM_GRAFT_RECEIVER_NOT_OWNER` when another generation now owns
     /// the stored lease, unlike [`GraftReceiverLeaseClient::register_receiver_sync`]'s
     /// unconditional upsert.
     fn refresh_receiver_sync(
@@ -489,7 +495,7 @@ impl GraftReceiverLeaseClient for GraftClient {
         team: TeamName,
         agent: AgentName,
         owner_generation: OwnerGeneration,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         match self.execute_request_sync(RequestEnvelope::GraftReceiverRefresh(
             GraftReceiverRefreshRequest {
                 team,
@@ -507,7 +513,7 @@ impl GraftReceiverLeaseClient for GraftClient {
         team: TeamName,
         agent: AgentName,
         owner_generation: OwnerGeneration,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         match self.execute_request_sync(RequestEnvelope::GraftReceiverUnregister(
             GraftReceiverUnregistration {
                 team,
@@ -523,7 +529,7 @@ impl GraftReceiverLeaseClient for GraftClient {
 
 #[async_trait::async_trait]
 impl AtmGraftClient for GraftClient {
-    async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, AtmError> {
+    async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, sc_error::Error> {
         let transport =
             atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
         match Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))
@@ -534,7 +540,7 @@ impl AtmGraftClient for GraftClient {
         }
     }
 
-    async fn read_message(&self, query: ReadQuery) -> Result<ReadOutcome, AtmError> {
+    async fn read_message(&self, query: ReadQuery) -> Result<ReadOutcome, sc_error::Error> {
         match self
             .execute_request(RequestEnvelope::Receive(query))
             .await?
@@ -544,7 +550,7 @@ impl AtmGraftClient for GraftClient {
         }
     }
 
-    async fn list_messages(&self, query: ListQuery) -> Result<ListOutcome, AtmError> {
+    async fn list_messages(&self, query: ListQuery) -> Result<ListOutcome, sc_error::Error> {
         match self.execute_request(RequestEnvelope::List(query)).await? {
             ResponseEnvelope::List(outcome) => Ok(outcome),
             other => Err(unexpected_response("list", other)),
@@ -560,10 +566,10 @@ pub struct GraftSession {
     snapshot: Arc<RwLock<SessionSnapshot>>,
     observability: Arc<dyn GraftObservability>,
     stop_tx: Option<Sender<()>>,
-    join_handle: Option<JoinHandle<Result<(), AtmError>>>,
+    join_handle: Option<JoinHandle<Result<(), sc_error::Error>>>,
 }
 
-type GraftReceiveLoopHandle = JoinHandle<Result<(), AtmError>>;
+type GraftReceiveLoopHandle = JoinHandle<Result<(), sc_error::Error>>;
 type GraftReceiveLoopWorker = (Sender<()>, GraftReceiveLoopHandle);
 
 impl fmt::Debug for GraftSession {
@@ -586,24 +592,24 @@ impl fmt::Debug for GraftSession {
 impl GraftSession {
     /// # Errors
     ///
-    /// Returns [`AtmError`] when optional configuration cannot be loaded or
+    /// Returns [`sc_error::Error`] when optional configuration cannot be loaded or
     /// receiver-loop startup fails.
     pub fn activate(
         options: GraftSessionOptions,
         injector: Arc<dyn HostNudgeInjector>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         Self::activate_with_observability(options, injector, Arc::new(NoopGraftObservability))
     }
 
     /// # Errors
     ///
-    /// Returns [`AtmError`] when optional configuration cannot be loaded or
+    /// Returns [`sc_error::Error`] when optional configuration cannot be loaded or
     /// receiver-loop startup fails.
     pub fn activate_with_observability(
         options: GraftSessionOptions,
         injector: Arc<dyn HostNudgeInjector>,
         observability: Arc<dyn GraftObservability>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         Self::activate_with_client(options, injector, observability, None)
     }
 
@@ -612,7 +618,7 @@ impl GraftSession {
         injector: Arc<dyn HostNudgeInjector>,
         observability: Arc<dyn GraftObservability>,
         client: Option<Arc<dyn GraftReceiverLeaseClient>>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         // Retain ATM-owned configuration parsing so malformed configuration is
         // surfaced, but a missing config (or legacy graft.enabled setting)
         // never changes the receiver activation contract. A clean return from
@@ -650,7 +656,7 @@ impl GraftSession {
         injector: Arc<dyn HostNudgeInjector>,
         worker_observability: Arc<dyn GraftObservability>,
         client: Option<Arc<dyn GraftReceiverLeaseClient>>,
-    ) -> Result<GraftReceiveLoopWorker, AtmError> {
+    ) -> Result<GraftReceiveLoopWorker, sc_error::Error> {
         let (stop_tx, stop_rx) = mpsc::channel();
         let mut ready_latch = ReceiverReadyLatch::new();
         let join_handle = spawn_graft_receive_loop(
@@ -681,19 +687,19 @@ impl GraftSession {
         }
     }
 
-    pub fn snapshot(&self) -> Result<SessionSnapshot, AtmError> {
+    pub fn snapshot(&self) -> Result<SessionSnapshot, sc_error::Error> {
         read_snapshot(&self.snapshot)
     }
 
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the receive loop cannot join cleanly during
+    /// Returns [`sc_error::Error`] when the receive loop cannot join cleanly during
     /// shutdown.
-    pub fn close(mut self) -> Result<(), AtmError> {
+    pub fn close(mut self) -> Result<(), sc_error::Error> {
         self.close_internal()
     }
 
-    fn close_internal(&mut self) -> Result<(), AtmError> {
+    fn close_internal(&mut self) -> Result<(), sc_error::Error> {
         // The non-blocking accept loop notices the stop signal within one poll
         // interval, so stopping needs no wake-by-connect side channel.
         if let Some(stop_tx) = self.stop_tx.take() {
@@ -731,7 +737,7 @@ fn spawn_graft_receive_loop(
     worker_observability: Arc<dyn GraftObservability>,
     client: Option<Arc<dyn GraftReceiverLeaseClient>>,
     channels: ReceiveLoopChannels,
-) -> Result<std::thread::JoinHandle<Result<(), AtmError>>, AtmError> {
+) -> Result<std::thread::JoinHandle<Result<(), sc_error::Error>>, sc_error::Error> {
     let thread_name = format!("atm-graft-{}", options.agent());
     std::thread::Builder::new()
         .name(thread_name)
@@ -761,23 +767,36 @@ fn spawn_graft_receive_loop(
 /// neither failed nor signaled in time, the readiness error is returned with
 /// the join outcome appended so a timeout is never reported bare.
 fn receive_loop_startup_error(
-    readiness_error: AtmError,
-    worker_result: Result<(), AtmError>,
-) -> AtmError {
+    readiness_error: sc_error::Error,
+    worker_result: Result<(), sc_error::Error>,
+) -> sc_error::Error {
     match worker_result {
         Err(worker_error) => worker_error,
-        Ok(()) => AtmError::new(
-            readiness_error.code(),
+        Ok(()) => error_from_code_with_row_hint(
+            readiness_error.fields().code,
             format!(
                 "{} (the receive loop stopped without reporting a failure)",
-                readiness_error.message()
+                atm_error::render(&readiness_error)
             ),
         ),
     }
 }
 
-fn spawn_receive_loop_error(source: std::io::Error) -> AtmError {
-    AtmError::daemon_unavailable("failed to spawn graft receive loop").with_cause(source)
+fn error_from_code_with_row_hint(
+    code: sc_error::Code,
+    message: impl fmt::Display,
+) -> sc_error::Error {
+    let error = sc_error::Error::from_code(code, message);
+    if code.hint().is_empty() {
+        error
+    } else {
+        error.with_hint(code.hint())
+    }
+}
+
+fn spawn_receive_loop_error(source: std::io::Error) -> sc_error::Error {
+    atm_error::atm_daemon_unavailable_default("failed to spawn graft receive loop")
+        .with_source(source)
 }
 
 impl Drop for GraftSession {
@@ -792,8 +811,8 @@ impl Drop for GraftSession {
                 .unwrap_or_else(|snapshot_error| format!("unavailable:{snapshot_error}"));
             tracing::warn!(
                 identity,
-                error_code = %error.code(),
-                error_message = %error.message(),
+                error_code = %error.fields().code,
+                error_message = %atm_error::render(&error),
                 "graft session drop cleanup failed"
             );
         }
@@ -823,7 +842,7 @@ mod tests {
     struct NoopInjector;
 
     impl HostNudgeInjector for NoopInjector {
-        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), AtmError> {
+        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
             Ok(())
         }
     }
@@ -1045,7 +1064,7 @@ mod tests {
             .read_message(read_query(&paths))
             .await
             .expect_err("major mismatch must be rejected");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert!(error.is(atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE));
     }
 
     #[tokio::test]
@@ -1068,7 +1087,7 @@ mod tests {
             .read_message(read_query(&paths))
             .await
             .expect_err("schema mismatch must be rejected");
-        assert_eq!(error.code(), AtmErrorCode::ClientDaemonVersionIncompatible);
+        assert!(error.is(atm_error::ATM_CLIENT_DAEMON_VERSION_INCOMPATIBLE));
     }
 
     #[test]
@@ -1211,7 +1230,7 @@ mod tests {
             .mailbox_work_counts(query)
             .await
             .expect_err("mutating count query must be rejected");
-        assert_eq!(error.code(), AtmErrorCode::CallerContextRequestInvalid);
+        assert!(error.is(atm_error::ATM_CALLER_CONTEXT_REQUEST_INVALID));
     }
 
     #[test]
@@ -1274,7 +1293,7 @@ mod tests {
         let error = GraftSession::activate(session_options(&paths), Arc::new(NoopInjector))
             .expect_err("second receiver must report the endpoint ownership conflict");
 
-        assert_eq!(error.code(), AtmErrorCode::GraftReceiverAlreadyActive);
+        assert!(error.is(atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE));
         active.close().expect("close active receiver");
     }
 
@@ -1301,11 +1320,11 @@ mod tests {
         let error = GraftSession::activate(session_options(&paths), Arc::new(NoopInjector))
             .expect_err("a conflicting activation must fail");
 
-        assert_eq!(error.code(), AtmErrorCode::GraftReceiverAlreadyActive);
+        assert!(error.is(atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE));
         assert!(
-            !error.message().contains("readiness was not signaled"),
+            !atm_error::render(&error).contains("readiness was not signaled"),
             "startup failure must not be masked by the readiness timeout: {}",
-            error.message()
+            atm_error::render(&error)
         );
         active.close().expect("close active receiver");
     }
@@ -1333,6 +1352,6 @@ mod tests {
             Arc::new(NoopGraftObservability),
         )
         .expect_err("malformed optional configuration must fail loudly");
-        assert_ne!(error.code(), AtmErrorCode::InternalError);
+        assert!(!error.is(atm_error::ATM_INTERNAL_ERROR));
     }
 }

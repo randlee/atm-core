@@ -3,6 +3,7 @@
 //! Every hook chain runs under [`ChainTracker`]. Shutdown refuses new chains,
 //! waits for the live ones up to a deadline, then aborts whatever is left.
 
+use sc_error::Error;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use atm_core::api::RequestDeadline;
-use atm_core::error::AtmError;
+
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinHandle};
 
@@ -83,7 +84,7 @@ impl ChainTracker {
     }
 
     /// Starts one hook chain under the tracker.
-    pub fn spawn<F, T>(&self, chain: F) -> Result<JoinHandle<T>, AtmError>
+    pub fn spawn<F, T>(&self, chain: F) -> Result<JoinHandle<T>, Error>
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -132,10 +133,10 @@ impl ChainTracker {
     /// Reserves a live slot unless shutdown began. The closing check and the
     /// live increment share the `aborts` lock with `begin_shutdown`, so `drain`
     /// either counts this chain as live or refuses it.
-    fn admit(&self) -> Result<Admission, AtmError> {
+    fn admit(&self) -> Result<Admission, Error> {
         let _aborts = self.lock_aborts();
         if self.closing.load(Ordering::SeqCst) {
-            return Err(AtmError::daemon_unavailable(
+            return Err(atm_error::atm_daemon_unavailable_default(
                 "daemon shutting down; hook chain not started",
             ));
         }
@@ -185,6 +186,7 @@ impl ChainTracker {
 
 #[cfg(test)]
 mod tests {
+    use sc_error::Error;
     use std::pin::pin;
     use std::sync::Arc;
     use std::task::{Context, Waker};
@@ -254,8 +256,7 @@ mod tests {
     /// Starts one held `task.assign` through the filter and returns its caller.
     fn start_held_assign(
         held: &Held,
-    ) -> tokio::task::JoinHandle<Result<atm_core::api::ApiResponse, atm_core::error::AtmError>>
-    {
+    ) -> tokio::task::JoinHandle<Result<atm_core::api::ApiResponse, Error>> {
         let request = assign_request(false);
         reply(
             &held.runner,
@@ -316,25 +317,24 @@ mod tests {
         assert_eq!(aborted, 1);
         let error = expect_err(caller.await.expect("caller task"));
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .contains("hook chain was cancelled while the daemon was shutting down"),
             "unexpected error: {}",
-            error.message()
+            atm_error::render(&error)
         );
         assert!(
-            error
-                .message()
+            atm_error::render(&error)
                 .contains("Recovery: Retry the task after the daemon is serving again; if cancellation repeats, inspect daemon shutdown logs."),
             "missing recovery guidance: {}",
-            error.message()
+            atm_error::render(&error)
         );
         assert!(
-            error
-                .cause()
+            atm_error::ErrorWire::of(&error)
+                .cause
+                .as_deref()
                 .is_some_and(|cause| cause.contains("cancelled")),
             "missing cancellation cause: {:?}",
-            error.cause()
+            atm_error::ErrorWire::of(&error).cause.as_deref()
         );
         assert!(held.actions.calls.lock().expect("calls").is_empty());
     }
@@ -370,6 +370,6 @@ mod tests {
             .spawn(async {})
             .map(|_| ())
             .expect_err("closed tracker refuses chains");
-        assert!(error.message().contains("daemon shutting down"));
+        assert!(atm_error::render(&error).contains("daemon shutting down"));
     }
 }

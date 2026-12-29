@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 
 use super::{CronModuleMailIntent, CronRunPermit, sealed};
-use crate::error::AtmError;
 use atm_storage::DeliveryReceipt;
+use sc_error::Error;
 
 /// Delivers a committed module-mail intent through canonical write admission.
 ///
@@ -17,5 +17,5 @@ pub trait CronModuleMailDelivery: sealed::Sealed + Send + Sync {
         &self,
         intent: &CronModuleMailIntent,
         permit: &CronRunPermit,
-    ) -> Result<DeliveryReceipt, AtmError>;
+    ) -> Result<DeliveryReceipt, Error>;
 }

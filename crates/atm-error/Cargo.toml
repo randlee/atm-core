@@ -10,6 +10,9 @@ homepage.workspace = true
 description = "Shared ATM error-code vocabulary used by storage and service layers."
 
 [dependencies]
+sc-error.workspace = true
+sc-error-http.workspace = true
+sc-error-cli.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

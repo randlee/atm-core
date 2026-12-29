@@ -13,9 +13,11 @@ homepage.workspace = true
 test-support = ["atm-core/test-utils"]
 
 [dependencies]
+atm-error.workspace = true
 atm-core.workspace = true
 atm-daemon-client.workspace = true
 async-trait.workspace = true
+sc-error.workspace = true
 atm-http-runtime.workspace = true
 tracing.workspace = true
 tokio.workspace = true
@@ -24,4 +26,4 @@ tokio.workspace = true
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-runtime-test-support.workspace = true
 serde_json.workspace = true
-tempfile = "3"
+tempfile = "3.27.0"

@@ -9,6 +9,7 @@
 //! rationale (non-breaking rollout, shared-host safety, sweep policy,
 //! transfer-script seam).
 
+use sc_error::Error;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -140,7 +141,7 @@ impl std::error::Error for AtmTempError {}
 /// ADR-055's `AtmTempError` recovery table verbatim, so every caller (CLI
 /// first-use, daemon startup, transfer-script resolution) surfaces the same
 /// actionable text for the same failure.
-impl From<AtmTempError> for crate::error::AtmError {
+impl From<AtmTempError> for Error {
     fn from(error: AtmTempError) -> Self {
         let recovery = match &error {
             AtmTempError::NotAbsolute => "Use an absolute path for ATM_TEMP.",
@@ -152,8 +153,7 @@ impl From<AtmTempError> for crate::error::AtmError {
                 "Remove or chown the directory, or set ATM_TEMP to a private path."
             }
             AtmTempError::TransferScriptUnsafe { host, .. } => {
-                return crate::error::AtmError::validation_with_recovery(
-                    error.to_string(),
+                return atm_error::atm_message_validation_failed(error.to_string()).with_hint(
                     format!("chmod 700 ~/.atm/transfer/{host} and confirm ownership."),
                 );
             }
@@ -161,13 +161,12 @@ impl From<AtmTempError> for crate::error::AtmError {
                 "Set $HOME (or %USERPROFILE% on Windows) before retrying."
             }
             AtmTempError::TransferScriptUnreadable { host, .. } => {
-                return crate::error::AtmError::validation_with_recovery(
-                    error.to_string(),
+                return atm_error::atm_message_validation_failed(error.to_string()).with_hint(
                     format!("Check permissions on ~/.atm/transfer/{host} and its ancestors."),
                 );
             }
         };
-        crate::error::AtmError::validation_with_recovery(error.to_string(), recovery)
+        atm_error::atm_message_validation_failed(error.to_string()).with_hint(recovery)
     }
 }
 
@@ -457,7 +456,7 @@ mod tests {
     fn send_to_staging_dir_uses_the_shared_convention() {
         let dir = tempfile::tempdir().expect("tempdir");
         let atm_temp = AtmTemp(dir.path().to_path_buf());
-        let transfer_id = ulid::Ulid::new();
+        let transfer_id = ulid::Ulid::generate();
         let staged = send_to_staging_dir(&atm_temp, &transfer_id);
         assert_eq!(
             staged,

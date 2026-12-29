@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use crate::address::AgentAddress;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::boundary;
-use crate::error::AtmError;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::mailbox::source::ResolvedTarget;
 use crate::mailbox::source::resolve_target;
@@ -36,6 +35,7 @@ use crate::service_runtime_store::default_runtime;
 use crate::types::{AgentName, CommandAction, IsoTimestamp, ReadSelection, TaskId, TeamName};
 use atm_storage::PromptHandoff;
 use atm_storage::contract::{TaskEventRow, TaskRow};
+use sc_error::Error;
 
 const DEFAULT_LIST_LIMIT: usize = 200;
 const MAX_LIST_LIMIT: usize = 10_000;
@@ -98,7 +98,7 @@ impl ListQuery {
         timestamp_filter: Option<IsoTimestamp>,
         task_filter: Option<&str>,
         contains_filter: Option<&str>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let limit = normalize_limit(limit)?;
         Ok(Self {
             home_dir,
@@ -177,15 +177,17 @@ where
     }
 }
 
-fn normalize_limit(limit: Option<usize>) -> Result<Option<usize>, AtmError> {
+fn normalize_limit(limit: Option<usize>) -> Result<Option<usize>, Error> {
     match limit {
-        Some(0) => Err(AtmError::validation(
+        Some(0) => Err(atm_error::atm_message_validation_failed_default(
             "list limit must be at least 1".to_string(),
         )),
-        Some(value) if value > MAX_LIST_LIMIT => Err(AtmError::validation(format!(
-            "list limit exceeds the {} row maximum",
-            MAX_LIST_LIMIT
-        ))),
+        Some(value) if value > MAX_LIST_LIMIT => {
+            Err(atm_error::atm_message_validation_failed_default(format!(
+                "list limit exceeds the {} row maximum",
+                MAX_LIST_LIMIT
+            )))
+        }
         Some(value) => Ok(Some(value)),
         None => Ok(Some(DEFAULT_LIST_LIMIT)),
     }
@@ -278,7 +280,7 @@ impl AsyncListCommand {
 
 /// Prepares daemon list policy without accessing caller-owned paths or a
 /// synchronous storage runtime.
-pub fn prepare_async_list(query: &ListQuery) -> Result<AsyncListCommand, AtmError> {
+pub fn prepare_async_list(query: &ListQuery) -> Result<AsyncListCommand, Error> {
     let target = resolve_target(
         query.target_address.as_ref(),
         &query.caller_identity,
@@ -355,18 +357,19 @@ pub async fn list_task_ledger_with_runtime_async(
     query: ListQuery,
     runtime: &LocalServiceRuntime,
     deadline: atm_storage::ReadDeadline,
-) -> Result<ListOutcome, AtmError> {
-    let task_ledger = query
-        .task_ledger
-        .clone()
-        .ok_or_else(|| AtmError::validation("task ledger list requires a task-ledger selection"))?;
+) -> Result<ListOutcome, Error> {
+    let task_ledger = query.task_ledger.clone().ok_or_else(|| {
+        atm_error::atm_message_validation_failed_default(
+            "task ledger list requires a task-ledger selection",
+        )
+    })?;
     let reader = runtime.async_task_ledger_reader()?;
     let (task_rows, task_event_rows, handoffs) = match (task_ledger, query.task_filter.clone()) {
         (TaskLedgerQuery::Tasks { member }, Some(task_id)) => {
             let row = reader
                 .load_task(query.caller_team.clone(), task_id, deadline)
                 .await
-                .map_err(AtmError::from)?
+                .map_err(Error::from)?
                 .filter(|row| member.as_ref().is_none_or(|agent| &row.assignee == agent));
             (row.into_iter().collect(), Vec::new(), Vec::new())
         }
@@ -374,7 +377,7 @@ pub async fn list_task_ledger_with_runtime_async(
             reader
                 .list_tasks(query.caller_team.clone(), member, deadline)
                 .await
-                .map_err(AtmError::from)?,
+                .map_err(Error::from)?,
             Vec::new(),
             Vec::new(),
         ),
@@ -382,11 +385,11 @@ pub async fn list_task_ledger_with_runtime_async(
             let task_event_rows = reader
                 .list_task_events(query.caller_team.clone(), task_id.clone(), member, deadline)
                 .await
-                .map_err(AtmError::from)?;
+                .map_err(Error::from)?;
             let handoffs = reader
                 .list_prompt_handoffs(query.caller_team.clone(), task_id, deadline)
                 .await
-                .map_err(AtmError::from)?;
+                .map_err(Error::from)?;
             (Vec::new(), task_event_rows, handoffs)
         }
         (TaskLedgerQuery::History { member, limit }, _) => {
@@ -403,7 +406,7 @@ pub async fn list_task_ledger_with_runtime_async(
             let task_rows = reader
                 .list_task_history(query.caller_team.clone(), member, limit, deadline)
                 .await
-                .map_err(AtmError::from)?;
+                .map_err(Error::from)?;
             let task_ids = task_rows
                 .iter()
                 .map(|row| row.task_id.clone())
@@ -411,7 +414,7 @@ pub async fn list_task_ledger_with_runtime_async(
             let task_event_rows = reader
                 .list_task_events_for_tasks(query.caller_team.clone(), task_ids, deadline)
                 .await
-                .map_err(AtmError::from)?;
+                .map_err(Error::from)?;
             (task_rows, task_event_rows, Vec::new())
         }
     };
@@ -429,7 +432,7 @@ fn build_task_ledger_outcome(
     mut task_event_rows: Vec<TaskEventRow>,
     handoffs: Vec<PromptHandoff>,
 ) -> ListOutcome {
-    task_rows.sort_by(|left, right| right.assigned_at.cmp(&left.assigned_at));
+    task_rows.sort_by_key(|row| std::cmp::Reverse(row.assigned_at));
     task_event_rows.sort_by_key(|row| row.seq);
     ListOutcome {
         action: CommandAction::List,
@@ -454,7 +457,7 @@ fn build_task_ledger_outcome(
 pub fn list_mail(
     query: ListQuery,
     observability: &dyn ObservabilityPort,
-) -> Result<ListOutcome, AtmError> {
+) -> Result<ListOutcome, Error> {
     let runtime = default_runtime()?;
     list_mail_with_runtime_impl(query, observability, &runtime)
 }
@@ -464,7 +467,7 @@ pub fn list_mail_with_runtime(
     query: ListQuery,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<ListOutcome, AtmError> {
+) -> Result<ListOutcome, Error> {
     list_mail_with_runtime_impl(query, observability, runtime)
 }
 
@@ -473,7 +476,7 @@ fn list_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
     mut query: ListQuery,
     _observability: &dyn ObservabilityPort,
     runtime: &R,
-) -> Result<ListOutcome, AtmError> {
+) -> Result<ListOutcome, Error> {
     canonicalize_roster_aliases(&mut query, |team, member, allow_database_wide_alias| {
         runtime.resolve_roster_member_at_ingress(team, member, allow_database_wide_alias)
     });
@@ -548,7 +551,7 @@ fn list_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRuntim
 fn resolve_list_target<R: RetainedServiceRuntime>(
     query: &ListQuery,
     runtime: &R,
-) -> Result<ResolvedTarget, AtmError> {
+) -> Result<ResolvedTarget, Error> {
     let config = runtime.load_config(&query.current_dir)?;
     let target = resolve_target(
         query.target_address.as_ref(),
@@ -564,7 +567,7 @@ fn resolve_list_target<R: RetainedServiceRuntime>(
 fn render_selected_messages<R: RetainedMailboxRuntime>(
     runtime: &R,
     selected: &mut [ClassifiedMessage],
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     for message in selected {
         let key = boundary::MessageKey::new(message.source_path.to_string_lossy().into_owned())?;
         message.envelope =
@@ -642,7 +645,6 @@ mod tests {
         list_mail_with_runtime_impl, logical_current_messages,
     };
     use crate::boundary::{self, MessageKey, RosterHarness, RosterMemberKind};
-    use crate::error::AtmError;
     use crate::observability::NullObservability;
     use crate::read::ClassifiedMessage;
     use crate::read::filters;
@@ -654,6 +656,7 @@ mod tests {
     use crate::types::{
         AgentName, DisplayBucket, IsoTimestamp, MessageClass, ReadSelection, TaskId, TeamName,
     };
+    use sc_error::Error;
 
     fn classified_message(
         text: &str,
@@ -846,7 +849,7 @@ mod tests {
         fn load_config(
             &self,
             _current_dir: &Path,
-        ) -> Result<Option<crate::config::AtmConfig>, AtmError> {
+        ) -> Result<Option<crate::config::AtmConfig>, Error> {
             Ok(None)
         }
 
@@ -855,7 +858,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<PathBuf, AtmError> {
+        ) -> Result<PathBuf, Error> {
             unreachable!("list roster-truth tests do not resolve inbox paths")
         }
 
@@ -864,7 +867,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<Option<IsoTimestamp>, AtmError> {
+        ) -> Result<Option<IsoTimestamp>, Error> {
             Ok(None)
         }
 
@@ -874,7 +877,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _timestamp: IsoTimestamp,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             Ok(())
         }
 
@@ -882,7 +885,7 @@ mod tests {
             &self,
             _recipient: &crate::delivery_policy::DeliveryRecipientSnapshot,
             _messages: &[InboxMessage],
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             unreachable!("list roster-truth tests do not route outbound payloads")
         }
 
@@ -913,7 +916,7 @@ mod tests {
             &self,
             _source: &atm_storage::contract::AcknowledgementSource,
             _builder: std::sync::Arc<dyn atm_storage::contract::AcknowledgementReplyBuilder>,
-        ) -> Result<atm_storage::contract::AcknowledgementCommit, AtmError> {
+        ) -> Result<atm_storage::contract::AcknowledgementCommit, Error> {
             unreachable!("list roster-truth tests do not admit acknowledgements")
         }
 
@@ -922,7 +925,7 @@ mod tests {
             _home_dir: &Path,
             _record: boundary::Message,
             _provenance: atm_storage::MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error>
         {
             unreachable!("list roster-truth tests do not admit messages")
         }
@@ -933,7 +936,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             limit: Option<usize>,
-        ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
+        ) -> Result<Vec<boundary::MailboxMetadataRow>, Error> {
             self.metadata_query_limits
                 .lock()
                 .expect("metadata query limits lock")
@@ -947,20 +950,17 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             message_key: &boundary::MessageKey,
-        ) -> Result<Option<boundary::Message>, AtmError> {
+        ) -> Result<Option<boundary::Message>, Error> {
             self.load_message_record_count
                 .fetch_add(1, Ordering::SeqCst);
             Ok(self.message_records.get(message_key).cloned())
         }
 
-        fn persist_message_record(&self, _record: boundary::Message) -> Result<(), AtmError> {
+        fn persist_message_record(&self, _record: boundary::Message) -> Result<(), Error> {
             unreachable!("list roster-truth tests do not persist message records")
         }
 
-        fn persist_message_state(
-            &self,
-            _state: boundary::MailMessageState,
-        ) -> Result<(), AtmError> {
+        fn persist_message_state(&self, _state: boundary::MailMessageState) -> Result<(), Error> {
             unreachable!("list roster-truth tests do not persist message state")
         }
     }
@@ -1132,10 +1132,7 @@ mod tests {
         )
         .expect_err("missing ATM roster member should fail");
 
-        assert!(
-            error.code() == crate::error_codes::AtmErrorCode::AgentNotFound,
-            "{error:?}"
-        );
+        assert!(error.is(atm_error::ATM_AGENT_NOT_FOUND), "{error:?}");
     }
 
     #[test]

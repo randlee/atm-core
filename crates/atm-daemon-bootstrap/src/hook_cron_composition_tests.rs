@@ -13,7 +13,6 @@ use atm_core::{
         CronScheduler, CronStartSpec, HookRegistration, HookRegistrationStore, HookRunner, PhaseId,
         StopCondition,
     },
-    error::{AtmError, AtmErrorCode},
     hook::{CronListQuery, CronStartRequest, HookListQuery, HookRegisterRequest},
     observability::NullObservability,
     protocol::ResponseEnvelope,
@@ -71,7 +70,10 @@ impl World {
         Self::assemble(root, assembly).unwrap()
     }
 
-    fn assemble(root: tempfile::TempDir, assembly: RuntimeAssembly) -> Result<Self, AtmError> {
+    fn assemble(
+        root: tempfile::TempDir,
+        assembly: RuntimeAssembly,
+    ) -> Result<Self, sc_error::Error> {
         let runtime = assembly.service_runtime.clone();
         let task_telemetry = assembly.task_telemetry.clone();
         let crate::replacement_handler::ReplacementHandler {
@@ -219,7 +221,7 @@ impl World {
         .unwrap()
     }
 
-    async fn request(&self, request: ApiRequest) -> Result<ApiResponse, AtmError> {
+    async fn request(&self, request: ApiRequest) -> Result<ApiResponse, sc_error::Error> {
         self.request_with_deadline(request, deadline()).await
     }
 
@@ -227,7 +229,7 @@ impl World {
         &self,
         request: ApiRequest,
         request_deadline: RequestDeadline,
-    ) -> Result<ApiResponse, AtmError> {
+    ) -> Result<ApiResponse, sc_error::Error> {
         CanonicalWriteHandler::dispatch_with_request_id(
             self.handler.as_ref(),
             request,
@@ -387,7 +389,7 @@ async fn start_refuses_invalid_expression_with_cron_expr_invalid() {
         spec.cron_expr = expression.into();
         assert_eq!(
             cron.start(spec).await.unwrap_err().code(),
-            AtmErrorCode::CronExprInvalid
+            atm_error::ATM_CRON_EXPR_INVALID
         );
     }
     assert!(cron.list(None, None).await.unwrap().is_empty());
@@ -473,14 +475,14 @@ async fn snapshot_load_is_deferred_retryable_and_uses_current_hooks() {
         )
         .await
         .expect_err("expired deadline prevents the first bounded hook read");
-    assert_eq!(error.code(), AtmErrorCode::DaemonUnavailable);
+    assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
     assert_eq!(store.calls.load(Ordering::SeqCst), calls_before_composition);
 
     let error = world
         .request(ApiRequest::Write(Box::new(request.clone())))
         .await
         .expect_err("failed initial snapshot load fails the hook path closed");
-    assert_eq!(error.code(), AtmErrorCode::InternalError);
+    assert_eq!(error.code(), atm_error::ATM_INTERNAL_ERROR);
     assert_eq!(
         store.calls.load(Ordering::SeqCst),
         calls_before_composition + 1
@@ -491,7 +493,7 @@ async fn snapshot_load_is_deferred_retryable_and_uses_current_hooks() {
         .request(ApiRequest::Write(Box::new(request)))
         .await
         .expect_err("the next hook request retries the dirty snapshot and sees its registration");
-    assert_eq!(error.code(), AtmErrorCode::HookRefused);
+    assert_eq!(error.code(), atm_error::ATM_HOOK_REFUSED);
     assert!(error.message().contains("current hook loaded on retry"));
     assert_eq!(
         store.calls.load(Ordering::SeqCst),
@@ -761,7 +763,7 @@ async fn snapshot_load_from_reopened_store_serves_pre_restart_registrations() {
         .await
         .err()
         .unwrap();
-    assert_eq!(error.code(), AtmErrorCode::HookRefused);
+    assert_eq!(error.code(), atm_error::ATM_HOOK_REFUSED);
     assert!(error.message().contains(TEST_OTHER_PHASE));
     assert!(
         world
@@ -821,7 +823,7 @@ async fn close_end_to_end_with_refusing_hook_leaves_task_open() {
         .await
         .err()
         .unwrap();
-    assert_eq!(error.code(), AtmErrorCode::HookRefused);
+    assert_eq!(error.code(), atm_error::ATM_HOOK_REFUSED);
     assert!(error.message().contains("not ready"));
     let row = world
         .runtime
@@ -1703,8 +1705,8 @@ fn transition_failure_reaches_retained_jsonl_inner() {
                 Arc::new(atm_storage::testing::InMemoryCronTransitionStore::default());
             transitions.commit_results.lock().unwrap().extend([
                 Ok(atm_storage::CronCommitResult::Applied { intents: vec![] }),
-                Err(AtmError::new(
-                    AtmErrorCode::StoreQueryFailed,
+                Err(atm_error::from_code_with_defaults(
+                    atm_error::ATM_STORE_QUERY_FAILED,
                     "controlled transition failure",
                 )),
             ]);

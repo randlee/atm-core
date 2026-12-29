@@ -13,9 +13,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-use fs4::fs_std::FileExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::fs::TryLockError;
 use ulid::Ulid;
 
 use crate::api::RequestDeadline;
@@ -23,7 +23,6 @@ use crate::boundary::{
     BuiltInPostSendDispatch, CronNoticeKey, DeliveryReceipt, GraftNudgeTarget, NudgeKind,
     PostSendBuiltInTarget, PostSendEmissionPath, PostSendHookEvent,
 };
-use crate::error::{AtmError, AtmErrorCode};
 use crate::list::{ListOutcome, ListQuery};
 use crate::local_http::LocalCapability;
 use crate::protocol::OwnerGeneration;
@@ -32,6 +31,7 @@ use crate::send::{SendOutcome, SendRequest};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, TeamName};
 use atm_storage::DeliveryRetryCause;
+use sc_error::Error;
 
 const MAX_GRAFT_POST_SEND_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -99,7 +99,7 @@ impl From<&DeliveryReceipt> for GraftCronLifecycleReceipt {
 }
 
 impl TryFrom<GraftCronLifecycleReceipt> for DeliveryReceipt {
-    type Error = AtmError;
+    type Error = Error;
 
     fn try_from(receipt: GraftCronLifecycleReceipt) -> Result<Self, Self::Error> {
         Ok(match receipt {
@@ -141,10 +141,10 @@ const fn default_graft_kind() -> NudgeKind {
     NudgeKind::Steer
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GraftPostSendResponse {
     Delivered,
-    Error(AtmError),
+    Error(#[serde(with = "atm_error::error_serde")] Error),
 }
 
 const RECEIVER_HOOK_CONNECT_DEADLINE: Duration = Duration::from_millis(250);
@@ -165,7 +165,7 @@ pub fn deliver_published_receiver_hook_from_local_runtime(
     runtime: &crate::LocalServiceRuntime,
     dispatch: &BuiltInPostSendDispatch,
     deadline: RequestDeadline,
-) -> Result<PostSendEmissionPath, AtmError> {
+) -> Result<PostSendEmissionPath, Error> {
     deliver_published_receiver_hook(runtime, dispatch, deadline)
 }
 
@@ -249,7 +249,7 @@ pub(crate) fn deliver_published_receiver_hook<R>(
     runtime: &R,
     dispatch: &BuiltInPostSendDispatch,
     deadline: RequestDeadline,
-) -> Result<PostSendEmissionPath, AtmError>
+) -> Result<PostSendEmissionPath, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
 {
@@ -266,7 +266,7 @@ fn deliver_published_receiver_hook_with_transport<R, F>(
     dispatch: &BuiltInPostSendDispatch,
     deadline: RequestDeadline,
     deliver: F,
-) -> Result<PostSendEmissionPath, AtmError>
+) -> Result<PostSendEmissionPath, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
     F: FnOnce(
@@ -274,7 +274,7 @@ where
         &LocalCapability,
         &GraftPostSendRequest,
         RequestDeadline,
-    ) -> Result<GraftPostSendResponse, AtmError>,
+    ) -> Result<GraftPostSendResponse, Error>,
 {
     let PostSendBuiltInTarget::Graft(GraftNudgeTarget {
         recipient,
@@ -282,7 +282,7 @@ where
         rendered_nudge,
     }) = &dispatch.target
     else {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "published receiver transport received a non-graft target",
         ));
     };
@@ -290,8 +290,8 @@ where
         .load_roster_member(recipient_team, recipient)
         .is_none()
     {
-        return Err(AtmError::new(
-            AtmErrorCode::PostSendGraftUnavailable,
+        return Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             "receiver endpoint is unavailable because the recipient is absent from the roster",
         ));
     };
@@ -332,24 +332,24 @@ where
 
 fn mark_unreachable<R: RetainedServiceRuntime + ?Sized, T>(
     runtime: &R,
-    response: &Result<T, AtmError>,
+    response: &Result<T, Error>,
     team: &TeamName,
     recipient: &AgentName,
     generation: &OwnerGeneration,
     message: &'static str,
 ) {
     if let Err(error) = response
-        && error.code() == AtmErrorCode::PostSendGraftUnavailable
+        && error.is(atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE)
         && let Err(mark_error) =
             runtime.mark_graft_receiver_unreachable(team, recipient, generation, chrono::Utc::now())
     {
-        tracing::warn!(recipient = %recipient, recipient_team = %team, error_code = %mark_error.code(), error_message = %mark_error.message(), "{}", message);
+        tracing::warn!(recipient = %recipient, recipient_team = %team, error_code = %mark_error.code(), error_message = %atm_error::render(&mark_error), "{}", message);
     }
 }
 
-pub fn graft_receiver_not_registered_error(team: &TeamName, agent: &AgentName) -> AtmError {
-    AtmError::new(
-        AtmErrorCode::PostSendGraftUnavailable,
+pub fn graft_receiver_not_registered_error(team: &TeamName, agent: &AgentName) -> Error {
+    atm_error::from_code_with_defaults(
+        atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
         format!("graft receiver is not registered for {agent}@{team}"),
     )
 }
@@ -357,21 +357,21 @@ pub fn graft_receiver_not_registered_error(team: &TeamName, agent: &AgentName) -
 fn remaining_hook_budget(
     deadline: RequestDeadline,
     safety_cap: Duration,
-) -> Result<Duration, AtmError> {
+) -> Result<Duration, Error> {
     hook_budget_from_remaining(deadline.remaining(), safety_cap)
 }
 
 fn hook_budget_from_remaining(
     remaining: Option<Duration>,
     safety_cap: Duration,
-) -> Result<Duration, AtmError> {
+) -> Result<Duration, Error> {
     remaining
         .and_then(|remaining| remaining.checked_sub(RECEIVER_HOOK_RESULT_HANDOFF_GRACE))
         .filter(|remaining| !remaining.is_zero())
         .map(|remaining| remaining.min(safety_cap))
         .ok_or_else(|| {
-            AtmError::new(
-                AtmErrorCode::PostSendGraftUnavailable,
+            atm_error::from_code_with_defaults(
+                atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
                 "received-message hook does not retain enough request budget for endpoint delivery and result handoff",
             )
         })
@@ -382,17 +382,17 @@ fn deliver_graft_post_send_with_deadline(
     capability: &LocalCapability,
     request: &GraftPostSendRequest,
     deadline: RequestDeadline,
-) -> Result<GraftPostSendResponse, AtmError> {
+) -> Result<GraftPostSendResponse, Error> {
     let connect_deadline = remaining_hook_budget(deadline, RECEIVER_HOOK_CONNECT_DEADLINE)?;
     let mut stream = TcpStream::connect_timeout(&endpoint, connect_deadline).map_err(|source| {
-        AtmError::new(
-            AtmErrorCode::PostSendGraftUnavailable,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             format!(
                 "failed to connect to graft receiver endpoint {} within {:?}",
                 endpoint, connect_deadline
             ),
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     let io_deadline = remaining_hook_budget(deadline, RECEIVER_HOOK_IO_DEADLINE)?;
     apply_stream_deadlines(&stream, io_deadline)?;
@@ -408,14 +408,14 @@ fn deliver_graft_cron_lifecycle_with_deadline(
     capability: &LocalCapability,
     request: &CronLifecycleGraftRequest,
     deadline: RequestDeadline,
-) -> Result<DeliveryReceipt, AtmError> {
+) -> Result<DeliveryReceipt, Error> {
     let connect_deadline = remaining_hook_budget(deadline, RECEIVER_HOOK_CONNECT_DEADLINE)?;
     let mut stream = TcpStream::connect_timeout(&endpoint, connect_deadline).map_err(|source| {
-        AtmError::new(
-            AtmErrorCode::PostSendGraftUnavailable,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             "failed to connect to graft cron lifecycle receiver",
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     let io_deadline = remaining_hook_budget(deadline, RECEIVER_HOOK_IO_DEADLINE)?;
     apply_stream_deadlines(&stream, io_deadline)?;
@@ -431,7 +431,7 @@ fn exchange<Req: Serialize, Resp: DeserializeOwned>(
     stream: &mut TcpStream,
     wire: &Req,
     cron: bool,
-) -> Result<Resp, AtmError> {
+) -> Result<Resp, Error> {
     let (write, write_cap, flush, read, read_cap) = if cron {
         (
             "failed to write graft cron lifecycle request",
@@ -452,7 +452,7 @@ fn exchange<Req: Serialize, Resp: DeserializeOwned>(
     write_graft_post_send_message(stream, wire, write, write_cap)?;
     stream
         .flush()
-        .map_err(|source| AtmError::daemon_unavailable(flush).with_cause(source))?;
+        .map_err(|source| atm_error::atm_daemon_unavailable_default(flush).with_source(source))?;
     read_graft_post_send_message(stream, read, read_cap)
 }
 
@@ -489,36 +489,39 @@ pub fn write_graft_post_send_message<T: Serialize>(
     value: &T,
     write_error: &'static str,
     oversize_error: &'static str,
-) -> Result<(), AtmError> {
-    let bytes = serde_json::to_vec(value)?;
+) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(value).map_err(atm_error::json_error)?;
     if bytes.len() > MAX_GRAFT_POST_SEND_FRAME_BYTES {
-        return Err(AtmError::daemon_unavailable(oversize_error));
+        return Err(atm_error::atm_daemon_unavailable_default(oversize_error));
     }
     writer
         .write_all(&(bytes.len() as u32).to_be_bytes())
         .and_then(|_| writer.write_all(&bytes))
-        .map_err(|source| AtmError::daemon_unavailable(write_error).with_cause(source))
+        .map_err(|source| {
+            atm_error::atm_daemon_unavailable_default(write_error).with_source(source)
+        })
 }
 
 pub fn read_graft_post_send_message<T: DeserializeOwned>(
     reader: &mut impl Read,
     read_error: &'static str,
     oversize_error: &'static str,
-) -> Result<T, AtmError> {
+) -> Result<T, Error> {
     let mut header = [0u8; 4];
-    reader
-        .read_exact(&mut header)
-        .map_err(|source| AtmError::daemon_unavailable(read_error).with_cause(source))?;
+    reader.read_exact(&mut header).map_err(|source| {
+        atm_error::atm_daemon_unavailable_default(read_error).with_source(source)
+    })?;
     let payload_len = u32::from_be_bytes(header) as usize;
     if payload_len > MAX_GRAFT_POST_SEND_FRAME_BYTES {
-        return Err(AtmError::daemon_unavailable(oversize_error));
+        return Err(atm_error::atm_daemon_unavailable_default(oversize_error));
     }
     let mut bytes = vec![0u8; payload_len];
-    reader
-        .read_exact(&mut bytes)
-        .map_err(|source| AtmError::daemon_unavailable(read_error).with_cause(source))?;
+    reader.read_exact(&mut bytes).map_err(|source| {
+        atm_error::atm_daemon_unavailable_default(read_error).with_source(source)
+    })?;
     serde_json::from_slice(&bytes).map_err(|source| {
-        AtmError::validation("failed to decode graft post-send message").with_cause(source)
+        atm_error::atm_message_validation_failed_default("failed to decode graft post-send message")
+            .with_source(source)
     })
 }
 
@@ -544,7 +547,7 @@ struct ReceiverOwnershipGuard {
 }
 
 impl ReceiverOwnershipGuard {
-    fn acquire(lock_path: &Path, team: &TeamName, agent: &AgentName) -> Result<Self, AtmError> {
+    fn acquire(lock_path: &Path, team: &TeamName, agent: &AgentName) -> Result<Self, Error> {
         let lock_file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -552,33 +555,31 @@ impl ReceiverOwnershipGuard {
             .truncate(false)
             .open(lock_path)
             .map_err(|source| {
-                AtmError::daemon_unavailable_with_cause(
-                    format!(
-                        "failed to open graft receiver ownership lock at {}",
-                        lock_path.display()
-                    ),
-                    source,
-                )
+                atm_error::atm_daemon_unavailable_default(format!(
+                    "failed to open graft receiver ownership lock at {}",
+                    lock_path.display()
+                ))
+                .with_source((source).to_string())
             })?;
-        match lock_file.try_lock_exclusive() {
-            Ok(true) => {
+        match lock_file.try_lock() {
+            Ok(()) => {
                 tracing::info!(team = %team, agent = %agent, action = "receiver_ownership", outcome = "acquired", "graft receiver ownership acquired");
                 Ok(Self { lock_file })
             }
-            Ok(false) => {
+            Err(TryLockError::WouldBlock) => {
                 tracing::warn!(team = %team, agent = %agent, action = "receiver_ownership", outcome = "conflict", "graft receiver ownership already active");
-                Err(AtmError::new(
-                    AtmErrorCode::GraftReceiverAlreadyActive,
+                Err(atm_error::from_code_with_defaults(
+                    atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE,
                     format!("receiver already active for {agent}@{team}"),
                 ))
             }
-            Err(source) => Err(AtmError::daemon_unavailable_with_cause(
-                format!(
+            Err(TryLockError::Error(source)) => {
+                Err(atm_error::atm_daemon_unavailable_default(format!(
                     "failed to acquire graft receiver ownership lock at {}",
                     lock_path.display()
-                ),
-                source,
-            )),
+                ))
+                .with_source((source).to_string()))
+            }
         }
     }
 }
@@ -594,31 +595,31 @@ impl GraftReceiverListener {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the loopback socket cannot be bound or the
+    /// Returns [`Error`] when the loopback socket cannot be bound or the
     /// ownership lock or the loopback socket cannot be acquired.
-    pub fn bind(graft_root: &Path, team: &TeamName, agent: &AgentName) -> Result<Self, AtmError> {
+    pub fn bind(graft_root: &Path, team: &TeamName, agent: &AgentName) -> Result<Self, Error> {
         let lock_path = graft_receiver_lock_path_from_root(graft_root, team, agent);
         prepare_receiver_lock_parent(&lock_path)?;
         let ownership = ReceiverOwnershipGuard::acquire(&lock_path, team, agent)?;
         remove_legacy_endpoint_file(graft_root, team, agent)?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|source| {
-            AtmError::daemon_unavailable(format!(
+            atm_error::atm_daemon_unavailable_default(format!(
                 "failed to bind graft receiver endpoint for {agent}@{team}"
             ))
-            .with_cause(source)
+            .with_source(source)
         })?;
         listener.set_nonblocking(true).map_err(|source| {
-            AtmError::daemon_unavailable(format!(
+            atm_error::atm_daemon_unavailable_default(format!(
                 "failed to configure non-blocking graft receiver endpoint for {agent}@{team}"
             ))
-            .with_cause(source)
+            .with_source(source)
         })?;
         let capability = LocalCapability::generate()?;
         // A freshly minted ULID is always a valid `OwnerGeneration`; storing
         // the already-validated newtype here (RBP-F002) means every later
         // read of this listener's generation is a cheap clone instead of a
         // re-parse of a raw string on every ~1s refresh tick.
-        let owner_generation = OwnerGeneration::new(Ulid::new().to_string())
+        let owner_generation = OwnerGeneration::new(Ulid::generate().to_string())
             .expect("a freshly minted ULID is always a valid owner generation");
         Ok(Self {
             listener,
@@ -635,8 +636,8 @@ impl GraftReceiverListener {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] on a hard accept failure that is not a would-block.
-    pub fn poll_accept(&self) -> Result<Option<TcpStream>, AtmError> {
+    /// Returns [`Error`] on a hard accept failure that is not a would-block.
+    pub fn poll_accept(&self) -> Result<Option<TcpStream>, Error> {
         match self.listener.accept() {
             Ok((stream, peer)) => {
                 if peer.ip().is_loopback() {
@@ -645,10 +646,10 @@ impl GraftReceiverListener {
                     // the served connection back to blocking so the
                     // timeout-bounded request/response reads behave uniformly.
                     stream.set_nonblocking(false).map_err(|source| {
-                        AtmError::daemon_unavailable(
+                        atm_error::atm_daemon_unavailable_default(
                             "failed to configure blocking graft receiver connection",
                         )
-                        .with_cause(source)
+                        .with_source(source)
                     })?;
                     Ok(Some(stream))
                 } else {
@@ -656,10 +657,10 @@ impl GraftReceiverListener {
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(source) => Err(AtmError::daemon_unavailable(
+            Err(source) => Err(atm_error::atm_daemon_unavailable_default(
                 "failed while accepting graft receiver connection",
             )
-            .with_cause(source)),
+            .with_source(source)),
         }
     }
 
@@ -670,7 +671,7 @@ impl GraftReceiverListener {
         &self,
         stream: &mut TcpStream,
         io_deadline: Duration,
-    ) -> Result<GraftReceiverRequest, AtmError> {
+    ) -> Result<GraftReceiverRequest, Error> {
         #[cfg(test)]
         if !TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.get()) {
             apply_stream_deadlines(stream, io_deadline)?;
@@ -683,7 +684,7 @@ impl GraftReceiverListener {
             "graft receiver request exceeded the bounded payload cap",
         )?;
         if !self.capability.matches_header(&wire.capability_base64url) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "graft receiver request presented an invalid local capability",
             ));
         }
@@ -694,12 +695,12 @@ impl GraftReceiverListener {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the frame cannot be written or flushed.
+    /// Returns [`Error`] when the frame cannot be written or flushed.
     pub fn write_response(
         &self,
         stream: &mut TcpStream,
         response: &GraftPostSendResponse,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         write_graft_post_send_message(
             stream,
             response,
@@ -707,8 +708,8 @@ impl GraftReceiverListener {
             "graft post-send response exceeded the bounded payload cap",
         )?;
         stream.flush().map_err(|source| {
-            AtmError::daemon_unavailable("failed to flush graft post-send response")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default("failed to flush graft post-send response")
+                .with_source(source)
         })
     }
 
@@ -717,7 +718,7 @@ impl GraftReceiverListener {
         &self,
         stream: &mut TcpStream,
         receipt: &DeliveryReceipt,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         let response = GraftCronLifecycleWireResponse {
             receipt: GraftCronLifecycleReceipt::from(receipt),
         };
@@ -728,16 +729,20 @@ impl GraftReceiverListener {
             "graft cron lifecycle receipt exceeded the bounded payload cap",
         )?;
         stream.flush().map_err(|source| {
-            AtmError::daemon_unavailable("failed to flush graft cron lifecycle receipt")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to flush graft cron lifecycle receipt",
+            )
+            .with_source(source)
         })
     }
 
     /// Loopback address this receiver is bound to (test/inspection use).
-    pub fn local_addr(&self) -> Result<SocketAddr, AtmError> {
+    pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         self.listener.local_addr().map_err(|source| {
-            AtmError::daemon_unavailable("failed to resolve graft receiver endpoint address")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to resolve graft receiver endpoint address",
+            )
+            .with_source(source)
         })
     }
 
@@ -771,7 +776,7 @@ fn deliver_graft_post_send_with_limits(
     request: &GraftPostSendRequest,
     deadline: RequestDeadline,
     limits: HookTransportLimits,
-) -> Result<GraftPostSendResponse, AtmError> {
+) -> Result<GraftPostSendResponse, Error> {
     let connect_deadline = limits
         .connect
         .map(|cap| remaining_hook_budget(deadline, cap))
@@ -783,11 +788,11 @@ fn deliver_graft_post_send_with_limits(
     let mut stream = connection.map_err(|source| {
         let detail =
             connect_deadline.map_or_else(String::new, |timeout| format!(" within {timeout:?}"));
-        AtmError::new(
-            AtmErrorCode::PostSendGraftUnavailable,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             format!("failed to connect to graft receiver endpoint {endpoint}{detail}"),
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     notify_test_receiver_connected(&stream);
     if let Some(cap) = limits.io {
@@ -828,7 +833,7 @@ fn notify_test_receiver_connected(stream: &TcpStream) {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] when the receiver cannot be reached or the
+/// Returns [`Error`] when the receiver cannot be reached or the
 /// request/response exchange fails.
 pub fn deliver_graft_post_send(
     endpoint: SocketAddr,
@@ -836,7 +841,7 @@ pub fn deliver_graft_post_send(
     request: &GraftPostSendRequest,
     connect_deadline: Duration,
     io_deadline: Duration,
-) -> Result<GraftPostSendResponse, AtmError> {
+) -> Result<GraftPostSendResponse, Error> {
     #[cfg(test)]
     let connection = if TEST_POST_SEND_WITHOUT_DEADLINES.with(|flag| flag.get()) {
         TcpStream::connect(endpoint)
@@ -846,14 +851,14 @@ pub fn deliver_graft_post_send(
     #[cfg(not(test))]
     let connection = TcpStream::connect_timeout(&endpoint, connect_deadline);
     let mut stream = connection.map_err(|source| {
-        AtmError::new(
-            AtmErrorCode::PostSendGraftUnavailable,
+        atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             format!(
                 "failed to connect to graft receiver endpoint {} within {:?}",
                 endpoint, connect_deadline
             ),
         )
-        .with_cause(source)
+        .with_source(source)
     })?;
     #[cfg(test)]
     notify_test_receiver_connected(&stream);
@@ -870,30 +875,34 @@ pub fn deliver_graft_post_send(
     exchange(&mut stream, &wire, false)
 }
 
-fn apply_stream_deadlines(stream: &TcpStream, io_deadline: Duration) -> Result<(), AtmError> {
+fn apply_stream_deadlines(stream: &TcpStream, io_deadline: Duration) -> Result<(), Error> {
     stream
         .set_read_timeout(Some(io_deadline))
         .map_err(|source| {
-            AtmError::daemon_unavailable("failed to apply graft post-send read timeout")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to apply graft post-send read timeout",
+            )
+            .with_source(source)
         })?;
     stream
         .set_write_timeout(Some(io_deadline))
         .map_err(|source| {
-            AtmError::daemon_unavailable("failed to apply graft post-send write timeout")
-                .with_cause(source)
+            atm_error::atm_daemon_unavailable_default(
+                "failed to apply graft post-send write timeout",
+            )
+            .with_source(source)
         })?;
     Ok(())
 }
 
-fn prepare_receiver_lock_parent(lock_path: &Path) -> Result<(), AtmError> {
+fn prepare_receiver_lock_parent(lock_path: &Path) -> Result<(), Error> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|source| {
-            AtmError::daemon_unavailable(format!(
+            atm_error::atm_daemon_unavailable_default(format!(
                 "failed to prepare graft receiver directory {}",
                 parent.display()
             ))
-            .with_cause(source)
+            .with_source(source)
         })?;
     }
     Ok(())
@@ -903,7 +912,7 @@ fn remove_legacy_endpoint_file(
     graft_root: &Path,
     team: &TeamName,
     agent: &AgentName,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let path = graft_root
         .join(".atm")
         .join("graft")
@@ -915,11 +924,11 @@ fn remove_legacy_endpoint_file(
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(AtmError::daemon_unavailable(format!(
+        Err(source) => Err(atm_error::atm_daemon_unavailable_default(format!(
             "failed to remove obsolete graft endpoint artifact at {}",
             path.display()
         ))
-        .with_cause(source)),
+        .with_source(source)),
     }
 }
 
@@ -934,23 +943,23 @@ pub trait AtmGraftClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the underlying daemon-backed send path cannot
+    /// Returns [`Error`] when the underlying daemon-backed send path cannot
     /// complete successfully.
-    async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, AtmError>;
+    async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, Error>;
 
     /// Execute one ATM read request through the same Tokio/Axum daemon API
     /// path used by the CLI.
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the read request cannot be delivered or the
+    /// Returns [`Error`] when the read request cannot be delivered or the
     /// daemon returns a typed failure.
-    async fn read_message(&self, query: ReadQuery) -> Result<ReadOutcome, AtmError>;
+    async fn read_message(&self, query: ReadQuery) -> Result<ReadOutcome, Error>;
 
     /// Execute one bounded mailbox metadata list through the ordinary daemon API.
-    async fn list_messages(&self, _query: ListQuery) -> Result<ListOutcome, AtmError> {
-        Err(AtmError::new(
-            AtmErrorCode::CallerContextRequestInvalid,
+    async fn list_messages(&self, _query: ListQuery) -> Result<ListOutcome, Error> {
+        Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_CALLER_CONTEXT_REQUEST_INVALID,
             "this graft client does not support mailbox list operations",
         ))
     }
@@ -974,7 +983,6 @@ mod tests {
     };
     use crate::config::AtmConfig;
     use crate::delivery_policy::DeliveryRecipientSnapshot;
-    use crate::error::AtmError;
     use crate::protocol::OwnerGeneration;
     use crate::read::{ReadOutcome, ReadQuery};
     use crate::schema::{AtmMessageId, InboxMessage};
@@ -984,6 +992,7 @@ mod tests {
     use crate::types::{AgentName, IsoTimestamp, ModelName, TeamName};
     use atm_storage::AgentType;
     use atm_storage::DeliveryRetryCause;
+    use sc_error::Error;
     use std::fs;
     use std::net::{SocketAddr, TcpStream};
     use std::path::Path;
@@ -996,11 +1005,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AtmGraftClient for MockGraftClient {
-        async fn send_message(&self, _request: SendRequest) -> Result<SendOutcome, AtmError> {
+        async fn send_message(&self, _request: SendRequest) -> Result<SendOutcome, Error> {
             panic!("send_message should not be called in trait object test")
         }
 
-        async fn read_message(&self, _query: ReadQuery) -> Result<ReadOutcome, AtmError> {
+        async fn read_message(&self, _query: ReadQuery) -> Result<ReadOutcome, Error> {
             panic!("read_message should not be called in trait object test")
         }
     }
@@ -1031,7 +1040,7 @@ mod tests {
         let error =
             super::deliver_graft_post_send_with_deadline(endpoint, &capability, &request, expired)
                 .expect_err("expired request must fail before connecting");
-        assert!(error.message().contains("request budget"));
+        assert!(atm_error::render(&error).contains("request budget"));
     }
 
     #[test]
@@ -1041,7 +1050,7 @@ mod tests {
             Duration::from_secs(1),
         )
         .expect_err("a deadline with no handoff margin must not start socket I/O");
-        assert!(short.message().contains("result handoff"));
+        assert!(atm_error::render(&short).contains("result handoff"));
 
         let budget =
             super::hook_budget_from_remaining(Some(Duration::from_secs(1)), Duration::from_secs(1))
@@ -1074,7 +1083,7 @@ mod tests {
         graft_root: &Path,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<Arc<GraftReceiverListener>, AtmError> {
+    ) -> Result<Arc<GraftReceiverListener>, Error> {
         GraftReceiverListener::bind(graft_root, team, agent).map(Arc::new)
     }
 
@@ -1111,7 +1120,7 @@ mod tests {
         assert_eq!(received.rendered_nudge, "<atm>test nudge</atm>");
         assert_eq!(received.event.description, "loopback graft transport");
         assert_eq!(received.kind, NudgeKind::Steer);
-        assert_eq!(response, GraftPostSendResponse::Delivered);
+        assert!(matches!(response, GraftPostSendResponse::Delivered));
     }
 
     #[test]
@@ -1284,7 +1293,7 @@ mod tests {
         super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(false));
         let error = result.expect_err("forged capability must be rejected");
         assert!(
-            error.message().contains("invalid local capability"),
+            atm_error::render(&error).contains("invalid local capability"),
             "{error:?}"
         );
     }
@@ -1307,11 +1316,8 @@ mod tests {
             Ok(_) => panic!("second live owner must fail"),
             Err(error) => error,
         };
-        assert_eq!(
-            error.code(),
-            crate::error::AtmErrorCode::GraftReceiverAlreadyActive
-        );
-        assert!(error.message().contains(TEST_QA));
+        assert!(error.is(atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE));
+        assert!(atm_error::render(&error).contains(TEST_QA));
         drop(first);
         assert!(graft_receiver_lock_path_from_root(tempdir.path(), &team, &agent).exists());
     }
@@ -1411,7 +1417,7 @@ mod tests {
     impl crate::boundary::sealed::Sealed for GraftLeaseTestRuntime {}
 
     impl RetainedServiceRuntime for GraftLeaseTestRuntime {
-        fn load_config(&self, _current_dir: &Path) -> Result<Option<AtmConfig>, AtmError> {
+        fn load_config(&self, _current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
             Ok(None)
         }
 
@@ -1420,7 +1426,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _deadline: Duration,
-        ) -> Result<Option<atm_storage::GraftReceiverLease>, AtmError> {
+        ) -> Result<Option<atm_storage::GraftReceiverLease>, Error> {
             Ok(self.lease.get())
         }
 
@@ -1430,7 +1436,7 @@ mod tests {
             agent: &AgentName,
             owner_generation: &OwnerGeneration,
             _now: chrono::DateTime<chrono::Utc>,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             self.marked_unreachable
                 .lock()
                 .expect("marked_unreachable")
@@ -1443,7 +1449,7 @@ mod tests {
             home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<std::path::PathBuf, AtmError> {
+        ) -> Result<std::path::PathBuf, Error> {
             Ok(home_dir.join("inbox.jsonl"))
         }
 
@@ -1452,7 +1458,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<Option<IsoTimestamp>, AtmError> {
+        ) -> Result<Option<IsoTimestamp>, Error> {
             Ok(None)
         }
 
@@ -1462,7 +1468,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _timestamp: IsoTimestamp,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             Ok(())
         }
 
@@ -1470,7 +1476,7 @@ mod tests {
             &self,
             _recipient: &DeliveryRecipientSnapshot,
             _messages: &[InboxMessage],
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             Ok(())
         }
 
@@ -1564,7 +1570,7 @@ mod tests {
         }
     }
 
-    type TestReceiver = std::thread::JoinHandle<Result<Option<GraftPostSendRequest>, AtmError>>;
+    type TestReceiver = std::thread::JoinHandle<Result<Option<GraftPostSendRequest>, Error>>;
 
     #[derive(Clone, Copy)]
     enum ReceiverFailure {
@@ -1626,7 +1632,9 @@ mod tests {
                 panic!("injected receiver panic before accept");
             }
             if matches!(failure, ReceiverFailure::BeforeAccept) {
-                return Err(AtmError::daemon_unavailable("injected accept failure"));
+                return Err(atm_error::atm_daemon_unavailable_default(
+                    "injected accept failure",
+                ));
             }
             let mut stream = listener
                 .poll_accept()?
@@ -1637,14 +1645,17 @@ mod tests {
                     return Ok(None);
                 }
                 state.stream = Some(stream.try_clone().map_err(|source| {
-                    AtmError::daemon_unavailable("clone test receiver stream").with_cause(source)
+                    atm_error::atm_daemon_unavailable_default("clone test receiver stream")
+                        .with_source(source)
                 })?);
             }
             if let Some(accepted) = guard.accepted.take() {
                 let _ = accepted.send(Ok(()));
             }
             if matches!(failure, ReceiverFailure::AfterAccept) {
-                return Err(AtmError::daemon_unavailable("injected exchange failure"));
+                return Err(atm_error::atm_daemon_unavailable_default(
+                    "injected exchange failure",
+                ));
             }
             let GraftReceiverRequest::PostSend(request) = ({
                 super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(true));
@@ -1652,7 +1663,9 @@ mod tests {
                 super::TEST_RECEIVER_WITHOUT_DEADLINES.with(|flag| flag.set(false));
                 result?
             }) else {
-                return Err(AtmError::validation("expected post-send request"));
+                return Err(atm_error::atm_message_validation_failed_default(
+                    "expected post-send request",
+                ));
             };
             listener.write_response(&mut stream, &GraftPostSendResponse::Delivered)?;
             guard.completed = true;
@@ -1664,7 +1677,7 @@ mod tests {
     fn exchange_with_test_receiver<T>(
         listener: &Arc<GraftReceiverListener>,
         send: impl FnOnce() -> T,
-    ) -> (T, Result<Option<GraftPostSendRequest>, AtmError>) {
+    ) -> (T, Result<Option<GraftPostSendRequest>, Error>) {
         exchange_with_test_receiver_failure(listener, ReceiverFailure::None, send)
     }
 
@@ -1672,7 +1685,7 @@ mod tests {
         listener: &Arc<GraftReceiverListener>,
         failure: ReceiverFailure,
         send: impl FnOnce() -> T,
-    ) -> (T, Result<Option<GraftPostSendRequest>, AtmError>) {
+    ) -> (T, Result<Option<GraftPostSendRequest>, Error>) {
         let (receiver, control, _accepted) = spawn_test_receiver_with_failure(listener, failure);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let sender_control = Arc::clone(&control);
@@ -1703,14 +1716,14 @@ mod tests {
     fn deliver_through_listener(
         runtime: &GraftLeaseTestRuntime,
         listener: &Arc<GraftReceiverListener>,
-    ) -> Result<PostSendEmissionPath, AtmError> {
+    ) -> Result<PostSendEmissionPath, Error> {
         deliver_through_listener_capturing_request(runtime, listener).0
     }
 
     fn deliver_through_listener_capturing_request(
         runtime: &GraftLeaseTestRuntime,
         listener: &Arc<GraftReceiverListener>,
-    ) -> (Result<PostSendEmissionPath, AtmError>, GraftPostSendRequest) {
+    ) -> (Result<PostSendEmissionPath, Error>, GraftPostSendRequest) {
         let (outcome, request) = exchange_with_test_receiver(listener, || {
             deliver_published_receiver_hook_with_transport(
                 runtime,
@@ -2001,12 +2014,9 @@ mod tests {
         )
         .expect_err("an absent lease must be reported as not-registered, never dialed");
 
+        assert!(error.is(atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE));
         assert_eq!(
-            error.code(),
-            crate::error::AtmErrorCode::PostSendGraftUnavailable
-        );
-        assert_eq!(
-            error.message(),
+            atm_error::render(&error),
             graft_receiver_not_registered_error(&team, &agent).message(),
             "the absent-lease error must be the not-registered error, not a connect-failure error"
         );
@@ -2042,11 +2052,12 @@ mod tests {
         };
         let runtime = GraftLeaseTestRuntime::with_lease(Some(lease));
 
-        let connect_error = AtmError::new(
-            crate::error::AtmErrorCode::PostSendGraftUnavailable,
+        let connect_error = atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE,
             "controlled connection refusal",
         );
-        let expected_error = serde_json::to_value(&connect_error).expect("serialize error");
+        let expected_error = serde_json::to_value(atm_error::ErrorWire::of(&connect_error))
+            .expect("serialize error");
         let error = deliver_published_receiver_hook_with_transport(
             &runtime,
             &dispatch_for(test_event()),
@@ -2057,12 +2068,10 @@ mod tests {
             },
         )
         .expect_err("a transport failure must surface the original delivery error");
+        assert!(error.is(atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE));
         assert_eq!(
-            error.code(),
-            crate::error::AtmErrorCode::PostSendGraftUnavailable
-        );
-        assert_eq!(
-            serde_json::to_value(&error).expect("serialize returned error"),
+            serde_json::to_value(atm_error::ErrorWire::of(&error))
+                .expect("serialize returned error"),
             expected_error,
         );
 

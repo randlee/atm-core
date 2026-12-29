@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use atm_core::atm_temp::ProcessEnvSource;
-use atm_core::error::AtmError;
+
 use atm_core::home;
 use atm_core::observability::{
     AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, AtmTelemetryExportFailure,
@@ -183,7 +183,7 @@ impl DaemonObservability {
     /// the current Tokio runtime, then builds the routed retained logger on the
     /// blocking pool. Invalid export configuration never fails the daemon: it
     /// selects file logging and reports `Unavailable`/`ConfigInvalid` health.
-    pub(crate) async fn bootstrap() -> Result<Self, AtmError> {
+    pub(crate) async fn bootstrap() -> Result<Self, sc_error::Error> {
         Self::bootstrap_from(&ProcessEnvSource, home::host_log_dir()?).await
     }
 
@@ -191,7 +191,7 @@ impl DaemonObservability {
     pub(crate) async fn bootstrap_from(
         env: &dyn atm_core::atm_temp::EnvSource,
         log_dir: PathBuf,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         Self::bootstrap_routed(
             env,
             log_dir,
@@ -206,7 +206,7 @@ impl DaemonObservability {
         env: &dyn atm_core::atm_temp::EnvSource,
         log_dir: PathBuf,
         retained_log_policy: RetainedLogPolicy,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         let export = resolve_export(env);
         let destination = export.destination;
         let otel_logger = export
@@ -227,11 +227,11 @@ impl DaemonObservability {
                 destination,
                 otel_logger,
             )?;
-            Ok::<_, AtmError>((logger, active_log_path))
+            Ok::<_, sc_error::Error>((logger, active_log_path))
         })
         .await
         .map_err(|source| {
-            AtmError::observability_bootstrap(format!(
+            atm_error::observability_bootstrap(format!(
                 "daemon observability bootstrap worker did not complete: {source}"
             ))
         })??;
@@ -373,7 +373,7 @@ impl DaemonObservability {
         drop(tokio::time::timeout_at(bound, shutdown).await);
     }
 
-    pub(crate) fn install_tracing_bridge(&self) -> Result<(), AtmError> {
+    pub(crate) fn install_tracing_bridge(&self) -> Result<(), sc_error::Error> {
         // The replacement daemon deliberately owns this process-global
         // subscriber. A pre-installed subscriber is a bootstrap configuration
         // error, so fail closed instead of silently dropping retained events
@@ -385,7 +385,7 @@ impl DaemonObservability {
             })
             .map_err(|error| match error {
                 atm_observability::BridgeError::AlreadyInstalled => {
-                    AtmError::observability_bootstrap(
+                    atm_error::observability_bootstrap(
                         "tracing bridge is already installed for this process",
                     )
                 }
@@ -517,38 +517,40 @@ fn retained_command_event(event: &CommandEvent) -> RetainedCommandEvent<'_> {
         target: ATM_DAEMON_TARGET,
         action: event.action.as_str(),
         outcome: event.outcome.as_str(),
-        code: event.error_code.as_ref().map(|code| code.as_str()),
+        code: event.error_code.as_ref().map(|code| code.wire()),
     }
 }
 
 impl atm_core::boundary::sealed::Sealed for DaemonObservability {}
 
 impl ObservabilityPort for DaemonObservability {
-    fn emit(&self, event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, event: CommandEvent) -> Result<(), sc_error::Error> {
         match self
             .logger
             .try_log_command(retained_command_event(&event))?
         {
             RetainedLogOffer::Accepted | RetainedLogOffer::QueueFull => Ok(()),
-            RetainedLogOffer::Rejected { diagnostic_code } => Err(AtmError::observability_emit(
-                format!("shared daemon observability log admission failed ({diagnostic_code})"),
-            )),
+            RetainedLogOffer::Rejected { diagnostic_code } => {
+                Err(atm_error::atm_observability_emit_failed(format!(
+                    "shared daemon observability log admission failed ({diagnostic_code})"
+                )))
+            }
         }
     }
 
-    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
-        Err(AtmError::observability_query(
+    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, sc_error::Error> {
+        Err(atm_error::atm_observability_query_failed(
             "daemon retained-log query is unavailable from the exact-path daemon logger adapter",
         ))
     }
 
-    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
-        Err(AtmError::observability_follow(
+    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, sc_error::Error> {
+        Err(atm_error::atm_observability_follow_failed(
             "daemon retained-log follow is unavailable from the exact-path daemon logger adapter",
         ))
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, sc_error::Error> {
         let mut health = self.logger.health_at(self.active_log_path.clone())?;
         health.export = Some(self.export.health());
         Ok(health)
@@ -781,7 +783,7 @@ mod tests {
         let error = DaemonObservability::bootstrap()
             .await
             .expect_err("invalid ATM_LOG_DIR");
-        assert!(error.is_config());
+        assert!(error.is(atm_error::ATM_CONFIG_PARSE_FAILED));
         assert!(error.message().contains("absolute path"));
     }
 
@@ -808,7 +810,7 @@ mod tests {
         let error = DaemonObservability::bootstrap()
             .await
             .expect_err("retained log dir create should fail");
-        assert!(error.is_observability_bootstrap());
+        assert!(error.is(atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED));
         assert!(
             error
                 .message()
@@ -845,7 +847,7 @@ mod tests {
         let error = DaemonObservability::bootstrap()
             .await
             .expect_err("retained log file open should fail");
-        assert!(error.is_observability_bootstrap());
+        assert!(error.is(atm_error::ATM_OBSERVABILITY_BOOTSTRAP_FAILED));
         assert!(error.message().contains("atm.log.jsonl"));
         assert!(
             error

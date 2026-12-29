@@ -85,6 +85,9 @@ path = "examples/gen_cli_docs.rs"
 required-features = ["cli-surface-dump"]
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
+sc-error-cli.workspace = true
 sc-lint-attributes = { workspace = true }
 atm-core.workspace = true
 atm-observability.workspace = true
@@ -93,19 +96,19 @@ atm-daemon-client.workspace = true
 atm-http-runtime.workspace = true
 atm-storage.workspace = true
 anyhow.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4.46", features = ["serde"] }
+clap = { version = "4.6.10", features = ["derive"] }
 sc-observability.workspace = true
 sc-observability-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 noyalib.workspace = true
-time = "0.3"
-toml = "0.8"
+time = "0.3.55"
+toml = "1.2.3"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 async-trait.workspace = true
-libc = "0.2"
+libc = "0.2.192"
 tokio.workspace = true
 ulid.workspace = true
 
@@ -115,9 +118,9 @@ atm-graft = { workspace = true, features = ["test-support"] }
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-runtime-test-support.workspace = true
 # In-process OTLP gRPC log collector for the CLI log-destination proof.
-opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic", "logs"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs"] }
 sc-observability = { workspace = true, features = ["fault-injection"] }
-serial_test = "3"
-tempfile = "3"
-tokio-stream = { version = "0.1", features = ["net"] }
+serial_test = "4.0.1"
+tempfile = "3.27.0"
+tokio-stream = { version = "0.1.19", features = ["net"] }
 tonic = { workspace = true, features = ["router"] }

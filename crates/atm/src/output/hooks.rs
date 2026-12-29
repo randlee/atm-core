@@ -124,7 +124,7 @@ mod tests {
         failure.message = None;
         failure.findings.clear();
         failure.error = Some(atm_core::doctor::hooks::HookDoctorError {
-            code: atm_core::error::AtmErrorCode::HookMalformed,
+            code: atm_error::ATM_HOOK_MALFORMED,
             message: "doctor broken".into(),
         });
         let lines = print_doctor_hooks(&[success, failure]);

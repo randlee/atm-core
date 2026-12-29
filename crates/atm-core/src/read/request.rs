@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::address::{AgentAddress, MessageParticipantFilter, ParticipantDirection};
 use crate::caller_context::ActivityObservation;
-use crate::error::AtmError;
 use crate::schema::AtmMessageId;
 use crate::types::{AgentName, ChatId, IsoTimestamp, ReadSelection, TaskId, TeamName};
+use sc_error::Error;
 
 pub const MAX_CONTAINS_FILTER_LEN: usize = 1024;
 pub const MAX_TIMEOUT_SECS: u64 = 3600;
@@ -106,7 +106,7 @@ impl MailboxQueryFields {
         task_filter: Option<&str>,
         contains_filter: Option<&str>,
         timeout_secs: Option<u64>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             home_dir,
             current_dir,
@@ -115,9 +115,11 @@ impl MailboxQueryFields {
             seen_state_filter,
             message_id_filter: message_id_filter
                 .map(|value| {
-                    value
-                        .parse::<AtmMessageId>()
-                        .map_err(|_| AtmError::validation(format!("invalid message id: {value}")))
+                    value.parse::<AtmMessageId>().map_err(|_| {
+                        atm_error::atm_message_validation_failed_default(format!(
+                            "invalid message id: {value}"
+                        ))
+                    })
                 })
                 .transpose()?,
             sender_filter: sender_filter.map(str::parse).transpose()?,
@@ -154,7 +156,7 @@ impl PeekQuery {
         selection_mode: ReadSelection,
         seen_state_filter: bool,
         filters: MailboxQueryFilters,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Self::new(
             home_dir,
             current_dir,
@@ -187,7 +189,7 @@ impl PeekQuery {
         task_filter: Option<&str>,
         contains_filter: Option<&str>,
         timeout_secs: Option<u64>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         let mut mailbox = MailboxQueryFields::new(
             home_dir,
             current_dir,
@@ -268,7 +270,7 @@ impl ReadQuery {
         seen_state_filter: bool,
         seen_state_update: bool,
         filters: MailboxQueryFilters,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Self::new(
             home_dir,
             current_dir,
@@ -303,7 +305,7 @@ impl ReadQuery {
         task_filter: Option<&str>,
         contains_filter: Option<&str>,
         timeout_secs: Option<u64>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             mailbox: MailboxQueryFields::new(
                 home_dir,
@@ -373,25 +375,29 @@ impl ReadQuery {
 }
 pub(crate) fn normalize_contains_filter(
     contains_filter: Option<&str>,
-) -> Result<Option<String>, AtmError> {
+) -> Result<Option<String>, Error> {
     match contains_filter
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(value) if value.len() > MAX_CONTAINS_FILTER_LEN => Err(AtmError::validation(format!(
-            "contains filter exceeds the {}-byte maximum",
-            MAX_CONTAINS_FILTER_LEN
-        ))),
+        Some(value) if value.len() > MAX_CONTAINS_FILTER_LEN => {
+            Err(atm_error::atm_message_validation_failed_default(format!(
+                "contains filter exceeds the {}-byte maximum",
+                MAX_CONTAINS_FILTER_LEN
+            )))
+        }
         Some(value) => Ok(Some(value.to_ascii_lowercase())),
         None => Ok(None),
     }
 }
-fn validate_timeout_secs(timeout_secs: Option<u64>) -> Result<Option<u64>, AtmError> {
+fn validate_timeout_secs(timeout_secs: Option<u64>) -> Result<Option<u64>, Error> {
     match timeout_secs {
-        Some(value) if value > MAX_TIMEOUT_SECS => Err(AtmError::validation(format!(
-            "timeout exceeds the {} second maximum",
-            MAX_TIMEOUT_SECS
-        ))),
+        Some(value) if value > MAX_TIMEOUT_SECS => {
+            Err(atm_error::atm_message_validation_failed_default(format!(
+                "timeout exceeds the {} second maximum",
+                MAX_TIMEOUT_SECS
+            )))
+        }
         _ => Ok(timeout_secs),
     }
 }

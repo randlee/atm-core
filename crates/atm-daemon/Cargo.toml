@@ -11,6 +11,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+atm-error.workspace = true
+sc-error.workspace = true
 tokio.workspace = true
-atm-core.workspace = true
 atm-daemon-bootstrap.workspace = true

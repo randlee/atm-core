@@ -103,7 +103,7 @@ ALLOWED_NUDGE_IDENTIFIERS = frozenset(
         "DisableNudgeTemplateCommand", "DisableNudgeTemplateOverrideOutcome",
         "DisableNudgeTemplateOverrideRequest", "DummyNudgeTemplateOverrideStore",
         "disabled_task_nudge_template_override",
-        "DummyPendingNudgeStore", "empty_nudge_template_body", "EmptyNudgeTemplateBody",
+        "DummyPendingNudgeStore", "atm_nudge_template_body_empty", "EmptyNudgeTemplateBody",
         "ensure_mail_message_states_nudge_columns", "ensure_team_nudge_template_override_columns",
         "ensure_team_nudge_template_override_columns_migrates_legacy_empty_rows_to_disabled",
         "error_nudge", "expected_nudge_substring", "FakeNudge", "first_nudge", "from_host_nudge",

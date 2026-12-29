@@ -12,10 +12,12 @@ homepage.workspace = true
 description = "Provisioning and bounded curl mTLS interoperability fixture for ATM."
 
 [dependencies]
-atm-core.workspace = true
+atm-error.workspace = true
+sc-error.workspace = true
 atm-storage.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
-rcgen = "0.13"
-tempfile = "3"
+atm-core.workspace = true
+rcgen = "0.14.12"
+tempfile = "3.27.0"

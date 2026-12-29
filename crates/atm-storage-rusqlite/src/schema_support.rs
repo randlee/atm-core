@@ -12,8 +12,8 @@
 //! optional dependent view) varies.
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
-use atm_storage::error::AtmError;
 use rusqlite::Transaction;
+use sc_error::Error;
 
 /// Reads the declared column names of `table` in their declaration order.
 ///
@@ -23,7 +23,7 @@ pub(crate) fn table_column_names(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
     table: &str,
-) -> Result<Vec<String>, AtmError> {
+) -> Result<Vec<String>, Error> {
     let mut statement = connection
         .prepare(&format!("PRAGMA table_info({table});"))
         .map_err(|error| {
@@ -71,7 +71,7 @@ pub(crate) fn ensure_columns_match_canonical(
     target: &SharedDbTarget,
     table: &str,
     canonical: &[&str],
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let live = table_column_names(connection, target, table)?;
     let unknown = live
         .iter()
@@ -79,7 +79,7 @@ pub(crate) fn ensure_columns_match_canonical(
         .filter(|column| !canonical.contains(column))
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
-        return Err(AtmError::mailbox_write(format!(
+        return Err(atm_error::atm_mailbox_write_failed(format!(
             "refusing to rebuild {table} on {}: the legacy table carries column(s) {} that the current schema does not define",
             target.display(),
             unknown.join(", ")
@@ -91,7 +91,7 @@ pub(crate) fn ensure_columns_match_canonical(
         .filter(|column| !live.iter().any(|live_column| live_column == column))
         .collect::<Vec<_>>();
     if !absent.is_empty() {
-        return Err(AtmError::mailbox_write(format!(
+        return Err(atm_error::atm_mailbox_write_failed(format!(
             "refusing to rebuild {table} on {}: the legacy table is missing column(s) {} that the additive migrations should have added",
             target.display(),
             absent.join(", ")
@@ -109,7 +109,7 @@ pub(crate) fn ensure_columns_match_canonical(
 /// the template-catalog migrations in `template_catalog_schema::ensure_schema`).
 pub(crate) struct TableRebuildView<'a> {
     pub(crate) name: &'a str,
-    pub(crate) restore: fn(&Transaction<'_>, &SharedDbTarget) -> Result<(), AtmError>,
+    pub(crate) restore: fn(&Transaction<'_>, &SharedDbTarget) -> Result<(), Error>,
 }
 
 /// Table-specific shape for one legacy-table rebuild.
@@ -146,7 +146,7 @@ pub(crate) fn rebuild_table(
     transaction: &Transaction<'_>,
     target: &SharedDbTarget,
     plan: &TableRebuildPlan<'_>,
-) -> Result<usize, AtmError> {
+) -> Result<usize, Error> {
     if let Some(view) = &plan.view {
         drop_rebuild_view(transaction, target, plan.table, view.name)?;
     }
@@ -182,7 +182,7 @@ fn drop_rebuild_view(
     target: &SharedDbTarget,
     table: &str,
     view: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction
         .execute_batch(&format!("DROP VIEW IF EXISTS {view};"))
         .map_err(|error| {
@@ -206,7 +206,7 @@ fn create_staging_table(
     table: &str,
     staging_table: &str,
     staging_table_ddl: &str,
-) -> Result<Vec<String>, AtmError> {
+) -> Result<Vec<String>, Error> {
     transaction
         .execute_batch(staging_table_ddl)
         .map_err(|error| {
@@ -234,7 +234,7 @@ fn copy_rows_into_staging_table(
     table: &str,
     staging_table: &str,
     columns: &[String],
-) -> Result<usize, AtmError> {
+) -> Result<usize, Error> {
     let column_list = columns
         .iter()
         .map(|column| format!("\"{column}\""))
@@ -262,7 +262,7 @@ fn swap_in_staging_table(
     target: &SharedDbTarget,
     table: &str,
     staging_table: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction
         .execute_batch(&format!(
             "DROP TABLE {table};
@@ -283,7 +283,7 @@ fn restore_table_indexes(
     target: &SharedDbTarget,
     table: &str,
     index_ddl: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     transaction.execute_batch(index_ddl).map_err(|error| {
         sqlite_error(
             target,
@@ -298,7 +298,7 @@ fn reject_foreign_key_violations(
     transaction: &Transaction<'_>,
     target: &SharedDbTarget,
     table: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let violations = transaction
         .query_row(
             "SELECT COUNT(1) FROM pragma_foreign_key_check;",
@@ -313,7 +313,7 @@ fn reject_foreign_key_violations(
             )
         })?;
     if violations > 0 {
-        return Err(AtmError::mailbox_write(format!(
+        return Err(atm_error::atm_mailbox_write_failed(format!(
             "{table} rebuild on {} left {violations} foreign key violation(s); rolling back",
             target.display()
         )));
@@ -340,8 +340,8 @@ pub(crate) fn run_within_foreign_keys_toggle<T>(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
     table: &str,
-    work: impl FnOnce(&mut SqliteConnection) -> Result<T, AtmError>,
-) -> Result<T, AtmError> {
+    work: impl FnOnce(&mut SqliteConnection) -> Result<T, Error>,
+) -> Result<T, Error> {
     connection
         .pragma_update(None, "foreign_keys", "OFF")
         .map_err(|error| {
@@ -378,13 +378,21 @@ pub(crate) fn run_within_foreign_keys_toggle<T>(
 /// dropped. The original error keeps its code and message -- it is the
 /// actionable one -- while the restore failure rides along in the preserved
 /// cause so an operator can see the connection was left with foreign keys off.
-pub(crate) fn merge_restore_failure(failure: AtmError, restore: &AtmError) -> AtmError {
+pub(crate) fn merge_restore_failure(failure: Error, restore: &Error) -> Error {
+    let failure_wire = atm_error::ErrorWire::of(&failure);
+    let restore_wire = atm_error::ErrorWire::of(restore);
     let combined = format!(
         "{}; additionally failed to restore the connection pragma state: {}",
-        failure.cause().unwrap_or_else(|| failure.message()),
-        restore.cause().unwrap_or_else(|| restore.message())
+        failure_wire
+            .cause
+            .as_deref()
+            .unwrap_or(&failure_wire.message),
+        restore_wire
+            .cause
+            .as_deref()
+            .unwrap_or(&restore_wire.message)
     );
-    failure.with_cause(combined)
+    failure.with_source(combined)
 }
 
 #[cfg(test)]
@@ -420,9 +428,9 @@ mod tests {
         let unknown = ensure_columns_match_canonical(&connection, &target, "probe", &["alpha"])
             .expect_err("an unknown legacy column must be rejected");
         assert!(
-            unknown.message().contains("beta"),
+            atm_error::render(&unknown).contains("beta"),
             "the error must name the column that would be dropped: {}",
-            unknown.message()
+            atm_error::render(&unknown)
         );
         let missing = ensure_columns_match_canonical(
             &connection,
@@ -432,9 +440,9 @@ mod tests {
         )
         .expect_err("a missing canonical column must be rejected");
         assert!(
-            missing.message().contains("gamma"),
+            atm_error::render(&missing).contains("gamma"),
             "the error must name the column that never got added: {}",
-            missing.message()
+            atm_error::render(&missing)
         );
     }
 
@@ -444,19 +452,18 @@ mod tests {
         // provoking a real pragma-restore failure would need a connection that
         // is simultaneously usable enough to run a rebuild and broken enough to
         // reject `PRAGMA foreign_keys`, which SQLite does not offer.
-        let failure = AtmError::mailbox_write("failed to swap in the rebuilt table")
-            .with_cause("database is locked");
-        let restore = AtmError::mailbox_write("failed to restore foreign keys")
-            .with_cause("attempt to write a readonly database");
+        let failure = atm_error::atm_mailbox_write_failed("failed to swap in the rebuilt table")
+            .with_source("database is locked");
+        let restore = atm_error::atm_mailbox_write_failed("failed to restore foreign keys")
+            .with_source("attempt to write a readonly database");
         let merged = merge_restore_failure(failure, &restore);
         assert!(
-            merged
-                .message()
-                .starts_with("failed to swap in the rebuilt table"),
+            atm_error::render(&merged).starts_with("failed to swap in the rebuilt table"),
             "the original message must survive: {}",
-            merged.message()
+            atm_error::render(&merged)
         );
-        let cause = merged.cause().expect("merged cause");
+        let wire = atm_error::ErrorWire::of(&merged);
+        let cause = wire.cause.as_deref().expect("merged cause");
         assert!(cause.starts_with("database is locked"), "{cause}");
         assert!(
             cause.contains("attempt to write a readonly database"),

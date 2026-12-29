@@ -11,7 +11,7 @@
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
 use crate::shared_db_support::ensure_column;
-use atm_storage::error::AtmError;
+use sc_error::Error;
 
 const HOOK_REGISTRATION_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS hook_registration (
@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS cron_schedule (
 pub(crate) fn ensure_schema(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     connection
         .execute_batch(&format!(
             "{HOOK_REGISTRATION_DDL}{CRON_SCHEDULE_DDL}{CRON_DELIVERY_INTENT_DDL}"

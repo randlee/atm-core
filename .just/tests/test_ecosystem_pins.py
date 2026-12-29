@@ -22,6 +22,13 @@ VALIDATE_RELEASE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = VALIDATE_RELEASE
 SPEC.loader.exec_module(VALIDATE_RELEASE)
 
+WORKSPACE_DEPS = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())["workspace"]["dependencies"]
+COMPOSER_VERSION = tomllib.loads(
+    (REPO_ROOT / "crates/atm-template-sc-compose/Cargo.toml").read_text()
+)["dependencies"]["sc-composer"]
+OBSERVABILITY_PACKAGES = ("sc-observability", "sc-observability-log", "sc-observability-types")
+OBSERVABILITY_VERSIONS = {name: WORKSPACE_DEPS[name]["version"] for name in OBSERVABILITY_PACKAGES}
+
 
 class EcosystemPinTests(unittest.TestCase):
     def test_shared_picker_fixtures_enforce_version_one_shapes(self) -> None:
@@ -46,11 +53,10 @@ class EcosystemPinTests(unittest.TestCase):
 
     def test_workspace_dependencies_are_visible_to_currency_inventory(self) -> None:
         dependencies = VALIDATE_RELEASE.direct_registry_dependencies(REPO_ROOT)
-        self.assertEqual(dependencies["sc-observability"], "=1.5.0")
-        self.assertEqual(dependencies["sc-observability-log"], "=1.5.0")
-        self.assertEqual(dependencies["sc-observability-types"], "=1.5.0")
-        for package in ("opentelemetry", "opentelemetry_sdk", "opentelemetry-otlp"):
-            self.assertEqual(dependencies[package], "=0.33.1")
+        for package in (*OBSERVABILITY_PACKAGES, "opentelemetry", "opentelemetry_sdk", "opentelemetry-otlp"):
+            version = WORKSPACE_DEPS[package]["version"]
+            self.assertFalse(version.startswith("="), f"{package} should be a floor")
+            self.assertEqual(dependencies[package], version)
         self.assertNotIn("sc-observability-otlp", dependencies)
 
     @mock.patch.object(VALIDATE_RELEASE, "latest_wyvern_version", return_value="0.8.0")
@@ -63,10 +69,10 @@ class EcosystemPinTests(unittest.TestCase):
         _latest_wyvern: mock.Mock,
     ) -> None:
         latest_registry.side_effect = lambda _root, dependency: {
-            "sc-composer": "1.9.0",
-            "sc-observability": "1.5.0",
-            "sc-observability-log": "1.5.0",
-            "sc-observability-types": "1.5.0",
+            "sc-composer": COMPOSER_VERSION,
+            "sc-observability": OBSERVABILITY_VERSIONS["sc-observability"],
+            "sc-observability-log": OBSERVABILITY_VERSIONS["sc-observability-log"],
+            "sc-observability-types": OBSERVABILITY_VERSIONS["sc-observability-types"],
         }[dependency]
         findings: list[VALIDATE_RELEASE.Finding] = []
 
@@ -89,7 +95,7 @@ class EcosystemPinTests(unittest.TestCase):
         file_issue: mock.Mock,
     ) -> None:
         latest_registry.side_effect = lambda _root, dependency: {
-            "sc-composer": "1.9.0",
+            "sc-composer": COMPOSER_VERSION,
             "sc-observability": "1.6.0",
             "sc-observability-log": "1.6.0",
             "sc-observability-types": "1.6.0",
@@ -102,9 +108,9 @@ class EcosystemPinTests(unittest.TestCase):
         file_issue.assert_any_call(
             REPO_ROOT,
             [
-                ("sc-observability", "=1.5.0", "1.6.0"),
-                ("sc-observability-log", "=1.5.0", "1.6.0"),
-                ("sc-observability-types", "=1.5.0", "1.6.0"),
+                ("sc-observability", OBSERVABILITY_VERSIONS["sc-observability"], "1.6.0"),
+                ("sc-observability-log", OBSERVABILITY_VERSIONS["sc-observability-log"], "1.6.0"),
+                ("sc-observability-types", OBSERVABILITY_VERSIONS["sc-observability-types"], "1.6.0"),
             ],
         )
 
@@ -132,14 +138,14 @@ class EcosystemPinTests(unittest.TestCase):
                 destination = root / relative_path
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO_ROOT / relative_path, destination)
-            # Keep the copied workspace at the active 1.5.0 sc-observability baseline; the
-            # known-good map below intentionally models the older recovery pin.
+            # The copied workspace supplies current floors; the known-good map
+            # below intentionally models an older recovery pin.
             evidence = root / "evidence.md"
             latest_registry.side_effect = lambda _root, dependency: {
-                "sc-composer": "1.9.0",
-                "sc-observability": "1.5.0",
-                "sc-observability-log": "1.5.0",
-                "sc-observability-types": "1.5.0",
+                "sc-composer": COMPOSER_VERSION,
+                "sc-observability": OBSERVABILITY_VERSIONS["sc-observability"],
+                "sc-observability-log": OBSERVABILITY_VERSIONS["sc-observability-log"],
+                "sc-observability-types": OBSERVABILITY_VERSIONS["sc-observability-types"],
             }[dependency]
             findings: list[VALIDATE_RELEASE.Finding] = []
             with (
@@ -180,7 +186,7 @@ class EcosystemPinTests(unittest.TestCase):
             self.assertEqual(dependencies["sc-observability"]["version"], "=1.1.0")
             self.assertEqual(dependencies["sc-observability-types"]["version"], "=1.1.0")
             self.assertFalse(dependencies["sc-observability"]["default-features"])
-            self.assertEqual(dependencies["opentelemetry_sdk"]["version"], "=0.33.1")
+            self.assertEqual(dependencies["opentelemetry_sdk"]["version"], WORKSPACE_DEPS["opentelemetry_sdk"]["version"])
             compose_text = (root / "crates/atm-template-sc-compose/Cargo.toml").read_text()
             self.assertIn('sc-composer = "1.4.1"', compose_text)
             self.assertIn('sc-sha = "1.4.1"', compose_text)
@@ -199,10 +205,10 @@ class EcosystemPinTests(unittest.TestCase):
         _latest_wyvern: mock.Mock,
     ) -> None:
         latest_registry.side_effect = lambda _root, dependency: {
-            "sc-composer": "1.9.0",
-            "sc-observability": "1.5.0",
-            "sc-observability-types": "1.5.0",
-            "sc-observability-log": "1.5.0",
+            "sc-composer": COMPOSER_VERSION,
+            "sc-observability": OBSERVABILITY_VERSIONS["sc-observability"],
+            "sc-observability-types": OBSERVABILITY_VERSIONS["sc-observability-types"],
+            "sc-observability-log": OBSERVABILITY_VERSIONS["sc-observability-log"],
         }[dependency]
         before = {
             path: path.read_text(encoding="utf-8")
@@ -251,10 +257,10 @@ class EcosystemPinTests(unittest.TestCase):
                 )
             }
             latest_registry = {
-                "sc-composer": "1.9.0",
-                "sc-observability": "1.5.0",
-                "sc-observability-log": "1.5.0",
-                "sc-observability-types": "1.5.0",
+                "sc-composer": COMPOSER_VERSION,
+                "sc-observability": OBSERVABILITY_VERSIONS["sc-observability"],
+                "sc-observability-log": OBSERVABILITY_VERSIONS["sc-observability-log"],
+                "sc-observability-types": OBSERVABILITY_VERSIONS["sc-observability-types"],
             }
             findings: list[VALIDATE_RELEASE.Finding] = []
             with (

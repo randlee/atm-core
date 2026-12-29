@@ -9,8 +9,6 @@ use atm_core::doctor::{
     HerdrEndpointObservation, HerdrEndpointProvenance, HerdrMemberPresence, HerdrPresenceOutcome,
     HerdrRosterMember, HerdrVersion,
 };
-use atm_core::error::AtmError;
-use atm_core::error_codes::AtmErrorCode;
 use atm_core::{HerdrSession, RequestDeadline};
 
 use crate::transport::{
@@ -229,7 +227,7 @@ fn presence_for_target_error(
         return HerdrPresenceOutcome::Finding {
             finding: DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: AtmErrorCode::WarningHerdrUnnamedAgentTarget,
+                code: atm_error::ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET,
                 message: format!(
                     "Herdr target `{}` for member `{}` was not found; {} unnamed agent(s) are present",
                     member.herdr_agent,
@@ -250,7 +248,7 @@ fn presence_for_target_error(
         return HerdrPresenceOutcome::Finding {
             finding: DoctorFinding {
                 severity: DoctorSeverity::Warning,
-                code: AtmError::from(HerdrError::AgentNotFound).code(),
+                code: sc_error::Error::from(HerdrError::AgentNotFound).code(),
                 message: format!(
                     "Herdr member `{}` targets alias `{}`, but Herdr names the agent `{}`",
                     member.name, member.herdr_agent, member.name
@@ -296,7 +294,7 @@ fn presence_for_ambiguous_target(
     HerdrPresenceOutcome::Finding {
         finding: DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmError::from(HerdrError::AgentTargetAmbiguous).code(),
+            code: sc_error::Error::from(HerdrError::AgentTargetAmbiguous).code(),
             message: format!(
                 "Herdr agent_target_ambiguous for target `{}`; matching agents: {agents}",
                 member.herdr_agent
@@ -326,7 +324,7 @@ fn stale_session_findings(
         .join(", ");
     vec![DoctorFinding {
         severity: DoctorSeverity::Warning,
-        code: AtmErrorCode::HerdrUnavailable,
+        code: atm_error::ATM_HERDR_UNAVAILABLE,
         message: format!(
             "Herdr session `{}` is unavailable for roster member(s): {members}",
             session.expect("named session was checked")
@@ -394,19 +392,19 @@ fn remaining_member_deadline(deadline: RequestDeadline) -> RequestDeadline {
 fn presence_for_error(error: HerdrError) -> HerdrPresenceOutcome {
     let infrastructure = error.is_infrastructure();
     let outcome = error.diagnostic_name();
-    let error: AtmError = error.into();
+    let error: sc_error::Error = error.into();
     if infrastructure {
         HerdrPresenceOutcome::Infrastructure {
             code: error.code(),
-            detail: error.detail().to_owned(),
+            detail: error.fields().message.into_owned(),
         }
     } else {
         HerdrPresenceOutcome::Finding {
             finding: DoctorFinding {
                 severity: DoctorSeverity::Warning,
                 code: error.code(),
-                message: format!("Herdr {outcome}: {}", error.detail()),
-                remediation: Some(error.remediation().to_owned()),
+                message: format!("Herdr {outcome}: {}", error.fields().message),
+                remediation: Some(error.fields().hints.join("; ")),
             },
         }
     }
@@ -439,7 +437,6 @@ mod tests {
     use atm_core::doctor::{
         HerdrDoctorState, HerdrEndpointProvenance, HerdrPresenceOutcome, HerdrVersion,
     };
-    use atm_core::error_codes::AtmErrorCode;
     use atm_core::types::AgentName;
     use atm_core::{HerdrAgentName, HerdrSession};
 
@@ -651,7 +648,7 @@ mod tests {
         assert!(matches!(
             outcome,
             HerdrPresenceOutcome::Finding { finding }
-                if finding.code == AtmErrorCode::WarningHerdrUnnamedAgentTarget
+                if finding.code == atm_error::ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET
                     && finding.message.contains("delivery-alice")
                     && finding.remediation.as_deref()
                         == Some("herdr agent rename pane-7 delivery-alice")
@@ -672,7 +669,7 @@ mod tests {
         assert!(matches!(
             outcome,
             HerdrPresenceOutcome::Finding { finding }
-                if finding.code == AtmErrorCode::HerdrAgentNotVisible
+                if finding.code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE
                     && finding.message.contains("alias `delivery-alice`")
                     && finding.remediation.as_deref().is_some_and(|value|
                         value.contains("herdr agent rename pane-7 delivery-alice")
@@ -694,7 +691,7 @@ mod tests {
         assert!(matches!(
             outcome,
             HerdrPresenceOutcome::Finding { finding }
-                if finding.code == AtmErrorCode::HerdrAgentNotVisible
+                if finding.code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE
                     && finding.message.contains("agent_not_found")
         ));
     }
@@ -737,7 +734,7 @@ mod tests {
         assert!(matches!(
             findings.as_slice(),
             [finding]
-                if finding.code == AtmErrorCode::HerdrUnavailable
+                if finding.code == atm_error::ATM_HERDR_UNAVAILABLE
                     && finding.message.contains("stale")
                     && finding.message.contains("alice, bob")
                     && finding.remediation.as_deref().is_some_and(|value|

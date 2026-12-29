@@ -4,12 +4,13 @@
 //! in-memory double lives in `crate::testing::hook_registration_store`.
 //! Stores read no clock; every timestamp is an argument.
 
+use sc_error::Error;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::contract::sealed;
-use crate::error::AtmError;
+
 use crate::types::{AgentName, IsoTimestamp, TeamName};
 
 use crate::hook_types::{HookName, PhaseId};
@@ -44,7 +45,7 @@ pub trait HookRegistrationStore: sealed::Sealed + Send + Sync {
     /// `registered_by`, and keeps the stored `registered_at` (chain position).
     /// An inactive key takes the argument's `registered_at`, clears
     /// `disabled_at` and becomes active.
-    fn register(&self, registration: HookRegistration) -> Result<HookRegistration, AtmError>;
+    fn register(&self, registration: HookRegistration) -> Result<HookRegistration, Error>;
 
     /// Sets `active = false` and `disabled_at = at` on the active rows of
     /// `(team, phase)`, or of one hook. An inactive row keeps its
@@ -55,11 +56,11 @@ pub trait HookRegistrationStore: sealed::Sealed + Send + Sync {
         phase: &PhaseId,
         hook: Option<&HookName>,
         at: IsoTimestamp,
-    ) -> Result<Vec<HookRegistration>, AtmError>;
+    ) -> Result<Vec<HookRegistration>, Error>;
 
     /// Every active row for `(team, hook)`, one per phase, ordered by
     /// `registered_at` ascending then phase (D-5).
-    fn active(&self, team: &TeamName, hook: &HookName) -> Result<Vec<HookRegistration>, AtmError>;
+    fn active(&self, team: &TeamName, hook: &HookName) -> Result<Vec<HookRegistration>, Error>;
 
     /// Every row of the team, with an optional phase filter. Active rows come
     /// first, then `registered_at`, then phase.
@@ -67,9 +68,9 @@ pub trait HookRegistrationStore: sealed::Sealed + Send + Sync {
         &self,
         team: &TeamName,
         phase: Option<&PhaseId>,
-    ) -> Result<Vec<HookRegistration>, AtmError>;
+    ) -> Result<Vec<HookRegistration>, Error>;
 
     /// Every active row of every team, ordered by team, hook, `registered_at`
     /// ascending, then phase: the snapshot source (D-8).
-    fn active_all(&self) -> Result<Vec<HookRegistration>, AtmError>;
+    fn active_all(&self) -> Result<Vec<HookRegistration>, Error>;
 }

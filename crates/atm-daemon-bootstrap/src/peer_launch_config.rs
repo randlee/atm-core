@@ -8,7 +8,6 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use atm_core::error::AtmError;
 use atm_core::peer_wire::PeerWireMode;
 use atm_http_runtime::PeerPoolConfig;
 use atm_storage::{HttpsInterface, PeerConfigStore};
@@ -16,7 +15,7 @@ use atm_storage::{HttpsInterface, PeerConfigStore};
 const FIRST_PEER_PORT: u16 = 43101;
 const LAST_PEER_PORT: u16 = 43199;
 
-fn system_claims_dir() -> Result<PathBuf, AtmError> {
+fn system_claims_dir() -> Result<PathBuf, sc_error::Error> {
     #[cfg(target_os = "macos")]
     {
         Ok(PathBuf::from("/Users/Shared/atm/ports"))
@@ -33,7 +32,7 @@ fn system_claims_dir() -> Result<PathBuf, AtmError> {
     {
         Ok(
             PathBuf::from(std::env::var_os("ProgramData").ok_or_else(|| {
-                AtmError::peer_config_validation(
+                atm_error::atm_peer_config_validation_failed(
                     "ProgramData is unset; set it to the Windows shared application-data directory",
                 )
             })?)
@@ -43,20 +42,20 @@ fn system_claims_dir() -> Result<PathBuf, AtmError> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        Err(AtmError::peer_config_validation(
+        Err(atm_error::atm_peer_config_validation_failed(
             "peer port claims are unsupported on this platform",
         ))
     }
 }
 
-fn claim_error(dir: &Path, error: impl std::fmt::Display) -> AtmError {
-    AtmError::peer_config_validation(format!(
+fn claim_error(dir: &Path, error: impl std::fmt::Display) -> sc_error::Error {
+    atm_error::atm_peer_config_validation_failed(format!(
         "peer port claims directory {} is unavailable: {error}; create it with mode 1777 and grant this account write access",
         dir.display()
     ))
 }
 
-fn prepare_claims_dir(dir: &Path) -> Result<(), AtmError> {
+fn prepare_claims_dir(dir: &Path) -> Result<(), sc_error::Error> {
     fs::create_dir_all(dir).map_err(|error| claim_error(dir, error))?;
     let metadata = fs::symlink_metadata(dir).map_err(|error| claim_error(dir, error))?;
     if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
@@ -76,13 +75,13 @@ fn prepare_claims_dir(dir: &Path) -> Result<(), AtmError> {
     Ok(())
 }
 
-fn write_claim(file: &mut fs::File) -> Result<(), AtmError> {
+fn write_claim(file: &mut fs::File) -> Result<(), sc_error::Error> {
     #[cfg(unix)]
     let uid = {
         Some(
             file.metadata()
                 .map_err(|error| {
-                    AtmError::peer_config_validation(format!(
+                    atm_error::atm_peer_config_validation_failed(format!(
                         "could not read peer port claim owner: {error}"
                     ))
                 })?
@@ -97,7 +96,7 @@ fn write_claim(file: &mut fs::File) -> Result<(), AtmError> {
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| {
-            AtmError::peer_config_validation(format!(
+            atm_error::atm_peer_config_validation_failed(format!(
                 "clock error while claiming peer port: {error}"
             ))
         })?
@@ -109,17 +108,23 @@ fn write_claim(file: &mut fs::File) -> Result<(), AtmError> {
         }),
     )
     .map_err(|error| {
-        AtmError::peer_config_validation(format!("could not write peer port claim: {error}"))
+        atm_error::atm_peer_config_validation_failed(format!(
+            "could not write peer port claim: {error}"
+        ))
     })?;
     file.write_all(b"\n").map_err(|error| {
-        AtmError::peer_config_validation(format!("could not finish peer port claim: {error}"))
+        atm_error::atm_peer_config_validation_failed(format!(
+            "could not finish peer port claim: {error}"
+        ))
     })?;
     file.sync_all().map_err(|error| {
-        AtmError::peer_config_validation(format!("could not sync peer port claim: {error}"))
+        atm_error::atm_peer_config_validation_failed(format!(
+            "could not sync peer port claim: {error}"
+        ))
     })
 }
 
-fn claim_file(dir: &Path, port: NonZeroU16) -> Result<bool, AtmError> {
+fn claim_file(dir: &Path, port: NonZeroU16) -> Result<bool, sc_error::Error> {
     let path = dir.join(port.get().to_string());
     match OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(mut file) => {
@@ -149,8 +154,8 @@ fn take_single_flag_value(
     arguments: &mut impl Iterator<Item = std::ffi::OsString>,
     argument: &str,
     flag: &str,
-    missing_value: impl FnOnce() -> AtmError,
-) -> Result<Option<std::ffi::OsString>, AtmError> {
+    missing_value: impl FnOnce() -> sc_error::Error,
+) -> Result<Option<std::ffi::OsString>, sc_error::Error> {
     if argument == flag {
         return arguments.next().map(Some).ok_or_else(missing_value);
     }
@@ -163,9 +168,9 @@ fn take_single_flag_value(
 /// Parse the sole non-durable peer-wire launch policy before composition.
 pub(crate) fn parse_peer_wire_mode(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<PeerWireMode, AtmError> {
+) -> Result<PeerWireMode, sc_error::Error> {
     if std::env::var_os("ATM_PEER_WIRE_SECURITY").is_some() {
-        return Err(AtmError::peer_wire_mode_source_forbidden(
+        return Err(atm_error::atm_peer_wire_mode_source_forbidden(
             "ATM_PEER_WIRE_SECURITY is forbidden; use --peer-wire-security at daemon launch",
         ));
     }
@@ -177,13 +182,13 @@ pub(crate) fn parse_peer_wire_mode(
             continue;
         };
         if argument.starts_with("--direct-peer-port") {
-            return Err(AtmError::config(
+            return Err(atm_error::atm_config_parse_failed(
                 "--direct-peer-port is unsupported; configure `atm peer interface set --bind`",
             ));
         }
         let Some(value) =
             take_single_flag_value(&mut arguments, &argument, "--peer-wire-security", || {
-                AtmError::peer_wire_mode_invalid(
+                atm_error::atm_peer_wire_mode_invalid(
                     "--peer-wire-security requires `mutual-tls` or `plaintext-test`",
                 )
             })?
@@ -191,19 +196,19 @@ pub(crate) fn parse_peer_wire_mode(
             continue;
         };
         let value = value.into_string().map_err(|_| {
-            AtmError::peer_wire_mode_invalid("peer-wire launch mode must be valid UTF-8")
+            atm_error::atm_peer_wire_mode_invalid("peer-wire launch mode must be valid UTF-8")
         })?;
         let parsed = match value.as_str() {
             "mutual-tls" => PeerWireMode::mtls(),
             "plaintext-test" => PeerWireMode::plaintext_test(),
             _ => {
-                return Err(AtmError::peer_wire_mode_invalid(
+                return Err(atm_error::atm_peer_wire_mode_invalid(
                     "--peer-wire-security accepts only `mutual-tls` or `plaintext-test`",
                 ));
             }
         };
         if mode.replace(parsed).is_some() {
-            return Err(AtmError::peer_wire_mode_invalid(
+            return Err(atm_error::atm_peer_wire_mode_invalid(
                 "--peer-wire-security may be supplied only once",
             ));
         }
@@ -216,7 +221,7 @@ pub(crate) fn parse_peer_wire_mode(
 /// the same port because the direct listener binds all IPv4 addresses on it.
 pub(crate) fn configured_direct_peer_port(
     store: &(dyn PeerConfigStore + Send + Sync),
-) -> Result<NonZeroU16, AtmError> {
+) -> Result<NonZeroU16, sc_error::Error> {
     configured_direct_peer_port_with(store, &system_claims_dir()?, port_is_free)
 }
 
@@ -224,15 +229,17 @@ fn configured_direct_peer_port_with(
     store: &(dyn PeerConfigStore + Send + Sync),
     claims_dir: &Path,
     is_free: impl Fn(NonZeroU16) -> bool,
-) -> Result<NonZeroU16, AtmError> {
+) -> Result<NonZeroU16, sc_error::Error> {
     let interfaces = store.list_interfaces()?;
     let mut selected = None;
     for interface in interfaces.iter().filter(|item| item.enabled) {
         let port = NonZeroU16::new(interface.bind_addr.port()).ok_or_else(|| {
-            AtmError::peer_config_validation("enabled peer interface requires a non-zero bind port")
+            atm_error::atm_peer_config_validation_failed(
+                "enabled peer interface requires a non-zero bind port",
+            )
         })?;
         if selected.is_some_and(|previous| previous != port) {
-            return Err(AtmError::peer_config_validation(
+            return Err(atm_error::atm_peer_config_validation_failed(
                 "enabled peer interfaces must use the same bind port",
             ));
         }
@@ -245,10 +252,12 @@ fn configured_direct_peer_port_with(
     }
     if let Some(interface) = interfaces.first() {
         let port = NonZeroU16::new(interface.bind_addr.port()).ok_or_else(|| {
-            AtmError::peer_config_validation("peer interface requires a non-zero bind port")
+            atm_error::atm_peer_config_validation_failed(
+                "peer interface requires a non-zero bind port",
+            )
         })?;
         let _ = claim_file(claims_dir, port)?;
-        return Err(AtmError::peer_config_validation(
+        return Err(atm_error::atm_peer_config_validation_failed(
             "peer interfaces exist but none is enabled; enable an existing interface before daemon launch",
         ));
     }
@@ -273,7 +282,7 @@ fn configured_direct_peer_port_with(
         }
         return Ok(port);
     }
-    Err(AtmError::peer_config_validation(format!(
+    Err(atm_error::atm_peer_config_validation_failed(format!(
         "peer port range {FIRST_PEER_PORT}-{LAST_PEER_PORT} is exhausted in {}; release an unused claim or configure a peer interface with a free port",
         claims_dir.display()
     )))
@@ -462,10 +471,7 @@ mod direct_peer_port_tests {
                 true
             })
             .expect_err("disabled interface must stay disabled");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::PeerConfigValidationFailed
-        );
+        assert_eq!(error.code(), atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED);
         assert!(claims.join("43201").exists());
     }
 
@@ -505,10 +511,7 @@ mod direct_peer_port_tests {
                 true
             })
             .expect_err("range is exhausted");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::PeerConfigValidationFailed
-        );
+        assert_eq!(error.code(), atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED);
         assert!(error.message().contains("43101-43199"));
     }
 
@@ -523,10 +526,7 @@ mod direct_peer_port_tests {
                 true
             })
             .expect_err("claim directory unavailable");
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::PeerConfigValidationFailed
-        );
+        assert_eq!(error.code(), atm_error::ATM_PEER_CONFIG_VALIDATION_FAILED);
         assert!(error.message().contains(&claims.display().to_string()));
         assert!(error.message().contains("mode 1777"));
     }
@@ -558,14 +558,14 @@ mod direct_peer_port_tests {
 /// Resolves bounded outbound peer-pool settings before daemon composition.
 pub(crate) fn parse_peer_pool_config(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<PeerPoolConfig, AtmError> {
+) -> Result<PeerPoolConfig, sc_error::Error> {
     parse_peer_pool_config_with_environment(arguments, |name| std::env::var_os(name))
 }
 
 pub(crate) fn parse_peer_pool_config_with_environment(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
     mut environment: impl FnMut(&str) -> Option<std::ffi::OsString>,
-) -> Result<PeerPoolConfig, AtmError> {
+) -> Result<PeerPoolConfig, sc_error::Error> {
     let mut config = PeerPoolConfig::default();
     apply_peer_pool_environment(&mut config, &mut environment)?;
     apply_peer_pool_launch_overrides(&mut config, arguments)?;
@@ -575,7 +575,7 @@ pub(crate) fn parse_peer_pool_config_with_environment(
 fn apply_peer_pool_environment(
     config: &mut PeerPoolConfig,
     environment: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     if let Some(value) = environment("ATM_PEER_POOL_MAX_PER_PEER") {
         config.max_per_peer = parse_pool_number("ATM_PEER_POOL_MAX_PER_PEER", value)?;
     }
@@ -592,7 +592,7 @@ fn apply_peer_pool_environment(
 fn apply_peer_pool_launch_overrides(
     config: &mut PeerPoolConfig,
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let mut arguments = arguments.into_iter();
     let _program = arguments.next();
     let mut seen = HashSet::new();
@@ -601,7 +601,7 @@ fn apply_peer_pool_launch_overrides(
             continue;
         };
         if !seen.insert(name) {
-            return Err(AtmError::config(format!(
+            return Err(atm_error::atm_config_parse_failed(format!(
                 "{name} may be supplied only once"
             )));
         }
@@ -624,7 +624,7 @@ fn apply_peer_pool_launch_overrides(
 fn peer_pool_launch_argument(
     arguments: &mut impl Iterator<Item = std::ffi::OsString>,
     argument: std::ffi::OsString,
-) -> Result<Option<(&'static str, std::ffi::OsString)>, AtmError> {
+) -> Result<Option<(&'static str, std::ffi::OsString)>, sc_error::Error> {
     let Ok(argument) = argument.into_string() else {
         return Ok(None);
     };
@@ -634,7 +634,7 @@ fn peer_pool_launch_argument(
         "--peer-pool-idle-timeout-ms",
     ] {
         if let Some(value) = take_single_flag_value(arguments, &argument, flag, || {
-            AtmError::config(format!("{flag} requires a positive integer"))
+            atm_error::atm_config_parse_failed(format!("{flag} requires a positive integer"))
         })? {
             return Ok(Some((flag, value)));
         }
@@ -642,26 +642,25 @@ fn peer_pool_launch_argument(
     Ok(None)
 }
 
-fn parse_pool_number<T>(name: &str, value: std::ffi::OsString) -> Result<T, AtmError>
+fn parse_pool_number<T>(name: &str, value: std::ffi::OsString) -> Result<T, sc_error::Error>
 where
     T: std::str::FromStr,
 {
     let value = value
         .into_string()
-        .map_err(|_| AtmError::config(format!("{name} must be valid UTF-8")))?;
-    value
-        .parse::<T>()
-        .ok()
-        .ok_or_else(|| AtmError::config(format!("{name} requires a non-negative integer")))
+        .map_err(|_| atm_error::atm_config_parse_failed(format!("{name} must be valid UTF-8")))?;
+    value.parse::<T>().ok().ok_or_else(|| {
+        atm_error::atm_config_parse_failed(format!("{name} requires a non-negative integer"))
+    })
 }
 
 #[cfg(test)]
 mod take_single_flag_value_tests {
     use std::ffi::OsString;
 
-    use super::{AtmError, take_single_flag_value};
+    use super::take_single_flag_value;
 
-    fn unreachable_missing_value() -> AtmError {
+    fn unreachable_missing_value() -> sc_error::Error {
         panic!("missing_value must not be invoked when a value is present")
     }
 
@@ -735,7 +734,7 @@ mod take_single_flag_value_tests {
     fn missing_value_invokes_the_supplied_closure() {
         let mut arguments = std::iter::empty();
         let error = take_single_flag_value(&mut arguments, "--flag", "--flag", || {
-            AtmError::config("--flag requires a value")
+            atm_error::atm_config_parse_failed("--flag requires a value")
         })
         .expect_err("space syntax with nothing following is an error");
         assert!(error.message().contains("--flag requires a value"));

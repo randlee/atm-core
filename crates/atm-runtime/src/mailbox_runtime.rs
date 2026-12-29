@@ -20,9 +20,8 @@ use atm_core::send::MessageWriteOrigin;
 #[cfg(test)]
 use atm_storage::MessageQuery;
 use atm_storage::{
-    AsyncMailboxReader, AsyncMessageStore, AtmError, IsoTimestamp, MailboxListQuery, MailboxScope,
-    Message, MessageKey, ReadDeadline, SearchCountGroupBy, SearchFilters, SearchMailboxSelection,
-    TimeRange,
+    AsyncMailboxReader, AsyncMessageStore, IsoTimestamp, MailboxListQuery, MailboxScope, Message,
+    MessageKey, ReadDeadline, SearchCountGroupBy, SearchFilters, SearchMailboxSelection, TimeRange,
 };
 
 /// Bounded, composition-owned handoff settings for post-read state updates.
@@ -121,14 +120,14 @@ impl StateHandoffSupervisor {
     pub fn start(
         config: HandoffConfig,
         writer: Arc<dyn AsyncMessageStore + Send + Sync>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         if config.handoff_buffer == 0 || config.handoff_retry_deadline.is_zero() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed(
                 "state-handoff buffer and retry deadline must be non-zero",
             ));
         }
         tokio::runtime::Handle::try_current().map_err(|_| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable(
                 "state-handoff supervisor must start inside the Tokio runtime",
             )
         })?;
@@ -344,7 +343,7 @@ async fn supervise_handoff_worker(
             Ok(Err(error)) => {
                 tracing::error!(
                     code = "ATM_MAILBOX_HANDOFF_FAILED",
-                    failure_class = error.code().as_str(),
+                    failure_class = error.fields().code.to_string(),
                     "read-state worker failed"
                 );
                 RestartCause::WriterError
@@ -408,7 +407,7 @@ fn remove_handoff_transition(inner: &StateHandoffInner) {
     debug_assert!(removed.is_some(), "worker owns the front transition");
 }
 
-async fn run_handoff_worker(inner: Arc<StateHandoffInner>) -> Result<(), AtmError> {
+async fn run_handoff_worker(inner: Arc<StateHandoffInner>) -> Result<(), sc_error::Error> {
     loop {
         let transition = next_handoff_transition(&inner).await;
         let retry_deadline = tokio::time::Instant::now() + inner.config.handoff_retry_deadline;
@@ -420,7 +419,7 @@ async fn run_handoff_worker(inner: Arc<StateHandoffInner>) -> Result<(), AtmErro
                     .retry_deadline_exhaustions
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Err(last_error.take().unwrap_or_else(|| {
-                    AtmError::daemon_unavailable(
+                    atm_error::atm_daemon_unavailable(
                         "read-state retry deadline expired before writer admission",
                     )
                 }));
@@ -442,12 +441,10 @@ async fn run_handoff_worker(inner: Arc<StateHandoffInner>) -> Result<(), AtmErro
                         .fetch_add(1, std::sync::atomic::Ordering::Release);
                     break;
                 }
-                Err(error)
-                    if error.code() == atm_storage::AtmErrorCode::MessageValidationFailed =>
-                {
+                Err(error) if error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED) => {
                     tracing::error!(
                         code = "ATM_MAILBOX_HANDOFF_DISCARDED",
-                        failure_class = error.code().as_str(),
+                        failure_class = error.fields().code.to_string(),
                         "discarding permanently invalid read-state transition"
                     );
                     remove_handoff_transition(&inner);
@@ -464,7 +461,7 @@ async fn run_handoff_worker(inner: Arc<StateHandoffInner>) -> Result<(), AtmErro
                     }
                     tracing::warn!(
                         code = "ATM_MAILBOX_HANDOFF_RETRY",
-                        failure_class = error.code().as_str(),
+                        failure_class = error.fields().code.to_string(),
                         "retrying mailbox read-state handoff"
                     );
                     last_error = Some(error);
@@ -487,26 +484,26 @@ pub trait AsyncMailboxRuntime: Send + Sync {
         &self,
         command: AsyncListCommand,
         deadline: RequestDeadline,
-    ) -> Result<ListOutcome, AtmError>;
+    ) -> Result<ListOutcome, sc_error::Error>;
 
     async fn peek_command(
         &self,
         command: AsyncReadCommand,
         deadline: RequestDeadline,
-    ) -> Result<ReadOutcome, AtmError>;
+    ) -> Result<ReadOutcome, sc_error::Error>;
 
     async fn read_command(
         &self,
         command: AsyncReadCommand,
         deadline: RequestDeadline,
-    ) -> Result<ReadOutcome, AtmError>;
+    ) -> Result<ReadOutcome, sc_error::Error>;
 
     async fn list_mail(
         &self,
         scope: MailboxScope,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError>;
+    ) -> Result<MailboxSelectionResult, sc_error::Error>;
 
     async fn peek_mail(
         &self,
@@ -514,7 +511,7 @@ pub trait AsyncMailboxRuntime: Send + Sync {
         key: MessageKey,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError>;
+    ) -> Result<MailboxSelectionResult, sc_error::Error>;
 
     async fn read_mail(
         &self,
@@ -522,7 +519,7 @@ pub trait AsyncMailboxRuntime: Send + Sync {
         key: MessageKey,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError>;
+    ) -> Result<MailboxSelectionResult, sc_error::Error>;
 }
 
 /// Composition-owned implementation.  After supervisor startup, it retains
@@ -556,11 +553,11 @@ impl StorageAsyncMailboxRuntime {
 
     /// Starts the composition-owned writer handoff before read handlers are
     /// admitted.  Construction fails closed if no Tokio runtime is present.
-    pub fn with_state_handoff(mut self, config: HandoffConfig) -> Result<Self, AtmError> {
+    pub fn with_state_handoff(mut self, config: HandoffConfig) -> Result<Self, sc_error::Error> {
         let writer = match &self.state_handoff {
             StateHandoffLifecycle::Unstarted(writer) => Arc::clone(writer),
             StateHandoffLifecycle::Active(_) => {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed(
                     "mailbox state-handoff supervisor was started more than once",
                 ));
             }
@@ -594,7 +591,7 @@ impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
         &self,
         command: AsyncListCommand,
         deadline: RequestDeadline,
-    ) -> Result<ListOutcome, AtmError> {
+    ) -> Result<ListOutcome, sc_error::Error> {
         let command = self.authorize_list(command, deadline).await?;
         let selection = self
             .select_all_for_tool(
@@ -611,7 +608,7 @@ impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
         &self,
         command: AsyncReadCommand,
         deadline: RequestDeadline,
-    ) -> Result<ReadOutcome, AtmError> {
+    ) -> Result<ReadOutcome, sc_error::Error> {
         let command = self.authorize_read(command, deadline).await?;
         let (selection, match_count) = self
             .select_for_read(
@@ -630,7 +627,7 @@ impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
         &self,
         command: AsyncReadCommand,
         deadline: RequestDeadline,
-    ) -> Result<ReadOutcome, AtmError> {
+    ) -> Result<ReadOutcome, sc_error::Error> {
         let command = self.authorize_read(command, deadline).await?;
         let (selection, match_count) = self
             .select_for_read(
@@ -661,7 +658,7 @@ impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
         scope: MailboxScope,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         self.select_all(scope, request, deadline).await
     }
 
@@ -671,7 +668,7 @@ impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
         key: MessageKey,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         self.select_single(scope, key, request, read_deadline(deadline)?)
             .await
     }
@@ -682,7 +679,7 @@ impl AsyncMailboxRuntime for StorageAsyncMailboxRuntime {
         key: MessageKey,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         self.read_mail_for_local_ingress(scope, key, request, deadline)
             .await
     }
@@ -744,7 +741,7 @@ impl StorageAsyncMailboxRuntime {
         key: MessageKey,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         let selection = self
             .select_single(scope.clone(), key, request, read_deadline(deadline)?)
             .await?;
@@ -756,15 +753,15 @@ impl StorageAsyncMailboxRuntime {
         &self,
         mut command: AsyncListCommand,
         deadline: RequestDeadline,
-    ) -> Result<AsyncListCommand, AtmError> {
+    ) -> Result<AsyncListCommand, sc_error::Error> {
         if command.explicit_target()
             && !self
                 .reader
                 .mailbox_member_exists(command.scope().clone(), read_deadline(deadline)?)
                 .await
-                .map_err(AtmError::from)?
+                .map_err(sc_error::Error::from)?
         {
-            return Err(AtmError::agent_not_found(
+            return Err(atm_error::atm_agent_not_found(
                 &command.scope().agent,
                 &command.scope().team,
             ));
@@ -774,7 +771,7 @@ impl StorageAsyncMailboxRuntime {
                 .reader
                 .load_seen_watermark(command.scope().clone(), read_deadline(deadline)?)
                 .await
-                .map_err(AtmError::from)?;
+                .map_err(sc_error::Error::from)?;
             command = command.with_seen_watermark(watermark);
         }
         Ok(command)
@@ -784,15 +781,15 @@ impl StorageAsyncMailboxRuntime {
         &self,
         mut command: AsyncReadCommand,
         deadline: RequestDeadline,
-    ) -> Result<AsyncReadCommand, AtmError> {
+    ) -> Result<AsyncReadCommand, sc_error::Error> {
         if command.explicit_target()
             && !self
                 .reader
                 .mailbox_member_exists(command.scope().clone(), read_deadline(deadline)?)
                 .await
-                .map_err(AtmError::from)?
+                .map_err(sc_error::Error::from)?
         {
-            return Err(AtmError::agent_not_found(
+            return Err(atm_error::atm_agent_not_found(
                 &command.scope().agent,
                 &command.scope().team,
             ));
@@ -802,7 +799,7 @@ impl StorageAsyncMailboxRuntime {
                 .reader
                 .load_seen_watermark(command.scope().clone(), read_deadline(deadline)?)
                 .await
-                .map_err(AtmError::from)?;
+                .map_err(sc_error::Error::from)?;
             command = command.with_seen_watermark(watermark);
         }
         Ok(command)
@@ -813,7 +810,7 @@ impl StorageAsyncMailboxRuntime {
         scope: MailboxScope,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         self.select_matching(scope, request, None, deadline).await
     }
 
@@ -826,7 +823,7 @@ impl StorageAsyncMailboxRuntime {
         request: MailboxSelectionRequest,
         limit: Option<usize>,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         self.select_matching(scope, request, limit, deadline).await
     }
 
@@ -837,7 +834,7 @@ impl StorageAsyncMailboxRuntime {
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
         wait_timeout: Option<Duration>,
-    ) -> Result<(MailboxSelectionResult, usize), AtmError> {
+    ) -> Result<(MailboxSelectionResult, usize), sc_error::Error> {
         let Some(wait_timeout) = wait_timeout else {
             return self.select_one_for_read(scope, request, deadline).await;
         };
@@ -850,7 +847,9 @@ impl StorageAsyncMailboxRuntime {
                 return Ok((selection, match_count));
             }
             let request_remaining = deadline.remaining().ok_or_else(|| {
-                AtmError::daemon_unavailable("mailbox request deadline expired while awaiting mail")
+                atm_error::atm_daemon_unavailable(
+                    "mailbox request deadline expired while awaiting mail",
+                )
             })?;
             let until_wait_deadline =
                 wait_deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -869,7 +868,7 @@ impl StorageAsyncMailboxRuntime {
         scope: MailboxScope,
         request: MailboxSelectionRequest,
         deadline: RequestDeadline,
-    ) -> Result<(MailboxSelectionResult, usize), AtmError> {
+    ) -> Result<(MailboxSelectionResult, usize), sc_error::Error> {
         let filters = mailbox_filters(&scope, &request);
         let selection = self
             .select_matching(scope.clone(), request, Some(1), deadline)
@@ -878,7 +877,7 @@ impl StorageAsyncMailboxRuntime {
             .reader
             .count_messages(scope, filters, None, read_deadline(deadline)?)
             .await
-            .map_err(AtmError::from)?;
+            .map_err(sc_error::Error::from)?;
         let match_count = counts.first().map_or(0, |count| count.count);
         Ok((selection, match_count))
     }
@@ -889,7 +888,7 @@ impl StorageAsyncMailboxRuntime {
         request: MailboxSelectionRequest,
         limit: Option<usize>,
         deadline: RequestDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         let filters = mailbox_filters(&scope, &request);
         let bucket_counts = self
             .reader
@@ -905,7 +904,7 @@ impl StorageAsyncMailboxRuntime {
                 read_deadline(deadline)?,
             )
             .await
-            .map_err(AtmError::from)?;
+            .map_err(sc_error::Error::from)?;
         let messages = self
             .reader
             .list_matching_messages(
@@ -914,7 +913,7 @@ impl StorageAsyncMailboxRuntime {
                 read_deadline(deadline)?,
             )
             .await
-            .map_err(AtmError::from)?;
+            .map_err(sc_error::Error::from)?;
         let mut selection = select_mailbox_candidates(
             messages.into_iter().map(selection_candidate).collect(),
             &request,
@@ -929,7 +928,7 @@ impl StorageAsyncMailboxRuntime {
         selection: &MailboxSelectionResult,
         update_seen_watermark: bool,
         origin: MessageWriteOrigin,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, sc_error::Error> {
         let message_ids = selection
             .selected
             .iter()
@@ -939,7 +938,7 @@ impl StorageAsyncMailboxRuntime {
             return Ok(false);
         }
         let StateHandoffLifecycle::Active(handoff) = &self.state_handoff else {
-            return Err(AtmError::daemon_unavailable(
+            return Err(atm_error::atm_daemon_unavailable(
                 "mailbox read handoff was not started before read admission",
             ));
         };
@@ -970,12 +969,12 @@ impl StorageAsyncMailboxRuntime {
         key: MessageKey,
         request: MailboxSelectionRequest,
         deadline: ReadDeadline,
-    ) -> Result<MailboxSelectionResult, AtmError> {
+    ) -> Result<MailboxSelectionResult, sc_error::Error> {
         let message = self
             .reader
             .load_message(scope, key, deadline)
             .await
-            .map_err(AtmError::from)?;
+            .map_err(sc_error::Error::from)?;
         Ok(select_mailbox_candidates(
             message.into_iter().map(selection_candidate).collect(),
             &request,
@@ -990,11 +989,67 @@ fn selection_candidate(message: Message) -> MailboxSelectionCandidate {
     }
 }
 
-pub fn read_deadline(deadline: RequestDeadline) -> Result<ReadDeadline, AtmError> {
+pub fn read_deadline(deadline: RequestDeadline) -> Result<ReadDeadline, sc_error::Error> {
     deadline
         .remaining()
-        .ok_or_else(|| AtmError::daemon_unavailable("mailbox request deadline expired"))
+        .ok_or_else(|| atm_error::atm_daemon_unavailable("mailbox request deadline expired"))
         .and_then(ReadDeadline::new)
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct TestOnlyWriterLane;
+
+#[cfg(test)]
+impl atm_storage::contract::sealed::Sealed for TestOnlyWriterLane {}
+
+#[cfg(test)]
+impl atm_storage::MessageStore for TestOnlyWriterLane {
+    fn save_message(&self, _message: &Message) -> Result<(), sc_error::Error> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn admit_message_with_provenance(
+        &self,
+        _message: &Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<
+        atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
+        sc_error::Error,
+    > {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), sc_error::Error> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, sc_error::Error> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn list_messages(&self, _query: &MessageQuery) -> Result<Vec<Message>, sc_error::Error> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+
+    fn delete_message(&self, _key: &MessageKey) -> Result<(), sc_error::Error> {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl AsyncMessageStore for TestOnlyWriterLane {
+    async fn admit_message_with_provenance_async(
+        &self,
+        _message: Message,
+        _provenance: atm_storage::MessageWriteOrigin,
+    ) -> Result<
+        atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
+        sc_error::Error,
+    > {
+        unreachable!("reader-port test double must not use the writer lane")
+    }
 }
 
 #[cfg(test)]
@@ -1011,8 +1066,8 @@ mod tests {
     use atm_core::types::ReadSelection;
     use atm_storage::testing::InMemoryMailboxReader;
     use atm_storage::{
-        AgentName, AtmError, AtmErrorCode, AtmMessageId, IsoTimestamp, Message, MessageEnvelope,
-        MessageKey, ReadLaneError, TeamName,
+        AgentName, AtmMessageId, IsoTimestamp, Message, MessageEnvelope, MessageKey, ReadLaneError,
+        TeamName,
     };
 
     use super::{
@@ -1114,7 +1169,7 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for OriginCaptureWriter {}
 
     impl atm_storage::MessageStore for OriginCaptureWriter {
-        fn save_message(&self, _message: &Message) -> Result<(), AtmError> {
+        fn save_message(&self, _message: &Message) -> Result<(), sc_error::Error> {
             unreachable!("origin capture only handles display-state writes")
         }
 
@@ -1122,27 +1177,29 @@ mod tests {
             &self,
             _message: &Message,
             _provenance: MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-        {
+        ) -> Result<
+            atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
+            sc_error::Error,
+        > {
             unreachable!("origin capture only handles display-state writes")
         }
 
-        fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), AtmError> {
+        fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), sc_error::Error> {
             unreachable!("origin capture only handles display-state writes")
         }
 
-        fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, AtmError> {
+        fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, sc_error::Error> {
             unreachable!("origin capture only handles display-state writes")
         }
 
         fn list_messages(
             &self,
             _query: &atm_storage::MessageQuery,
-        ) -> Result<Vec<Message>, AtmError> {
+        ) -> Result<Vec<Message>, sc_error::Error> {
             unreachable!("origin capture only handles display-state writes")
         }
 
-        fn delete_message(&self, _key: &MessageKey) -> Result<(), AtmError> {
+        fn delete_message(&self, _key: &MessageKey) -> Result<(), sc_error::Error> {
             unreachable!("origin capture only handles display-state writes")
         }
     }
@@ -1154,7 +1211,7 @@ mod tests {
             _scope: atm_storage::MailboxScope,
             _message_ids: Vec<MessageKey>,
             _seen_watermark: Option<IsoTimestamp>,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), sc_error::Error> {
             unreachable!("cron handoff must use origin-aware writer admission")
         }
 
@@ -1164,7 +1221,7 @@ mod tests {
             _message_ids: Vec<MessageKey>,
             _seen_watermark: Option<IsoTimestamp>,
             origin: MessageWriteOrigin,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), sc_error::Error> {
             if let Some(sender) = self.sender.lock().expect("origin sender mutex").take() {
                 let _ = sender.send(origin);
             }
@@ -1175,8 +1232,10 @@ mod tests {
             &self,
             _message: Message,
             _provenance: MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-        {
+        ) -> Result<
+            atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
+            sc_error::Error,
+        > {
             unreachable!("origin capture only handles display-state writes")
         }
     }
@@ -1288,7 +1347,7 @@ mod tests {
             .expect("queued");
         let (first_keys, first) = next_attempt(&mut attempts).await;
         first
-            .send(Err(AtmError::daemon_unavailable(
+            .send(Err(atm_error::atm_daemon_unavailable(
                 "controlled transient failure",
             )))
             .expect("writer waiting");
@@ -1511,7 +1570,7 @@ mod tests {
 
     type ControlledAttempt = (
         Vec<MessageKey>,
-        tokio::sync::oneshot::Sender<Result<(), AtmError>>,
+        tokio::sync::oneshot::Sender<Result<(), sc_error::Error>>,
     );
     struct ControlledWriter {
         attempts: tokio::sync::mpsc::UnboundedSender<ControlledAttempt>,
@@ -1530,27 +1589,32 @@ mod tests {
     impl atm_storage::contract::sealed::Sealed for ControlledWriter {}
 
     impl atm_storage::MessageStore for ControlledWriter {
-        fn save_message(&self, _: &Message) -> Result<(), AtmError> {
+        fn save_message(&self, _: &Message) -> Result<(), sc_error::Error> {
             unreachable!()
         }
         fn admit_message_with_provenance(
             &self,
             _: &Message,
             _: MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-        {
+        ) -> Result<
+            atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
+            sc_error::Error,
+        > {
             unreachable!()
         }
-        fn save_messages_atomically(&self, _: &[Message]) -> Result<(), AtmError> {
+        fn save_messages_atomically(&self, _: &[Message]) -> Result<(), sc_error::Error> {
             unreachable!()
         }
-        fn load_message(&self, _: &MessageKey) -> Result<Option<Message>, AtmError> {
+        fn load_message(&self, _: &MessageKey) -> Result<Option<Message>, sc_error::Error> {
             unreachable!()
         }
-        fn list_messages(&self, _: &atm_storage::MessageQuery) -> Result<Vec<Message>, AtmError> {
+        fn list_messages(
+            &self,
+            _: &atm_storage::MessageQuery,
+        ) -> Result<Vec<Message>, sc_error::Error> {
             unreachable!()
         }
-        fn delete_message(&self, _: &MessageKey) -> Result<(), AtmError> {
+        fn delete_message(&self, _: &MessageKey) -> Result<(), sc_error::Error> {
             unreachable!()
         }
     }
@@ -1562,7 +1626,7 @@ mod tests {
             _: atm_storage::MailboxScope,
             message_ids: Vec<MessageKey>,
             _: Option<IsoTimestamp>,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), sc_error::Error> {
             self.applied
                 .lock()
                 .expect("applied lock")
@@ -1577,8 +1641,10 @@ mod tests {
             &self,
             _: Message,
             _: MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-        {
+        ) -> Result<
+            atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>,
+            sc_error::Error,
+        > {
             unreachable!()
         }
     }
@@ -1602,7 +1668,7 @@ mod tests {
         let (_, first) = next_attempt(&mut attempts).await;
         tokio::time::advance(config.handoff_retry_deadline).await;
         first
-            .send(Err(AtmError::daemon_unavailable("controlled failure")))
+            .send(Err(atm_error::atm_daemon_unavailable("controlled failure")))
             .expect("worker waiting");
         let (_, second) = next_attempt(&mut attempts).await;
         assert_eq!(supervisor.restart_count(), 1);
@@ -1708,7 +1774,9 @@ mod tests {
         let (first_keys, first) = next_attempt(&mut attempts).await;
         assert_eq!(first_keys[0].as_str(), "deleted");
         first
-            .send(Err(AtmError::validation("message was deleted")))
+            .send(Err(atm_error::atm_message_validation_failed(
+                "message was deleted",
+            )))
             .expect("worker waiting");
         let (second_keys, second) = next_attempt(&mut attempts).await;
         assert_eq!(second_keys[0].as_str(), "next");
@@ -1745,7 +1813,7 @@ mod tests {
         let (_, first) = next_attempt(&mut attempts).await;
         // ControlledWriter records the re-arm before allowing the reply to be released.
         first
-            .send(Err(AtmError::daemon_unavailable(
+            .send(Err(atm_error::atm_daemon_unavailable(
                 "writer reply timed out after commit",
             )))
             .expect("worker waiting");
@@ -1827,7 +1895,7 @@ mod tests {
         let Err(error) = result else {
             panic!("composition outside Tokio must not admit reads without a supervisor");
         };
-        assert!(error.detail().contains("Tokio runtime"));
+        assert!(error.fields().message.contains("Tokio runtime"));
     }
 
     #[test]
@@ -1835,11 +1903,11 @@ mod tests {
         let cases = [
             (
                 ReadLaneError::UnauthorizedScope,
-                AtmErrorCode::MailboxReadFailed,
+                atm_error::ATM_MAILBOX_READ_FAILED,
             ),
             (
                 ReadLaneError::Saturated { reason: "test" },
-                AtmErrorCode::DaemonConnectionSaturated,
+                atm_error::ATM_DAEMON_CONNECTION_SATURATED,
             ),
             (
                 ReadLaneError::DeadlineExpired {
@@ -1847,98 +1915,51 @@ mod tests {
                     budget_ms: 3_000,
                     elapsed_ms: 3_000,
                 },
-                AtmErrorCode::MailboxLockTimeout,
+                atm_error::ATM_MAILBOX_LOCK_TIMEOUT,
             ),
             (
                 ReadLaneError::Unavailable {
                     message: "test".to_owned(),
                 },
-                AtmErrorCode::DaemonUnavailable,
+                atm_error::ATM_DAEMON_UNAVAILABLE,
             ),
         ];
         for (lane_error, expected_code) in cases {
-            let error = AtmError::from(lane_error);
-            assert_eq!(error.code(), expected_code);
-            assert!(error.cause().is_some());
+            let error = sc_error::Error::from(lane_error);
+            assert_eq!(error.fields().code, expected_code);
+            assert!(!error.fields().cause.is_empty());
         }
     }
 
     #[test]
     fn reader_deadline_error_exposes_safe_variant_stage_and_budget() {
-        let error = AtmError::from(ReadLaneError::DeadlineExpired {
+        let error = sc_error::Error::from(ReadLaneError::DeadlineExpired {
             stage: "running sqlite query",
             budget_ms: 3_000,
             elapsed_ms: 2_997,
         });
 
-        assert_eq!(error.code(), AtmErrorCode::MailboxLockTimeout);
-        assert!(error.detail().contains("variant=deadline_expired"));
-        assert!(error.detail().contains("stage=running sqlite query"));
-        assert!(error.detail().contains("budget_ms=3000"));
-        assert!(error.detail().contains("elapsed_ms=2997"));
+        assert_eq!(error.fields().code, atm_error::ATM_MAILBOX_LOCK_TIMEOUT);
+        assert!(error.fields().message.contains("variant=deadline_expired"));
+        assert!(
+            error
+                .fields()
+                .message
+                .contains("stage=running sqlite query")
+        );
+        assert!(error.fields().message.contains("budget_ms=3000"));
+        assert!(error.fields().message.contains("elapsed_ms=2997"));
     }
 
     #[test]
     fn reader_storage_error_keeps_diagnostic_cause_out_of_public_detail() {
-        let error = AtmError::from(ReadLaneError::Storage {
-            code: AtmErrorCode::MailboxReadFailed,
+        let error = sc_error::Error::from(ReadLaneError::Storage {
+            code: atm_error::ATM_MAILBOX_READ_FAILED,
             message: "sqlite reader failed at /private/atm.db".to_owned(),
             cause: Some("/private/atm.db".to_owned()),
         });
 
-        assert!(!error.detail().contains("/private/atm.db"));
-        assert!(error.cause().is_some());
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestOnlyWriterLane;
-
-#[cfg(test)]
-impl atm_storage::contract::sealed::Sealed for TestOnlyWriterLane {}
-
-#[cfg(test)]
-impl atm_storage::MessageStore for TestOnlyWriterLane {
-    fn save_message(&self, _message: &Message) -> Result<(), AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn admit_message_with_provenance(
-        &self,
-        _message: &Message,
-        _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn save_messages_atomically(&self, _messages: &[Message]) -> Result<(), AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn load_message(&self, _key: &MessageKey) -> Result<Option<Message>, AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn list_messages(&self, _query: &MessageQuery) -> Result<Vec<Message>, AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-
-    fn delete_message(&self, _key: &MessageKey) -> Result<(), AtmError> {
-        unreachable!("reader-port test double must not use the writer lane")
-    }
-}
-
-#[cfg(test)]
-#[async_trait::async_trait]
-impl AsyncMessageStore for TestOnlyWriterLane {
-    async fn admit_message_with_provenance_async(
-        &self,
-        _message: Message,
-        _provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
-        unreachable!("reader-port test double must not use the writer lane")
+        assert!(!error.fields().message.contains("/private/atm.db"));
+        assert!(!error.fields().cause.is_empty());
     }
 }

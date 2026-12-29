@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use atm_storage::{
-    AsyncMessageSearchStore, AtmError, MessageSearchPage, MessageSearchQuery, MessageSearchStore,
+    AsyncMessageSearchStore, MessageSearchPage, MessageSearchQuery, MessageSearchStore,
     SearchAggregate, SearchCursor, SearchDeadline, SearchExpression, SearchGroup, SearchGroupBy,
     SearchGroupField, SearchMatchField, SearchResultKey, SimpleAggregate, StoredSearchAddress,
     StoredSearchMatch, StoredWorkflowMetadata, TemplateFrontmatter, TemplateTag, WorkflowIteration,
     WorkflowScopeId, WorkflowScopeKind, WorkflowSnapshot, WorkflowStage, WorkflowState,
     WorkflowTransition,
 };
+
 use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
+use sc_error::Error;
 use serde_json::Value;
 
 use crate::shared_db::{SharedDb, SharedDbTarget, sqlite_error};
@@ -36,7 +38,7 @@ impl SqliteMessageSearchStore {
         Self { db }
     }
 
-    fn search_blocking(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, AtmError> {
+    fn search_blocking(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, Error> {
         self.db.submit_search(query.clone())
     }
 }
@@ -45,7 +47,7 @@ pub(crate) fn execute_search(
     query: &MessageSearchQuery,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<MessageSearchPage, AtmError> {
+) -> Result<MessageSearchPage, Error> {
     let execution = SearchExecution::prepare(query)?;
     let mut matches = execute_primary_search(connection, target, &execution)?;
     if let Some(expression) = execution.expression.as_deref() {
@@ -67,7 +69,7 @@ struct SearchExecution {
 }
 
 impl SearchExecution {
-    fn prepare(query: &MessageSearchQuery) -> Result<Self, AtmError> {
+    fn prepare(query: &MessageSearchQuery) -> Result<Self, Error> {
         query.validate()?;
         Ok(Self {
             cursor: query
@@ -90,7 +92,7 @@ fn execute_primary_search(
     connection: &Connection,
     target: &SharedDbTarget,
     execution: &SearchExecution,
-) -> Result<Vec<SearchRecord>, AtmError> {
+) -> Result<Vec<SearchRecord>, Error> {
     let sql = primary_search_sql(execution.expression.is_some(), &execution.filters);
     let parameters = search_parameters(execution.expression.as_deref(), &execution.filters);
     query_search_rows(connection, target, &sql, parameters, "typed FTS")
@@ -147,7 +149,7 @@ fn execute_template_search(
     target: &SharedDbTarget,
     expression: &str,
     filters: &SqlFilters,
-) -> Result<Vec<SearchRecord>, AtmError> {
+) -> Result<Vec<SearchRecord>, Error> {
     let sql = format!(
         "SELECT d.team, d.agent, d.message_key, d.message_id, d.message_at,
                 d.from_agent, m.source_chat_id, m.destination_chat_id, m.template_sha,
@@ -193,7 +195,7 @@ fn query_search_rows(
     sql: &str,
     parameters: Vec<SqlValue>,
     query_name: &str,
-) -> Result<Vec<SearchRecord>, AtmError> {
+) -> Result<Vec<SearchRecord>, Error> {
     let mut statement = connection.prepare(sql).map_err(|error| {
         sqlite_error(
             target,
@@ -212,7 +214,9 @@ fn query_search_rows(
         })?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
-            AtmError::mailbox_read(format!("failed to decode {query_name} row: {error}"))
+            atm_error::atm_mailbox_read_failed(format!(
+                "failed to decode {query_name} row: {error}"
+            ))
         })
 }
 
@@ -220,7 +224,7 @@ fn finish_search_page(
     query: &MessageSearchQuery,
     cursor: Option<&CursorTuple>,
     mut matches: Vec<SearchRecord>,
-) -> Result<MessageSearchPage, AtmError> {
+) -> Result<MessageSearchPage, Error> {
     if !query.per_mailbox {
         // Pagination must operate over the deduplicated stable result set so a
         // duplicate skipped on the first page cannot reappear after its cursor.
@@ -247,7 +251,7 @@ fn finish_search_page(
 impl atm_storage::contract::sealed::Sealed for SqliteMessageSearchStore {}
 
 impl MessageSearchStore for SqliteMessageSearchStore {
-    fn search(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, AtmError> {
+    fn search(&self, query: &MessageSearchQuery) -> Result<MessageSearchPage, Error> {
         self.search_blocking(query)
     }
 }
@@ -258,13 +262,15 @@ impl AsyncMessageSearchStore for SqliteMessageSearchStore {
         &self,
         query: MessageSearchQuery,
         deadline: SearchDeadline,
-    ) -> Result<MessageSearchPage, AtmError> {
+    ) -> Result<MessageSearchPage, Error> {
         tokio::time::timeout(
             deadline.remaining(),
             self.db.submit_search_async(query, deadline.remaining()),
         )
         .await
-        .map_err(|_| AtmError::daemon_unavailable("search reader lane exceeded its deadline"))?
+        .map_err(|_| {
+            atm_error::atm_daemon_unavailable_default("search reader lane exceeded its deadline")
+        })?
     }
 }
 
@@ -500,7 +506,7 @@ fn decode_workflow_metadata(
     iteration: Option<String>,
     applied_tags_json: Option<String>,
     effective_tags_json: Option<String>,
-) -> Result<Option<StoredWorkflowMetadata>, AtmError> {
+) -> Result<Option<StoredWorkflowMetadata>, Error> {
     let snapshot =
         decode_workflow_snapshot(scope_kind, scope_id, state, stage, transition, iteration)?;
     match (snapshot, applied_tags_json, effective_tags_json) {
@@ -520,7 +526,7 @@ fn decode_workflow_metadata(
                 tag_provenance,
             }))
         }
-        _ => Err(AtmError::mailbox_read(
+        _ => Err(atm_error::atm_mailbox_read_failed(
             "stored workflow tag provenance is incomplete",
         )),
     }
@@ -533,7 +539,7 @@ fn decode_workflow_snapshot(
     stage: Option<String>,
     transition: Option<String>,
     iteration: Option<String>,
-) -> Result<Option<WorkflowSnapshot>, AtmError> {
+) -> Result<Option<WorkflowSnapshot>, Error> {
     match (scope_kind, scope_id, state, stage, transition, iteration) {
         (
             Some(scope_kind),
@@ -551,7 +557,7 @@ fn decode_workflow_snapshot(
             iteration: iteration.map(WorkflowIteration::new).transpose()?,
         })),
         (None, None, None, None, None, None) => Ok(None),
-        _ => Err(AtmError::mailbox_read(
+        _ => Err(atm_error::atm_mailbox_read_failed(
             "stored workflow snapshot is incomplete",
         )),
     }
@@ -565,22 +571,26 @@ fn decode_tag_provenance(
     snapshot: &WorkflowSnapshot,
     applied: String,
     effective: String,
-) -> Result<atm_storage::MessageTagProvenance, AtmError> {
+) -> Result<atm_storage::MessageTagProvenance, Error> {
     let instance_tags: Vec<atm_storage::InstanceTag> =
         serde_json::from_str(&tags_json.unwrap_or_else(|| "[]".to_owned())).map_err(|error| {
-            AtmError::mailbox_read(format!("stored instance tags are invalid: {error}"))
+            atm_error::atm_mailbox_read_failed(format!("stored instance tags are invalid: {error}"))
         })?;
     let applied_template_tags: Vec<TemplateTag> =
         serde_json::from_str(&applied).map_err(|error| {
-            AtmError::mailbox_read(format!("stored applied tags are invalid: {error}"))
+            atm_error::atm_mailbox_read_failed(format!("stored applied tags are invalid: {error}"))
         })?;
     let effective_tags: Vec<atm_storage::EffectiveTag> =
         serde_json::from_str(&effective).map_err(|error| {
-            AtmError::mailbox_read(format!("stored effective tags are invalid: {error}"))
+            atm_error::atm_mailbox_read_failed(format!(
+                "stored effective tags are invalid: {error}"
+            ))
         })?;
     let frontmatter: TemplateFrontmatter =
         serde_json::from_str(schema_json.as_deref().unwrap_or("{}")).map_err(|error| {
-            AtmError::mailbox_read(format!("stored template metadata is invalid: {error}"))
+            atm_error::atm_mailbox_read_failed(format!(
+                "stored template metadata is invalid: {error}"
+            ))
         })?;
     let expected = atm_storage::DecomposedMessageAdmission::expected_tag_provenance_for(
         &instance_tags,
@@ -592,7 +602,7 @@ fn decode_tag_provenance(
     if expected.applied_template_tags != applied_template_tags
         || expected.effective_tags != effective_tags
     {
-        return Err(AtmError::mailbox_read(
+        return Err(atm_error::atm_mailbox_read_failed(
             "stored workflow tag provenance does not match immutable admission inputs",
         ));
     }
@@ -628,11 +638,15 @@ where
     value
         .map(|value| value.parse::<T>())
         .transpose()
-        .map_err(|error| to_sqlite_conversion_error(AtmError::validation(error.to_string())))
+        .map_err(|error| {
+            to_sqlite_conversion_error(atm_error::atm_message_validation_failed_default(
+                error.to_string(),
+            ))
+        })
 }
 
 fn invalid_timestamp_error(error: impl std::fmt::Display) -> rusqlite::Error {
-    to_sqlite_conversion_error(AtmError::validation(format!(
+    to_sqlite_conversion_error(atm_error::atm_message_validation_failed_default(format!(
         "stored search timestamp is invalid: {error}"
     )))
 }
@@ -640,7 +654,7 @@ fn invalid_timestamp_error(error: impl std::fmt::Display) -> rusqlite::Error {
 fn parse_json_or_default(raw: Option<String>, default: Value) -> rusqlite::Result<Value> {
     match raw {
         Some(raw) => serde_json::from_str(&raw).map_err(|error| {
-            to_sqlite_conversion_error(AtmError::mailbox_read(format!(
+            to_sqlite_conversion_error(atm_error::atm_mailbox_read_failed(format!(
                 "stored search JSON projection is invalid: {error}"
             )))
         }),
@@ -648,7 +662,7 @@ fn parse_json_or_default(raw: Option<String>, default: Value) -> rusqlite::Resul
     }
 }
 
-fn to_sqlite_conversion_error(error: AtmError) -> rusqlite::Error {
+fn to_sqlite_conversion_error(error: Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         0,
         rusqlite::types::Type::Text,
@@ -762,7 +776,7 @@ fn aggregate(
     }
 }
 
-fn compile_expression(expression: &SearchExpression) -> Result<String, AtmError> {
+fn compile_expression(expression: &SearchExpression) -> Result<String, Error> {
     expression.validate()?;
     Ok(match expression {
         SearchExpression::Atom(atom) => quote_fts(atom.text()),
@@ -805,7 +819,7 @@ struct CursorTuple(String, String, String, String, String);
 fn encode_cursor(
     record: &StoredSearchMatch,
     query: &MessageSearchQuery,
-) -> Result<SearchCursor, AtmError> {
+) -> Result<SearchCursor, Error> {
     SearchCursor::new(
         serde_json::to_string(&CursorTuple(
             query_signature(query),
@@ -818,15 +832,14 @@ fn encode_cursor(
     )
 }
 
-fn decode_cursor(
-    cursor: &SearchCursor,
-    query: &MessageSearchQuery,
-) -> Result<CursorTuple, AtmError> {
+fn decode_cursor(cursor: &SearchCursor, query: &MessageSearchQuery) -> Result<CursorTuple, Error> {
     let cursor = serde_json::from_str::<CursorTuple>(cursor.as_str()).map_err(|_| {
-        AtmError::validation("search cursor is malformed or belongs to a different query")
+        atm_error::atm_message_validation_failed_default(
+            "search cursor is malformed or belongs to a different query",
+        )
     })?;
     if cursor.0 != query_signature(query) {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "search cursor is malformed or belongs to a different query",
         ));
     }

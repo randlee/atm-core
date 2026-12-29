@@ -1,4 +1,5 @@
 use super::*;
+use sc_error::Error;
 
 pub(super) fn build_direct_peer_server(
     listener: Option<TcpListener>,
@@ -26,7 +27,7 @@ pub(super) fn build_direct_peer_server(
     })
 }
 
-pub(super) fn validate_config(config: &HttpRuntimeConfig) -> Result<(), AtmError> {
+pub(super) fn validate_config(config: &HttpRuntimeConfig) -> Result<(), Error> {
     validate_loopback_config(&config.loopback_tcp)?;
     if config.peer_stream_adapter.is_some() && config.direct_peer_tcp.is_none() {
         return Err(preflight(
@@ -49,15 +50,16 @@ pub(super) fn validate_config(config: &HttpRuntimeConfig) -> Result<(), AtmError
 
 #[sc_lint_attributes::sc_lint(allow(PORT-010), reason = "Unix validates a socket path; Windows validate_loopback_config validates TCP configuration (crates/atm-http-runtime/src/loopback_tcp.rs).")]
 #[cfg(unix)]
-pub(crate) fn validate_unix_socket_path(path: &Path) -> Result<(), AtmError> {
+pub(crate) fn validate_unix_socket_path(path: &Path) -> Result<(), Error> {
     if path.as_os_str().is_empty() {
         return Err(preflight("unix_socket.path", "must not be empty"));
     }
     Ok(())
 }
 
-fn preflight(field: &str, cause: impl std::fmt::Display) -> AtmError {
-    AtmError::config(format!("invalid runtime configuration field `{field}`")).with_cause(cause)
+fn preflight(field: &str, cause: impl std::fmt::Display) -> Error {
+    atm_error::atm_config_parse_failed(format!("invalid runtime configuration field `{field}`"))
+        .with_source(cause.to_string())
 }
 
 /// Raises this process's descriptor soft limit once, before any listener or

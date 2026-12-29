@@ -4,8 +4,8 @@ use crate::caller_context::{read_cli_identity_from_env_or_warn, read_cli_team_fr
 use crate::doctor::report::{
     DoctorEnvironmentVisibility, DoctorFinding, DoctorSeverity, DoctorStatus,
 };
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
+use sc_error::Error;
+
 use crate::observability::{
     AtmObservabilityHealth, AtmObservabilityHealthState, AtmTelemetryExportState,
 };
@@ -72,7 +72,7 @@ pub fn observability_finding(health: &AtmObservabilityHealth) -> DoctorFinding {
     let mut finding = match health.logging_state {
         AtmObservabilityHealthState::Healthy => DoctorFinding {
             severity: DoctorSeverity::Info,
-            code: AtmErrorCode::ObservabilityHealthOk,
+            code: atm_error::ATM_OBSERVABILITY_HEALTH_OK,
             message: format!(
                 "shared observability active at {path}; logging health is healthy and query readiness is {query_state}.{detail}"
             ),
@@ -80,7 +80,7 @@ pub fn observability_finding(health: &AtmObservabilityHealth) -> DoctorFinding {
         },
         AtmObservabilityHealthState::Degraded => DoctorFinding {
             severity: DoctorSeverity::Warning,
-            code: AtmErrorCode::WarningObservabilityHealthDegraded,
+            code: atm_error::ATM_WARNING_OBSERVABILITY_HEALTH_DEGRADED,
             message: format!(
                 "shared observability is degraded at {path}; logging health is degraded and query readiness is {query_state}.{detail}"
             ),
@@ -91,7 +91,7 @@ pub fn observability_finding(health: &AtmObservabilityHealth) -> DoctorFinding {
         },
         AtmObservabilityHealthState::Unavailable => DoctorFinding {
             severity: DoctorSeverity::Error,
-            code: AtmErrorCode::ObservabilityHealthFailed,
+            code: atm_error::ATM_OBSERVABILITY_HEALTH_FAILED,
             message: format!(
                 "shared observability is unavailable; active log path is {path} and query readiness is {query_state}.{detail}"
             ),
@@ -120,12 +120,15 @@ pub fn observability_finding(health: &AtmObservabilityHealth) -> DoctorFinding {
     finding
 }
 
-pub fn observability_finding_from_error(error: &AtmError) -> DoctorFinding {
+pub fn observability_finding_from_error(error: &Error) -> DoctorFinding {
     DoctorFinding {
         severity: DoctorSeverity::Error,
         code: error.code(),
-        message: format!("shared observability health check failed: {error}"),
-        remediation: Some(error.message().to_owned()),
+        message: format!(
+            "shared observability health check failed: {}",
+            atm_error::render(error)
+        ),
+        remediation: Some(atm_error::render(error)),
     }
 }
 

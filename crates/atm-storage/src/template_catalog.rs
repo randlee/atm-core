@@ -4,6 +4,7 @@
 //! It neither parses templates nor renders them; the core-owned composition
 //! boundary converts validated adapter output into these values exactly once.
 
+use sc_error::Error;
 use std::collections::BTreeSet;
 
 #[cfg(test)]
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::contract::{Message, MessageKey};
-use crate::error::AtmError;
+
 use crate::template_workflow::{
     DerivedTag, EffectiveTag, InstanceTag, MessageTagProvenance, TemplateTag, WorkflowSnapshot,
 };
@@ -129,11 +130,11 @@ impl TemplateOutputFormat {
         }
     }
 
-    pub fn parse(value: &str) -> Result<Self, AtmError> {
+    pub fn parse(value: &str) -> Result<Self, Error> {
         match value {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
-            _ => Err(AtmError::mailbox_read(format!(
+            _ => Err(atm_error::atm_mailbox_read_failed(format!(
                 "stored template output_format is invalid: {value:?}"
             ))),
         }
@@ -141,10 +142,10 @@ impl TemplateOutputFormat {
 }
 
 impl TemplateFirstSeen {
-    pub fn new(at: IsoTimestamp, by: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(at: IsoTimestamp, by: impl Into<String>) -> Result<Self, Error> {
         let by = by.into();
         if by.trim().is_empty() {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "template first_seen_by must not be blank",
             ));
         }
@@ -169,17 +170,17 @@ pub struct TemplateRegistration {
 impl TemplateRegistration {
     /// Captures supported raw metadata in the canonical immutable catalog
     /// fields used by workflow-aware consumers.
-    pub fn into_normalized_workflow_metadata(mut self) -> Result<Self, AtmError> {
+    pub fn into_normalized_workflow_metadata(mut self) -> Result<Self, Error> {
         self.frontmatter = self.frontmatter.with_normalized_workflow_metadata()?;
         Ok(self)
     }
 
     /// Ensures bytes and strict UTF-8 projection agree before any write begins.
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         let content_text = std::str::from_utf8(&self.content_bytes)
-            .map_err(|_| AtmError::template_content_not_utf8())?;
+            .map_err(|_| atm_error::template_content_not_utf8())?;
         if content_text != self.content_text {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "template content_text must equal the strict UTF-8 projection of content_bytes",
             ));
         }
@@ -272,10 +273,10 @@ pub struct TemplateMessageAdmission {
 }
 
 impl TemplateMessageAdmission {
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         self.decomposition.validate()?;
         if self.record.message_key != self.decomposition.message.key {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "template message admission key must match its decomposed record key",
             ));
         }
@@ -291,7 +292,7 @@ impl DecomposedMessageAdmission {
     pub fn expected_tag_provenance(
         &self,
         snapshot: &WorkflowSnapshot,
-    ) -> Result<MessageTagProvenance, AtmError> {
+    ) -> Result<MessageTagProvenance, Error> {
         Self::derive_tag_provenance(
             &self.message.tags,
             &self.template.frontmatter.template_tags,
@@ -310,7 +311,7 @@ impl DecomposedMessageAdmission {
         template_type: Option<&str>,
         content_format: Option<&str>,
         snapshot: &WorkflowSnapshot,
-    ) -> Result<MessageTagProvenance, AtmError> {
+    ) -> Result<MessageTagProvenance, Error> {
         Self::derive_tag_provenance(
             instance_tags,
             applied_template_tags,
@@ -326,7 +327,7 @@ impl DecomposedMessageAdmission {
         template_type: Option<&str>,
         content_format: Option<&str>,
         snapshot: &WorkflowSnapshot,
-    ) -> Result<MessageTagProvenance, AtmError> {
+    ) -> Result<MessageTagProvenance, Error> {
         let mut derived_tags = Vec::new();
         if let Some(template_type) = template_type {
             derived_tags.push(DerivedTag::new(format!("template-type:{template_type}"))?);
@@ -363,16 +364,16 @@ impl DecomposedMessageAdmission {
         })
     }
 
-    pub fn validate(&self) -> Result<(), AtmError> {
+    pub fn validate(&self) -> Result<(), Error> {
         self.template.validate()?;
         if self.message.tags.len() > crate::template_workflow::MAX_INSTANCE_TAGS {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "decomposed message has too many instance tags (maximum {})",
                 crate::template_workflow::MAX_INSTANCE_TAGS
             )));
         }
         if self.message.template_sha != self.template.sha {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "decomposed message template_sha must match the registered template SHA",
             ));
         }
@@ -380,7 +381,7 @@ impl DecomposedMessageAdmission {
             let snapshot = &workflow.snapshot;
             let provenance = &workflow.tag_provenance;
             let declaration = self.template.frontmatter.workflow.as_ref().ok_or_else(|| {
-                AtmError::validation(
+                atm_error::atm_message_validation_failed_default(
                     "workflow snapshot requires an immutable template workflow declaration",
                 )
             })?;
@@ -389,13 +390,13 @@ impl DecomposedMessageAdmission {
                 || snapshot.stage != declaration.stage
                 || snapshot.transition != declaration.transition
             {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "workflow snapshot must match the template declaration's fixed fields",
                 ));
             }
             let expected = self.expected_tag_provenance(snapshot)?;
             if provenance != &expected {
-                return Err(AtmError::validation(
+                return Err(atm_error::atm_message_validation_failed_default(
                     "workflow tag provenance must equal the canonical admission projection",
                 ));
             }
@@ -415,15 +416,13 @@ pub enum DecomposedMessageAdmissionOutcome {
 /// Sealed backend-neutral capability for immutable templates and the one
 /// atomic template-plus-decomposed-message transition.
 pub trait TemplateCatalogStore: crate::contract::sealed::Sealed + Send + Sync {
-    fn register(
-        &self,
-        request: TemplateRegistration,
-    ) -> Result<TemplateRegistrationOutcome, AtmError>;
-    fn load(&self, sha: &TemplateSha) -> Result<Option<StoredTemplate>, AtmError>;
+    fn register(&self, request: TemplateRegistration)
+    -> Result<TemplateRegistrationOutcome, Error>;
+    fn load(&self, sha: &TemplateSha) -> Result<Option<StoredTemplate>, Error>;
     /// Loads one immutable template for a human-facing inspection command.
     /// Backends with bounded reader pools may account this against their tool
     /// capacity; the default preserves existing lightweight test doubles.
-    fn load_for_tool(&self, sha: &TemplateSha) -> Result<Option<StoredTemplate>, AtmError> {
+    fn load_for_tool(&self, sha: &TemplateSha) -> Result<Option<StoredTemplate>, Error> {
         self.load(sha)
     }
     /// Loads the immutable decomposition columns for one canonical message.
@@ -435,18 +434,18 @@ pub trait TemplateCatalogStore: crate::contract::sealed::Sealed + Send + Sync {
     fn load_decomposed_message(
         &self,
         _key: &MessageKey,
-    ) -> Result<Option<DecomposedMessageRecord>, AtmError> {
+    ) -> Result<Option<DecomposedMessageRecord>, Error> {
         Ok(None)
     }
-    fn list(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, AtmError>;
+    fn list(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, Error>;
     /// Lists immutable templates for a human-facing inspection command.
-    fn list_for_tool(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, AtmError> {
+    fn list_for_tool(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, Error> {
         self.list(filter)
     }
     fn admit_decomposed_message(
         &self,
         admission: DecomposedMessageAdmission,
-    ) -> Result<DecomposedMessageAdmissionOutcome, AtmError>;
+    ) -> Result<DecomposedMessageAdmissionOutcome, Error>;
 }
 
 #[cfg(test)]
@@ -481,13 +480,12 @@ impl TemplateCatalogStore for InMemoryTemplateCatalogStore {
     fn register(
         &self,
         request: TemplateRegistration,
-    ) -> Result<TemplateRegistrationOutcome, AtmError> {
+    ) -> Result<TemplateRegistrationOutcome, Error> {
         let request = request.into_normalized_workflow_metadata()?;
         request.validate()?;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| AtmError::mailbox_write("in-memory template catalog lock poisoned"))?;
+        let mut state = self.state.lock().map_err(|_| {
+            atm_error::atm_mailbox_write_failed("in-memory template catalog lock poisoned")
+        })?;
         if state.templates.contains_key(&request.sha) {
             return Ok(TemplateRegistrationOutcome::AlreadyRegistered);
         }
@@ -507,21 +505,22 @@ impl TemplateCatalogStore for InMemoryTemplateCatalogStore {
         Ok(TemplateRegistrationOutcome::Inserted)
     }
 
-    fn load(&self, sha: &TemplateSha) -> Result<Option<StoredTemplate>, AtmError> {
+    fn load(&self, sha: &TemplateSha) -> Result<Option<StoredTemplate>, Error> {
         Ok(self
             .state
             .lock()
-            .map_err(|_| AtmError::mailbox_read("in-memory template catalog lock poisoned"))?
+            .map_err(|_| {
+                atm_error::atm_mailbox_read_failed("in-memory template catalog lock poisoned")
+            })?
             .templates
             .get(sha)
             .cloned())
     }
 
-    fn list(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, AtmError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| AtmError::mailbox_read("in-memory template catalog lock poisoned"))?;
+    fn list(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, Error> {
+        let state = self.state.lock().map_err(|_| {
+            atm_error::atm_mailbox_read_failed("in-memory template catalog lock poisoned")
+        })?;
         Ok(state
             .templates
             .values()
@@ -543,11 +542,13 @@ impl TemplateCatalogStore for InMemoryTemplateCatalogStore {
     fn load_decomposed_message(
         &self,
         key: &MessageKey,
-    ) -> Result<Option<DecomposedMessageRecord>, AtmError> {
+    ) -> Result<Option<DecomposedMessageRecord>, Error> {
         Ok(self
             .state
             .lock()
-            .map_err(|_| AtmError::mailbox_read("in-memory template catalog lock poisoned"))?
+            .map_err(|_| {
+                atm_error::atm_mailbox_read_failed("in-memory template catalog lock poisoned")
+            })?
             .decomposed_messages
             .get(key)
             .cloned())
@@ -556,14 +557,13 @@ impl TemplateCatalogStore for InMemoryTemplateCatalogStore {
     fn admit_decomposed_message(
         &self,
         admission: DecomposedMessageAdmission,
-    ) -> Result<DecomposedMessageAdmissionOutcome, AtmError> {
+    ) -> Result<DecomposedMessageAdmissionOutcome, Error> {
         let mut admission = admission;
         admission.template = admission.template.into_normalized_workflow_metadata()?;
         admission.validate()?;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| AtmError::mailbox_write("in-memory template catalog lock poisoned"))?;
+        let mut state = self.state.lock().map_err(|_| {
+            atm_error::atm_mailbox_write_failed("in-memory template catalog lock poisoned")
+        })?;
         if state
             .decomposed_messages
             .contains_key(&admission.message.key)
@@ -574,7 +574,7 @@ impl TemplateCatalogStore for InMemoryTemplateCatalogStore {
         // matching the concrete backend's all-or-nothing admission contract.
         if state.fail_next_admission {
             state.fail_next_admission = false;
-            return Err(AtmError::mailbox_write(
+            return Err(atm_error::atm_mailbox_write_failed(
                 "in-memory template catalog injected decomposed-admission failure",
             ));
         }
@@ -682,7 +682,7 @@ mod tests {
                 .register(request.clone())
                 .expect_err("invalid utf8")
                 .code()
-                .as_str(),
+                .wire(),
             "TEMPLATE_CONTENT_NOT_UTF8"
         );
         assert!(store.load(&request.sha).expect("load").is_none());
@@ -737,7 +737,7 @@ mod tests {
                 },
             })
             .expect_err("injected admission failure");
-        assert_eq!(error.code().as_str(), "ATM_MAILBOX_WRITE_FAILED");
+        assert_eq!(error.code().wire(), "ATM_MAILBOX_WRITE_FAILED");
         assert!(store.load(&sha).expect("load").is_none());
     }
 
@@ -775,7 +775,7 @@ mod tests {
                 },
             })
             .expect_err("AN.9 must not silently discard AN.10 data");
-        assert_eq!(error.code().as_str(), "ATM_MESSAGE_VALIDATION_FAILED");
+        assert_eq!(error.code().wire(), "ATM_MESSAGE_VALIDATION_FAILED");
         assert!(store.load(&sha).expect("load").is_none());
     }
 
@@ -800,7 +800,7 @@ mod tests {
         let error = admission
             .validate()
             .expect_err("tag cap must reject overflow");
-        assert!(error.message().contains("too many instance tags"));
+        assert!(atm_error::render(&error).contains("too many instance tags"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! These types own only certificate parsing and client-certificate admission.
 //! They do not own listeners, senders, routes, retries, or daemon lifecycle.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::sync::RwLock;
 
@@ -15,14 +15,13 @@ use x509_parser::prelude::parse_x509_certificate;
 use zeroize::Zeroizing;
 
 use crate::contract::{LocalCertificate, TrustedPeer};
-use crate::error::AtmError;
+
 use crate::types::HostName;
 
 /// Install ATM's explicit rustls provider selection once for the process.
 pub fn install_tls_provider() {
-    // Other workspace dependencies enable aws-lc as well as ring. ATM selects
-    // ring explicitly once so HTTPS behavior is deterministic in every binary.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Select the workspace provider explicitly so every binary uses it.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Parsed certificate chain and private key retained for a TLS adapter.
@@ -43,36 +42,46 @@ impl fmt::Debug for TlsIdentity {
 
 impl TlsIdentity {
     /// Parse and validate a durable certificate/key bundle.
-    pub fn load(certificate: &LocalCertificate) -> Result<Self, AtmError> {
+    pub fn load(certificate: &LocalCertificate) -> Result<Self, sc_error::Error> {
         let path = Path::new(certificate.private_key_ref.as_str());
         // The certificate chain is copied into rustls-owned DER values and the
         // private key into `PrivateKeyDer`; the source PEM must not remain in
         // process memory after this parser scope exits.
         let pem = Zeroizing::new(std::fs::read(path).map_err(|source| {
-            AtmError::daemon_unavailable_with_cause(
+            atm_error::atm_daemon_unavailable_default(
                 "failed to open the configured TLS certificate/key PEM bundle",
-                source,
             )
+            .with_source(source)
         })?);
         let certificates = CertificateDer::pem_slice_iter(&pem)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|source| {
-                AtmError::validation("configured TLS certificate PEM is invalid").with_cause(source)
+                atm_error::atm_message_validation_failed_default(
+                    "configured TLS certificate PEM is invalid",
+                )
+                .with_source(source)
             })?;
-        let first = certificates
-            .first()
-            .ok_or_else(|| AtmError::validation("configured TLS PEM bundle has no certificate"))?;
+        let first = certificates.first().ok_or_else(|| {
+            atm_error::atm_message_validation_failed_default(
+                "configured TLS PEM bundle has no certificate",
+            )
+        })?;
         let fingerprint = certificate_fingerprint(first);
         if normalize_fingerprint(certificate.fingerprint.as_str()) != fingerprint {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "configured TLS certificate fingerprint does not match the PEM bundle",
             ));
         }
         let private_key = PrivateKeyDer::from_pem_slice(&pem).map_err(|source| {
-            AtmError::validation("configured TLS private key PEM is invalid").with_cause(source)
+            atm_error::atm_message_validation_failed_default(
+                "configured TLS private key PEM is invalid",
+            )
+            .with_source(source)
         })?;
         certificate_valid_now(first).map_err(|_| {
-            AtmError::validation("configured TLS certificate is expired or not yet valid")
+            atm_error::atm_message_validation_failed_default(
+                "configured TLS certificate is expired or not yet valid",
+            )
         })?;
         Ok(Self {
             certificates,
@@ -111,29 +120,38 @@ impl PinnedClientVerifier {
     pub fn new(peers: Vec<TrustedPeer>) -> Self {
         Self {
             peers: RwLock::new(peers.into_iter().filter(|peer| peer.enabled).collect()),
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
         }
     }
 
     /// Replace the enabled peer snapshot after a trust refresh.
-    pub fn replace(&self, peers: Vec<TrustedPeer>) -> Result<(), AtmError> {
+    pub fn replace(&self, peers: Vec<TrustedPeer>) -> Result<(), sc_error::Error> {
         let mut current = self.peers.write().map_err(|source| {
-            AtmError::daemon_unavailable("HTTPS peer verifier lock poisoned").with_cause(source)
+            atm_error::atm_daemon_unavailable_default("HTTPS peer verifier lock poisoned")
+                .with_source(source.to_string())
         })?;
         *current = peers.into_iter().filter(|peer| peer.enabled).collect();
         Ok(())
     }
 
     /// Resolve an authenticated certificate to its configured source host.
-    pub fn authenticated_host(&self, connection: &ServerConnection) -> Result<HostName, AtmError> {
+    pub fn authenticated_host(
+        &self,
+        connection: &ServerConnection,
+    ) -> Result<HostName, sc_error::Error> {
         let certificate = connection
             .peer_certificates()
             .and_then(|certificates| certificates.first())
             .ok_or_else(|| {
-                AtmError::daemon_unavailable("HTTPS peer provided no client certificate")
+                atm_error::atm_daemon_unavailable_default(
+                    "HTTPS peer provided no client certificate",
+                )
             })?;
         self.host_for_certificate(certificate).ok_or_else(|| {
-            AtmError::daemon_unavailable("HTTPS peer certificate is not a configured trusted peer")
+            atm_error::atm_daemon_unavailable_default(
+                "HTTPS peer certificate is not a configured trusted peer",
+            )
         })
     }
 
@@ -205,7 +223,12 @@ pub fn certificate_valid_now(certificate: &CertificateDer<'_>) -> Result<(), Err
 
 /// Return the normalized SHA-256 fingerprint for a DER certificate.
 pub fn certificate_fingerprint(certificate: &CertificateDer<'_>) -> String {
-    format!("{:x}", Sha256::digest(certificate.as_ref()))
+    let digest = Sha256::digest(certificate.as_ref());
+    let mut fingerprint = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut fingerprint, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    fingerprint
 }
 
 /// Normalize a configured fingerprint by removing presentation separators.
@@ -215,4 +238,18 @@ pub fn normalize_fingerprint(value: &str) -> String {
         .filter(char::is_ascii_hexdigit)
         .collect::<String>()
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificate_fingerprint_is_lowercase_sha256_hex() {
+        let certificate = CertificateDer::from(b"abc".to_vec());
+        assert_eq!(
+            certificate_fingerprint(&certificate),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }

@@ -13,13 +13,13 @@ use atm_storage::{
 };
 
 use crate::boundary;
-use crate::error::AtmError;
 use crate::service_runtime::LocalServiceRuntime;
 use crate::types::{AgentName, TeamName};
 #[cfg(any(test, feature = "test-utils"))]
 use atm_storage::MailboxBucketCounts;
+use sc_error::Error;
 
-type DefaultRuntimeFactory = fn() -> Result<LocalServiceRuntime, AtmError>;
+type DefaultRuntimeFactory = fn() -> Result<LocalServiceRuntime, Error>;
 
 #[derive(Clone)]
 enum DefaultRuntimeProvider {
@@ -47,7 +47,7 @@ pub(crate) fn install_default_runtime_factory(factory: DefaultRuntimeFactory) {
     let _ = DEFAULT_RUNTIME_PROVIDER.set(DefaultRuntimeProvider::Factory(factory));
 }
 
-pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, AtmError> {
+pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, Error> {
     #[cfg(any(test, feature = "test-utils"))]
     if let Some(provider) = test_default_runtime_provider()
         .lock()
@@ -63,7 +63,7 @@ pub(crate) fn default_runtime() -> Result<LocalServiceRuntime, AtmError> {
         .get()
         .cloned()
         .ok_or_else(|| {
-            AtmError::daemon_unavailable(
+            atm_error::atm_daemon_unavailable_default(
                 "durable retained runtime is unavailable because no default runtime factory is installed",
             )
 
@@ -82,20 +82,20 @@ pub(crate) trait RetainedMailboxRuntime {
         &self,
         source: &AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError>;
+    ) -> Result<AcknowledgementCommit, Error>;
     fn query_mailbox_metadata_rows(
         &self,
         home_dir: &Path,
         team: &TeamName,
         agent: &AgentName,
         limit: Option<usize>,
-    ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError>;
+    ) -> Result<Vec<boundary::MailboxMetadataRow>, Error>;
     #[cfg(any(test, feature = "test-utils"))]
     fn query_mailbox_bucket_counts(
         &self,
         _team: &TeamName,
         _agent: &AgentName,
-    ) -> Result<Option<MailboxBucketCounts>, AtmError> {
+    ) -> Result<Option<MailboxBucketCounts>, Error> {
         Ok(None)
     }
     fn load_message_record(
@@ -104,7 +104,7 @@ pub(crate) trait RetainedMailboxRuntime {
         team: &TeamName,
         agent: &AgentName,
         message_key: &boundary::MessageKey,
-    ) -> Result<Option<boundary::Message>, AtmError>;
+    ) -> Result<Option<boundary::Message>, Error>;
     /// Resolves a decomposed body through the core renderer port when the
     /// runtime has one installed. Compatibility test runtimes retain plain
     /// envelopes through the default implementation.
@@ -113,7 +113,7 @@ pub(crate) trait RetainedMailboxRuntime {
         message_key: &boundary::MessageKey,
         message_id: Option<crate::schema::AtmMessageId>,
         envelope: &crate::schema::InboxMessage,
-    ) -> Result<crate::schema::InboxMessage, AtmError> {
+    ) -> Result<crate::schema::InboxMessage, Error> {
         let _ = (message_key, message_id);
         Ok(envelope.clone())
     }
@@ -124,27 +124,27 @@ pub(crate) trait RetainedMailboxRuntime {
         home_dir: &Path,
         record: boundary::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>;
-    fn persist_message_record(&self, record: boundary::Message) -> Result<(), AtmError>;
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error>;
+    fn persist_message_record(&self, record: boundary::Message) -> Result<(), Error>;
     fn persist_message_records_atomically(
         &self,
         records: Vec<boundary::Message>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         for record in records {
             self.persist_message_record(record)?;
         }
         Ok(())
     }
-    fn persist_message_state(&self, state: boundary::MailMessageState) -> Result<(), AtmError>;
+    fn persist_message_state(&self, state: boundary::MailMessageState) -> Result<(), Error>;
     fn persist_message_state_with_origin(
         &self,
         state: boundary::MailMessageState,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if origin == atm_storage::MessageWriteOrigin::Local {
             self.persist_message_state(state)
         } else {
-            Err(AtmError::validation(
+            Err(atm_error::atm_message_validation_failed_default(
                 "mailbox runtime does not implement fenced message-state transition",
             ))
         }
@@ -156,7 +156,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         &self,
         source: &AcknowledgementSource,
         builder: Arc<dyn AcknowledgementReplyBuilder>,
-    ) -> Result<AcknowledgementCommit, AtmError> {
+    ) -> Result<AcknowledgementCommit, Error> {
         self.message_store
             .acknowledge_message_atomically(source, builder)
     }
@@ -167,7 +167,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         team: &TeamName,
         agent: &AgentName,
         limit: Option<usize>,
-    ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
+    ) -> Result<Vec<boundary::MailboxMetadataRow>, Error> {
         self.message_store
             .list_messages(&MessageQuery {
                 team: team.clone(),
@@ -189,7 +189,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         &self,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Result<Option<MailboxBucketCounts>, AtmError> {
+    ) -> Result<Option<MailboxBucketCounts>, Error> {
         self.message_store.mailbox_bucket_counts(team, agent)
     }
 
@@ -199,7 +199,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         team: &TeamName,
         agent: &AgentName,
         message_key: &boundary::MessageKey,
-    ) -> Result<Option<boundary::Message>, AtmError> {
+    ) -> Result<Option<boundary::Message>, Error> {
         Ok(self
             .message_store
             .load_message(message_key)?
@@ -212,7 +212,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         message_key: &boundary::MessageKey,
         message_id: Option<crate::schema::AtmMessageId>,
         envelope: &crate::schema::InboxMessage,
-    ) -> Result<crate::schema::InboxMessage, AtmError> {
+    ) -> Result<crate::schema::InboxMessage, Error> {
         let Some(catalog) = self.template_catalog_store.as_deref() else {
             return Ok(envelope.clone());
         };
@@ -230,13 +230,12 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         _home_dir: &Path,
         record: boundary::Message,
         provenance: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
-    {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error> {
         self.message_store
             .admit_message_with_provenance(&record, provenance)
     }
 
-    fn persist_message_record(&self, record: boundary::Message) -> Result<(), AtmError> {
+    fn persist_message_record(&self, record: boundary::Message) -> Result<(), Error> {
         self.message_store.save_message(&SharedMessage {
             team: record.team,
             agent: record.agent,
@@ -248,7 +247,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
     fn persist_message_records_atomically(
         &self,
         records: Vec<boundary::Message>,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         let records = records
             .into_iter()
             .map(|record| SharedMessage {
@@ -261,7 +260,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         self.message_store.save_messages_atomically(&records)
     }
 
-    fn persist_message_state(&self, state: boundary::MailMessageState) -> Result<(), AtmError> {
+    fn persist_message_state(&self, state: boundary::MailMessageState) -> Result<(), Error> {
         self.persist_message_state_with_origin(state, atm_storage::MessageWriteOrigin::Local)
     }
 
@@ -269,14 +268,14 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
         &self,
         state: boundary::MailMessageState,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), Error> {
         if state.deleted_at.is_some() {
             return self
                 .message_store
                 .delete_message_with_origin(&state.message_key, origin);
         }
         if origin != atm_storage::MessageWriteOrigin::Local {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "cron provenance is supported only for atomic mailbox deletion",
             ));
         }
@@ -286,7 +285,7 @@ impl RetainedMailboxRuntime for LocalServiceRuntime {
             .load_message(&state.message_key)?
             .filter(|message| message.team == state.team && message.agent == state.agent)
             .ok_or_else(|| {
-                AtmError::mailbox_read(format!(
+                atm_error::atm_mailbox_read_failed(format!(
                     "message {} was not found for {}@{} while updating mailbox state",
                     state.message_key.as_ref(),
                     state.agent.as_str(),

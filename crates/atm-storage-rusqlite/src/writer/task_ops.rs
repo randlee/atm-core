@@ -13,7 +13,6 @@ use super::task_rejection::{
 use super::task_start::apply_task_start;
 use crate::shared_db::{SharedDbTarget, sqlite_error};
 use atm_storage::contract::Message;
-use atm_storage::error::AtmError;
 use atm_storage::schema::AtmMessageId;
 use atm_storage::task_state::{
     QueuePosition, TaskActor, TaskCloseOutcome, TaskEvent, TaskEventKind, TaskEventMarker, TaskRow,
@@ -23,6 +22,7 @@ use atm_storage::types::{AgentName, IsoTimestamp, TaskId, TeamName};
 use atm_storage::{MessageWriteOrigin, MoveTarget, TaskOp};
 pub(super) use rusqlite::params;
 use rusqlite::{Connection, OptionalExtension};
+use sc_error::Error;
 
 use crate::task_sql::select_task_row;
 
@@ -35,7 +35,7 @@ pub(super) enum TaskMessageResult {
         task_events: Vec<atm_storage::TaskEventRow>,
     },
     RejectedReportDelivered {
-        error: AtmError,
+        error: Error,
         event: atm_storage::TaskEventRow,
     },
 }
@@ -45,7 +45,7 @@ pub(super) fn load_task_row(
     target: &SharedDbTarget,
     team: &TeamName,
     task_id: &TaskId,
-) -> Result<Option<TaskRow>, AtmError> {
+) -> Result<Option<TaskRow>, Error> {
     select_task_row(connection, team, task_id)
         .map_err(|error| sqlite_error(target, "failed to load task row", error))
 }
@@ -54,8 +54,8 @@ pub(super) fn append_rejected_task_event(
     op: &WriteOp,
     connection: &Connection,
     target: &SharedDbTarget,
-    error: &AtmError,
-) -> Result<Option<atm_storage::TaskEventRow>, AtmError> {
+    error: &Error,
+) -> Result<Option<atm_storage::TaskEventRow>, Error> {
     if !is_task_rejection(error.code()) {
         return Ok(None);
     }
@@ -72,7 +72,7 @@ pub(super) fn append_rejected_task_event(
     let row = load_task_row(connection, target, &team, &task_id)?;
     let assignee = row.as_ref().map_or(&requested, |row| &row.assignee);
     let state = row.as_ref().map(|row| row.state.tag());
-    let detail = format!("{}: {}", error.code(), error.message());
+    let detail = format!("{}: {}", error.code(), atm_error::render(error));
     append_task_event(
         connection,
         target,
@@ -104,7 +104,7 @@ fn rejected_event_subject(
     op: &WriteOp,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<Option<RejectedSubject>, AtmError> {
+) -> Result<Option<RejectedSubject>, Error> {
     Ok(Some(match op {
         WriteOp::UpsertMessage { record, provenance } if provenance.is_local() => {
             let Some(task_id) = record.envelope.task_id.as_ref() else {
@@ -147,13 +147,13 @@ fn rejected_event_subject(
     }))
 }
 
-fn is_pre_admission_reassignment_refusal(op: &WriteOp, error: &AtmError) -> bool {
+fn is_pre_admission_reassignment_refusal(op: &WriteOp, error: &Error) -> bool {
     matches!(
         op,
         WriteOp::UpsertMessage { record, provenance }
             if provenance.is_local()
                 && record.envelope.task_op.is_none()
-                && error.code() == atm_storage::AtmErrorCode::TaskNotCounterparty
+                && error.is(atm_error::ATM_TASK_NOT_COUNTERPARTY)
     )
 }
 
@@ -162,7 +162,7 @@ pub(super) fn apply_task_message(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<TaskMessageResult, AtmError> {
+) -> Result<TaskMessageResult, Error> {
     let Some(task_id) = record.envelope.task_id.as_ref() else {
         return Ok(TaskMessageResult::Applied {
             already_closed: None,
@@ -225,7 +225,7 @@ fn is_existing_task_report(
     task_id: &TaskId,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let Some(row) = load_task_row(connection, target, &record.team, task_id)? else {
         return Ok(false);
     };
@@ -254,7 +254,7 @@ fn apply_task_assignment(
     connection: &Connection,
     cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
-) -> Result<TaskAssignmentApplied, AtmError> {
+) -> Result<TaskAssignmentApplied, Error> {
     let row = load_task_row(connection, target, &record.team, task_id)?;
     let Transition(next_state) = transition(
         row.as_ref().map(|row| row.state),
@@ -337,7 +337,7 @@ fn persist_task_assignment(
     next_state: TaskState,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(Vec<TaskId>, Vec<atm_storage::TaskEventRow>), AtmError> {
+) -> Result<(Vec<TaskId>, Vec<atm_storage::TaskEventRow>), Error> {
     let was_closed = row.is_some_and(|row| matches!(row.state, TaskState::Complete(_)));
     release_previous_assignment(record, task_id, row, connection, target)?;
     let mut order = queue_order(connection, target, &record.team, &record.agent)?;
@@ -408,7 +408,7 @@ fn release_previous_assignment(
     row: Option<&TaskRow>,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let Some(row) = row.filter(|row| row.state.is_open()) else {
         return Ok(());
     };
@@ -425,7 +425,7 @@ fn release_previous_assignment(
                 row.assignee.as_str(),
                 crate::sqlite_integer(old_order.len(), "tasks.position")?
                     .checked_add(1)
-                    .ok_or_else(|| AtmError::validation(
+                    .ok_or_else(|| atm_error::atm_message_validation_failed_default(
                         "tasks.position exceeds SQLite integer range"
                     ))?
             ],
@@ -445,7 +445,7 @@ fn apply_task_assignment_row(
     next_state: TaskState,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if row.is_some() {
         connection
             .execute(
@@ -495,7 +495,7 @@ fn renumber_previous_assignment(
     row: Option<&TaskRow>,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let Some(old) = row.filter(|old| old.state.is_open()) else {
         return Ok(());
     };
@@ -514,7 +514,7 @@ fn append_assignment_event(
     next_state: TaskState,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<atm_storage::TaskEventRow, AtmError> {
+) -> Result<atm_storage::TaskEventRow, Error> {
     let event = if was_closed {
         TaskEventKind::Reopened
     } else if row.is_some() {
@@ -551,7 +551,7 @@ pub(super) fn apply_task_move(
     at: IsoTimestamp,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<atm_storage::TaskMoveRecord, AtmError> {
+) -> Result<atm_storage::TaskMoveRecord, Error> {
     let Some(row) = load_task_row(connection, target, team, task_id)? else {
         return Err(task_not_found(format!(
             "no open task {task_id} for {actor}"
@@ -600,7 +600,7 @@ fn apply_queued_task_move(
     next_state: TaskState,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<atm_storage::TaskMoveRecord, AtmError> {
+) -> Result<atm_storage::TaskMoveRecord, Error> {
     let from = row
         .position
         .ok_or_else(|| task_move_invalid("open task has no queue position"))?;
@@ -646,7 +646,7 @@ fn apply_queued_task_move(
 }
 
 /// The 1-based queue position of `task_id` in `order`.
-fn queue_position_of(order: &[TaskId], task_id: &TaskId) -> Result<QueuePosition, AtmError> {
+fn queue_position_of(order: &[TaskId], task_id: &TaskId) -> Result<QueuePosition, Error> {
     order
         .iter()
         .position(|id| id == task_id)
@@ -667,7 +667,7 @@ fn append_active_task_move(
     position: QueuePosition,
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<atm_storage::TaskEventRow, AtmError> {
+) -> Result<atm_storage::TaskEventRow, Error> {
     let detail = format!("{0}→{0}", position.get());
     append_task_event(
         connection,
@@ -695,7 +695,7 @@ pub(super) fn queue_order(
     target: &SharedDbTarget,
     team: &TeamName,
     assignee: &AgentName,
-) -> Result<Vec<TaskId>, AtmError> {
+) -> Result<Vec<TaskId>, Error> {
     let mut statement = connection
         .prepare(
             "SELECT task_id FROM tasks WHERE team=?1 AND assignee=?2 AND state<>'complete'
@@ -725,7 +725,7 @@ fn insert_at_placement(
     target: &SharedDbTarget,
     team: &TeamName,
     assignee: &AgentName,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let index = match placement {
         MoveTarget::End => order.len(),
         MoveTarget::Head => {
@@ -781,7 +781,7 @@ pub(super) fn renumber_queue(
     order: &[TaskId],
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let maximum: i64 = connection
         .query_row(
             "SELECT COALESCE(MAX(position),0) FROM tasks WHERE team=?1 AND assignee=?2 AND state<>'complete'",
@@ -824,7 +824,7 @@ fn write_queue_positions(
     order: &[TaskId],
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     for (index, task_id) in order.iter().enumerate() {
         let position =
             i64::try_from(index + 1).map_err(|_| task_move_invalid("task queue too large"))?;
@@ -844,7 +844,7 @@ pub(super) fn acknowledge_assignment(
     target: &SharedDbTarget,
     record: &Message,
     row: &TaskRow,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let message_key: Option<String> = connection
         .query_row(
             "SELECT message_key FROM mail_messages WHERE team=?1 AND agent=?2 AND message_id=?3",
@@ -905,7 +905,7 @@ pub(super) fn append_task_event(
     connection: &Connection,
     target: &SharedDbTarget,
     draft: &TaskEventDraft<'_>,
-) -> Result<atm_storage::TaskEventRow, AtmError> {
+) -> Result<atm_storage::TaskEventRow, Error> {
     let TaskEventDraft {
         team,
         task_id,
@@ -980,7 +980,7 @@ pub(super) fn append_task_event(
 fn task_event_state(
     tag: Option<TaskStateTag>,
     close_outcome: Option<TaskCloseOutcome>,
-) -> Result<Option<TaskState>, AtmError> {
+) -> Result<Option<TaskState>, Error> {
     tag.map(|tag| {
         TaskState::from_parts(
             tag,

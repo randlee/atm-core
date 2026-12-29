@@ -62,7 +62,7 @@ pub type TelemetrySetup = (
 pub fn setup_telemetry(
     config: &TelemetryExportConfig,
     diagnostics: &crate::ExportDiagnostics,
-) -> Result<TelemetrySetup, atm_core::error::AtmError> {
+) -> Result<TelemetrySetup, sc_error::Error> {
     setup_with_timeouts(
         config,
         EXPORT_BATCH,
@@ -71,8 +71,7 @@ pub fn setup_telemetry(
     )
     .map_err(|_source| {
         diagnostics.setup_failed();
-        atm_core::error::AtmError::new(
-            atm_core::error::AtmErrorCode::TelemetryExportConfigInvalid,
+        atm_error::atm_telemetry_export_config_invalid(
             "native OpenTelemetry setup failed; check ATM_OTEL_ENDPOINT and ATM_OTEL_AUTH_HEADER",
         )
     })

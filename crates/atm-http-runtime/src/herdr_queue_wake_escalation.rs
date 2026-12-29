@@ -171,7 +171,7 @@ async fn record_stall_audit(
             action = "task_lead_notification_record",
             outcome = "failed",
             task_id = %row.task_id,
-            error = %error,
+            error = %atm_error::render(&error),
             "Task lead notification audit write failed"
         ),
     }

@@ -3459,7 +3459,7 @@ def write_readme_fixture(
                 "| | |",
                 "|-|-|",
                 f"| Version | {status_version} |",
-                "| MSRV | Rust 1.94.1 |",
+                "| MSRV | Rust 1.101.0 |",
                 f"| Stability | stable {stability_minor} release line |",
                 "",
             ]

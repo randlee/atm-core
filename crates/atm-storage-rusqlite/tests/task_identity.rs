@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicI64, Ordering},
@@ -6,8 +7,8 @@ use std::{
 use atm_storage::contract::{Message, MessageKey};
 use atm_storage::schema::{AtmMessageId, MessageEnvelope};
 use atm_storage::{
-    AgentName, AtmErrorCode, IsoTimestamp, MailboxScope, MemberKey, MessageAdmissionOutcome,
-    MessageQuery, MessageSearchQuery, MessageWriteOrigin, MoveTarget, QueuePosition, ReadDeadline,
+    AgentName, IsoTimestamp, MailboxScope, MemberKey, MessageAdmissionOutcome, MessageQuery,
+    MessageSearchQuery, MessageWriteOrigin, MoveTarget, QueuePosition, ReadDeadline,
     ReminderOutcome, SearchAtom, SearchExpression, SearchMatchField, TaskCloseOutcome,
     TaskEventKind, TaskId, TaskOp, TaskState, TeamName,
 };
@@ -36,7 +37,7 @@ fn bd2_unknown_close_returns_committed_rejection() {
     let result = result.expect("audit transaction committed");
     assert_eq!(
         result.operation.as_ref().unwrap_err().code(),
-        AtmErrorCode::TaskNotFound
+        atm_error::ATM_TASK_NOT_FOUND
     );
     let persisted = h.events("MISSING");
     assert_eq!(persisted.len(), 1);
@@ -58,7 +59,7 @@ fn bd2_rejected_move_returns_committed_rejection() {
     let result = result.expect("audit transaction committed");
     assert_eq!(
         result.operation.as_ref().unwrap_err().code(),
-        AtmErrorCode::TaskNotFound
+        atm_error::ATM_TASK_NOT_FOUND
     );
     let persisted = h.events("MISSING");
     assert_eq!(persisted.len(), 1);
@@ -175,7 +176,7 @@ impl Harness {
         )
     }
 
-    fn save(&self, message: &Message) -> Result<(), atm_storage::AtmError> {
+    fn save(&self, message: &Message) -> Result<(), Error> {
         self.backend.message_store().save_message(message)
     }
 
@@ -213,7 +214,7 @@ impl Harness {
         (message, outcome)
     }
 
-    fn start(&self, task: &str, assignee: &str) -> Result<(), atm_storage::AtmError> {
+    fn start(&self, task: &str, assignee: &str) -> Result<(), Error> {
         let message = self.start_message(task, assignee);
         self.save(&message)
     }
@@ -231,7 +232,7 @@ impl Harness {
         recipient: &str,
         actor: &str,
         outcome: TaskCloseOutcome,
-    ) -> Result<Message, atm_storage::AtmError> {
+    ) -> Result<Message, Error> {
         let mut message = self.message(recipient, actor, "close report");
         message.envelope.task_id = Some(task.parse().expect("task"));
         message.envelope.task_op = Some(TaskOp::Close {
@@ -438,10 +439,10 @@ fn non_assigner_reassignment_is_refused_without_mail_or_task_event_mutation() {
         .save(&attempted)
         .expect_err("non-assigner cannot reassign");
 
-    assert_eq!(error.code(), AtmErrorCode::TaskNotCounterparty);
-    assert!(error.detail().contains("task T1"));
-    assert!(error.detail().contains("assigned by lead"));
-    assert!(error.detail().contains("caller alice"));
+    assert!(error.is(atm_error::ATM_TASK_NOT_COUNTERPARTY));
+    assert!(error.fields().message.contains("task T1"));
+    assert!(error.fields().message.contains("assigned by lead"));
+    assert!(error.fields().message.contains("caller alice"));
     assert_eq!(h.row("T1"), before);
     assert_eq!(h.events("T1").len(), event_count);
     assert!(
@@ -541,7 +542,7 @@ fn reassign_inserts_closed_reassigned_message_to_old_assignee_in_same_transactio
     let mut reassignment = rollback.message("bob", "lead", "reassign T1");
     reassignment.envelope.task_id = Some("T1".parse().unwrap());
     let error = rollback.save(&reassignment).expect_err("forced rollback");
-    assert!(error.message().contains("message state"));
+    assert!(atm_error::render(&error).contains("message state"));
     assert_eq!(rollback.row("T1"), before_row);
     assert_eq!(rollback.events("T1"), before_events);
     let connection = Connection::open(&rollback.path).unwrap();
@@ -764,8 +765,8 @@ fn assign_before_invalid_target_is_rejected() {
         task_id: "T1".parse().unwrap(),
     });
     let error = h.save(&message).expect_err("invalid target");
-    assert_eq!(error.code(), AtmErrorCode::TaskMoveInvalid);
-    assert!(error.message().contains("not an open queued task"));
+    assert!(error.is(atm_error::ATM_TASK_MOVE_INVALID));
+    assert!(atm_error::render(&error).contains("not an open queued task"));
     assert!(
         h.events("T2")
             .iter()
@@ -780,18 +781,17 @@ pub(crate) fn start_while_another_task_is_active_is_rejected() {
     h.assign("T2", "alice", "lead", None);
     h.start("T1", "alice").unwrap();
     let error = h.start("T2", "alice").expect_err("active conflict");
-    assert_eq!(error.code(), AtmErrorCode::TaskMaxActiveReached);
-    assert!(error.message().contains("max_tasks is 1"), "{error}");
+    assert!(error.is(atm_error::ATM_TASK_MAX_ACTIVE_REACHED));
     assert!(
-        error
-            .message()
-            .contains("Complete or cancel an active task"),
+        atm_error::render(&error).contains("max_tasks is 1"),
         "{error}"
     );
     assert!(
-        error
-            .message()
-            .contains("atm teams update-member ba2 alice --max-tasks <N>"),
+        atm_error::render(&error).contains("Complete or cancel an active task"),
+        "{error}"
+    );
+    assert!(
+        atm_error::render(&error).contains("atm teams update-member ba2 alice --max-tasks <N>"),
         "{error}"
     );
     assert_eq!(h.row("T2").state, TaskState::Assigned);
@@ -843,7 +843,7 @@ pub(crate) fn daemon_actor_can_no_longer_start_a_task() {
     h.assign("T1", "alice", "lead", None);
     let daemon_start = h.start_message("T1", "atm-daemon");
     let error = h.save(&daemon_start).expect_err("daemon cannot start");
-    assert_eq!(error.code(), AtmErrorCode::TaskNotCounterparty);
+    assert!(error.is(atm_error::ATM_TASK_NOT_COUNTERPARTY));
     assert_eq!(h.row("T1").state, TaskState::Assigned);
 }
 
@@ -855,7 +855,7 @@ pub(crate) fn start_by_non_assignee_is_rejected() {
         let error = h
             .save(&h.start_message(task, actor))
             .expect_err("only the assignee starts");
-        assert_eq!(error.code(), AtmErrorCode::TaskNotCounterparty);
+        assert!(error.is(atm_error::ATM_TASK_NOT_COUNTERPARTY));
         assert_eq!(h.row(task).state, TaskState::Assigned);
     }
 }
@@ -869,7 +869,7 @@ pub(crate) fn start_on_complete_task_is_rejected() {
     let error = h
         .save(&h.start_message("T1", "alice"))
         .expect_err("complete task cannot start");
-    assert_eq!(error.code(), AtmErrorCode::TaskAlreadyClosed);
+    assert!(error.is(atm_error::ATM_TASK_ALREADY_CLOSED));
     let rejected = h.events("T1").pop().expect("rejected event");
     assert_eq!(rejected.event, TaskEventKind::Rejected);
     assert_eq!(
@@ -886,8 +886,8 @@ pub(crate) fn duplicate_start_is_rejected_nothing_delivered_one_rejected_row() {
     h.start("T1", "alice").expect("first start");
     let duplicate = h.start_message("T1", "alice");
     let error = h.save(&duplicate).expect_err("duplicate start");
-    assert_eq!(error.code(), AtmErrorCode::TaskAlreadyActive);
-    assert!(error.message().starts_with("task T1 is already active"));
+    assert!(error.is(atm_error::ATM_TASK_ALREADY_ACTIVE));
+    assert!(atm_error::render(&error).starts_with("task T1 is already active"));
     assert!(
         h.backend
             .message_store()
@@ -987,7 +987,7 @@ pub(crate) fn concurrent_starts_admit_exactly_one_started_event() {
         results
             .iter()
             .filter_map(|result| result.as_ref().err())
-            .filter(|error| error.code() == AtmErrorCode::TaskAlreadyActive)
+            .filter(|error| error.is(atm_error::ATM_TASK_ALREADY_ACTIVE))
             .count(),
         1
     );
@@ -1015,7 +1015,7 @@ pub(crate) fn start_racing_reassign_is_rejected_as_not_counterparty() {
     let stale_start = h.start_message("T1", "alice");
     h.assign("T1", "bob", "lead", None);
     let error = h.save(&stale_start).expect_err("stale assignee start");
-    assert_eq!(error.code(), AtmErrorCode::TaskNotCounterparty);
+    assert!(error.is(atm_error::ATM_TASK_NOT_COUNTERPARTY));
     assert_eq!(h.row("T1").assignee.as_str(), "bob");
     assert_eq!(h.row("T1").state, TaskState::Assigned);
 }
@@ -1026,7 +1026,7 @@ pub(crate) fn start_of_missing_task_appends_null_state_rejected_row() {
     let mut start = h.start_message("MISSING", "alice");
     start.agent = "alice".parse().expect("requested assignee");
     let error = h.save(&start).expect_err("missing task");
-    assert_eq!(error.code(), AtmErrorCode::TaskNotFound);
+    assert!(error.is(atm_error::ATM_TASK_NOT_FOUND));
     let event = h.events("MISSING").pop().expect("rejected event");
     assert_eq!(event.event, TaskEventKind::Rejected);
     assert_eq!(event.assignee.as_str(), "alice");
@@ -1065,7 +1065,7 @@ pub(crate) fn move_of_complete_task_appends_rejected_row() {
         .expect("rejection committed")
         .operation
         .expect_err("complete task cannot move");
-    assert_eq!(error.code(), AtmErrorCode::TaskAlreadyClosed);
+    assert!(error.is(atm_error::ATM_TASK_ALREADY_CLOSED));
     let event = h.events("T1").pop().expect("rejected event");
     assert_eq!(event.event, TaskEventKind::Rejected);
     assert_eq!(
@@ -1135,7 +1135,7 @@ fn writer_close_unknown_task_is_atomic() {
     let error = h
         .save(&report)
         .expect_err("unknown task must fail atomically");
-    assert_eq!(error.code(), AtmErrorCode::TaskNotFound);
+    assert!(error.is(atm_error::ATM_TASK_NOT_FOUND));
     assert!(
         h.backend
             .message_store()
@@ -1182,9 +1182,9 @@ pub(crate) fn close_by_non_party_is_rejected_and_retained() {
         reason: Some("reason".to_owned()),
     });
     let error = h.save(&report).expect_err("third party");
-    assert_eq!(error.code(), AtmErrorCode::TaskNotCounterparty);
-    assert!(error.message().contains("not assigned to or by"));
-    assert!(error.message().contains("report delivered"));
+    assert!(error.is(atm_error::ATM_TASK_NOT_COUNTERPARTY));
+    assert!(atm_error::render(&error).contains("not assigned to or by"));
+    assert!(atm_error::render(&error).contains("report delivered"));
     assert_eq!(h.row("T1"), before);
     let events = h.events("T1");
     assert_eq!(events.len(), before_events.len() + 1);
@@ -1226,9 +1226,9 @@ fn close_by_stale_counterparty_is_rejected_atomically() {
         reason: Some("done".to_owned()),
     });
     let error = h.save(&report).expect_err("superseded assigner is stale");
-    assert_eq!(error.code(), AtmErrorCode::TaskStaleCounterparty);
-    assert!(error.message().contains("no longer the counterparty"));
-    assert!(error.message().contains("report delivered"));
+    assert!(error.is(atm_error::ATM_TASK_STALE_COUNTERPARTY));
+    assert!(atm_error::render(&error).contains("no longer the counterparty"));
+    assert!(atm_error::render(&error).contains("report delivered"));
     assert_eq!(h.row("T1"), before);
     let events = h.events("T1");
     assert_eq!(events.len(), before_events.len() + 1);
@@ -1308,17 +1308,14 @@ fn assigned_at_set_only_by_assignment() {
 fn trailing_refusal_run_counts_raw_stored_event_values() {
     let h = Harness::new();
     let connection = Connection::open(&h.path).unwrap();
-    for (seq, event) in (1_i64..).zip(
-        [
-            "refused",
-            "refused",
-            "completed",
-            "refused",
-            "refused",
-            "refused",
-        ]
-        .into_iter(),
-    ) {
+    for (seq, event) in (1_i64..).zip([
+        "refused",
+        "refused",
+        "completed",
+        "refused",
+        "refused",
+        "refused",
+    ]) {
         connection.execute("INSERT INTO task_events(team,task_id,assignee,seq,at,event,actor) VALUES (?1,?2,'alice',?3,?4,?5,'alice')", params![h.team.as_str(), format!("T{}", seq - 1), seq, h.timestamp().to_string(), event]).unwrap();
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1442,12 +1439,13 @@ pub(crate) fn max_tasks_three_allows_three_active_and_refuses_a_fourth() {
         assert_eq!(h.row(task).state, TaskState::Active);
     }
     let error = h.start("T4", "alice").expect_err("fourth start refused");
-    assert_eq!(error.code(), AtmErrorCode::TaskMaxActiveReached);
-    assert!(error.message().contains("max_tasks is 3"), "{error}");
+    assert!(error.is(atm_error::ATM_TASK_MAX_ACTIVE_REACHED));
     assert!(
-        error
-            .message()
-            .contains("atm teams update-member ba2 alice --max-tasks <N>"),
+        atm_error::render(&error).contains("max_tasks is 3"),
+        "{error}"
+    );
+    assert!(
+        atm_error::render(&error).contains("atm teams update-member ba2 alice --max-tasks <N>"),
         "{error}"
     );
     assert_eq!(h.row("T4").state, TaskState::Assigned);
@@ -1461,12 +1459,13 @@ pub(crate) fn explicit_max_tasks_one_refuses_a_second_start() {
     h.assign("T2", "alice", "lead", None);
     h.start("T1", "alice").expect("first start");
     let error = h.start("T2", "alice").expect_err("second start refused");
-    assert_eq!(error.code(), AtmErrorCode::TaskMaxActiveReached);
-    assert!(error.message().contains("max_tasks is 1"), "{error}");
+    assert!(error.is(atm_error::ATM_TASK_MAX_ACTIVE_REACHED));
     assert!(
-        error
-            .message()
-            .contains("atm teams update-member ba2 alice --max-tasks <N>"),
+        atm_error::render(&error).contains("max_tasks is 1"),
+        "{error}"
+    );
+    assert!(
+        atm_error::render(&error).contains("atm teams update-member ba2 alice --max-tasks <N>"),
         "{error}"
     );
     assert_eq!(h.row("T2").state, TaskState::Assigned);
@@ -1487,10 +1486,10 @@ pub(crate) fn invalid_stored_max_tasks_refuses_the_start() {
             .expect_err("invalid max_tasks refuses the start");
         assert_eq!(
             error.code(),
-            AtmErrorCode::MessageValidationFailed,
+            atm_error::ATM_MESSAGE_VALIDATION_FAILED,
             "{stored}"
         );
-        assert!(error.message().contains("max_tasks"), "{error}");
+        assert!(atm_error::render(&error).contains("max_tasks"), "{error}");
         assert_eq!(h.row("T1").state, TaskState::Assigned, "{stored}");
     }
 }

@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::sync::Arc;
 
 use atm_storage::{
@@ -60,7 +61,7 @@ fn decode_decomposed_message(
         template_type,
         schema_json,
     ): DecomposedMessageRow,
-) -> Result<DecomposedMessageRecord, atm_storage::AtmError> {
+) -> Result<DecomposedMessageRecord, Error> {
     let vars = MergedVarsJson::from_merged_object(deserialize_json(
         &vars_json,
         "decomposed message vars",
@@ -85,7 +86,7 @@ fn decode_decomposed_message(
         }),
         (None, None, None, None, None, None) => None,
         _ => {
-            return Err(atm_storage::AtmError::mailbox_read(
+            return Err(atm_error::atm_mailbox_read_failed(
                 "stored decomposed workflow snapshot is incomplete",
             ));
         }
@@ -126,7 +127,7 @@ fn decode_tag_provenance(
     applied_tags_json: Option<String>,
     effective_tags_json: Option<String>,
     schema_json: &str,
-) -> Result<Option<MessageTagProvenance>, atm_storage::AtmError> {
+) -> Result<Option<MessageTagProvenance>, Error> {
     match (workflow_snapshot, applied_tags_json, effective_tags_json) {
         (Some(snapshot), Some(applied_tags_json), Some(effective_tags_json)) => {
             let applied_template_tags =
@@ -145,7 +146,7 @@ fn decode_tag_provenance(
             if expected.applied_template_tags != applied_template_tags
                 || expected.effective_tags != effective_tags
             {
-                return Err(atm_storage::AtmError::mailbox_read(
+                return Err(atm_error::atm_mailbox_read_failed(
                     "stored decomposed tag provenance does not match its immutable admission inputs",
                 ));
             }
@@ -156,7 +157,7 @@ fn decode_tag_provenance(
             }))
         }
         (None, None, None) => Ok(None),
-        _ => Err(atm_storage::AtmError::mailbox_read(
+        _ => Err(atm_error::atm_mailbox_read_failed(
             "stored decomposed tag provenance is incomplete",
         )),
     }
@@ -170,8 +171,8 @@ impl SqliteTemplateCatalogStore {
     fn submit_read<T>(
         &self,
         tool_class: bool,
-        operation: impl FnOnce(&Connection) -> Result<T, atm_storage::AtmError> + Send + 'static,
-    ) -> Result<T, atm_storage::AtmError>
+        operation: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error>
     where
         T: Send + 'static,
     {
@@ -186,7 +187,7 @@ impl SqliteTemplateCatalogStore {
         &self,
         sha: &atm_storage::TemplateSha,
         tool_class: bool,
-    ) -> Result<Option<StoredTemplate>, atm_storage::AtmError> {
+    ) -> Result<Option<StoredTemplate>, Error> {
         let sha = sha.clone();
         let db = Arc::clone(&self.db);
         self.submit_read(tool_class, move |connection| {
@@ -221,7 +222,7 @@ impl SqliteTemplateCatalogStore {
         &self,
         filter: TemplateListFilter,
         tool_class: bool,
-    ) -> Result<Vec<TemplateSummary>, atm_storage::AtmError> {
+    ) -> Result<Vec<TemplateSummary>, Error> {
         let db = Arc::clone(&self.db);
         self.submit_read(tool_class, move |connection| {
             let mut statement = connection
@@ -252,7 +253,7 @@ impl SqliteTemplateCatalogStore {
                         template_name,
                         first_seen: TemplateFirstSeen::new(
                             first_seen_at.parse().map_err(|error| {
-                                atm_storage::AtmError::mailbox_read(format!(
+                                atm_error::atm_mailbox_read_failed(format!(
                                     "stored template first_seen_at is invalid: {error}"
                                 ))
                             })?,
@@ -271,30 +272,27 @@ impl TemplateCatalogStore for SqliteTemplateCatalogStore {
     fn register(
         &self,
         request: TemplateRegistration,
-    ) -> Result<TemplateRegistrationOutcome, atm_storage::AtmError> {
+    ) -> Result<TemplateRegistrationOutcome, Error> {
         let request = request.into_normalized_workflow_metadata()?;
         request.validate()?;
         self.db.submit_template_registration(request)
     }
 
-    fn load(
-        &self,
-        sha: &atm_storage::TemplateSha,
-    ) -> Result<Option<StoredTemplate>, atm_storage::AtmError> {
+    fn load(&self, sha: &atm_storage::TemplateSha) -> Result<Option<StoredTemplate>, Error> {
         self.load_with_class(sha, false)
     }
 
     fn load_for_tool(
         &self,
         sha: &atm_storage::TemplateSha,
-    ) -> Result<Option<StoredTemplate>, atm_storage::AtmError> {
+    ) -> Result<Option<StoredTemplate>, Error> {
         self.load_with_class(sha, true)
     }
 
     fn load_decomposed_message(
         &self,
         key: &atm_storage::contract::MessageKey,
-    ) -> Result<Option<DecomposedMessageRecord>, atm_storage::AtmError> {
+    ) -> Result<Option<DecomposedMessageRecord>, Error> {
         let key = key.clone();
         let db = Arc::clone(&self.db);
         self.submit_read(false, move |connection| {
@@ -336,24 +334,18 @@ impl TemplateCatalogStore for SqliteTemplateCatalogStore {
         })
     }
 
-    fn list(
-        &self,
-        filter: TemplateListFilter,
-    ) -> Result<Vec<TemplateSummary>, atm_storage::AtmError> {
+    fn list(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, Error> {
         self.list_with_class(filter, false)
     }
 
-    fn list_for_tool(
-        &self,
-        filter: TemplateListFilter,
-    ) -> Result<Vec<TemplateSummary>, atm_storage::AtmError> {
+    fn list_for_tool(&self, filter: TemplateListFilter) -> Result<Vec<TemplateSummary>, Error> {
         self.list_with_class(filter, true)
     }
 
     fn admit_decomposed_message(
         &self,
         admission: DecomposedMessageAdmission,
-    ) -> Result<DecomposedMessageAdmissionOutcome, atm_storage::AtmError> {
+    ) -> Result<DecomposedMessageAdmissionOutcome, Error> {
         let mut admission = admission;
         admission.template = admission.template.into_normalized_workflow_metadata()?;
         admission.validate()?;
@@ -373,7 +365,7 @@ type StoredTemplateRow = (
     String,
 );
 
-fn decode_stored_template(row: StoredTemplateRow) -> Result<StoredTemplate, atm_storage::AtmError> {
+fn decode_stored_template(row: StoredTemplateRow) -> Result<StoredTemplate, Error> {
     let (
         sha,
         template_type,
@@ -399,7 +391,7 @@ fn decode_stored_template(row: StoredTemplateRow) -> Result<StoredTemplate, atm_
         frontmatter,
         first_seen: TemplateFirstSeen::new(
             first_seen_at.parse().map_err(|error| {
-                atm_storage::AtmError::mailbox_read(format!(
+                atm_error::atm_mailbox_read_failed(format!(
                     "stored template first_seen_at is invalid: {error}"
                 ))
             })?,
@@ -407,9 +399,9 @@ fn decode_stored_template(row: StoredTemplateRow) -> Result<StoredTemplate, atm_
         )?,
     };
     let projection = std::str::from_utf8(&template.content_bytes)
-        .map_err(|_| atm_storage::AtmError::template_content_not_utf8())?;
+        .map_err(|_| atm_error::template_content_not_utf8())?;
     if projection != template.content_text {
-        return Err(atm_storage::AtmError::mailbox_read(
+        return Err(atm_error::atm_mailbox_read_failed(
             "stored template content_text does not match its UTF-8 byte projection",
         ));
     }

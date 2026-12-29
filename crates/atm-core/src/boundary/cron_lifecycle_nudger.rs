@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 
 use super::sealed;
-use crate::error::AtmError;
 use atm_storage::{CronFailure, CronNoticeIntent, CronNoticeKey, CronSchedule, DeliveryReceipt};
+use sc_error::Error;
 
 /// Delivers a single durable lifecycle notice after its transition commits.
 ///
@@ -13,7 +13,7 @@ use atm_storage::{CronFailure, CronNoticeIntent, CronNoticeKey, CronSchedule, De
 /// explicit receipt and leave unknown handoff outcomes to reconciliation.
 #[async_trait]
 pub trait CronLifecycleNudger: sealed::Sealed + Send + Sync {
-    async fn deliver(&self, intent: &CronNoticeIntent) -> Result<DeliveryReceipt, AtmError>;
+    async fn deliver(&self, intent: &CronNoticeIntent) -> Result<DeliveryReceipt, Error>;
 
     /// Emits an error notice when the transition store cannot persist its
     /// lifecycle intent. This path is best effort because no durable intent
@@ -23,5 +23,5 @@ pub trait CronLifecycleNudger: sealed::Sealed + Send + Sync {
         key: CronNoticeKey,
         schedule: &CronSchedule,
         failure: &CronFailure,
-    ) -> Result<DeliveryReceipt, AtmError>;
+    ) -> Result<DeliveryReceipt, Error>;
 }

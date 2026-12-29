@@ -1,3 +1,4 @@
+use sc_error::Error;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::address::AgentAddress;
 use crate::boundary::{ConfigDoctorReport, MailStoreDoctorReport, RosterStoreDoctorReport};
 use crate::doctor::hooks::HookDoctorEntry;
-use crate::error_codes::AtmErrorCode;
+
 use crate::observability::AtmObservabilityHealth;
 use crate::peer_wire::PeerWireSecurity;
 use crate::protocol::{ReleaseVersion, RuntimeStatusSnapshot};
@@ -38,7 +39,8 @@ pub enum DoctorStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DoctorFinding {
     pub severity: DoctorSeverity,
-    pub code: AtmErrorCode,
+    #[serde(with = "atm_error::code_serde")]
+    pub code: sc_error::Code,
     pub message: String,
     pub remediation: Option<String>,
 }
@@ -231,7 +233,7 @@ impl From<AgentAddress> for EscalationRecipientAddress {
 }
 
 impl FromStr for EscalationRecipientAddress {
-    type Err = crate::error::AtmError;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         AgentAddress::from_str(value).map(Self)
@@ -260,7 +262,8 @@ mod escalation_recipient_address_serde {
         deserializer: D,
     ) -> Result<AgentAddress, D::Error> {
         let value = String::deserialize(deserializer)?;
-        AgentAddress::from_str(&value).map_err(serde::de::Error::custom)
+        AgentAddress::from_str(&value)
+            .map_err(|error| serde::de::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -318,7 +321,8 @@ pub struct HerdrBreakerDoctorReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consecutive_failures: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error_code: Option<AtmErrorCode>,
+    #[serde(with = "atm_error::code_serde::option")]
+    pub last_error_code: Option<sc_error::Code>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_detail: Option<String>,
 }

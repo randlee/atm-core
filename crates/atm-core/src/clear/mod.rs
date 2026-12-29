@@ -7,7 +7,6 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::boundary;
-use crate::error::AtmError;
 use crate::mailbox::source::ResolvedTarget;
 use crate::mailbox::source::resolve_target;
 use crate::observability::{CommandEvent, ObservabilityPort, action_name, outcome_label};
@@ -18,6 +17,7 @@ use crate::service_runtime_store::RetainedMailboxRuntime;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::service_runtime_store::default_runtime;
 use crate::types::{AgentName, CommandAction, IsoTimestamp, MessageClass, TeamName};
+use sc_error::Error;
 
 /// Parameters for clearing read or acknowledged mailbox messages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,17 +64,17 @@ pub struct ClearOutcome {
 ///
 /// # Errors
 ///
-/// Returns [`AtmError`] with
-/// [`crate::error_codes::AtmErrorCode::IdentityUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamUnavailable`],
-/// [`crate::error_codes::AtmErrorCode::TeamNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AgentNotFound`],
-/// [`crate::error_codes::AtmErrorCode::AddressParseFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxReadFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxWriteFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxLockFailed`],
-/// [`crate::error_codes::AtmErrorCode::MailboxLockTimeout`], or
-/// [`crate::error_codes::AtmErrorCode::MessageValidationFailed`] when actor or
+/// Returns [`Error`] with
+/// [`atm_error::ATM_IDENTITY_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_UNAVAILABLE`],
+/// [`atm_error::ATM_TEAM_NOT_FOUND`],
+/// [`atm_error::ATM_AGENT_NOT_FOUND`],
+/// [`atm_error::ATM_ADDRESS_PARSE_FAILED`],
+/// [`atm_error::ATM_MAILBOX_READ_FAILED`],
+/// [`atm_error::ATM_MAILBOX_WRITE_FAILED`],
+/// [`atm_error::ATM_MAILBOX_LOCK_FAILED`],
+/// [`atm_error::ATM_MAILBOX_LOCK_TIMEOUT`], or
+/// [`atm_error::ATM_MESSAGE_VALIDATION_FAILED`] when actor or
 /// target resolution fails, the team or agent cannot be validated, shared
 /// mailbox locks cannot be acquired, or the selected source files cannot be
 /// persisted safely.
@@ -82,7 +82,7 @@ pub struct ClearOutcome {
 pub fn clear_mail(
     query: ClearQuery,
     observability: &dyn ObservabilityPort,
-) -> Result<ClearOutcome, AtmError> {
+) -> Result<ClearOutcome, Error> {
     let runtime = default_runtime()?;
     clear_mail_with_runtime(query, observability, &runtime)
 }
@@ -92,7 +92,7 @@ pub fn clear_mail_with_runtime(
     query: ClearQuery,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<ClearOutcome, AtmError> {
+) -> Result<ClearOutcome, Error> {
     clear_mail_with_runtime_impl(
         query,
         observability,
@@ -108,7 +108,7 @@ pub fn clear_mail_with_origin(
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
     origin: atm_storage::MessageWriteOrigin,
-) -> Result<ClearOutcome, AtmError> {
+) -> Result<ClearOutcome, Error> {
     clear_mail_with_runtime_impl(query, observability, runtime, origin)
 }
 
@@ -124,7 +124,7 @@ fn clear_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRunti
     observability: &dyn ObservabilityPort,
     runtime: &R,
     origin: atm_storage::MessageWriteOrigin,
-) -> Result<ClearOutcome, AtmError> {
+) -> Result<ClearOutcome, Error> {
     let context = load_clear_runtime_context(runtime, &query)?;
     if !query.dry_run {
         persist_deleted_messages(runtime, &context.target, &context.removable, origin)?;
@@ -159,7 +159,7 @@ fn clear_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRunti
         error_code: None,
         error_message: None,
     }) {
-        tracing::warn!(%error, command = "clear", action = "clear", "failed to emit clear command event");
+        tracing::warn!(error = %atm_error::render(&error), command = "clear", action = "clear", "failed to emit clear command event");
     }
 
     Ok(outcome)
@@ -168,7 +168,7 @@ fn clear_mail_with_runtime_impl<R: RetainedServiceRuntime + RetainedMailboxRunti
 fn load_clear_runtime_context<R: RetainedServiceRuntime + RetainedMailboxRuntime>(
     runtime: &R,
     query: &ClearQuery,
-) -> Result<ClearRuntimeContext, AtmError> {
+) -> Result<ClearRuntimeContext, Error> {
     let config = runtime.load_config(&query.current_dir)?;
     let actor = query.caller_identity.clone();
     let target = resolve_target(None, &actor, &query.caller_team, config.as_ref())?;
@@ -198,7 +198,7 @@ fn persist_deleted_messages<R: RetainedMailboxRuntime>(
     target: &ResolvedTarget,
     removable: &[(boundary::MessageKey, InboxMessage, MessageClass)],
     origin: atm_storage::MessageWriteOrigin,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let deleted_at = IsoTimestamp::now();
     for (message_key, envelope, _) in removable {
         runtime.persist_message_state_with_origin(
@@ -228,7 +228,7 @@ fn durable_removable_messages<R: RetainedMailboxRuntime>(
     metadata_rows: &[boundary::MailboxMetadataRow],
     cutoff: Option<DateTime<Utc>>,
     idle_only: bool,
-) -> Result<Vec<(boundary::MessageKey, InboxMessage, MessageClass)>, AtmError> {
+) -> Result<Vec<(boundary::MessageKey, InboxMessage, MessageClass)>, Error> {
     let mut removable = Vec::new();
 
     for row in metadata_rows {
@@ -241,7 +241,7 @@ fn durable_removable_messages<R: RetainedMailboxRuntime>(
 
         let Some(record) = runtime.load_message_record(home_dir, team, agent, &row.message_key)?
         else {
-            return Err(AtmError::validation(format!(
+            return Err(atm_error::atm_message_validation_failed_default(format!(
                 "durable mailbox metadata row {} could not be reloaded for clear",
                 row.message_key
             )));
@@ -260,13 +260,14 @@ fn durable_removable_messages<R: RetainedMailboxRuntime>(
     Ok(removable)
 }
 
-fn cutoff_timestamp(
-    older_than: Option<Duration>,
-) -> Result<Option<chrono::DateTime<Utc>>, AtmError> {
+fn cutoff_timestamp(older_than: Option<Duration>) -> Result<Option<chrono::DateTime<Utc>>, Error> {
     older_than
         .map(|duration| {
-            TimeDelta::from_std(duration)
-                .map_err(|error| AtmError::validation(format!("invalid duration filter: {error}")))
+            TimeDelta::from_std(duration).map_err(|error| {
+                atm_error::atm_message_validation_failed_default(format!(
+                    "invalid duration filter: {error}"
+                ))
+            })
         })
         .transpose()
         .map(|delta| delta.map(|delta| Utc::now() - delta))
@@ -316,13 +317,13 @@ mod tests {
 
     use super::{ClearQuery, clear_mail_with_runtime_impl};
     use crate::boundary::{self, RosterHarness, RosterMemberKind};
-    use crate::error::AtmError;
     use crate::observability::NullObservability;
     use crate::schema::InboxMessage;
     use crate::service_runtime::RetainedServiceRuntime;
     use crate::service_runtime_store::RetainedMailboxRuntime;
     use crate::test_support::{TEST_SENDER, TEST_TEAM};
     use crate::types::{AgentName, TeamName};
+    use sc_error::Error;
     #[test]
     #[serial_test::serial(env)]
     fn env_guard_restores_original_value_after_panic() {
@@ -360,7 +361,7 @@ mod tests {
         fn load_config(
             &self,
             _current_dir: &Path,
-        ) -> Result<Option<crate::config::AtmConfig>, AtmError> {
+        ) -> Result<Option<crate::config::AtmConfig>, Error> {
             Ok(None)
         }
 
@@ -369,7 +370,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<PathBuf, AtmError> {
+        ) -> Result<PathBuf, Error> {
             unreachable!("clear roster-truth tests do not resolve inbox paths")
         }
 
@@ -378,7 +379,7 @@ mod tests {
             _home_dir: &Path,
             _team: &TeamName,
             _agent: &AgentName,
-        ) -> Result<Option<crate::types::IsoTimestamp>, AtmError> {
+        ) -> Result<Option<crate::types::IsoTimestamp>, Error> {
             Ok(None)
         }
 
@@ -388,7 +389,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _timestamp: crate::types::IsoTimestamp,
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             Ok(())
         }
 
@@ -396,7 +397,7 @@ mod tests {
             &self,
             _recipient: &crate::delivery_policy::DeliveryRecipientSnapshot,
             _messages: &[InboxMessage],
-        ) -> Result<(), AtmError> {
+        ) -> Result<(), Error> {
             unreachable!("clear roster-truth tests do not route outbound payloads")
         }
 
@@ -427,7 +428,7 @@ mod tests {
             &self,
             _source: &atm_storage::contract::AcknowledgementSource,
             _builder: std::sync::Arc<dyn atm_storage::contract::AcknowledgementReplyBuilder>,
-        ) -> Result<atm_storage::contract::AcknowledgementCommit, AtmError> {
+        ) -> Result<atm_storage::contract::AcknowledgementCommit, Error> {
             unreachable!("clear roster-truth tests do not admit acknowledgements")
         }
 
@@ -436,7 +437,7 @@ mod tests {
             _home_dir: &Path,
             _record: boundary::Message,
             _provenance: atm_storage::MessageWriteOrigin,
-        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, AtmError>
+        ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::MessageAdmissionOutcome>, Error>
         {
             unreachable!("clear roster-truth tests do not admit messages")
         }
@@ -447,7 +448,7 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _limit: Option<usize>,
-        ) -> Result<Vec<boundary::MailboxMetadataRow>, AtmError> {
+        ) -> Result<Vec<boundary::MailboxMetadataRow>, Error> {
             Ok(Vec::new())
         }
 
@@ -457,18 +458,15 @@ mod tests {
             _team: &TeamName,
             _agent: &AgentName,
             _message_key: &boundary::MessageKey,
-        ) -> Result<Option<boundary::Message>, AtmError> {
+        ) -> Result<Option<boundary::Message>, Error> {
             unreachable!("clear roster-truth tests do not load message records")
         }
 
-        fn persist_message_record(&self, _record: boundary::Message) -> Result<(), AtmError> {
+        fn persist_message_record(&self, _record: boundary::Message) -> Result<(), Error> {
             unreachable!("clear roster-truth tests do not persist message records")
         }
 
-        fn persist_message_state(
-            &self,
-            _state: boundary::MailMessageState,
-        ) -> Result<(), AtmError> {
+        fn persist_message_state(&self, _state: boundary::MailMessageState) -> Result<(), Error> {
             unreachable!("clear roster-truth tests do not persist message state")
         }
     }

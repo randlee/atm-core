@@ -162,11 +162,11 @@ struct TaskCloseCommand {
 }
 
 impl TaskCloseCommand {
-    fn validate(&self) -> Result<(), atm_core::error::AtmError> {
+    fn validate(&self) -> Result<(), sc_error::Error> {
         if self.report.is_present() || self.reason.is_some() {
             Ok(())
         } else {
-            Err(atm_core::error::AtmError::validation(
+            Err(atm_error::atm_message_validation_failed_default(
                 "a close <id> <outcome> needs a reason or a report source",
             ))
         }
@@ -323,13 +323,10 @@ impl TaskStartCommand {
             .into_iter()
             .find(|row| row.task_id == self.task_id)
             .ok_or_else(|| {
-                atm_core::error::AtmError::new(
-                    atm_core::error::AtmErrorCode::TaskNotFound,
-                    format!(
-                        "task {} does not exist on team {}",
-                        self.task_id, caller.caller_team
-                    ),
-                )
+                atm_error::atm_task_not_found(format!(
+                    "task {} does not exist on team {}",
+                    self.task_id, caller.caller_team
+                ))
             })?;
         let mut report = self.report;
         if !report.is_present() {
@@ -449,13 +446,10 @@ impl TaskCloseCommand {
         let row = match preflight_close(rows, &self.task_id) {
             ClosePreflight::Proceed { row } => row,
             ClosePreflight::Unknown => {
-                return Err(atm_core::error::AtmError::new(
-                    atm_core::error::AtmErrorCode::TaskNotFound,
-                    format!(
-                        "task {} does not exist on team {}",
-                        self.task_id, caller.caller_team
-                    ),
-                )
+                return Err(atm_error::atm_task_not_found(format!(
+                    "task {} does not exist on team {}",
+                    self.task_id, caller.caller_team
+                ))
                 .into());
             }
         };
@@ -523,7 +517,7 @@ fn render_task_close_result(
 }
 
 impl TaskListCommand {
-    fn page(&self) -> Result<TaskPage, atm_core::error::AtmError> {
+    fn page(&self) -> Result<TaskPage, sc_error::Error> {
         if self.all {
             Ok(TaskPage::All)
         } else {
@@ -602,7 +596,7 @@ impl TaskListCommand {
 }
 
 impl TaskEventsCommand {
-    fn page(&self) -> Result<TaskPage, atm_core::error::AtmError> {
+    fn page(&self) -> Result<TaskPage, sc_error::Error> {
         if self.all {
             Ok(TaskPage::All)
         } else {
@@ -735,7 +729,7 @@ impl TaskMoveCommand {
 
 fn resolve_context(
     caller: &CallerArgs,
-) -> Result<atm_core::caller_context::CallerContext, atm_core::error::AtmError> {
+) -> Result<atm_core::caller_context::CallerContext, sc_error::Error> {
     resolve_cli_caller_context(CallerContextOverrides {
         identity_override: caller.actor.as_deref().map(CallerIdentityOverride),
         chat_id_override: None,
@@ -748,7 +742,7 @@ fn composition<'a>(
     observability: &'a CliObservability,
     home_dir: &Path,
     current_dir: &Path,
-) -> Result<CliComposition<'a>, atm_core::error::AtmError> {
+) -> Result<CliComposition<'a>, sc_error::Error> {
     CliComposition::bootstrap(
         command,
         observability,
@@ -764,7 +758,7 @@ fn task_list_request(
     caller_team: TeamName,
     member: Option<atm_core::types::AgentName>,
     task_id: Option<&TaskId>,
-) -> Result<ListQuery, atm_core::error::AtmError> {
+) -> Result<ListQuery, sc_error::Error> {
     Ok(ListQuery::new(
         home_dir,
         current_dir,
@@ -782,8 +776,8 @@ fn task_list_request(
     .with_task_ledger(TaskLedgerQuery::Tasks { member }))
 }
 
-fn resolve_task_id(task_id: Option<TaskId>) -> Result<TaskId, atm_core::error::AtmError> {
-    task_id.map_or_else(|| TaskId::from_str(&ulid::Ulid::new().to_string()), Ok)
+fn resolve_task_id(task_id: Option<TaskId>) -> Result<TaskId, sc_error::Error> {
+    task_id.map_or_else(|| TaskId::from_str(&ulid::Ulid::generate().to_string()), Ok)
 }
 
 fn render_task_rows_output(

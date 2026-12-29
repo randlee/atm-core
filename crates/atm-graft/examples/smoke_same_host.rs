@@ -31,7 +31,7 @@ impl RecordingInjector {
 }
 
 impl HostNudgeInjector for RecordingInjector {
-    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), atm_core::error::AtmError> {
+    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), sc_error::Error> {
         self.nudges
             .lock()
             .expect("nudges lock")

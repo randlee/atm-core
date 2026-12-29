@@ -9,10 +9,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use tracing::warn;
 
-use crate::error::{AtmError, AtmErrorCode};
 use crate::observability_counters::{JsonlDiagnosticCounters, TimelineDiagnosticCounters};
 use crate::schema::AtmMessageId;
 use crate::types::{AgentName, IsoTimestamp, TaskId, TeamName};
+use sc_error::Error;
 
 /// Canonical retained event file shared by daemon and CLI projections.
 pub const CANONICAL_LOG_FILE_NAME: &str = "atm.log.jsonl";
@@ -149,7 +149,7 @@ pub fn graft_fallback_log_path(log_dir: &Path) -> PathBuf {
 pub struct ActionName(String);
 
 impl ActionName {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         Ok(Self(validate_observability_name("action", value)?))
     }
 
@@ -169,7 +169,7 @@ impl fmt::Display for ActionName {
 pub struct OutcomeLabel(String);
 
 impl OutcomeLabel {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         Ok(Self(validate_observability_name("outcome", value)?))
     }
 
@@ -189,7 +189,7 @@ impl fmt::Display for OutcomeLabel {
 pub struct ServiceName(String);
 
 impl ServiceName {
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         Ok(Self(validate_observability_name("service", value)?))
     }
 
@@ -209,7 +209,7 @@ impl fmt::Display for ServiceName {
 pub struct ErrorCode(String);
 
 impl ErrorCode {
-    pub fn new_owned(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new_owned(value: impl Into<String>) -> Result<Self, Error> {
         Ok(Self(validate_observability_name("diagnostic code", value)?))
     }
 
@@ -237,10 +237,10 @@ pub enum Level {
 fn validate_observability_name(
     kind: &'static str,
     value: impl Into<String>,
-) -> Result<String, AtmError> {
+) -> Result<String, Error> {
     let value = value.into();
     if value.trim().is_empty() {
-        return Err(AtmError::validation(format!(
+        return Err(atm_error::atm_message_validation_failed_default(format!(
             "ATM observability {kind} must not be empty"
         )));
     }
@@ -259,7 +259,8 @@ pub struct CommandEvent {
     pub requires_ack: bool,
     pub dry_run: bool,
     pub task_id: Option<TaskId>,
-    pub error_code: Option<AtmErrorCode>,
+    #[serde(with = "atm_error::code_serde::option")]
+    pub error_code: Option<sc_error::Code>,
     pub error_message: Option<String>,
 }
 
@@ -273,11 +274,11 @@ pub fn outcome_label(value: &'static str) -> OutcomeLabel {
         .expect("ATM observability outcome literals must be valid OutcomeLabel values")
 }
 
-pub fn service_name(value: impl Into<String>) -> Result<ServiceName, AtmError> {
+pub fn service_name(value: impl Into<String>) -> Result<ServiceName, Error> {
     ServiceName::new(value)
 }
 
-pub fn diagnostic_code(value: impl Into<String>) -> Result<ErrorCode, AtmError> {
+pub fn diagnostic_code(value: impl Into<String>) -> Result<ErrorCode, Error> {
     ErrorCode::new_owned(value)
 }
 
@@ -288,7 +289,7 @@ pub fn standard_level_for_outcome(outcome: &str) -> Level {
         "error" | "failed" => Level::Error,
         other => {
             warn!(
-                code = %AtmErrorCode::ObservabilityEmitFailed,
+                code = %atm_error::ATM_OBSERVABILITY_EMIT_FAILED,
                 outcome = other,
                 "unknown ATM command outcome for observability level"
             );
@@ -354,11 +355,13 @@ impl LogFieldKey {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the provided key is empty or whitespace-only.
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    /// Returns [`Error`] when the provided key is empty or whitespace-only.
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.trim().is_empty() {
-            return Err(AtmError::validation("ATM log field key must not be empty"));
+            return Err(atm_error::atm_message_validation_failed_default(
+                "ATM log field key must not be empty",
+            ));
         }
         Ok(Self(value))
     }
@@ -383,7 +386,7 @@ impl<'de> Deserialize<'de> for LogFieldKey {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::new(value).map_err(D::Error::custom)
+        Self::new(value).map_err(|error| D::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -401,12 +404,15 @@ impl AtmJsonNumber {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when the input is not a valid RFC 8259 JSON
+    /// Returns [`Error`] when the input is not a valid RFC 8259 JSON
     /// number. Non-JSON values such as `NaN` and `Infinity` are rejected.
-    pub fn new(value: impl Into<String>) -> Result<Self, AtmError> {
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         let parsed: Value = serde_json::from_str(&value).map_err(|source| {
-            AtmError::validation(format!("invalid ATM JSON number `{value}`")).with_cause(source)
+            atm_error::atm_message_validation_failed_default(format!(
+                "invalid ATM JSON number `{value}`"
+            ))
+            .with_source(source)
         })?;
         match parsed {
             Value::Number(number) => Ok(Self {
@@ -414,7 +420,7 @@ impl AtmJsonNumber {
                 number,
                 normalized: normalize_json_number(&value),
             }),
-            _ => Err(AtmError::validation(format!(
+            _ => Err(atm_error::atm_message_validation_failed_default(format!(
                 "invalid ATM JSON number `{value}`"
             ))),
         }
@@ -453,7 +459,8 @@ impl<'de> Deserialize<'de> for AtmJsonNumber {
     {
         let value = Value::deserialize(deserializer)?;
         match value {
-            Value::Number(number) => Self::new(number.to_string()).map_err(D::Error::custom),
+            Value::Number(number) => Self::new(number.to_string())
+                .map_err(|error| D::Error::custom(atm_error::render(&error))),
             _ => Err(D::Error::custom("expected a JSON number")),
         }
     }
@@ -498,9 +505,9 @@ impl LogFieldValue {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when a nested field key or JSON number fails ATM
+    /// Returns [`Error`] when a nested field key or JSON number fails ATM
     /// validation.
-    pub(crate) fn from_json_value(value: Value) -> Result<Self, AtmError> {
+    pub(crate) fn from_json_value(value: Value) -> Result<Self, Error> {
         match value {
             Value::Null => Ok(Self::Null),
             Value::Bool(value) => Ok(Self::Bool(value)),
@@ -519,9 +526,9 @@ impl LogFieldValue {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when a nested ATM-owned JSON number cannot be
+    /// Returns [`Error`] when a nested ATM-owned JSON number cannot be
     /// materialized as a JSON value.
-    pub(crate) fn to_json_value(&self) -> Result<Value, AtmError> {
+    pub(crate) fn to_json_value(&self) -> Result<Value, Error> {
         match self {
             Self::Null => Ok(Value::Null),
             Self::Bool(value) => Ok(Value::Bool(*value)),
@@ -543,7 +550,7 @@ impl Serialize for LogFieldValue {
         S: Serializer,
     {
         self.to_json_value()
-            .map_err(S::Error::custom)?
+            .map_err(|error| S::Error::custom(atm_error::render(&error)))?
             .serialize(serializer)
     }
 }
@@ -554,7 +561,7 @@ impl<'de> Deserialize<'de> for LogFieldValue {
         D: Deserializer<'de>,
     {
         let value = Value::deserialize(deserializer)?;
-        Self::from_json_value(value).map_err(D::Error::custom)
+        Self::from_json_value(value).map_err(|error| D::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -579,8 +586,8 @@ impl LogFieldMap {
     ///
     /// # Errors
     ///
-    /// Returns [`AtmError`] when a nested key or value fails ATM validation.
-    pub(crate) fn from_json_map(values: Map<String, Value>) -> Result<Self, AtmError> {
+    /// Returns [`Error`] when a nested key or value fails ATM validation.
+    pub(crate) fn from_json_map(values: Map<String, Value>) -> Result<Self, Error> {
         let entries = values
             .into_iter()
             .map(|(key, value)| {
@@ -589,11 +596,11 @@ impl LogFieldMap {
                     LogFieldValue::from_json_value(value)?,
                 ))
             })
-            .collect::<Result<Vec<_>, AtmError>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         Ok(Self { entries })
     }
 
-    fn to_json_map(&self) -> Result<Map<String, Value>, AtmError> {
+    fn to_json_map(&self) -> Result<Map<String, Value>, Error> {
         // Duplicate keys collapse with a last-wins policy when projected back
         // into JSON. Serialize uses the same helper so the policy is
         // consistent across both outbound paths.
@@ -611,7 +618,9 @@ impl Serialize for LogFieldMap {
     where
         S: Serializer,
     {
-        let json_map = self.to_json_map().map_err(S::Error::custom)?;
+        let json_map = self
+            .to_json_map()
+            .map_err(|error| S::Error::custom(atm_error::render(&error)))?;
         let mut map = serializer.serialize_map(Some(json_map.len()))?;
         for (key, value) in json_map {
             map.serialize_entry(&key, &value)?;
@@ -626,7 +635,7 @@ impl<'de> Deserialize<'de> for LogFieldMap {
         D: Deserializer<'de>,
     {
         let values = Map::<String, Value>::deserialize(deserializer)?;
-        Self::from_json_map(values).map_err(D::Error::custom)
+        Self::from_json_map(values).map_err(|error| D::Error::custom(atm_error::render(&error)))
     }
 }
 
@@ -772,7 +781,7 @@ pub struct AtmObservabilityHealth {
 }
 
 trait LogFollowPort: Send {
-    fn poll(&mut self) -> Result<AtmLogSnapshot, AtmError>;
+    fn poll(&mut self) -> Result<AtmLogSnapshot, Error>;
 }
 
 struct ClosureFollowPort<F> {
@@ -781,9 +790,9 @@ struct ClosureFollowPort<F> {
 
 impl<F> LogFollowPort for ClosureFollowPort<F>
 where
-    F: FnMut() -> Result<AtmLogSnapshot, AtmError> + Send,
+    F: FnMut() -> Result<AtmLogSnapshot, Error> + Send,
 {
-    fn poll(&mut self) -> Result<AtmLogSnapshot, AtmError> {
+    fn poll(&mut self) -> Result<AtmLogSnapshot, Error> {
         (self.poller)()
     }
 }
@@ -806,7 +815,7 @@ impl LogTailSession {
     /// Construct one follow session from a polling closure.
     pub fn from_poller<F>(poller: F) -> Self
     where
-        F: FnMut() -> Result<AtmLogSnapshot, AtmError> + Send + 'static,
+        F: FnMut() -> Result<AtmLogSnapshot, Error> + Send + 'static,
     {
         Self {
             inner: Box::new(ClosureFollowPort { poller }),
@@ -817,9 +826,9 @@ impl LogTailSession {
     ///
     /// # Errors
     ///
-    /// Returns an [`AtmError`] when the underlying follow session cannot
+    /// Returns an [`Error`] when the underlying follow session cannot
     /// produce the next batch of retained records.
-    pub fn poll(&mut self) -> Result<AtmLogSnapshot, AtmError> {
+    pub fn poll(&mut self) -> Result<AtmLogSnapshot, Error> {
         self.inner.poll()
     }
 }
@@ -829,16 +838,16 @@ pub trait ObservabilityPort: crate::boundary::sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// Returns an [`AtmError`] when the shared observability backend rejects
+    /// Returns an [`Error`] when the shared observability backend rejects
     /// or cannot persist the event.
-    fn emit(&self, event: CommandEvent) -> Result<(), AtmError>;
+    fn emit(&self, event: CommandEvent) -> Result<(), Error>;
     /// Query retained ATM observability records.
     ///
     /// # Errors
     ///
-    /// Returns an [`AtmError`] when the shared backend cannot execute the
+    /// Returns an [`Error`] when the shared backend cannot execute the
     /// query or when ATM-specific query projection fails.
-    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError>;
+    fn query(&self, req: AtmLogQuery) -> Result<AtmLogSnapshot, Error>;
     /// Start a retained follow/tail session for ATM observability records.
     ///
     /// The returned [`LogTailSession`] is designed for one polling owner at a
@@ -847,16 +856,16 @@ pub trait ObservabilityPort: crate::boundary::sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// Returns an [`AtmError`] when the shared backend cannot start the follow
+    /// Returns an [`Error`] when the shared backend cannot start the follow
     /// session or ATM-specific query projection fails.
-    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, AtmError>;
+    fn follow(&self, req: AtmLogQuery) -> Result<LogTailSession, Error>;
     /// Report the current retained observability health state.
     ///
     /// # Errors
     ///
-    /// Returns an [`AtmError`] when the shared backend health surface cannot
+    /// Returns an [`Error`] when the shared backend health surface cannot
     /// be evaluated or projected into ATM-owned health types.
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError>;
+    fn health(&self) -> Result<AtmObservabilityHealth, Error>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -865,19 +874,19 @@ pub struct NullObservability;
 impl crate::boundary::sealed::Sealed for NullObservability {}
 
 impl ObservabilityPort for NullObservability {
-    fn emit(&self, _event: CommandEvent) -> Result<(), AtmError> {
+    fn emit(&self, _event: CommandEvent) -> Result<(), Error> {
         Ok(())
     }
 
-    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, AtmError> {
+    fn query(&self, _req: AtmLogQuery) -> Result<AtmLogSnapshot, Error> {
         Ok(AtmLogSnapshot::default())
     }
 
-    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, AtmError> {
+    fn follow(&self, _req: AtmLogQuery) -> Result<LogTailSession, Error> {
         Ok(LogTailSession::empty())
     }
 
-    fn health(&self) -> Result<AtmObservabilityHealth, AtmError> {
+    fn health(&self) -> Result<AtmObservabilityHealth, Error> {
         Ok(AtmObservabilityHealth {
             active_log_path: None,
             logging_state: AtmObservabilityHealthState::Unavailable,
@@ -925,7 +934,7 @@ fn split_json_number_exponent<'a>(raw: &str, unsigned: &'a str) -> Option<(&'a s
         Ok(exponent) => Some((&unsigned[..index], exponent)),
         Err(error) => {
             warn!(
-                code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+                code = %atm_error::ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED,
                 raw,
                 %error,
                 "failed to normalize JSON number exponent; preserving original value"
@@ -939,7 +948,7 @@ fn normalize_json_number_digits(raw: &str, base: &str, exponent: i64) -> Option<
     const MAX_ABS_NORMALIZED_JSON_EXPONENT: i64 = 128;
     if !(-MAX_ABS_NORMALIZED_JSON_EXPONENT..=MAX_ABS_NORMALIZED_JSON_EXPONENT).contains(&exponent) {
         warn!(
-            code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+            code = %atm_error::ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED,
             raw,
             exponent,
             max_abs_exponent = MAX_ABS_NORMALIZED_JSON_EXPONENT,
@@ -952,7 +961,7 @@ fn normalize_json_number_digits(raw: &str, base: &str, exponent: i64) -> Option<
     let digits = format!("{integer}{fraction}");
     let Some(mut scale) = exponent.checked_sub(fraction.len() as i64) else {
         warn!(
-            code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+            code = %atm_error::ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED,
             raw,
             exponent,
             fraction_len = fraction.len(),
@@ -975,7 +984,7 @@ fn normalize_json_number_digits(raw: &str, base: &str, exponent: i64) -> Option<
         digits.pop();
         let Some(next_scale) = scale.checked_add(1) else {
             warn!(
-                code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+                code = %atm_error::ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED,
                 raw,
                 "JSON number exponent normalization overflowed; preserving original value"
             );
@@ -996,7 +1005,7 @@ fn render_normalized_json_number(raw: &str, negative: bool, digits: &str, scale:
         MAX_NORMALIZED_JSON_NUMBER_LEN,
     ) {
         warn!(
-            code = %AtmErrorCode::WarningMalformedAtmFieldIgnored,
+            code = %atm_error::ATM_WARNING_MALFORMED_ATM_FIELD_IGNORED,
             raw,
             max_normalized_len = MAX_NORMALIZED_JSON_NUMBER_LEN,
             "JSON number exponent too large to normalize; preserving original value"

@@ -6,7 +6,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use atm_core::boundary::HookExitCause;
-use atm_core::error::AtmError;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
@@ -15,6 +15,8 @@ pub(crate) struct SpawnSpec {
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
     pub cwd: PathBuf,
+    #[cfg(test)]
+    pub stdin_pending: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 #[derive(Debug)]
@@ -28,7 +30,7 @@ pub(crate) struct SpawnedOutput {
 #[derive(Debug)]
 pub(crate) enum SpawnFailure {
     TimedOut { after_ms: u64, stderr_tail: Vec<u8> },
-    Failed(AtmError),
+    Failed(sc_error::Error),
 }
 
 /// Maximum hook stdout retained for parsing: one MiB accommodates a complete
@@ -105,10 +107,13 @@ fn failed_collection_cleanup<T>(leader_status: &io::Result<Option<T>>) -> Failed
 }
 
 fn failed(spec: &SpawnSpec, error: io::Error) -> SpawnFailure {
-    SpawnFailure::Failed(AtmError::hook_exit(HookExitCause::Spawn {
-        path: spec.program.clone(),
-        cause: error.to_string(),
-    }))
+    SpawnFailure::Failed(atm_error::atm_hook_exit(
+        (HookExitCause::Spawn {
+            path: spec.program.clone(),
+            cause: error.to_string(),
+        })
+        .to_string(),
+    ))
 }
 
 async fn read_capped(
@@ -122,15 +127,18 @@ async fn read_capped(
         .read_to_end(&mut bytes)
         .await
         .map_err(|error| {
-            SpawnFailure::Failed(AtmError::hook_exit(HookExitCause::Read {
-                stream: name.into(),
-                cause: error.to_string(),
-            }))
+            SpawnFailure::Failed(atm_error::atm_hook_exit(
+                (HookExitCause::Read {
+                    stream: name.into(),
+                    cause: error.to_string(),
+                })
+                .to_string(),
+            ))
         })?;
     if bytes.len() as u64 > cap {
-        return Err(SpawnFailure::Failed(AtmError::hook_malformed(&format!(
-            "{name} exceeds {cap} bytes"
-        ))));
+        return Err(SpawnFailure::Failed(atm_error::atm_hook_malformed(
+            format!("{name} exceeds {cap} bytes"),
+        )));
     }
     Ok(bytes)
 }
@@ -145,10 +153,13 @@ async fn read_tail(
     let mut buffer = [0_u8; 8192];
     loop {
         let read = reader.read(&mut buffer).await.map_err(|error| {
-            SpawnFailure::Failed(AtmError::hook_exit(HookExitCause::Read {
-                stream: name.into(),
-                cause: error.to_string(),
-            }))
+            SpawnFailure::Failed(atm_error::atm_hook_exit(
+                (HookExitCause::Read {
+                    stream: name.into(),
+                    cause: error.to_string(),
+                })
+                .to_string(),
+            ))
         })?;
         if read == 0 {
             return Ok(tail);
@@ -167,12 +178,60 @@ async fn read_tail(
     }
 }
 
+// Test-only observer: notify after the actual child-stdin writer has made
+// progress and then encountered backpressure. The normal build uses ChildStdin directly.
+#[cfg(test)]
+struct ObservedInput {
+    inner: tokio::process::ChildStdin,
+    pending: Option<tokio::sync::watch::Sender<bool>>,
+    written: usize,
+}
+#[cfg(test)]
+impl tokio::io::AsyncWrite for ObservedInput {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        let result = std::pin::Pin::new(&mut self.inner).poll_write(cx, bytes);
+        match &result {
+            std::task::Poll::Ready(Ok(count)) => self.written += count,
+            std::task::Poll::Pending if self.written > 0 => {
+                if let Some(pending) = &self.pending {
+                    pending.send_replace(true);
+                }
+            }
+            _ => {}
+        }
+        result
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 async fn collect(
     child: &mut Child,
     stdin: &[u8],
     spec: &SpawnSpec,
 ) -> Result<(ExitStatus, Vec<u8>), SpawnFailure> {
-    let mut input = child.stdin.take().expect("piped stdin");
+    let input = child.stdin.take().expect("piped stdin");
+    #[cfg(test)]
+    let input = ObservedInput {
+        inner: input,
+        pending: spec.stdin_pending.clone(),
+        written: 0,
+    };
+    let mut input = input;
     let stdout = child.stdout.take().expect("piped stdout");
     let write = async {
         if let Err(error) = input.write_all(stdin).await
@@ -252,7 +311,7 @@ pub(crate) async fn spawn_until(
             let error = if stderr.is_empty() {
                 error
             } else {
-                error.with_cause(format!(
+                error.with_source(format!(
                     "stderr tail: {}",
                     String::from_utf8_lossy(stderr_tail(&stderr))
                 ))
@@ -292,7 +351,7 @@ mod tests {
     use std::task::{Context, Poll};
 
     use atm_core::atm_temp::{EnvSource, ProcessEnvSource};
-    use atm_core::error::AtmErrorCode;
+
     use tempfile::TempDir;
     use tokio::io::ReadBuf;
     #[cfg(unix)]
@@ -370,6 +429,7 @@ mod tests {
                 })
                 .collect(),
             cwd: root.path().to_path_buf(),
+            stdin_pending: None,
         }
     }
 
@@ -513,7 +573,7 @@ mod tests {
         let Err(SpawnFailure::Failed(error)) = handle.await.unwrap() else {
             panic!("expected cap error")
         };
-        assert_eq!(error.code(), AtmErrorCode::HookMalformed);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_MALFORMED);
         assert!(
             tokio::time::timeout(Duration::from_secs(10), reader)
                 .await
@@ -544,9 +604,9 @@ mod tests {
         let Err(SpawnFailure::Failed(error)) = read_capped(FailingReader, 1, "stdout").await else {
             panic!("expected pipe read failure")
         };
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
         assert_eq!(
-            error.message(),
+            atm_error::render(&error),
             concat!(
                 "HOOK.EXIT: cannot read stdout: injected pipe failure\n  Recovery: ",
                 "Fix the hook module so it starts and exits with a valid reply, then retry."
@@ -564,7 +624,7 @@ mod tests {
         else {
             panic!("expected spawn error")
         };
-        assert_eq!(error.code(), AtmErrorCode::HookExit);
-        assert!(error.message().starts_with("HOOK.EXIT: cannot run "));
+        assert_eq!(error.code(), atm_error::ATM_HOOK_EXIT);
+        assert!(atm_error::render(&error).starts_with("HOOK.EXIT: cannot run "));
     }
 }

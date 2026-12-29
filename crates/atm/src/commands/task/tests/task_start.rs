@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use atm_core::error::AtmErrorCode;
 use atm_core::schema::AtmMessageId;
 use atm_core::test_support::{TEST_LEAD, TEST_SENDER, TEST_TEAM};
 use atm_storage::{MemberKey, Message, MessageEnvelope, MessageKey, TaskOp, TaskState};
@@ -130,10 +129,11 @@ async fn task_start_by_non_assignee_is_rejected_by_writer_and_audited() {
             .contains(&format!("task T1 is not assigned to {TEST_LEAD}"))
     );
     let typed = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("task preflight error remains typed");
-    assert_eq!(typed.code(), AtmErrorCode::TaskNotCounterparty);
-    let json = serde_json::to_value(typed).expect("serialize --json task start error");
+    assert_eq!(typed.code(), atm_error::ATM_TASK_NOT_COUNTERPARTY);
+    let json = serde_json::to_value(atm_error::ErrorWire::of(typed))
+        .expect("serialize --json task start error");
     assert_eq!(json["code"], "ATM_TASK_NOT_COUNTERPARTY");
     assert_eq!(fixture.inbox_contents(TEST_SENDER).len(), before);
     let events = fixture
@@ -160,12 +160,13 @@ async fn task_start_unknown_task_reports_structured_code_in_json() {
         .await
         .expect_err("unknown task must fail");
     let typed = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("task lookup error remains typed");
-    assert_eq!(typed.code(), AtmErrorCode::TaskNotFound);
-    let json = serde_json::to_value(typed).expect("serialize --json task start error");
+    assert_eq!(typed.code(), atm_error::ATM_TASK_NOT_FOUND);
+    let json = serde_json::to_value(atm_error::ErrorWire::of(typed))
+        .expect("serialize --json task start error");
     assert_eq!(json["code"], "ATM_TASK_NOT_FOUND");
-    assert!(typed.message().contains("Recovery:"));
+    assert!(atm_error::render(typed).contains("Recovery:"));
 }
 
 #[tokio::test]
@@ -180,11 +181,11 @@ async fn task_start_prints_writer_error_for_active_task() {
         .await
         .expect_err("duplicate start");
     let typed = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("writer error remains typed");
-    assert_eq!(typed.code(), AtmErrorCode::TaskAlreadyActive);
+    assert_eq!(typed.code(), atm_error::ATM_TASK_ALREADY_ACTIVE);
     assert!(typed.message().starts_with("task T1 is already active"));
-    assert_eq!(crate::exit_code_for_error(&error), 1);
+    assert_eq!(crate::exit_code_for_error(&error), 3);
     assert_eq!(
         fixture
             .task_store()

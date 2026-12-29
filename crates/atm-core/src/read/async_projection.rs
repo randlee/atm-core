@@ -8,9 +8,9 @@
 use atm_storage::{MailboxScope, MessageWriteOrigin};
 use std::time::Duration;
 
-use crate::error::AtmError;
 use crate::mailbox::source::resolve_target;
 use crate::types::{CommandAction, IsoTimestamp, ReadSelection};
+use sc_error::Error;
 
 use super::selection::{MailboxSelectionRequest, MailboxSelectionResult, SelectedMailboxMessage};
 use super::{ClassifiedMessage, PeekQuery, ReadOutcome, ReadQuery, SourceIndex};
@@ -81,7 +81,7 @@ impl AsyncReadCommand {
 /// Prepare a peek command without touching configuration, filesystem state,
 /// or storage. Alias configuration is intentionally unavailable to the
 /// system daemon, matching the existing daemon-owned path.
-pub fn prepare_async_peek(query: &PeekQuery) -> Result<AsyncReadCommand, AtmError> {
+pub fn prepare_async_peek(query: &PeekQuery) -> Result<AsyncReadCommand, Error> {
     let synthesized = ReadQuery {
         mailbox: query.mailbox.clone(),
         caller_identity: query.caller_identity.clone(),
@@ -95,7 +95,7 @@ pub fn prepare_async_peek(query: &PeekQuery) -> Result<AsyncReadCommand, AtmErro
 
 /// Prepare a mutating-read command. The follow-up mutation is represented by
 /// the runtime's handoff protocol, not executed during preparation.
-pub fn prepare_async_read(query: &ReadQuery) -> Result<AsyncReadCommand, AtmError> {
+pub fn prepare_async_read(query: &ReadQuery) -> Result<AsyncReadCommand, Error> {
     prepare(query, CommandAction::Read, true, query.seen_state_update)
 }
 
@@ -134,7 +134,7 @@ fn prepare(
     action: CommandAction,
     owner_only: bool,
     updates_seen_state: bool,
-) -> Result<AsyncReadCommand, AtmError> {
+) -> Result<AsyncReadCommand, Error> {
     let actor = query.caller_identity.clone();
     let target = resolve_target(
         query.mailbox.target_address.as_ref(),

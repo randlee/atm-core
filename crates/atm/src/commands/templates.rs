@@ -63,7 +63,7 @@ fn list(template_type: Option<String>, json: bool) -> Result<()> {
         runtime
             .template_catalog_store()
             .ok_or_else(|| {
-                atm_core::error::AtmError::daemon_unavailable(
+                atm_error::atm_daemon_unavailable_default(
                     "template catalog is not installed in the local runtime",
                 )
             })?
@@ -92,7 +92,7 @@ fn schema(sha: TemplateSha, json: bool) -> Result<()> {
         runtime
             .template_catalog_store()
             .ok_or_else(|| {
-                atm_core::error::AtmError::daemon_unavailable(
+                atm_error::atm_daemon_unavailable_default(
                     "template catalog is not installed in the local runtime",
                 )
             })?

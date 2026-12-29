@@ -1,7 +1,6 @@
 //! Phase R boundary skeleton contracts.
 
 use crate::address::AgentAddress;
-use crate::error::AtmError;
 pub use crate::protocol::{NotificationEvent, RuntimeStatusSnapshot};
 use crate::schema::AtmMessageId;
 use crate::types::{AgentName, ChatId, HostName, PaneId, TaskId, TeamName};
@@ -20,6 +19,7 @@ pub use atm_storage::{
     TaskTransition, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow, next_reminder_due,
 };
 pub use atm_storage::{TaskActor, TaskOp, TaskState};
+use sc_error::Error;
 
 /// Durable at-most-once delivery state for deferred (`atm queue`) nudges.
 ///
@@ -149,8 +149,8 @@ pub use template_composer::{
 pub trait StatusSource: sealed::Sealed {
     /// # Errors
     ///
-    /// Returns `AtmError` when a runtime status snapshot cannot be collected.
-    fn snapshot(&self) -> Result<RuntimeStatusSnapshot, AtmError>;
+    /// Returns `Error` when a runtime status snapshot cannot be collected.
+    fn snapshot(&self) -> Result<RuntimeStatusSnapshot, Error>;
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]

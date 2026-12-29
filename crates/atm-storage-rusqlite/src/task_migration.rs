@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use atm_storage::AtmError;
 use chrono::Utc;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use sc_error::Error;
 
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
 use crate::task_store::{TASK_INDEX_DDL, TASK_TABLES_DDL};
@@ -21,7 +21,7 @@ pub(crate) struct TaskMigrationReport {
 pub(crate) fn migrate_task_identity(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<TaskMigrationReport, AtmError> {
+) -> Result<TaskMigrationReport, Error> {
     let assignee_pk: Option<u32> = connection
         .query_row(
             "SELECT pk FROM pragma_table_info('tasks') WHERE name = 'assignee'",
@@ -34,7 +34,7 @@ pub(crate) fn migrate_task_identity(
         Some(3) => {}
         None | Some(0) => return Ok(TaskMigrationReport::default()),
         Some(position) => {
-            return Err(AtmError::mailbox_write(format!(
+            return Err(atm_error::atm_mailbox_write_failed(format!(
                 "unrecognized task identity schema: assignee primary-key position is {position}; expected 0 or 3"
             )));
         }
@@ -72,9 +72,9 @@ pub(crate) fn migrate_task_identity(
                 || "the legacy tables were left unchanged".to_owned(),
                 |path| format!("restore {} after stopping the daemon; writes after the snapshot will be lost", path.display()),
             );
-            Err(AtmError::mailbox_write(format!(
+            Err(atm_error::atm_mailbox_write_failed(format!(
                 "BA.2 task migration failed: {}; {recovery}",
-                error.message()
+                atm_error::render(&error)
             )))
         }
     }
@@ -195,7 +195,7 @@ fn migrate_transaction(
     target: &SharedDbTarget,
     rows_before: u64,
     backup_path: Option<PathBuf>,
-) -> Result<TaskMigrationReport, AtmError> {
+) -> Result<TaskMigrationReport, Error> {
     transaction
         .execute_batch(
             "ALTER TABLE tasks RENAME TO tasks_legacy;
@@ -235,10 +235,7 @@ fn migrate_transaction(
     })
 }
 
-fn verify_positions(
-    connection: &SqliteConnection,
-    target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+fn verify_positions(connection: &SqliteConnection, target: &SharedDbTarget) -> Result<(), Error> {
     let invalid: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM tasks WHERE state <> 'complete' GROUP BY team, assignee HAVING COUNT(*) <> MAX(position))",
@@ -246,14 +243,14 @@ fn verify_positions(
         )
         .map_err(|error| sqlite_error(target, "failed to verify migrated task positions", error))?;
     if invalid {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "migrated task queue positions are not contiguous",
         ));
     }
     Ok(())
 }
 
-fn verify_replay(connection: &SqliteConnection, target: &SharedDbTarget) -> Result<(), AtmError> {
+fn verify_replay(connection: &SqliteConnection, target: &SharedDbTarget) -> Result<(), Error> {
     let invalid: bool = connection
         .query_row(
             r#"SELECT EXISTS(
@@ -270,7 +267,7 @@ fn verify_replay(connection: &SqliteConnection, target: &SharedDbTarget) -> Resu
         )
         .map_err(|error| sqlite_error(target, "failed to verify migrated task replay", error))?;
     if invalid {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "migrated task history does not replay to its task row",
         ));
     }
@@ -281,7 +278,7 @@ fn count(
     connection: &SqliteConnection,
     table: &str,
     target: &SharedDbTarget,
-) -> Result<u64, AtmError> {
+) -> Result<u64, Error> {
     connection
         .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
             crate::unsigned_column(row, 0)

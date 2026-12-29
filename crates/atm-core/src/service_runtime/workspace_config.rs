@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::config::{self, AtmConfig};
-use crate::error::AtmError;
+use sc_error::Error;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum WorkspaceConfigAccess {
@@ -13,7 +13,7 @@ pub(super) enum WorkspaceConfigAccess {
 pub(super) fn load_workspace_config(
     access: WorkspaceConfigAccess,
     current_dir: &Path,
-) -> Result<Option<AtmConfig>, AtmError> {
+) -> Result<Option<AtmConfig>, Error> {
     match access {
         WorkspaceConfigAccess::Client => config::load_config(current_dir),
         WorkspaceConfigAccess::Disabled => Ok(None),

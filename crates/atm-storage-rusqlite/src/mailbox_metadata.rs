@@ -1,10 +1,10 @@
 use crate::SqliteMailboxMetadataRow;
 use crate::shared_db::SharedDb;
-use atm_storage::AtmError;
 use atm_storage::contract::MessageKey;
 use atm_storage::schema::{AtmMessageId, ThreadMode};
 use atm_storage::types::{AgentName, ChatId, IsoTimestamp, TaskId, TeamName};
 use rusqlite::params;
+use sc_error::Error;
 
 type MetadataQueryRow = (
     String,
@@ -26,24 +26,21 @@ type MetadataQueryRow = (
 fn parse_optional_timestamp(
     raw: Option<String>,
     field_name: &str,
-) -> Result<Option<IsoTimestamp>, AtmError> {
+) -> Result<Option<IsoTimestamp>, Error> {
     raw.map(|value| value.parse::<IsoTimestamp>())
         .transpose()
         .map_err(|error| {
-            AtmError::validation(format!(
+            atm_error::atm_message_validation_failed_default(format!(
                 "failed to parse sqlite mailbox metadata {field_name}: {error}"
             ))
         })
 }
 
-fn parse_optional_chat_id(
-    raw: Option<String>,
-    field_name: &str,
-) -> Result<Option<ChatId>, AtmError> {
+fn parse_optional_chat_id(raw: Option<String>, field_name: &str) -> Result<Option<ChatId>, Error> {
     raw.map(|value| value.parse::<ChatId>())
         .transpose()
         .map_err(|error| {
-            AtmError::validation(format!(
+            atm_error::atm_message_validation_failed_default(format!(
                 "failed to parse sqlite mailbox metadata {field_name}: {error}"
             ))
         })
@@ -71,10 +68,10 @@ fn decode_metadata_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Metada
 fn parse_optional_message_id(
     raw: Option<String>,
     field_name: &str,
-) -> Result<Option<AtmMessageId>, AtmError> {
+) -> Result<Option<AtmMessageId>, Error> {
     raw.map(|value| {
         value.parse::<AtmMessageId>().map_err(|error| {
-            AtmError::validation(format!(
+            atm_error::atm_message_validation_failed_default(format!(
                 "failed to parse sqlite mailbox metadata {field_name}: {error}"
             ))
         })
@@ -82,10 +79,10 @@ fn parse_optional_message_id(
     .transpose()
 }
 
-fn parse_thread_mode(raw: Option<String>) -> Result<Option<ThreadMode>, AtmError> {
+fn parse_thread_mode(raw: Option<String>) -> Result<Option<ThreadMode>, Error> {
     raw.map(|value| {
         serde_json::from_str::<ThreadMode>(&format!("\"{value}\"")).map_err(|error| {
-            AtmError::validation(format!(
+            atm_error::atm_message_validation_failed_default(format!(
                 "failed to parse sqlite mailbox metadata thread_mode: {error}"
             ))
         })
@@ -93,10 +90,10 @@ fn parse_thread_mode(raw: Option<String>) -> Result<Option<ThreadMode>, AtmError
     .transpose()
 }
 
-fn parse_task_id(raw: Option<String>, message_key: &str) -> Result<Option<TaskId>, AtmError> {
+fn parse_task_id(raw: Option<String>, message_key: &str) -> Result<Option<TaskId>, Error> {
     raw.map(|value| {
         value.parse::<TaskId>().map_err(|error| {
-            AtmError::validation(format!(
+            atm_error::atm_message_validation_failed_default(format!(
                 "failed to parse sqlite mailbox metadata task_id for {message_key}: {error}"
             ))
         })
@@ -104,33 +101,33 @@ fn parse_task_id(raw: Option<String>, message_key: &str) -> Result<Option<TaskId
     .transpose()
 }
 
-fn parse_message_key(message_key: &str) -> Result<MessageKey, AtmError> {
+fn parse_message_key(message_key: &str) -> Result<MessageKey, Error> {
     MessageKey::new(message_key.to_string()).map_err(|error| {
-        AtmError::validation(format!(
-            "failed to parse sqlite mailbox metadata message key: {error}"
+        atm_error::atm_message_validation_failed_default(format!(
+            "failed to parse sqlite mailbox metadata message key: {}",
+            atm_error::render(&error)
         ))
     })
 }
 
-fn parse_from_agent(value: &str, message_key: &str) -> Result<AgentName, AtmError> {
+fn parse_from_agent(value: &str, message_key: &str) -> Result<AgentName, Error> {
     value.parse().map_err(|error| {
-        AtmError::validation(format!(
-            "failed to parse sqlite mailbox metadata from_agent for {message_key}: {error}"
+        atm_error::atm_message_validation_failed_default(format!(
+            "failed to parse sqlite mailbox metadata from_agent for {message_key}: {}",
+            atm_error::render(&error)
         ))
     })
 }
 
-fn parse_message_at(value: &str) -> Result<IsoTimestamp, AtmError> {
+fn parse_message_at(value: &str) -> Result<IsoTimestamp, Error> {
     value.parse::<IsoTimestamp>().map_err(|error| {
-        AtmError::validation(format!(
+        atm_error::atm_message_validation_failed_default(format!(
             "failed to parse sqlite mailbox metadata timestamp: {error}"
         ))
     })
 }
 
-fn decode_mailbox_metadata_row(
-    row: MetadataQueryRow,
-) -> Result<SqliteMailboxMetadataRow, AtmError> {
+fn decode_mailbox_metadata_row(row: MetadataQueryRow) -> Result<SqliteMailboxMetadataRow, Error> {
     let (
         message_key,
         message_id,
@@ -166,10 +163,12 @@ pub(crate) fn query_mailbox_metadata_rows(
     team: &TeamName,
     agent: &AgentName,
     limit: Option<usize>,
-) -> Result<Vec<SqliteMailboxMetadataRow>, AtmError> {
+) -> Result<Vec<SqliteMailboxMetadataRow>, Error> {
     db.with_connection(|connection| {
         let limit_i64 = limit.map(i64::try_from).transpose().map_err(|_| {
-            AtmError::validation("mailbox metadata limit exceeds sqlite i64 range".to_string())
+            atm_error::atm_message_validation_failed_default(
+                "mailbox metadata limit exceeds sqlite i64 range".to_string(),
+            )
         })?;
         // AD.20 keeps this query bounded to mailbox header data only. Full
         // durable message text is reloaded later, and only for surviving

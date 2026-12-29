@@ -26,7 +26,7 @@ use atm_core::boundary::{
     MessageReceivedHookSelector, PostSendEmissionPath, PromptTrigger, RosterEntry, TaskActor,
 };
 use atm_core::doctor::{DoctorQuery, DoctorReport};
-use atm_core::error::AtmError;
+
 use atm_core::observability::{
     AtmTelemetryExportFailure, AtmTelemetryExportHealth, AtmTelemetryExportState,
 };
@@ -73,8 +73,9 @@ impl AsyncMessageReceivedHookEmitter for AcceptingHook {
         &self,
         _dispatch: BuiltInPostSendDispatch,
         _deadline: RequestDeadline,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, AtmError>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>,
+    > {
         Box::pin(async { Ok(PostSendEmissionPath::QueuePull) })
     }
 }
@@ -204,7 +205,7 @@ impl Daemon {
             crate::replacement_handler::queue_wake_probe::take()
                 .expect("composition installed the test clock on its pump")
         });
-        let instance = ulid::Ulid::new();
+        let instance = ulid::Ulid::generate();
         // The loopback client admits only the recorded owning instance.
         std::fs::write(
             root.path()
@@ -261,7 +262,7 @@ impl Daemon {
         }
     }
 
-    pub async fn write(&self, request: WriteRequest) -> Result<ResponseEnvelope, AtmError> {
+    pub async fn write(&self, request: WriteRequest) -> Result<ResponseEnvelope, sc_error::Error> {
         self.client
             .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
             .await
@@ -351,7 +352,7 @@ impl Daemon {
         identities
     }
 
-    pub async fn shutdown(self) -> Result<(), AtmError> {
+    pub async fn shutdown(self) -> Result<(), sc_error::Error> {
         shutdown_replacement_daemon(self.running, &self.handler, self.workers).await
     }
 }
@@ -777,7 +778,7 @@ async fn running_daemon_exports_each_committed_task_event_to_the_collector() {
     let (Err(rejected) | Ok(ResponseEnvelope::Error(rejected))) = rejected else {
         panic!("closing an unknown task is refused: {rejected:?}");
     };
-    assert_eq!(rejected.code(), atm_core::error::AtmErrorCode::TaskNotFound);
+    assert_eq!(rejected.code(), atm_error::ATM_TASK_NOT_FOUND);
     let mut acked = daemon.request("sender", "recipient", "BD6-T2", None);
     acked.requires_ack = true;
     let message_id = sent_message_id(daemon.write(acked).await.expect("assign T2"));

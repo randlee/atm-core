@@ -6,7 +6,6 @@ use atm_core::boundary::{
     RosterStoreDoctorReport,
 };
 use atm_core::doctor::RuntimeDoctorPorts;
-use atm_core::error::AtmError;
 use atm_storage::contract::MessageStore as SharedMessageStore;
 
 #[derive(Clone)]
@@ -49,14 +48,14 @@ impl boundary::sealed::Sealed for DefaultMailStoreDoctor {}
 impl boundary::sealed::Sealed for DefaultRosterStoreDoctor {}
 
 impl MailStoreDoctor for DefaultMailStoreDoctor {
-    fn inspect_mail_store(&self) -> Result<MailStoreDoctorReport, AtmError> {
+    fn inspect_mail_store(&self) -> Result<MailStoreDoctorReport, sc_error::Error> {
         // This doctor has no backend-owned failure mode and reports no extra diagnostics.
         Ok(MailStoreDoctorReport::default())
     }
 }
 
 impl RosterStoreDoctor for DefaultRosterStoreDoctor {
-    fn inspect_roster_store(&self) -> Result<RosterStoreDoctorReport, AtmError> {
+    fn inspect_roster_store(&self) -> Result<RosterStoreDoctorReport, sc_error::Error> {
         // This doctor has no backend-owned failure mode and reports no extra diagnostics.
         Ok(RosterStoreDoctorReport::default())
     }

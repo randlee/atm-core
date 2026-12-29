@@ -1,8 +1,7 @@
 //! Transport-neutral values for the local analyst-query extension.
 
+use sc_error::Error;
 use std::time::Duration;
-
-use crate::error::AtmError;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnalystQueryValue {
@@ -25,5 +24,5 @@ pub trait AnalystQueryStore: Send + Sync {
         deadline: Duration,
         max_rows: usize,
         max_result_bytes: usize,
-    ) -> Result<Vec<AnalystQueryRow>, AtmError>;
+    ) -> Result<Vec<AnalystQueryRow>, Error>;
 }

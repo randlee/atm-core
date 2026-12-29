@@ -1,8 +1,7 @@
 //! Semantic hook names and phase ids shared by storage contracts and their callers.
 
+use sc_error::Error;
 use serde::{Deserialize, Serialize};
-
-use crate::error::AtmError;
 
 pub const CRON_NAME_MAX_BYTES: usize = 64;
 
@@ -12,9 +11,9 @@ pub const CRON_NAME_MAX_BYTES: usize = 64;
 pub struct CronName(String);
 
 impl CronName {
-    pub fn parse(value: &str) -> Result<Self, AtmError> {
+    pub fn parse(value: &str) -> Result<Self, Error> {
         if value.is_empty() || value.len() > CRON_NAME_MAX_BYTES {
-            return Err(AtmError::hook_module_invalid(
+            return Err(atm_error::atm_hook_module_invalid(
                 "name must contain 1..=64 bytes",
             ));
         }
@@ -27,10 +26,10 @@ impl CronName {
 }
 
 impl TryFrom<String> for CronName {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        Self::parse(&value).map_err(Into::into)
     }
 }
 
@@ -43,34 +42,6 @@ impl From<CronName> for String {
 impl std::fmt::Display for CronName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-#[cfg(test)]
-mod cron_name_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn cron_name_parse_bounds() {
-        assert_eq!(
-            CronName::parse("").unwrap_err().code(),
-            crate::error::AtmErrorCode::HookModuleInvalid
-        );
-        assert_eq!(
-            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES))
-                .unwrap()
-                .as_str()
-                .len(),
-            CRON_NAME_MAX_BYTES
-        );
-        assert_eq!(
-            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES + 1))
-                .unwrap_err()
-                .code(),
-            crate::error::AtmErrorCode::HookModuleInvalid
-        );
-        assert!(serde_json::from_value::<CronName>(json!("")).is_err());
     }
 }
 
@@ -115,11 +86,11 @@ impl HookName {
     }
 
     /// Accepts any of the eight hook names.
-    pub fn parse(name: &str) -> Result<Self, AtmError> {
+    pub fn parse(name: &str) -> Result<Self, Error> {
         if Self::ALL_HOOKS.contains(&name) {
             Ok(Self(name.to_owned()))
         } else {
-            Err(AtmError::hook_module_invalid(&format!(
+            Err(atm_error::atm_hook_module_invalid(format!(
                 "unknown hook name {name}; expected one of {}",
                 Self::ALL_HOOKS.join(", ")
             )))
@@ -127,12 +98,12 @@ impl HookName {
     }
 
     /// Accepts exactly the six task hooks; the register route's only validator.
-    pub fn parse_task_hook(name: &str) -> Result<Self, AtmError> {
+    pub fn parse_task_hook(name: &str) -> Result<Self, Error> {
         let hook = Self::parse(name)?;
         if Self::TASK_HOOKS.contains(&hook.as_str()) {
             Ok(hook)
         } else {
-            Err(AtmError::hook_module_invalid(&format!(
+            Err(atm_error::atm_hook_module_invalid(format!(
                 "{name} is not a task hook; expected one of {}",
                 Self::TASK_HOOKS.join(", ")
             )))
@@ -175,10 +146,10 @@ impl TaskHook {
 }
 
 impl TryFrom<String> for HookName {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        Self::parse(&value).map_err(Into::into)
     }
 }
 
@@ -200,14 +171,14 @@ impl std::fmt::Display for HookName {
 pub struct PhaseId(String);
 
 impl PhaseId {
-    pub fn parse(value: &str) -> Result<Self, AtmError> {
+    pub fn parse(value: &str) -> Result<Self, Error> {
         if is_phase_id(value) {
             Ok(Self(value.to_owned()))
         } else {
-            Err(AtmError::validation_with_recovery(
-                format!("phase id {value} must match ^[a-z][a-z0-9-]{{0,31}}$"),
-                "use a lowercase phase id such as bk or bk-2",
+            Err(atm_error::atm_message_validation_failed(format!(
+                "phase id {value} must match ^[a-z][a-z0-9-]{{0,31}}$"
             ))
+            .with_hint("use a lowercase phase id such as bk or bk-2"))
         }
     }
 
@@ -227,10 +198,10 @@ fn is_phase_id(value: &str) -> bool {
 }
 
 impl TryFrom<String> for PhaseId {
-    type Error = AtmError;
+    type Error = atm_error::Rendered;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        Self::parse(&value).map_err(Into::into)
     }
 }
 
@@ -243,5 +214,43 @@ impl From<PhaseId> for String {
 impl std::fmt::Display for PhaseId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod cron_name_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cron_name_parse_bounds() {
+        assert_eq!(
+            CronName::parse("").unwrap_err().code(),
+            atm_error::ATM_HOOK_MODULE_INVALID
+        );
+        assert_eq!(
+            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES))
+                .unwrap()
+                .as_str()
+                .len(),
+            CRON_NAME_MAX_BYTES
+        );
+        assert_eq!(
+            CronName::parse(&"n".repeat(CRON_NAME_MAX_BYTES + 1))
+                .unwrap_err()
+                .code(),
+            atm_error::ATM_HOOK_MODULE_INVALID
+        );
+        assert!(serde_json::from_value::<CronName>(json!("")).is_err());
+    }
+
+    #[test]
+    fn phase_id_serde_error_preserves_recovery() {
+        let error = serde_json::from_str::<PhaseId>("\"Invalid\"").expect_err("invalid phase");
+        assert!(
+            error
+                .to_string()
+                .contains("Recovery: use a lowercase phase id such as bk or bk-2")
+        );
     }
 }

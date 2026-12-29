@@ -3,14 +3,14 @@
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 
 use atm_core::types::HostName;
-use atm_storage::{AtmError, TrustedPeer};
+use atm_storage::TrustedPeer;
 
 use super::peer_resolution_error;
 
 pub(super) fn resolve_trusted_ipv4(
     target_ip: Ipv4Addr,
     peers: &[TrustedPeer],
-) -> std::result::Result<HostName, AtmError> {
+) -> std::result::Result<HostName, sc_error::Error> {
     resolve_trusted_ipv4_with_lookup(target_ip, peers, |peer| {
         let authority = (peer.host.as_str(), peer.https_port.get());
         authority
@@ -28,8 +28,8 @@ pub(super) fn resolve_trusted_ipv4(
 pub(super) fn resolve_trusted_ipv4_with_lookup(
     target_ip: Ipv4Addr,
     peers: &[TrustedPeer],
-    lookup: impl Fn(&TrustedPeer) -> std::result::Result<Vec<IpAddr>, AtmError>,
-) -> std::result::Result<HostName, AtmError> {
+    lookup: impl Fn(&TrustedPeer) -> std::result::Result<Vec<IpAddr>, sc_error::Error>,
+) -> std::result::Result<HostName, sc_error::Error> {
     const MAX_ENABLED_PEER_LOOKUPS: usize = 32;
 
     let enabled_peers: Vec<&TrustedPeer> = peers.iter().filter(|peer| peer.enabled).collect();
@@ -64,7 +64,7 @@ pub(super) fn resolve_trusted_ipv4_with_lookup(
 pub(super) fn resolve_trusted_host(
     raw_host: &str,
     peers: &[TrustedPeer],
-) -> std::result::Result<Option<HostName>, AtmError> {
+) -> std::result::Result<Option<HostName>, sc_error::Error> {
     let exact_or_local = |host: &HostName| {
         let canonical_lower = host.as_str().to_ascii_lowercase();
         host.as_str().eq_ignore_ascii_case(raw_host)

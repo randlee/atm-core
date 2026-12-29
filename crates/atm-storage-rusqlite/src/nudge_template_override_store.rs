@@ -1,11 +1,11 @@
 use crate::shared_db::SharedDb;
-use atm_storage::error::AtmError;
 use atm_storage::types::{IsoTimestamp, TeamName};
 use atm_storage::{
     BuiltInNudgeTemplateKind, NudgeTemplateOverrideStore, StaleNudgeTemplateOverrideKind,
     TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow,
 };
 use rusqlite::{OptionalExtension, params};
+use sc_error::Error;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -25,7 +25,7 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
     fn list_stale_template_override_kinds(
         &self,
         team: &TeamName,
-    ) -> Result<Vec<StaleNudgeTemplateOverrideKind>, AtmError> {
+    ) -> Result<Vec<StaleNudgeTemplateOverrideKind>, Error> {
         let db = Arc::clone(&self.db);
         let team_key = team.clone();
         self.db.read(move |connection| {
@@ -69,7 +69,7 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
         &self,
         team: &TeamName,
         kind: BuiltInNudgeTemplateKind,
-    ) -> Result<Option<TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Option<TeamNudgeTemplateOverrideRow>, Error> {
         let db = Arc::clone(&self.db);
         let team_key = team.clone();
         self.db.read(move |connection| {
@@ -107,7 +107,7 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
     fn list_template_overrides(
         &self,
         team: &TeamName,
-    ) -> Result<Vec<TeamNudgeTemplateOverrideRow>, AtmError> {
+    ) -> Result<Vec<TeamNudgeTemplateOverrideRow>, Error> {
         let db = Arc::clone(&self.db);
         let team_key = team.clone();
         self.db.read(move |connection| {
@@ -152,9 +152,9 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
         team: &TeamName,
         kind: BuiltInNudgeTemplateKind,
         template_body: &str,
-    ) -> Result<TeamNudgeTemplateOverrideRow, AtmError> {
+    ) -> Result<TeamNudgeTemplateOverrideRow, Error> {
         if template_body.trim().is_empty() {
-            return Err(AtmError::empty_nudge_template_body());
+            return Err(atm_error::atm_nudge_template_body_empty());
         }
         let updated_at = IsoTimestamp::now();
         let updated_at_raw = updated_at.to_string();
@@ -189,7 +189,7 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
         &self,
         team: &TeamName,
         kind: BuiltInNudgeTemplateKind,
-    ) -> Result<TeamNudgeTemplateOverrideRow, AtmError> {
+    ) -> Result<TeamNudgeTemplateOverrideRow, Error> {
         let updated_at = IsoTimestamp::now();
         let updated_at_raw = updated_at.to_string();
         self.db.with_connection(|connection| {
@@ -217,7 +217,7 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
         })
     }
 
-    fn clear_template_override(&self, team: &TeamName, kind: &str) -> Result<bool, AtmError> {
+    fn clear_template_override(&self, team: &TeamName, kind: &str) -> Result<bool, Error> {
         self.db.with_connection(|connection| {
             connection
                 .execute(
@@ -234,9 +234,9 @@ impl NudgeTemplateOverrideStore for SqliteNudgeTemplateOverrideStore {
     }
 }
 
-fn parse_updated_at(raw: String) -> Result<IsoTimestamp, AtmError> {
+fn parse_updated_at(raw: String) -> Result<IsoTimestamp, Error> {
     raw.parse::<IsoTimestamp>().map_err(|error| {
-        AtmError::validation(format!(
+        atm_error::atm_message_validation_failed_default(format!(
             "failed to parse team_nudge_template_overrides.updated_at `{raw}`: {error}"
         ))
     })
@@ -245,7 +245,7 @@ fn parse_updated_at(raw: String) -> Result<IsoTimestamp, AtmError> {
 fn normalize_loaded_override_mode(
     mode: String,
     template_body: String,
-) -> Result<TeamNudgeTemplateOverrideMode, AtmError> {
+) -> Result<TeamNudgeTemplateOverrideMode, Error> {
     match mode.as_str() {
         "override" => {
             if template_body.trim().is_empty() {
@@ -254,7 +254,7 @@ fn normalize_loaded_override_mode(
             Ok(TeamNudgeTemplateOverrideMode::Override { template_body })
         }
         "disabled" => Ok(TeamNudgeTemplateOverrideMode::Disabled),
-        _ => Err(AtmError::validation(format!(
+        _ => Err(atm_error::atm_message_validation_failed_default(format!(
             "failed to parse team_nudge_template_overrides.mode `{mode}`"
         ))),
     }
@@ -468,10 +468,7 @@ mod tests {
             )
             .expect_err("empty override");
 
-        assert_eq!(
-            error.code(),
-            atm_storage::error_codes::AtmErrorCode::EmptyNudgeTemplateBody
-        );
+        assert!(error.is(atm_error::ATM_NUDGE_TEMPLATE_BODY_EMPTY));
     }
 
     #[test]

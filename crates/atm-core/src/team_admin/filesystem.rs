@@ -6,19 +6,19 @@ use serde_json::json;
 use tracing::warn;
 
 use super::BackupOutcome;
-use crate::error::{AtmError, AtmErrorCode};
 use crate::persistence;
 use atm_storage::RosterStore;
+use sc_error::Error;
 
 pub(super) fn backup_team_from_roster_store(
     roster_store: &dyn RosterStore,
     request: super::BackupRequest,
-) -> Result<BackupOutcome, AtmError> {
+) -> Result<BackupOutcome, Error> {
     let team_dir = crate::home::team_dir_from_home(&request.home_dir, &request.team)?;
 
     let backup_dir = backup_root_from_home(&request.home_dir, &request.team)?.join(timestamp_dir());
     fs::create_dir_all(backup_dir.join("inboxes")).map_err(|error| {
-        AtmError::file_policy(format!(
+        atm_error::atm_file_policy_rejected(format!(
             "failed to create backup directory {}: {error}",
             backup_dir.display()
         ))
@@ -47,14 +47,14 @@ pub(super) fn backup_team_from_roster_store(
     })
 }
 
-pub(super) fn ensure_inbox_exists(inbox_path: &Path) -> Result<bool, AtmError> {
+pub(super) fn ensure_inbox_exists(inbox_path: &Path) -> Result<bool, Error> {
     if inbox_path.exists() {
         return Ok(false);
     }
 
     if let Some(parent) = inbox_path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
-            AtmError::mailbox_write(format!(
+            atm_error::atm_mailbox_write_failed(format!(
                 "failed to create inbox directory {}: {error}",
                 parent.display()
             ))
@@ -66,7 +66,7 @@ pub(super) fn ensure_inbox_exists(inbox_path: &Path) -> Result<bool, AtmError> {
         .create_new(true)
         .open(inbox_path)
         .map_err(|error| {
-            AtmError::mailbox_write(format!(
+            atm_error::atm_mailbox_write_failed(format!(
                 "failed to create inbox {}: {error}",
                 inbox_path.display()
             ))
@@ -77,7 +77,7 @@ pub(super) fn ensure_inbox_exists(inbox_path: &Path) -> Result<bool, AtmError> {
 pub(super) fn backup_root_from_home(
     home_dir: &Path,
     team: &crate::types::TeamName,
-) -> Result<PathBuf, AtmError> {
+) -> Result<PathBuf, Error> {
     Ok(teams_root_from_home(home_dir, team)?
         .join(".backups")
         .join(team.as_str()))
@@ -86,14 +86,11 @@ pub(super) fn backup_root_from_home(
 pub(super) fn tasks_dir_from_home(
     home_dir: &Path,
     team: &crate::types::TeamName,
-) -> Result<PathBuf, AtmError> {
+) -> Result<PathBuf, Error> {
     Ok(home_dir.join(".claude").join("tasks").join(team.as_str()))
 }
 
-fn teams_root_from_home(
-    home_dir: &Path,
-    team: &crate::types::TeamName,
-) -> Result<PathBuf, AtmError> {
+fn teams_root_from_home(home_dir: &Path, team: &crate::types::TeamName) -> Result<PathBuf, Error> {
     let mut path = crate::home::team_dir_from_home(home_dir, team)?;
     path.pop();
     Ok(path)
@@ -112,17 +109,17 @@ fn write_roster_audit_snapshot(
     backup_dir: &Path,
     roster_store: &dyn RosterStore,
     team: &crate::types::TeamName,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let roster = super::projection::load_team_roster(roster_store, team)?;
     let bytes = serde_json::to_vec_pretty(&json!({
         "team": team,
         "members": roster,
     }))
-    .map_err(AtmError::from)?;
+    .map_err(atm_error::json_error)?;
     persistence::atomic_write_bytes(
         &backup_dir.join("atm-roster.json"),
         &bytes,
-        AtmErrorCode::FilePolicyRejected,
+        atm_error::ATM_FILE_POLICY_REJECTED,
         "ATM roster backup snapshot",
         "Check backup directory permissions and retry the backup.",
     )
@@ -131,8 +128,8 @@ fn write_roster_audit_snapshot(
 pub(super) fn read_directory(
     path: &Path,
     skipped: &mut usize,
-    on_error: impl FnOnce(std::io::Error) -> AtmError,
-) -> Result<Vec<fs::DirEntry>, AtmError> {
+    on_error: impl FnOnce(std::io::Error) -> Error,
+) -> Result<Vec<fs::DirEntry>, Error> {
     let entries = fs::read_dir(path).map_err(on_error)?;
     #[cfg(test)]
     let entries = {
@@ -193,7 +190,7 @@ pub(super) fn copy_regular_files<F>(
     dst: &Path,
     include: F,
     skipped: &mut usize,
-) -> Result<Vec<PathBuf>, AtmError>
+) -> Result<Vec<PathBuf>, Error>
 where
     F: Fn(&str) -> bool,
 {
@@ -201,13 +198,13 @@ where
         return Ok(Vec::new());
     }
     fs::create_dir_all(dst).map_err(|error| {
-        AtmError::file_policy(format!(
+        atm_error::atm_file_policy_rejected(format!(
             "failed to create destination directory {}: {error}",
             dst.display()
         ))
     })?;
     let mut entries = read_directory(src, skipped, |error| {
-        AtmError::file_policy(format!(
+        atm_error::atm_file_policy_rejected(format!(
             "failed to read source directory {}: {error}",
             src.display()
         ))
@@ -222,7 +219,7 @@ where
         let from = entry.path();
         let to = dst.join(entry.file_name());
         fs::copy(&from, &to).map_err(|error| {
-            AtmError::file_policy(format!(
+            atm_error::atm_file_policy_rejected(format!(
                 "failed to copy {} to {}: {error}",
                 from.display(),
                 to.display()

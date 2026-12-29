@@ -2,22 +2,24 @@
 
 use super::pipeline::{TerminalHerdrEscalationOutcome, write_mail_with_runtime};
 use crate::boundary::{self, MemberKey};
-use crate::error::AtmError;
 use crate::observability::ObservabilityPort;
 use crate::send::{NudgeMode, SendMessageSource, WriteRequest};
 use crate::service_runtime::LocalServiceRuntime;
 use crate::types::{AgentName, IsoTimestamp, TeamName};
+use sc_error::Error;
 
 pub(super) fn terminal_episode(
     runtime: &atm_storage::RosterRuntimeObservation,
-) -> Result<(&'static str, IsoTimestamp), AtmError> {
+) -> Result<(&'static str, IsoTimestamp), Error> {
     let started_at = runtime.state_changed_at.ok_or_else(|| {
-        AtmError::validation("Herdr escalation admission requires a runtime episode epoch")
+        atm_error::atm_message_validation_failed_default(
+            "Herdr escalation admission requires a runtime episode epoch",
+        )
     })?;
     match runtime.state {
         crate::protocol::RuntimeMemberState::Blocked => Ok(("blocked", started_at)),
         crate::protocol::RuntimeMemberState::Offline => Ok(("offline", started_at)),
-        _ => Err(AtmError::validation(
+        _ => Err(atm_error::atm_message_validation_failed_default(
             "Herdr escalation admission requires blocked or offline runtime state",
         )),
     }
@@ -30,10 +32,10 @@ pub(super) fn terminal_escalation_details(
     team: &TeamName,
     state_name: &str,
     started_at: IsoTimestamp,
-) -> Result<(Vec<crate::address::AgentAddress>, String, String), AtmError> {
+) -> Result<(Vec<crate::address::AgentAddress>, String, String), Error> {
     let tasks = task_store.open_tasks(source_member)?;
     if tasks.is_empty() {
-        return Err(AtmError::validation(
+        return Err(atm_error::atm_message_validation_failed_default(
             "Herdr escalation admission requires an authoritative open task",
         ));
     }
@@ -59,7 +61,7 @@ pub(super) fn terminal_escalation_recipients(
     task_store: &dyn atm_storage::TaskStore,
     team: &TeamName,
     roster: &atm_storage::RosterSnapshot,
-) -> Result<Vec<crate::address::AgentAddress>, AtmError> {
+) -> Result<Vec<crate::address::AgentAddress>, Error> {
     let leads: Vec<_> = roster
         .members
         .iter()
@@ -103,7 +105,7 @@ pub(super) fn write_terminal_escalations(
     mail: TerminalEscalationMail,
     observability: &dyn ObservabilityPort,
     runtime: &LocalServiceRuntime,
-) -> Result<TerminalHerdrEscalationOutcome, AtmError> {
+) -> Result<TerminalHerdrEscalationOutcome, Error> {
     let mut outcome = TerminalHerdrEscalationOutcome::default();
     for recipient in recipients {
         let recipient_name = recipient.agent().clone();
@@ -136,7 +138,7 @@ pub(super) fn write_terminal_escalations(
                 .push((recipient_name, written.persisted_message_id())),
             Err(error) => {
                 outcome.recipients_failed = outcome.recipients_failed.saturating_add(1);
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "terminal_escalation_mail_write", outcome = "failed", recipient = %recipient, error = %error, "Terminal escalation recipient write failed");
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "terminal_escalation_mail_write", outcome = "failed", recipient = %recipient, error = %atm_error::render(&error), "Terminal escalation recipient write failed");
             }
         }
     }
@@ -149,7 +151,7 @@ fn terminal_recipient_already_reported(
     recipient: &AgentName,
     summary: &str,
     started_at: IsoTimestamp,
-) -> Result<bool, AtmError> {
+) -> Result<bool, Error> {
     let messages = runtime
         .message_store
         .list_messages(&atm_storage::MessageQuery {

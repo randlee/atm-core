@@ -11,8 +11,8 @@ use crate::schema_support::{
     TableRebuildPlan, TableRebuildView, rebuild_table, run_within_foreign_keys_toggle,
 };
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
-use atm_storage::error::AtmError;
 use rusqlite::{Transaction, TransactionBehavior};
+use sc_error::Error;
 use std::time::Instant;
 
 /// Canonical `mail_messages` table DDL, parameterized by its `CREATE` clause.
@@ -125,7 +125,7 @@ const MAIL_MESSAGES_INDEX_DDL: &str = mail_messages_index_ddl!();
 pub(crate) fn ensure_mail_messages_message_text_nullable(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     use rusqlite::OptionalExtension;
 
     let legacy_not_null = connection
@@ -161,7 +161,7 @@ pub(crate) fn ensure_mail_messages_message_text_nullable(
 fn rebuild_mail_messages_with_nullable_message_text(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let started = Instant::now();
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -215,7 +215,7 @@ fn rebuild_mail_messages_with_nullable_message_text(
 fn restore_decomposed_messages_view(
     transaction: &Transaction<'_>,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     crate::template_catalog_schema::ensure_schema_in_transaction(transaction, target)
 }
 
@@ -589,11 +589,10 @@ INSERT INTO mail_message_states(
         let failure = ensure_schema(&mut connection, &target)
             .expect_err("a blocked rebuild must surface as an error");
         assert!(
-            failure
-                .message()
+            atm_error::render(&failure)
                 .contains("failed to create the rebuilt mail_messages table"),
             "the failing stage must be identifiable: {}",
-            failure.message()
+            atm_error::render(&failure)
         );
 
         assert_eq!(
@@ -630,9 +629,9 @@ INSERT INTO mail_message_states(
         let failure = ensure_schema(&mut connection, &target)
             .expect_err("an unknown legacy column must block the rebuild");
         assert!(
-            failure.message().contains("operator_annotation"),
+            atm_error::render(&failure).contains("operator_annotation"),
             "the error must name the column that would be dropped: {}",
-            failure.message()
+            atm_error::render(&failure)
         );
 
         assert_eq!(message_text_notnull(&connection), 1);

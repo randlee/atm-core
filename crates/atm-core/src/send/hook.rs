@@ -7,10 +7,10 @@ use crate::boundary::{
     TaskClosedOutcome, TaskTransition, built_in_nudge_template_kind_from_post_send_event,
 };
 use crate::delivery_policy::DeliveryRecipientSnapshot;
-use crate::error::AtmError;
 use crate::send::NudgeMode;
 use crate::service_runtime::RetainedServiceRuntime;
 use crate::types::TaskId;
+use sc_error::Error;
 
 /// Builds the built-in receiver dispatch planned after a durable write.
 ///
@@ -22,7 +22,7 @@ pub(crate) fn build_built_in_dispatch<R>(
     delivery_snapshot: &DeliveryRecipientSnapshot,
     event: &PostSendHookEvent,
     nudge_mode: NudgeMode,
-) -> Result<Option<BuiltInPostSendDispatch>, AtmError>
+) -> Result<Option<BuiltInPostSendDispatch>, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
 {
@@ -37,7 +37,7 @@ pub(crate) fn build_built_in_dispatch_with_open_tasks<R>(
     event: &PostSendHookEvent,
     nudge_mode: NudgeMode,
     open_tasks: &[TaskId],
-) -> Result<Option<BuiltInPostSendDispatch>, AtmError>
+) -> Result<Option<BuiltInPostSendDispatch>, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
 {
@@ -109,7 +109,7 @@ fn build_herdr_dispatch<R>(
     event: &PostSendHookEvent,
     kind: NudgeKind,
     open_tasks: &[TaskId],
-) -> Result<Option<BuiltInPostSendDispatch>, AtmError>
+) -> Result<Option<BuiltInPostSendDispatch>, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
 {
@@ -165,7 +165,7 @@ fn render_built_in_nudge_for_dispatch<R>(
     event: &PostSendHookEvent,
     delivery_kind: NudgeKind,
     open_tasks: &[TaskId],
-) -> Result<Option<String>, AtmError>
+) -> Result<Option<String>, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
 {
@@ -178,7 +178,7 @@ where
                 recipient = %event.recipient,
                 recipient_team = %event.recipient_team,
                 message_id = %event.message_id,
-                %error,
+                error = %atm_error::render(&error),
                 "failed to load built-in nudge template override; falling back to default"
             );
             None
@@ -195,7 +195,7 @@ pub(crate) fn post_send_event_from_message(
     recipient: &ResolvedRecipient,
     message: &crate::delivery_plan::LogicalMessage,
     recipient_pane_id: Option<&crate::types::PaneId>,
-) -> Result<PostSendHookEvent, AtmError> {
+) -> Result<PostSendHookEvent, Error> {
     Ok(PostSendHookEvent {
         sender: message.envelope.from.clone(),
         sender_chat_id: message.envelope.source_chat_id.clone(),

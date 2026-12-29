@@ -13,7 +13,6 @@ use atm_core::boundary::{
     BuiltInPostSendDispatch, DeliveryReceipt, GraftNudgeTarget, MessageReceivedHookEmitter,
     PostSendBuiltInTarget,
 };
-use atm_core::error::{AtmError, AtmErrorCode};
 use atm_core::graft::{
     GRAFT_RECEIVER_ACCEPT_POLL_INTERVAL, GraftPostSendResponse, GraftReceiverListener,
     GraftReceiverRequest,
@@ -70,7 +69,7 @@ const GRAFT_RECEIVER_RECOVERY_WARN_MAX_DELAY: Duration = Duration::from_secs(30)
 const MAX_HOST_NUDGE_HELPERS: usize = 8;
 
 type ReceiveLoopJoinHelper = (
-    Receiver<Result<(), AtmError>>,
+    Receiver<Result<(), sc_error::Error>>,
     JoinHandle<()>,
     std::thread::ThreadId,
 );
@@ -202,7 +201,7 @@ impl ReceiverReadyLatch {
     }
 
     #[cfg(test)]
-    pub(crate) fn signal_listening(&self) -> Result<(), AtmError> {
+    pub(crate) fn signal_listening(&self) -> Result<(), sc_error::Error> {
         signal_ready_sender(
             self.ready_tx
                 .as_ref()
@@ -213,34 +212,28 @@ impl ReceiverReadyLatch {
     pub(crate) fn wait_until_listening(
         &self,
         timeout: std::time::Duration,
-    ) -> Result<(), AtmError> {
+    ) -> Result<(), sc_error::Error> {
         match self.ready_rx.recv_timeout(timeout) {
             Ok(()) => Ok(()),
-            Err(RecvTimeoutError::Timeout) => Err(AtmError::new(
-                AtmErrorCode::WaitTimeout,
-                format!(
-                    "graft receiver readiness was not signaled within {timeout:?}; the receive \
+            Err(RecvTimeoutError::Timeout) => Err(atm_error::atm_wait_timeout(format!(
+                "graft receiver readiness was not signaled within {timeout:?}; the receive \
                      loop is still running and has not bound its loopback endpoint"
-                ),
-            )),
-            Err(RecvTimeoutError::Disconnected) => Err(AtmError::new(
-                AtmErrorCode::InternalError,
+            ))),
+            Err(RecvTimeoutError::Disconnected) => Err(atm_error::atm_internal_error(
                 "graft receive loop exited before signaling readiness",
             )),
         }
     }
 }
 
-fn signal_ready_sender(ready_tx: &SyncSender<()>) -> Result<(), AtmError> {
+fn signal_ready_sender(ready_tx: &SyncSender<()>) -> Result<(), sc_error::Error> {
     ready_tx.try_send(()).map_err(|error| match error {
-        TrySendError::Full(()) => AtmError::new(
-            AtmErrorCode::InternalError,
-            "graft receiver readiness was signaled more than once",
-        ),
-        TrySendError::Disconnected(()) => AtmError::new(
-            AtmErrorCode::InternalError,
-            "graft receiver readiness latch is unavailable",
-        ),
+        TrySendError::Full(()) => {
+            atm_error::atm_internal_error("graft receiver readiness was signaled more than once")
+        }
+        TrySendError::Disconnected(()) => {
+            atm_error::atm_internal_error("graft receiver readiness latch is unavailable")
+        }
     })
 }
 
@@ -279,7 +272,7 @@ struct BoundedHostNudgeInjector {
 }
 
 impl crate::HostNudgeInjector for BoundedHostNudgeInjector {
-    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), AtmError> {
+    fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), sc_error::Error> {
         let helper_permit = acquire_host_nudge_helper_permit(&self.helper_budget)?;
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         spawn_host_nudge_helper(
@@ -346,15 +339,12 @@ impl BoundedHostNudgeInjector {
 
 fn acquire_host_nudge_helper_permit(
     helper_budget: &Arc<HelperThreadBudget>,
-) -> Result<HelperThreadPermit, AtmError> {
+) -> Result<HelperThreadPermit, sc_error::Error> {
     helper_budget.try_acquire().ok_or_else(|| {
-        let error = AtmError::new(
-            AtmErrorCode::WaitTimeout,
-            format!(
-                "graft host nudge helper budget is exhausted at {} in-flight helpers",
-                helper_budget.max_inflight()
-            ),
-        );
+        let error = atm_error::atm_wait_timeout(format!(
+            "graft host nudge helper budget is exhausted at {} in-flight helpers",
+            helper_budget.max_inflight()
+        ));
         warn_host_nudge_result("helper_budget_exhausted", &error, helper_budget, None);
         error
     })
@@ -364,9 +354,9 @@ fn spawn_host_nudge_helper(
     injector: Arc<dyn HostNudgeInjector>,
     nudge: HostNudge,
     helper_permit: HelperThreadPermit,
-    result_tx: SyncSender<Result<(), AtmError>>,
+    result_tx: SyncSender<Result<(), sc_error::Error>>,
     #[cfg(test)] wait: ResultWait,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     thread::Builder::new()
         .name("atm-graft-host-nudge".to_string())
         .spawn(move || {
@@ -385,18 +375,17 @@ fn spawn_host_nudge_helper(
         })
         .map(|_| ())
         .map_err(|_source| {
-            AtmError::new(
-                AtmErrorCode::InternalError,
+            atm_error::atm_internal_error(
                 "failed to spawn graft host nudge helper",
             )
         })
 }
 
 fn receive_host_nudge_result(
-    result_rx: Receiver<Result<(), AtmError>>,
+    result_rx: Receiver<Result<(), sc_error::Error>>,
     helper_budget: &Arc<HelperThreadBudget>,
     #[cfg(test)] wait: ResultWait,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     #[cfg(test)]
     let received = wait.receive(result_rx);
     #[cfg(not(test))]
@@ -409,27 +398,20 @@ fn receive_host_nudge_result(
             #[cfg(not(test))]
             let timeout_ms = Some(HOST_NUDGE_INJECTION_DEADLINE.as_millis());
             #[cfg(test)]
-            let error = AtmError::new(
-                AtmErrorCode::WaitTimeout,
-                format!(
-                    "graft host nudge injection exceeded the {}ms delivery deadline",
-                    timeout_ms.expect("bounded timeout")
-                ),
-            );
+            let error = atm_error::atm_wait_timeout(format!(
+                "graft host nudge injection exceeded the {}ms delivery deadline",
+                timeout_ms.expect("bounded timeout")
+            ));
             #[cfg(not(test))]
-            let error = AtmError::new(
-                AtmErrorCode::WaitTimeout,
-                format!(
-                    "graft host nudge injection exceeded the {:?} delivery deadline",
-                    HOST_NUDGE_INJECTION_DEADLINE
-                ),
-            );
+            let error = atm_error::atm_wait_timeout(format!(
+                "graft host nudge injection exceeded the {:?} delivery deadline",
+                HOST_NUDGE_INJECTION_DEADLINE
+            ));
             warn_host_nudge_result("timeout", &error, helper_budget, timeout_ms);
             Err(error)
         }
         Err(RecvTimeoutError::Disconnected) => {
-            let error = AtmError::new(
-                AtmErrorCode::InternalError,
+            let error = atm_error::atm_internal_error(
                 "graft host nudge helper disconnected before returning a delivery result",
             );
             warn_host_nudge_result("disconnected", &error, helper_budget, None);
@@ -442,9 +424,9 @@ fn spawn_host_cron_nudge_helper(
     injector: Arc<dyn HostNudgeInjector>,
     nudge: HostCronNudge,
     helper_permit: HelperThreadPermit,
-    result_tx: SyncSender<Result<DeliveryReceipt, AtmError>>,
+    result_tx: SyncSender<Result<DeliveryReceipt, sc_error::Error>>,
     #[cfg(test)] wait: ResultWait,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     thread::Builder::new()
         .name("atm-graft-host-cron-nudge".to_string())
         .spawn(move || {
@@ -463,15 +445,14 @@ fn spawn_host_cron_nudge_helper(
         })
         .map(|_| ())
         .map_err(|_source| {
-            AtmError::new(
-                AtmErrorCode::InternalError,
+            atm_error::atm_internal_error(
                 "failed to spawn graft host cron nudge helper",
             )
         })
 }
 
 fn receive_host_cron_nudge_result(
-    result_rx: Receiver<Result<DeliveryReceipt, AtmError>>,
+    result_rx: Receiver<Result<DeliveryReceipt, sc_error::Error>>,
     helper_budget: &Arc<HelperThreadBudget>,
     #[cfg(test)] wait: ResultWait,
 ) -> DeliveryReceipt {
@@ -485,8 +466,7 @@ fn receive_host_cron_nudge_result(
         Err(RecvTimeoutError::Timeout) => {
             warn_host_nudge_result(
                 "cron_timeout",
-                &AtmError::new(
-                    AtmErrorCode::WaitTimeout,
+                &atm_error::atm_wait_timeout(
                     "graft host cron nudge injection exceeded its delivery deadline",
                 ),
                 helper_budget,
@@ -506,8 +486,7 @@ fn receive_host_cron_nudge_result(
         Err(RecvTimeoutError::Disconnected) => {
             warn_host_nudge_result(
                 "cron_disconnected",
-                &AtmError::new(
-                    AtmErrorCode::InternalError,
+                &atm_error::atm_internal_error(
                     "graft host cron nudge helper disconnected before returning a receipt",
                 ),
                 helper_budget,
@@ -524,7 +503,7 @@ fn unknown_cron_receipt(reason: &'static str) -> DeliveryReceipt {
 
 fn warn_host_nudge_result(
     outcome: &'static str,
-    error: &AtmError,
+    error: &sc_error::Error,
     helper_budget: &Arc<HelperThreadBudget>,
     timeout_ms: Option<u128>,
 ) {
@@ -535,13 +514,15 @@ fn warn_host_nudge_result(
         timeout_ms,
         helper_budget_max = helper_budget.max_inflight(),
         helper_budget_inflight = helper_budget.inflight(),
-        error_code = %error.code(),
-        error_message = %error.message(),
+        error_code = %error.fields().code,
+        error_message = %atm_error::render(error),
         "graft host nudge helper error"
     );
 }
 
-pub(crate) fn load_graft_config(workspace_root: &Path) -> Result<Option<GraftConfig>, AtmError> {
+pub(crate) fn load_graft_config(
+    workspace_root: &Path,
+) -> Result<Option<GraftConfig>, sc_error::Error> {
     let config = atm_core::load_atm_config(workspace_root)?;
     Ok(config.map(|config| config.graft))
 }
@@ -552,20 +533,24 @@ pub(crate) fn load_graft_config(workspace_root: &Path) -> Result<Option<GraftCon
 // holding a lock across cross-boundary calls.
 type SharedSessionSnapshot = Arc<RwLock<SessionSnapshot>>;
 
-pub(crate) fn read_snapshot(snapshot: &SharedSessionSnapshot) -> Result<SessionSnapshot, AtmError> {
+pub(crate) fn read_snapshot(
+    snapshot: &SharedSessionSnapshot,
+) -> Result<SessionSnapshot, sc_error::Error> {
     snapshot
         .read()
         .map(|snapshot| snapshot.clone())
-        .map_err(|_| AtmError::daemon_unavailable("graft session snapshot lock poisoned"))
+        .map_err(|_| {
+            atm_error::atm_daemon_unavailable_default("graft session snapshot lock poisoned")
+        })
 }
 
 fn write_snapshot(
     snapshot: &SharedSessionSnapshot,
     state: GraftSessionState,
-) -> Result<(), AtmError> {
-    let mut snapshot = snapshot
-        .write()
-        .map_err(|_| AtmError::daemon_unavailable("graft session snapshot lock poisoned"))?;
+) -> Result<(), sc_error::Error> {
+    let mut snapshot = snapshot.write().map_err(|_| {
+        atm_error::atm_daemon_unavailable_default("graft session snapshot lock poisoned")
+    })?;
     snapshot.state = state;
     Ok(())
 }
@@ -574,7 +559,7 @@ pub(crate) fn set_session_state(
     snapshot: &SharedSessionSnapshot,
     state: GraftSessionState,
     observability: &dyn GraftObservability,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     write_snapshot(snapshot, state)?;
     observability.session_state_changed(&read_snapshot(snapshot)?);
     Ok(())
@@ -645,8 +630,8 @@ thread_local! {
 }
 
 pub(crate) fn join_receive_loop_with_deadline(
-    join_handle: JoinHandle<Result<(), AtmError>>,
-) -> Result<(), AtmError> {
+    join_handle: JoinHandle<Result<(), sc_error::Error>>,
+) -> Result<(), sc_error::Error> {
     let (result_rx, join_helper, join_helper_thread_id) =
         spawn_receive_loop_join_helper(join_handle)?;
     #[cfg(test)]
@@ -666,8 +651,8 @@ pub(crate) fn join_receive_loop_with_deadline(
 }
 
 fn spawn_receive_loop_join_helper(
-    join_handle: JoinHandle<Result<(), AtmError>>,
-) -> Result<ReceiveLoopJoinHelper, AtmError> {
+    join_handle: JoinHandle<Result<(), sc_error::Error>>,
+) -> Result<ReceiveLoopJoinHelper, sc_error::Error> {
     let (result_tx, result_rx) = mpsc::sync_channel(1);
     #[cfg(test)]
     let test_clock = TEST_JOIN_CLOCK.with(|clock| clock.borrow().clone());
@@ -694,8 +679,8 @@ fn spawn_receive_loop_join_helper(
 
 fn finish_join_receive_loop(
     join_helper: JoinHandle<()>,
-    result: Result<(), AtmError>,
-) -> Result<(), AtmError> {
+    result: Result<(), sc_error::Error>,
+) -> Result<(), sc_error::Error> {
     if join_helper.join().is_err() {
         let error = join_helper_panic_error();
         warn_runtime_error("finish_join_receive_loop", None, &error);
@@ -704,7 +689,7 @@ fn finish_join_receive_loop(
     result
 }
 
-fn handle_join_helper_disconnect(join_helper: JoinHandle<()>) -> Result<(), AtmError> {
+fn handle_join_helper_disconnect(join_helper: JoinHandle<()>) -> Result<(), sc_error::Error> {
     join_helper.join().map_or_else(
         |_| {
             let error = join_helper_panic_error();
@@ -719,51 +704,55 @@ fn handle_join_helper_disconnect(join_helper: JoinHandle<()>) -> Result<(), AtmE
     )
 }
 
-fn receive_loop_panic_error() -> AtmError {
-    AtmError::daemon_unavailable("graft receiver loop panicked")
+fn receive_loop_panic_error() -> sc_error::Error {
+    atm_error::atm_daemon_unavailable_default("graft receiver loop panicked")
 }
 
-fn join_helper_spawn_error(_source: std::io::Error) -> AtmError {
-    AtmError::daemon_unavailable("failed to spawn graft receive-loop join helper")
+fn join_helper_spawn_error(_source: std::io::Error) -> sc_error::Error {
+    atm_error::atm_daemon_unavailable_default("failed to spawn graft receive-loop join helper")
 }
 
-fn join_helper_panic_error() -> AtmError {
-    AtmError::daemon_unavailable("graft receive-loop join helper panicked")
+fn join_helper_panic_error() -> sc_error::Error {
+    atm_error::atm_daemon_unavailable_default("graft receive-loop join helper panicked")
 }
 
-fn join_helper_disconnect_error() -> AtmError {
-    AtmError::daemon_unavailable("graft receive-loop join helper disconnected unexpectedly")
+fn join_helper_disconnect_error() -> sc_error::Error {
+    atm_error::atm_daemon_unavailable_default(
+        "graft receive-loop join helper disconnected unexpectedly",
+    )
 }
 
-fn join_receive_loop_timeout_error(join_helper_thread_id: std::thread::ThreadId) -> AtmError {
+fn join_receive_loop_timeout_error(
+    join_helper_thread_id: std::thread::ThreadId,
+) -> sc_error::Error {
     tracing::debug!(
         timeout_ms = RECEIVE_LOOP_JOIN_DEADLINE.as_millis(),
         thread_id = ?join_helper_thread_id,
         "graft receive-loop join timed out; helper left detached after deadline"
     );
-    AtmError::daemon_unavailable(format!(
+    atm_error::atm_daemon_unavailable_default(format!(
         "graft receive loop shutdown exceeded the {:?} join deadline",
         RECEIVE_LOOP_JOIN_DEADLINE
     ))
 }
 
-fn warn_runtime_error(action: &'static str, endpoint_path: Option<&Path>, error: &AtmError) {
+fn warn_runtime_error(action: &'static str, endpoint_path: Option<&Path>, error: &sc_error::Error) {
     match endpoint_path {
         Some(endpoint_path) => tracing::warn!(
             subsystem = "atm_graft.receiver_loop",
             action,
             outcome = "error",
             endpoint = %endpoint_path.display(),
-            error_code = %error.code(),
-            error_message = %error.message(),
+            error_code = %error.fields().code,
+            error_message = %atm_error::render(error),
             "graft receiver runtime error"
         ),
         None => tracing::warn!(
             subsystem = "atm_graft.receiver_loop",
             action,
             outcome = "error",
-            error_code = %error.code(),
-            error_message = %error.message(),
+            error_code = %error.fields().code,
+            error_message = %atm_error::render(error),
             "graft receiver runtime error"
         ),
     }
@@ -782,7 +771,9 @@ pub(crate) struct GraftReceiverLoopContext {
     pub(crate) receiver_target_tx: Option<SyncSender<(SocketAddr, LocalCapability)>>,
 }
 
-pub(crate) fn run_graft_receiver_loop(ctx: GraftReceiverLoopContext) -> Result<(), AtmError> {
+pub(crate) fn run_graft_receiver_loop(
+    ctx: GraftReceiverLoopContext,
+) -> Result<(), sc_error::Error> {
     let injector = BoundedHostNudgeInjector::spawn(Arc::clone(&ctx.injector));
     let result = listen_for_graft_nudges(&ctx, &injector);
     let terminal_state = if result.is_ok() {
@@ -820,7 +811,7 @@ fn test_lease_now() -> Instant {
 fn run_graft_receiver_loop_with_wait(
     ctx: GraftReceiverLoopContext,
     wait: ResultWait,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     run_graft_receiver_loop_with_clock(ctx, wait, Instant::now)
 }
 
@@ -829,7 +820,7 @@ fn run_graft_receiver_loop_with_clock(
     ctx: GraftReceiverLoopContext,
     wait: ResultWait,
     now: impl Fn() -> Instant + 'static,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     TEST_RESULT_WAIT.with(|slot| slot.set(wait));
     TEST_LEASE_CLOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(now)));
     let result = run_graft_receiver_loop(ctx);
@@ -841,7 +832,7 @@ fn run_graft_receiver_loop_with_clock(
 fn listen_for_graft_nudges(
     ctx: &GraftReceiverLoopContext,
     injector: &BoundedHostNudgeInjector,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     let listener = activate_graft_receiver(ctx)?;
     publish_receiver_target(ctx, &listener.listener);
     if let Some(ready_tx) = ctx.ready_tx.as_ref() {
@@ -854,7 +845,7 @@ fn serve_registered_receiver(
     ctx: &GraftReceiverLoopContext,
     injector: &BoundedHostNudgeInjector,
     mut listener: RegisteredGraftReceiver,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     // Non-blocking accept + poll: the loop re-checks its stop signal every
     // ACCEPT_POLL_INTERVAL instead of parking in a blocking accept, so no
     // wake-by-connect machinery is needed to unblock shutdown.
@@ -871,7 +862,7 @@ fn serve_registered_receiver(
         let accepted = if TEST_FORCED_EMPTY_POLLS.with(|slot| {
             slot.borrow().as_ref().is_some_and(|remaining| {
                 remaining
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                         count.checked_sub(1)
                     })
                     .is_ok()
@@ -932,9 +923,9 @@ fn serve_registered_receiver(
 }
 
 #[cfg(test)]
-fn test_receiver_failure() -> Result<(), AtmError> {
+fn test_receiver_failure() -> Result<(), sc_error::Error> {
     if TEST_FAIL_BEFORE_RESPONSE.with(|flag| flag.replace(false)) {
-        Err(AtmError::daemon_unavailable(
+        Err(atm_error::atm_daemon_unavailable_default(
             "injected receiver failure before response",
         ))
     } else {
@@ -945,7 +936,7 @@ fn test_receiver_failure() -> Result<(), AtmError> {
 #[cfg(test)]
 enum TestWakeEvent {
     EmptyPoll,
-    Response(Result<GraftPostSendResponse, AtmError>),
+    Response(Result<GraftPostSendResponse, sc_error::Error>),
     ReceiverExited(String),
 }
 
@@ -967,7 +958,7 @@ fn publish_receiver_target(ctx: &GraftReceiverLoopContext, listener: &GraftRecei
 
 fn activate_graft_receiver(
     ctx: &GraftReceiverLoopContext,
-) -> Result<RegisteredGraftReceiver, AtmError> {
+) -> Result<RegisteredGraftReceiver, sc_error::Error> {
     match GraftReceiverListener::bind(&ctx.graft_root, &ctx.team, &ctx.agent) {
         Ok(listener) => {
             let mut receiver = RegisteredGraftReceiver::new(listener, ctx);
@@ -981,7 +972,7 @@ fn activate_graft_receiver(
         }
         Err(error) => {
             let snapshot = read_snapshot(&ctx.snapshot)?;
-            let outcome = if error.code() == AtmErrorCode::GraftReceiverAlreadyActive {
+            let outcome = if error.is(atm_error::ATM_GRAFT_RECEIVER_ALREADY_ACTIVE) {
                 "conflict"
             } else {
                 "error"
@@ -996,16 +987,19 @@ fn activate_graft_receiver(
 fn recover_after_poll_accept_error(
     ctx: &GraftReceiverLoopContext,
     listener: RegisteredGraftReceiver,
-    error: &AtmError,
-) -> Result<Option<RegisteredGraftReceiver>, AtmError> {
+    error: &sc_error::Error,
+) -> Result<Option<RegisteredGraftReceiver>, sc_error::Error> {
     warn_runtime_error("poll_graft_receiver", Some(&ctx.graft_root), error);
     drop(listener);
     recover_graft_receiver(ctx)
 }
 
 #[cfg(test)]
-type TestRebind =
-    Box<dyn FnMut(&GraftReceiverLoopContext) -> Result<Option<RegisteredGraftReceiver>, AtmError>>;
+type TestRebind = Box<
+    dyn FnMut(
+        &GraftReceiverLoopContext,
+    ) -> Result<Option<RegisteredGraftReceiver>, sc_error::Error>,
+>;
 #[cfg(test)]
 thread_local! {
     static TEST_REBIND: std::cell::RefCell<Option<TestRebind>> = const { std::cell::RefCell::new(None) };
@@ -1013,7 +1007,7 @@ thread_local! {
 
 fn recover_graft_receiver(
     ctx: &GraftReceiverLoopContext,
-) -> Result<Option<RegisteredGraftReceiver>, AtmError> {
+) -> Result<Option<RegisteredGraftReceiver>, sc_error::Error> {
     set_session_state(
         &ctx.snapshot,
         GraftSessionState::Degraded,
@@ -1087,7 +1081,7 @@ fn recover_graft_receiver(
 
 fn rebind_graft_receiver(
     ctx: &GraftReceiverLoopContext,
-) -> Result<Option<RegisteredGraftReceiver>, AtmError> {
+) -> Result<Option<RegisteredGraftReceiver>, sc_error::Error> {
     let mut last_error = None;
     for attempt in 1..=GRAFT_RECEIVER_REBIND_MAX_ATTEMPTS {
         match GraftReceiverListener::bind(&ctx.graft_root, &ctx.team, &ctx.agent) {
@@ -1138,7 +1132,7 @@ fn handle_graft_receiver_connection(
     injector: &BoundedHostNudgeInjector,
     listener: &GraftReceiverListener,
     stream: &mut TcpStream,
-) -> Result<(), AtmError> {
+) -> Result<(), sc_error::Error> {
     match listener.read_receiver_request(stream, GRAFT_RECEIVER_IO_DEADLINE)? {
         GraftReceiverRequest::PostSend(request) => {
             let event = request.event;
@@ -1174,7 +1168,6 @@ fn handle_graft_receiver_connection(
 #[cfg(test)]
 mod tests {
     use atm_core::boundary::{NudgeKind, PostSendHookEvent};
-    use atm_core::error::{AtmError, AtmErrorCode};
     use atm_core::graft::{
         GraftPostSendRequest, GraftPostSendResponse, GraftPostSendWireRequest,
         GraftReceiverListener, read_graft_post_send_message, write_graft_post_send_message,
@@ -1224,7 +1217,7 @@ mod tests {
     }
 
     impl HostNudgeInjector for RecordingInjector {
-        fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), AtmError> {
+        fn inject_nudge(&self, nudge: &HostNudge) -> Result<(), sc_error::Error> {
             self.nudges.lock().expect("nudges lock").push(nudge.clone());
             Ok(())
         }
@@ -1234,8 +1227,10 @@ mod tests {
     struct FailingInjector;
 
     impl HostNudgeInjector for FailingInjector {
-        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), AtmError> {
-            Err(AtmError::for_code(AtmErrorCode::PostSendGraftUnavailable))
+        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
+            Err(atm_error::atm_post_send_graft_unavailable(
+                "Repair the configured post-send target and retry if delivery is required.",
+            ))
         }
     }
 
@@ -1252,7 +1247,7 @@ mod tests {
     }
 
     impl HostNudgeInjector for FirstCallBlocksInjector {
-        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), AtmError> {
+        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
             let call_index = self.call_count.fetch_add(1, Ordering::SeqCst);
             if call_index == 0 {
                 self.first_started
@@ -1279,7 +1274,7 @@ mod tests {
     }
 
     impl HostNudgeInjector for AlwaysBlocksInjector {
-        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), AtmError> {
+        fn inject_nudge(&self, _nudge: &HostNudge) -> Result<(), sc_error::Error> {
             self.call_count.fetch_add(1, Ordering::SeqCst);
             self.entered.store(true, Ordering::SeqCst);
             self.started.send(Ok(())).expect("signal helper started");
@@ -1325,7 +1320,7 @@ mod tests {
 
     type SpawnedReceiver = (
         std::sync::mpsc::Sender<()>,
-        std::thread::JoinHandle<Result<(), AtmError>>,
+        std::thread::JoinHandle<Result<(), sc_error::Error>>,
         Arc<RwLock<SessionSnapshot>>,
         (SocketAddr, LocalCapability),
     );
@@ -1418,8 +1413,8 @@ mod tests {
 
     fn run_test_receiver(
         wake: TestWake,
-        run: impl FnOnce() -> Result<(), AtmError>,
-    ) -> Result<(), AtmError> {
+        run: impl FnOnce() -> Result<(), sc_error::Error>,
+    ) -> Result<(), sc_error::Error> {
         let mut exit = TestReceiverExit {
             wake,
             reason: "receiver panicked".to_owned(),
@@ -1434,7 +1429,7 @@ mod tests {
 
     type WakeSpawnedReceiver = (
         mpsc::Sender<()>,
-        std::thread::JoinHandle<Result<(), AtmError>>,
+        std::thread::JoinHandle<Result<(), sc_error::Error>>,
         Arc<RwLock<SessionSnapshot>>,
         (SocketAddr, LocalCapability),
         TestWake,
@@ -1459,7 +1454,7 @@ mod tests {
             .join(format!("{TEST_QA}.json"))
     }
 
-    fn bind_receiver(paths: &TestPaths) -> Result<GraftReceiverListener, AtmError> {
+    fn bind_receiver(paths: &TestPaths) -> Result<GraftReceiverListener, sc_error::Error> {
         GraftReceiverListener::bind(
             &paths.workspace_root,
             &TeamName::from_validated(TEST_TEAM),
@@ -1481,16 +1476,18 @@ mod tests {
         capability: &LocalCapability,
         event: PostSendHookEvent,
         wake: &TestWake,
-    ) -> Result<GraftPostSendResponse, AtmError> {
-        let mut stream = TcpStream::connect(endpoint)
-            .map_err(|error| AtmError::daemon_unavailable("connect receiver").with_cause(error))?;
+    ) -> Result<GraftPostSendResponse, sc_error::Error> {
+        let mut stream = TcpStream::connect(endpoint).map_err(|error| {
+            atm_error::atm_daemon_unavailable_default("connect receiver").with_source(error)
+        })?;
         {
             let mut state = wake.state.lock().expect("test wake state");
             if let Some(reason) = &state.receiver_exit {
-                return Err(AtmError::daemon_unavailable(reason.clone()));
+                return Err(atm_error::atm_daemon_unavailable_default(reason.clone()));
             }
             state.active_stream = Some(stream.try_clone().map_err(|error| {
-                AtmError::daemon_unavailable("clone delivery socket").with_cause(error)
+                atm_error::atm_daemon_unavailable_default("clone delivery socket")
+                    .with_source(error)
             })?);
         }
         let _active = ActiveTestDelivery(wake.clone());
@@ -1503,9 +1500,9 @@ mod tests {
             },
         };
         write_graft_post_send_message(&mut stream, &request, "write request", "oversize request")?;
-        stream
-            .flush()
-            .map_err(|error| AtmError::daemon_unavailable("flush request").with_cause(error))?;
+        stream.flush().map_err(|error| {
+            atm_error::atm_daemon_unavailable_default("flush request").with_source(error)
+        })?;
         let events = wake.events_rx.lock().expect("one delivery at a time");
         let response_events = wake.events_tx.clone();
         let reader = std::thread::spawn(move || {
@@ -1513,7 +1510,7 @@ mod tests {
                 read_graft_post_send_message(&mut stream, "read response", "oversize response")
             }))
             .unwrap_or_else(|_| {
-                Err(AtmError::daemon_unavailable(
+                Err(atm_error::atm_daemon_unavailable_default(
                     "test response reader panicked",
                 ))
             });
@@ -1527,7 +1524,7 @@ mod tests {
                 }
                 super::TestWakeEvent::Response(result) => break result,
                 super::TestWakeEvent::ReceiverExited(reason) => {
-                    break Err(AtmError::daemon_unavailable(reason));
+                    break Err(atm_error::atm_daemon_unavailable_default(reason));
                 }
             }
         };
@@ -1665,7 +1662,7 @@ mod tests {
         fn stop(
             &self,
             stop_tx: mpsc::Sender<()>,
-            join: std::thread::JoinHandle<Result<(), AtmError>>,
+            join: std::thread::JoinHandle<Result<(), sc_error::Error>>,
         ) {
             stop_tx.send(()).expect("stop");
             self.wake.send(()).expect("wake stopped receiver");
@@ -1748,7 +1745,7 @@ mod tests {
 
     fn stop_receiver(
         stop_tx: std::sync::mpsc::Sender<()>,
-        join: std::thread::JoinHandle<Result<(), AtmError>>,
+        join: std::thread::JoinHandle<Result<(), sc_error::Error>>,
         wake: TestWake,
     ) {
         // The non-blocking accept loop observes the stop signal within one poll
@@ -1796,13 +1793,11 @@ mod tests {
         let error = latch
             .wait_until_listening(RECEIVE_LOOP_READY_DEADLINE)
             .expect_err("a dropped notifier must not be reported as readiness");
-        assert_eq!(error.code(), AtmErrorCode::InternalError);
+        assert!(error.is(atm_error::ATM_INTERNAL_ERROR));
         assert!(
-            error
-                .message()
-                .contains("exited before signaling readiness"),
+            atm_error::render(&error).contains("exited before signaling readiness"),
             "unexpected latch diagnostic: {}",
-            error.message()
+            atm_error::render(&error)
         );
     }
 
@@ -1851,7 +1846,7 @@ mod tests {
         let first_error = injector
             .inject_nudge(&request_nudge())
             .expect_err("first delivery should time out");
-        assert_eq!(first_error.code(), AtmErrorCode::WaitTimeout);
+        assert!(first_error.is(atm_error::ATM_WAIT_TIMEOUT));
         started_rx.recv().expect("first helper started");
         injector.wait = ResultWait::UntilComplete;
 
@@ -1971,7 +1966,7 @@ mod tests {
             let error = injector
                 .inject_nudge(&request_nudge())
                 .expect_err("blocked helper should time out");
-            assert_eq!(error.code(), AtmErrorCode::WaitTimeout);
+            assert!(error.is(atm_error::ATM_WAIT_TIMEOUT));
             started_rx
                 .recv()
                 .expect("blocked helper signal")
@@ -1981,11 +1976,9 @@ mod tests {
         let error = injector
             .inject_nudge(&request_nudge())
             .expect_err("helper budget should eventually cap repeated hangs");
-        assert_eq!(error.code(), AtmErrorCode::WaitTimeout);
+        assert!(error.is(atm_error::ATM_WAIT_TIMEOUT));
         assert!(
-            error
-                .message()
-                .contains("graft host nudge helper budget is exhausted"),
+            atm_error::render(&error).contains("graft host nudge helper budget is exhausted"),
             "{error:?}"
         );
         assert_eq!(
@@ -2009,7 +2002,7 @@ mod tests {
 
         for _ in 0..100 {
             let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
-            assert_eq!(response, GraftPostSendResponse::Delivered);
+            assert!(matches!(response, GraftPostSendResponse::Delivered));
         }
         let nudges = injector.nudges.lock().expect("nudges lock");
         assert_eq!(nudges.len(), 100);
@@ -2037,10 +2030,10 @@ mod tests {
                 Some(Arc::clone(&forced_empty)),
                 false,
             );
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
         assert_eq!(forced_empty.load(Ordering::SeqCst), 0);
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
         stop_receiver(stop_tx, join, wake);
@@ -2083,17 +2076,13 @@ mod tests {
             .expect("receiver exit signal")
             .expect_err("receiver failed");
         assert!(exit.contains("injected receiver failure before response"));
-        assert_eq!(
-            error.code(),
-            atm_core::error::AtmErrorCode::DaemonUnavailable
-        );
+        assert!(error.is(atm_error::ATM_DAEMON_UNAVAILABLE));
         let receiver_error = join
             .join()
             .expect("receiver thread")
             .expect_err("injected receiver failure");
         assert!(
-            receiver_error
-                .message()
+            atm_error::render(&receiver_error)
                 .contains("injected receiver failure before response")
         );
         assert!(
@@ -2133,7 +2122,7 @@ mod tests {
         let listener = recover_after_poll_accept_error(
             &ctx,
             listener,
-            &AtmError::daemon_unavailable("simulated hard accept failure"),
+            &atm_error::atm_daemon_unavailable_default("simulated hard accept failure"),
         )
         .expect("recover after hard accept failure")
         .expect("rebind after hard accept failure");
@@ -2162,7 +2151,7 @@ mod tests {
             })
         });
         let response = deliver_request_with_wake(endpoint, &capability, request_event(), &wake);
-        assert_eq!(response, GraftPostSendResponse::Delivered);
+        assert!(matches!(response, GraftPostSendResponse::Delivered));
         stop_receiver(stop_tx, join, wake);
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
     }
@@ -2202,7 +2191,9 @@ mod tests {
                     );
                     attempts_in_recovery.fetch_add(1, Ordering::SeqCst);
                     stop_tx.send(()).expect("stop recovery");
-                    Err(AtmError::daemon_unavailable("simulated rebind failure"))
+                    Err(atm_error::atm_daemon_unavailable_default(
+                        "simulated rebind failure",
+                    ))
                 }))
             });
             let listener = recover_graft_receiver(&ctx)?;
@@ -2210,7 +2201,7 @@ mod tests {
                 listener.is_none(),
                 "stop must end recovery without a listener"
             );
-            Ok::<(), AtmError>(())
+            Ok::<(), sc_error::Error>(())
         });
         recovery
             .join()
@@ -2260,9 +2251,9 @@ mod tests {
         match response {
             GraftPostSendResponse::Delivered => panic!("expected typed failure response"),
             GraftPostSendResponse::Error(error) => {
-                assert_eq!(error.code(), AtmErrorCode::PostSendGraftUnavailable);
+                assert!(error.is(atm_error::ATM_POST_SEND_GRAFT_UNAVAILABLE));
                 assert_eq!(
-                    error.message(),
+                    atm_error::render(&error),
                     "Repair the configured post-send target and retry if delivery is required."
                 );
             }
@@ -2367,7 +2358,7 @@ mod tests {
             )))
         }
 
-        fn handle(&self, request: RequestEnvelope) -> Result<ResponseEnvelope, AtmError> {
+        fn handle(&self, request: RequestEnvelope) -> Result<ResponseEnvelope, sc_error::Error> {
             if !self.online.load(Ordering::SeqCst) {
                 if matches!(
                     request,
@@ -2376,7 +2367,7 @@ mod tests {
                 ) {
                     self.refresh_failures.fetch_add(1, Ordering::SeqCst);
                 }
-                return Err(AtmError::daemon_unavailable(
+                return Err(atm_error::atm_daemon_unavailable_default(
                     "fake graft registry is offline",
                 ));
             }
@@ -2403,15 +2394,13 @@ mod tests {
                         }
                         Some(_) => {
                             self.refresh_failures.fetch_add(1, Ordering::SeqCst);
-                            Err(AtmError::new(
-                                AtmErrorCode::GraftReceiverNotOwner,
+                            Err(atm_error::atm_graft_receiver_not_owner(
                                 "fake graft registry: not owner",
                             ))
                         }
                         None => {
                             self.refresh_failures.fetch_add(1, Ordering::SeqCst);
-                            Err(AtmError::new(
-                                AtmErrorCode::GraftReceiverNotRegistered,
+                            Err(atm_error::atm_graft_receiver_not_registered(
                                 "fake graft registry: lease absent",
                             ))
                         }
@@ -2424,8 +2413,7 @@ mod tests {
                             leases.remove(&(request.team, request.agent));
                             Ok(ResponseEnvelope::GraftReceiverUnregister)
                         }
-                        Some(_) => Err(AtmError::new(
-                            AtmErrorCode::GraftReceiverNotOwner,
+                        Some(_) => Err(atm_error::atm_graft_receiver_not_owner(
                             "fake graft registry: not owner",
                         )),
                         None => Ok(ResponseEnvelope::GraftReceiverUnregister),
@@ -2742,10 +2730,10 @@ mod tests {
                 super::serve_registered_receiver(&ctx, &bounded, receiver)
             })
         });
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
         assert_eq!(injector.nudges.lock().expect("nudges lock").len(), 1);
         stop_receiver(stop_tx, join, wake);
         assert_eq!(registry.refresh_count(), refreshes_before);
@@ -2783,10 +2771,10 @@ mod tests {
                 .owner_generation,
             generation
         );
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
         ticks.stop(stop_tx, join);
     }
 
@@ -2864,10 +2852,10 @@ mod tests {
             // The accept loop is handling a connection when the tick becomes due.
             ticks.advance_clock();
             release_tx.send(()).expect("release delivery");
-            assert_eq!(
+            assert!(matches!(
                 delivered_rx.recv().expect("delivery completed"),
                 GraftPostSendResponse::Delivered
-            );
+            ));
             delivery.join().expect("delivery thread");
             ticks.wait("ok");
         }
@@ -2890,10 +2878,10 @@ mod tests {
                 injector.clone() as Arc<dyn HostNudgeInjector>,
                 registry.client(),
             );
-        assert_eq!(
+        assert!(matches!(
             deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
             GraftPostSendResponse::Delivered
-        );
+        ));
 
         registry.set_online(false);
         ticks.advance("error");
@@ -2903,9 +2891,11 @@ mod tests {
             GraftSessionState::Listening,
             "an injected refresh failure must not crash or degrade the accept loop"
         );
-        assert_eq!(
-            deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
-            GraftPostSendResponse::Delivered,
+        assert!(
+            matches!(
+                deliver_request_with_wake(endpoint, &capability, request_event(), &ticks.wake),
+                GraftPostSendResponse::Delivered
+            ),
             "the accept loop must keep accepting connections after an injected refresh failure"
         );
 

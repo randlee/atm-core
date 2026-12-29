@@ -8,8 +8,8 @@
 
 use crate::schema_support::{TableRebuildPlan, rebuild_table};
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
-use atm_storage::error::AtmError;
 use rusqlite::TransactionBehavior;
+use sc_error::Error;
 
 /// Staging table name used by the harness `CHECK` constraint rebuild.
 const TEAM_ROSTER_REBUILD_TABLE: &str = "team_roster_harness_rebuild";
@@ -39,7 +39,7 @@ const TEAM_ROSTER_INDEX_DDL: &str =
 pub(crate) fn ensure_team_roster_harness_values(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let table_sql = connection
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'team_roster';",
@@ -189,9 +189,9 @@ mod tests {
         let failure = ensure_team_roster_harness_values(&mut connection, &target)
             .expect_err("an unknown legacy column must block the roster rebuild");
         assert!(
-            failure.message().contains("operator_annotation"),
+            atm_error::render(&failure).contains("operator_annotation"),
             "the error must name the column that would be dropped: {}",
-            failure.message()
+            atm_error::render(&failure)
         );
 
         let annotation: String = connection

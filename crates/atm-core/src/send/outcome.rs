@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::error_codes::AtmErrorCode;
 use crate::schema::AtmMessageId;
 use crate::types::{AgentName, CommandAction, TaskId, TeamName};
 use atm_storage::TaskCloseOutcome;
@@ -57,7 +56,8 @@ impl SendCommandOutcome {
 pub struct WarningEntry {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<AtmErrorCode>,
+    #[serde(with = "atm_error::code_serde::option")]
+    pub code: Option<sc_error::Code>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<String>,
 }
@@ -72,7 +72,7 @@ impl WarningEntry {
     }
 
     pub fn with_code(
-        code: AtmErrorCode,
+        code: sc_error::Code,
         message: impl Into<String>,
         recovery: Option<impl Into<String>>,
     ) -> Self {
@@ -85,8 +85,8 @@ impl WarningEntry {
 
     pub fn render(&self) -> String {
         let message = match self.code {
-            Some(code) if !self.message.contains(code.as_str()) => {
-                format!("{} [{}]", self.message, code.as_str())
+            Some(code) if !self.message.contains(code.wire()) => {
+                format!("{} [{}]", self.message, code.wire())
             }
             _ => self.message.clone(),
         };

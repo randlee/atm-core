@@ -308,7 +308,7 @@ impl DiagnosticTimelineWriter {
             tracing::warn!(
                 origin = "timeline",
                 code = "ATM_DIAGNOSTIC_PRUNE_FAILED",
-                error = %error,
+                error = %atm_error::render(&error),
                 "diagnostic timeline retention pass failed"
             );
         }
@@ -504,7 +504,7 @@ mod tests {
     };
     use atm_observability::{DiagnosticSink, DropReason, RetainedEvent, RetainedLevel, SinkOffer};
     use atm_storage::{
-        AtmError, DiagnosticEvent, DiagnosticQuery, DiagnosticRecordError, DiagnosticTimelineStore,
+        DiagnosticEvent, DiagnosticQuery, DiagnosticRecordError, DiagnosticTimelineStore,
     };
 
     #[derive(Default)]
@@ -522,7 +522,7 @@ mod tests {
             }
             if self.fail.load(Ordering::Relaxed) {
                 return Err(DiagnosticRecordError::PersistFailed(
-                    AtmError::daemon_unavailable("fixture persistence failure"),
+                    atm_error::atm_daemon_unavailable_default("fixture persistence failure"),
                 ));
             }
             self.batches
@@ -532,11 +532,11 @@ mod tests {
             Ok(())
         }
 
-        fn query(&self, _query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, AtmError> {
+        fn query(&self, _query: &DiagnosticQuery) -> Result<Vec<DiagnosticEvent>, sc_error::Error> {
             Ok(Vec::new())
         }
 
-        fn prune(&self, now_unix_ms: i64) -> Result<u64, AtmError> {
+        fn prune(&self, now_unix_ms: i64) -> Result<u64, sc_error::Error> {
             self.prunes
                 .lock()
                 .expect("fixture prunes")
@@ -733,7 +733,7 @@ mod tests {
     }
 
     /// C3/A8: `record_batch` failures must classify by the typed
-    /// [`DiagnosticRecordError`] variant, not by sniffing `AtmError` message
+    /// [`DiagnosticRecordError`] variant, not by sniffing `sc_error::Error` message
     /// text, so a queue-full drop is never miscounted as a persist error (or
     /// vice versa).
     #[test]

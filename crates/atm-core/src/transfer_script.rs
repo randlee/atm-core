@@ -860,7 +860,7 @@ mod tests {
             script_path: PathBuf::from("/home/rand/.atm/transfer/m5"),
             kind: TransferScriptKind::Direct,
         };
-        let transfer_id = Ulid::new();
+        let transfer_id = Ulid::generate();
         let files = vec![PathBuf::from("/tmp/report.pdf")];
         let invocation = configured.invocation(transfer_id, &files);
         assert_eq!(
@@ -884,7 +884,7 @@ mod tests {
             script_path: PathBuf::from(r"C:\Users\rand\.atm\transfer\m5.ps1"),
             kind: TransferScriptKind::PowerShell,
         };
-        let transfer_id = Ulid::new();
+        let transfer_id = Ulid::generate();
         let files = vec![PathBuf::from(r"C:\staging\report.pdf")];
         let invocation = configured.invocation(transfer_id, &files);
         assert_eq!(invocation.program, PathBuf::from("pwsh"));

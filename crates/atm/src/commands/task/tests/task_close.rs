@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use atm_core::error::AtmErrorCode;
 use atm_core::schema::AtmMessageId;
 use atm_core::test_support::{TEST_LEAD, TEST_LEAD_ADDRESS, TEST_SENDER, TEST_TEAM};
 use atm_storage::{
@@ -157,12 +156,13 @@ async fn close_unknown_task_sends_nothing_and_exits_one() {
         .await
         .unwrap_err();
     let typed = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("task lookup error remains typed");
-    assert_eq!(typed.code(), AtmErrorCode::TaskNotFound);
-    let json = serde_json::to_value(typed).expect("serialize --json task close error");
+    assert_eq!(typed.code(), atm_error::ATM_TASK_NOT_FOUND);
+    let json = serde_json::to_value(atm_error::ErrorWire::of(typed))
+        .expect("serialize --json task close error");
     assert_eq!(json["code"], "ATM_TASK_NOT_FOUND");
-    assert!(typed.message().contains("Recovery:"));
+    assert!(atm_error::render(typed).contains("Recovery:"));
     assert_eq!(crate::exit_code_for_error(&error), 3);
     assert_eq!(f.inbox_contents(TEST_SENDER).len(), before);
 }
@@ -230,9 +230,9 @@ async fn stale_counterparty_rejection_exits_three_without_retry() {
         .unwrap_err();
     assert_eq!(crate::exit_code_for_error(&error), 3);
     let typed = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("task close rejection remains typed");
-    assert_eq!(typed.code(), AtmErrorCode::TaskNotCounterparty);
+    assert_eq!(typed.code(), atm_error::ATM_TASK_NOT_COUNTERPARTY);
     let store = f.task_store();
     let team = TEST_TEAM.parse().unwrap();
     let task = "T1".parse().unwrap();
@@ -270,9 +270,9 @@ async fn close_by_third_party_delivers_plain_report_and_exits_three() {
         .unwrap_err();
     assert_eq!(crate::exit_code_for_error(&error), 3);
     let typed = error
-        .downcast_ref::<atm_core::error::AtmError>()
+        .downcast_ref::<sc_error::Error>()
         .expect("task close rejection remains typed");
-    assert_eq!(typed.code(), AtmErrorCode::TaskNotCounterparty);
+    assert_eq!(typed.code(), atm_error::ATM_TASK_NOT_COUNTERPARTY);
     assert!(error.to_string().contains("not assigned to or by"));
     assert!(error.to_string().contains("report delivered"));
     assert_eq!(f.inbox_contents(TEST_SENDER).len(), sender_before);

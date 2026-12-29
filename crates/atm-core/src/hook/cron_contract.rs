@@ -5,6 +5,7 @@
 //! shapes so the cron engine can compile without depending on parser work.
 
 use atm_storage::{CronDiagnosticDetail, CronModuleOutput};
+use sc_error::Error;
 
 use super::HookAction;
 
@@ -40,14 +41,14 @@ impl CronStopReply {
         stop: bool,
         reason: Option<CronDiagnosticDetail>,
         output: Vec<CronModuleOutput>,
-    ) -> Result<Self, crate::error::AtmError> {
+    ) -> Result<Self, Error> {
         if stop != reason.is_some() {
-            return Err(crate::error::AtmError::hook_malformed(
+            return Err(atm_error::atm_hook_malformed(
                 "cron stop reason is required exactly when stop is true",
             ));
         }
         if output.len() > CRON_OUTPUT_MAX_ITEMS {
-            return Err(crate::error::AtmError::hook_malformed(&format!(
+            return Err(atm_error::atm_hook_malformed(format!(
                 "cron output must contain at most {CRON_OUTPUT_MAX_ITEMS} entries"
             )));
         }

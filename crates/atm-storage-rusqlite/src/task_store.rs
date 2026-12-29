@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use atm_storage::types::{AgentName, IsoTimestamp, TaskId, TeamName};
 use atm_storage::{
-    AtmError, AtmMessageId, EscalationScope, MAX_ESCALATION_RECIPIENTS, MemberKey, MoveTarget,
-    PromptHandoff, PromptTrigger, ReminderOutcome, TaskActor, TaskCloseOutcome, TaskEventKind,
-    TaskEventMarker, TaskEventRow, TaskRow, TaskState, TaskStateTag, TaskStore,
+    AtmMessageId, EscalationScope, MAX_ESCALATION_RECIPIENTS, MemberKey, MoveTarget, PromptHandoff,
+    PromptTrigger, ReminderOutcome, TaskActor, TaskCloseOutcome, TaskEventKind, TaskEventMarker,
+    TaskEventRow, TaskRow, TaskState, TaskStateTag, TaskStore,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use sc_error::Error;
 
 use crate::shared_db::SharedDb;
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
@@ -88,7 +89,7 @@ CREATE TABLE IF NOT EXISTS escalation_recipients (
 pub(crate) fn ensure_schema(
     connection: &mut SqliteConnection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     crate::task_migration::migrate_task_identity(connection, target)?;
     drop_legacy_prompt_handoffs(connection, target)?;
     connection
@@ -101,7 +102,7 @@ pub(crate) fn ensure_schema(
 fn drop_legacy_prompt_handoffs(
     connection: &Connection,
     target: &SharedDbTarget,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let sql: Option<String> = connection
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'prompt_handoffs'",
@@ -242,7 +243,7 @@ impl SqliteTaskStore {
         connection: &Connection,
         member: &MemberKey,
         task_id: &TaskId,
-    ) -> Result<Option<TaskRow>, AtmError> {
+    ) -> Result<Option<TaskRow>, Error> {
         task_sql::select_task_row(connection, member.team(), task_id)
             .map_err(|error| self.db.error("failed to load task row", error))
     }
@@ -259,7 +260,7 @@ impl SqliteTaskStore {
         actor: &str,
         message_id: Option<&AtmMessageId>,
         outcome: Option<ReminderOutcome>,
-    ) -> Result<TaskEventRow, AtmError> {
+    ) -> Result<TaskEventRow, Error> {
         let seq: u64 = connection
             .query_row(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events
@@ -304,7 +305,9 @@ impl SqliteTaskStore {
                 TaskActor::Daemon
             } else {
                 TaskActor::Member(actor.parse().map_err(|error| {
-                    AtmError::validation(format!("invalid task event actor: {error}"))
+                    atm_error::atm_message_validation_failed_default(format!(
+                        "invalid task event actor: {error}"
+                    ))
                 })?)
             },
             message_id: message_id.copied(),
@@ -318,14 +321,14 @@ impl SqliteTaskStore {
 impl atm_storage::contract::sealed::Sealed for SqliteTaskStore {}
 
 impl TaskStore for SqliteTaskStore {
-    fn load_task(&self, team: &TeamName, task_id: &TaskId) -> Result<Option<TaskRow>, AtmError> {
+    fn load_task(&self, team: &TeamName, task_id: &TaskId) -> Result<Option<TaskRow>, Error> {
         self.db.with_connection(|connection| {
             task_sql::select_task_row(connection, team, task_id)
                 .map_err(|error| self.db.error("failed to load task row", error))
         })
     }
 
-    fn open_tasks(&self, member: &MemberKey) -> Result<Vec<TaskRow>, AtmError> {
+    fn open_tasks(&self, member: &MemberKey) -> Result<Vec<TaskRow>, Error> {
         self.db.with_connection(|connection| {
             task_sql::select_open_tasks_for_member(connection, member.team(), member.agent())
                 .map_err(|error| self.db.error("failed to list open tasks", error))
@@ -336,7 +339,7 @@ impl TaskStore for SqliteTaskStore {
         &self,
         team: &TeamName,
         member: Option<&AgentName>,
-    ) -> Result<Vec<TaskRow>, AtmError> {
+    ) -> Result<Vec<TaskRow>, Error> {
         self.db.with_connection(|connection| {
             task_sql::select_tasks_for_team(connection, team, member)
                 .map_err(|error| self.db.error("failed to list tasks", error))
@@ -348,7 +351,7 @@ impl TaskStore for SqliteTaskStore {
         team: &TeamName,
         member: Option<&AgentName>,
         limit: usize,
-    ) -> Result<Vec<TaskRow>, AtmError> {
+    ) -> Result<Vec<TaskRow>, Error> {
         self.db.with_connection(|connection| {
             task_sql::select_task_history(connection, team, member, limit)
                 .map_err(|error| self.db.error("failed to list task history", error))
@@ -360,7 +363,7 @@ impl TaskStore for SqliteTaskStore {
         team: &TeamName,
         task_id: &TaskId,
         assignee: Option<&AgentName>,
-    ) -> Result<Vec<TaskEventRow>, AtmError> {
+    ) -> Result<Vec<TaskEventRow>, Error> {
         self.db.with_connection(|connection| {
             task_sql::select_task_events(connection, team, task_id, assignee)
                 .map_err(|error| self.db.error("failed to list task events", error))
@@ -370,7 +373,7 @@ impl TaskStore for SqliteTaskStore {
     fn record_prompt_handoff(
         &self,
         handoff: &PromptHandoff,
-    ) -> Result<atm_storage::PromptHandoffWrite, AtmError> {
+    ) -> Result<atm_storage::PromptHandoffWrite, Error> {
         self.db.with_transaction(|connection| {
             let sql = format!(
                 "INSERT OR IGNORE INTO prompt_handoffs({})
@@ -427,7 +430,7 @@ impl TaskStore for SqliteTaskStore {
         actor: &AgentName,
         target: &MoveTarget,
         at: IsoTimestamp,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::TaskMoveRecord>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::TaskMoveRecord>, Error> {
         self.move_task_with_origin(
             team,
             task_id,
@@ -446,9 +449,9 @@ impl TaskStore for SqliteTaskStore {
         target: &MoveTarget,
         at: IsoTimestamp,
         origin: atm_storage::MessageWriteOrigin,
-    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::TaskMoveRecord>, AtmError> {
+    ) -> Result<atm_storage::CommittedTaskWrite<atm_storage::TaskMoveRecord>, Error> {
         if matches!(origin, atm_storage::MessageWriteOrigin::Peer) {
-            return Err(AtmError::validation(
+            return Err(atm_error::atm_message_validation_failed_default(
                 "peer provenance cannot move local tasks",
             ));
         }
@@ -464,7 +467,7 @@ impl TaskStore for SqliteTaskStore {
             })?;
         let operation = committed.operation.and_then(|result| match result {
             crate::writer::WriteOpResult::TaskMoved(outcome) => Ok(outcome),
-            _ => Err(AtmError::mailbox_write(
+            _ => Err(atm_error::atm_mailbox_write_failed(
                 "task move writer returned an unexpected result",
             )),
         });
@@ -480,10 +483,12 @@ impl TaskStore for SqliteTaskStore {
         task_id: &TaskId,
         at: IsoTimestamp,
         outcome: ReminderOutcome,
-    ) -> Result<atm_storage::TaskReminderRecord, AtmError> {
+    ) -> Result<atm_storage::TaskReminderRecord, Error> {
         self.db.with_transaction(|connection| {
             let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
-                AtmError::validation("cannot record a reminder for a missing task")
+                atm_error::atm_message_validation_failed_default(
+                    "cannot record a reminder for a missing task",
+                )
             })?;
             connection
                 .execute(
@@ -508,9 +513,9 @@ impl TaskStore for SqliteTaskStore {
                 None,
                 Some(outcome),
             )?;
-            let row = self
-                .load_row(connection, member, task_id)?
-                .ok_or_else(|| AtmError::mailbox_write("task disappeared after reminder write"))?;
+            let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
+                atm_error::atm_mailbox_write_failed("task disappeared after reminder write")
+            })?;
             Ok(atm_storage::TaskReminderRecord { row, event })
         })
     }
@@ -520,11 +525,13 @@ impl TaskStore for SqliteTaskStore {
         member: &MemberKey,
         task_id: &TaskId,
         at: IsoTimestamp,
-    ) -> Result<atm_storage::TaskReminderRecord, AtmError> {
+    ) -> Result<atm_storage::TaskReminderRecord, Error> {
         self.db.with_transaction(|connection| {
-            let row = self
-                .load_row(connection, member, task_id)?
-                .ok_or_else(|| AtmError::validation("cannot reset reminders for a missing task"))?;
+            let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
+                atm_error::atm_message_validation_failed_default(
+                    "cannot reset reminders for a missing task",
+                )
+            })?;
             connection
                 .execute(
                     "UPDATE tasks SET reminder_count = 0,
@@ -549,9 +556,9 @@ impl TaskStore for SqliteTaskStore {
                 None,
                 None,
             )?;
-            let row = self
-                .load_row(connection, member, task_id)?
-                .ok_or_else(|| AtmError::mailbox_write("task disappeared after reminder reset"))?;
+            let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
+                atm_error::atm_mailbox_write_failed("task disappeared after reminder reset")
+            })?;
             Ok(atm_storage::TaskReminderRecord { row, event })
         })
     }
@@ -563,10 +570,10 @@ impl TaskStore for SqliteTaskStore {
         at: IsoTimestamp,
         lead: &AgentName,
         message_id: &AtmMessageId,
-    ) -> Result<TaskEventRow, AtmError> {
+    ) -> Result<TaskEventRow, Error> {
         self.db.with_transaction(|connection| {
             let row = self.load_row(connection, member, task_id)?.ok_or_else(|| {
-                AtmError::validation("cannot record lead notification for a missing task")
+                atm_error::atm_message_validation_failed_default("cannot record lead notification for a missing task")
             })?;
             connection.execute(
                 "UPDATE tasks SET lead_notified_count = lead_notified_count + 1, updated_at = ?4
@@ -581,7 +588,7 @@ impl TaskStore for SqliteTaskStore {
     fn list_escalation_recipients(
         &self,
         scope: &EscalationScope,
-    ) -> Result<Vec<atm_storage::AgentAddress>, AtmError> {
+    ) -> Result<Vec<atm_storage::AgentAddress>, Error> {
         let scope_key = scope.key();
         self.db.with_connection(|connection| {
             let mut statement = connection
@@ -624,7 +631,7 @@ impl TaskStore for SqliteTaskStore {
         scope: &EscalationScope,
         address: &atm_storage::AgentAddress,
         at: atm_storage::types::IsoTimestamp,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let scope_key = scope.key();
         let address = address.to_string();
         self.db.with_transaction(|connection| {
@@ -647,7 +654,7 @@ impl TaskStore for SqliteTaskStore {
                 )
                 .map_err(|error| self.db.error("failed to count escalation recipients", error))?;
             if count >= MAX_ESCALATION_RECIPIENTS {
-                return Err(AtmError::validation(format!(
+                return Err(atm_error::atm_message_validation_failed_default(format!(
                     "escalation recipient scope already has the maximum of {MAX_ESCALATION_RECIPIENTS} recipients"
                 )));
             }
@@ -666,7 +673,7 @@ impl TaskStore for SqliteTaskStore {
         &self,
         scope: &EscalationScope,
         address: &atm_storage::AgentAddress,
-    ) -> Result<bool, AtmError> {
+    ) -> Result<bool, Error> {
         let scope_key = scope.key();
         let address = address.to_string();
         self.db.with_connection(|connection| {
@@ -705,7 +712,8 @@ fn parse_state(value: &str, close_outcome: Option<&str>) -> rusqlite::Result<Tas
         _ => return Err(invalid(value, "task state")),
     };
     let outcome = close_outcome.map(parse_close_outcome).transpose()?;
-    TaskState::from_parts(tag, outcome).map_err(|error| invalid(error.message(), "task state"))
+    TaskState::from_parts(tag, outcome)
+        .map_err(|error| invalid(&atm_error::render(&error), "task state"))
 }
 fn parse_close_outcome(value: &str) -> rusqlite::Result<TaskCloseOutcome> {
     match value {
@@ -895,7 +903,7 @@ mod tests {
         let error = store
             .add_escalation_recipient(&daemon, &overflow, now)
             .expect_err("scope cap");
-        assert!(error.message().contains("maximum"));
+        assert!(atm_error::render(&error).contains("maximum"));
     }
 
     #[test]

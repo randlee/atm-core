@@ -18,7 +18,7 @@ io_owns = ["inbound_runtime_status_updates"]
 io_forbidden = ["sqlite", "socket_io"]
 
 [dependencies]
-allowed_dependents = ["atm-daemon"]
+allowed_dependents = []
 allowed_dependencies = ["atm-error", "atm-storage"]
 allowed_dev_dependencies = ["atm-runtime-test-support"]
 forbidden_edges = ["atm-core -> atm-daemon", "atm-core -> atm-storage-rusqlite"]

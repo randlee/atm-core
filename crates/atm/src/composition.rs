@@ -9,7 +9,7 @@ use atm_core::ack::{AckOutcome, AckRequest};
 use atm_core::api::{ApiRequest, DaemonApiClient};
 use atm_core::clear::{ClearOutcome, ClearQuery};
 use atm_core::doctor::{BootstrapTraceReport, DoctorQuery, DoctorReport};
-use atm_core::error::{AtmError, AtmErrorCode};
+
 use atm_core::graft::AtmGraftClient;
 use atm_core::home;
 use atm_core::list::{ListOutcome, ListQuery};
@@ -52,7 +52,7 @@ fn install_retained_runtime_factory() {
 
 /// Installs the local read-only runtime composition used by immutable catalog
 /// introspection.  It does not start or route through the frozen daemon.
-pub(crate) fn install_local_runtime_for_read_only_command() -> Result<(), AtmError> {
+pub(crate) fn install_local_runtime_for_read_only_command() -> Result<(), sc_error::Error> {
     install_retained_runtime_factory();
     Ok(())
 }
@@ -85,12 +85,12 @@ impl<'a> AtmHomePath<'a> {
 
 pub(crate) fn resolve_command_runtime_context(
     command: &'static str,
-) -> Result<(PathBuf, PathBuf), AtmError> {
+) -> Result<(PathBuf, PathBuf), sc_error::Error> {
     let invocation_dir = home::command_invocation_dir().inspect_err(|error| {
         log_runtime_root_failure(command, error);
     })?;
     let atm_home = home::atm_home().map_err(|_source| {
-        let error = AtmError::atm_home_unresolved(format!(
+        let error = atm_error::atm_home_unresolved(format!(
             "failed to resolve ATM_HOME before bootstrapping `atm {command}`"
         ));
         log_runtime_root_failure(command, &error);
@@ -105,23 +105,23 @@ pub(crate) fn resolve_command_runtime_context(
 /// in-memory snapshot: a later daemon startup reads the durable roster itself.
 /// If a daemon is already serving, this authenticated reload makes the
 /// mutation visible before the command reports completion.
-pub(crate) async fn reload_running_runtime_view() -> Result<(), AtmError> {
+pub(crate) async fn reload_running_runtime_view() -> Result<(), sc_error::Error> {
     reload_running_runtime_view_impl(true).await.map(|_| ())
 }
 
 /// Refresh an already-running daemon and report whether a daemon accepted the
 /// reload. A missing host runtime directory means no daemon has started yet;
 /// other runtime-directory inspection failures remain errors.
-pub(crate) async fn reload_running_runtime_view_outcome() -> Result<bool, AtmError> {
+pub(crate) async fn reload_running_runtime_view_outcome() -> Result<bool, sc_error::Error> {
     reload_running_runtime_view_impl(false).await
 }
 
 async fn reload_running_runtime_view_impl(
     treat_wait_timeout_as_unavailable: bool,
-) -> Result<bool, AtmError> {
+) -> Result<bool, sc_error::Error> {
     let endpoint = resolve_daemon_local_ipc_endpoint()?;
     let runtime_directory = endpoint.as_ref().parent().ok_or_else(|| {
-        AtmError::daemon_unavailable(
+        atm_error::atm_daemon_unavailable_default(
             "local HTTP endpoint record has no runtime directory for reload",
         )
     })?;
@@ -129,10 +129,10 @@ async fn reload_running_runtime_view_impl(
         Ok(_) => {}
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(source) => {
-            return Err(
-                AtmError::daemon_unavailable("failed to inspect local runtime directory")
-                    .with_cause(source),
-            );
+            return Err(atm_error::atm_daemon_unavailable_default(
+                "failed to inspect local runtime directory",
+            )
+            .with_source(source));
         }
     }
 
@@ -156,9 +156,9 @@ async fn reload_running_runtime_view_impl(
     match reload.await {
         Ok(()) => Ok(true),
         Err(error)
-            if error.code() == AtmErrorCode::DaemonUnavailable
+            if error.code() == atm_error::ATM_DAEMON_UNAVAILABLE
                 || (treat_wait_timeout_as_unavailable
-                    && error.code() == AtmErrorCode::WaitTimeout) =>
+                    && error.code() == atm_error::ATM_WAIT_TIMEOUT) =>
         {
             // Administrative mutations persist independently; only refresh an
             // already-running runtime view, never start one just for reload.
@@ -168,11 +168,11 @@ async fn reload_running_runtime_view_impl(
     }
 }
 
-fn log_runtime_root_failure(command: &'static str, error: &AtmError) {
+fn log_runtime_root_failure(command: &'static str, error: &sc_error::Error) {
     tracing::error!(
         command,
-        error_code = %error.code().as_str(),
-        error = %error,
+        error_code = %error.code().wire(),
+        error = %atm_error::render(error),
         "raw cli runtime-root failure"
     );
 }
@@ -246,7 +246,7 @@ impl<'a> CliComposition<'a> {
     pub(crate) async fn execute_request(
         &self,
         request: RequestEnvelope,
-    ) -> Result<ResponseEnvelope, AtmError> {
+    ) -> Result<ResponseEnvelope, sc_error::Error> {
         match self
             .async_transport
             .execute(ApiRequest::new(request))
@@ -258,7 +258,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn send(&self, request: SendRequest) -> Result<SendOutcome, AtmError> {
+    pub(crate) async fn send(&self, request: SendRequest) -> Result<SendOutcome, sc_error::Error> {
         match self.send_hookable(request).await? {
             HookableOutcome::Normal(outcome) => Ok(outcome),
             HookableOutcome::Actions(response) => Err(unexpected_response(
@@ -271,7 +271,7 @@ impl<'a> CliComposition<'a> {
     pub(crate) async fn send_hookable(
         &self,
         request: SendRequest,
-    ) -> Result<HookableOutcome<SendOutcome>, AtmError> {
+    ) -> Result<HookableOutcome<SendOutcome>, sc_error::Error> {
         let transport =
             atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
         match transport
@@ -302,7 +302,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn ack(&self, request: AckRequest) -> Result<AckOutcome, AtmError> {
+    pub(crate) async fn ack(&self, request: AckRequest) -> Result<AckOutcome, sc_error::Error> {
         match self
             .execute_request(RequestEnvelope::Write(Box::new(
                 request.into_write_request(),
@@ -330,7 +330,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn receive(&self, query: ReadQuery) -> Result<ReadOutcome, AtmError> {
+    pub(crate) async fn receive(&self, query: ReadQuery) -> Result<ReadOutcome, sc_error::Error> {
         match self
             .execute_request(RequestEnvelope::Receive(query))
             .await?
@@ -356,7 +356,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn peek(&self, query: PeekQuery) -> Result<ReadOutcome, AtmError> {
+    pub(crate) async fn peek(&self, query: PeekQuery) -> Result<ReadOutcome, sc_error::Error> {
         match self.execute_request(RequestEnvelope::Peek(query)).await? {
             ResponseEnvelope::Peek(outcome) => {
                 self.observability_port.emit_command_event(CommandEvent {
@@ -379,7 +379,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn list(&self, query: ListQuery) -> Result<ListOutcome, AtmError> {
+    pub(crate) async fn list(&self, query: ListQuery) -> Result<ListOutcome, sc_error::Error> {
         match self.list_hookable(query).await? {
             HookableOutcome::Normal(outcome) => Ok(outcome),
             HookableOutcome::Actions(response) => Err(unexpected_response(
@@ -392,7 +392,7 @@ impl<'a> CliComposition<'a> {
     pub(crate) async fn list_hookable(
         &self,
         query: ListQuery,
-    ) -> Result<HookableOutcome<ListOutcome>, AtmError> {
+    ) -> Result<HookableOutcome<ListOutcome>, sc_error::Error> {
         match self.execute_request(RequestEnvelope::List(query)).await? {
             ResponseEnvelope::List(outcome) => {
                 self.observability_port.emit_command_event(CommandEvent {
@@ -416,7 +416,10 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn search(&self, request: SearchRequest) -> Result<SearchResponse, AtmError> {
+    pub(crate) async fn search(
+        &self,
+        request: SearchRequest,
+    ) -> Result<SearchResponse, sc_error::Error> {
         match self
             .execute_request(RequestEnvelope::Search(Box::new(request)))
             .await?
@@ -426,7 +429,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn clear(&self, query: ClearQuery) -> Result<ClearOutcome, AtmError> {
+    pub(crate) async fn clear(&self, query: ClearQuery) -> Result<ClearOutcome, sc_error::Error> {
         match self.execute_request(RequestEnvelope::Clear(query)).await? {
             ResponseEnvelope::Clear(outcome) => {
                 self.observability_port.emit_command_event(CommandEvent {
@@ -449,7 +452,7 @@ impl<'a> CliComposition<'a> {
         }
     }
 
-    pub(crate) async fn doctor(&self, query: DoctorQuery) -> Result<DoctorReport, AtmError> {
+    pub(crate) async fn doctor(&self, query: DoctorQuery) -> Result<DoctorReport, sc_error::Error> {
         match self.execute_request(RequestEnvelope::Doctor(query)).await? {
             ResponseEnvelope::Doctor(mut report) => {
                 report.bootstrap_trace = self.bootstrap_trace.clone();
@@ -464,7 +467,7 @@ impl<'a> CliComposition<'a> {
         observability: &'a CliObservability,
         invocation_dir: InvocationDir<'_>,
         atm_home: AtmHomePath<'_>,
-    ) -> Result<Self, AtmError> {
+    ) -> Result<Self, sc_error::Error> {
         install_retained_runtime_factory();
         let _invocation_dir = invocation_dir.as_path();
         let _atm_home = atm_home.as_path();
@@ -486,18 +489,18 @@ impl<'a> CliComposition<'a> {
 
 #[async_trait]
 impl AtmGraftClient for CliComposition<'_> {
-    async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, AtmError> {
+    async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, sc_error::Error> {
         CliComposition::send(self, request).await
     }
 
-    async fn read_message(&self, query: ReadQuery) -> Result<ReadOutcome, AtmError> {
+    async fn read_message(&self, query: ReadQuery) -> Result<ReadOutcome, sc_error::Error> {
         CliComposition::receive(self, query).await
     }
 
     async fn list_messages(
         &self,
         query: atm_core::list::ListQuery,
-    ) -> Result<atm_core::list::ListOutcome, AtmError> {
+    ) -> Result<atm_core::list::ListOutcome, sc_error::Error> {
         CliComposition::list(self, query).await
     }
 }
@@ -518,7 +521,7 @@ pub(crate) mod tests {
         BootstrapAutoStartOutcome, BootstrapConnectOutcome, BootstrapLaunchGateOutcome,
         BootstrapTraceReport, DoctorQuery, DoctorStatus,
     };
-    use atm_core::error::AtmError;
+
     use atm_core::graft::AtmGraftClient;
     use atm_core::home::HOST_RUNTIME_LAUNCH_LOCK_FILE;
     use atm_core::protocol::{RequestEnvelope, ResponseEnvelope, SendResponseEnvelope};
@@ -1072,9 +1075,9 @@ pub(crate) mod tests {
         let tempdir = TempDir::new().expect("tempdir");
         let observability = CliObservability::fallback();
         let transport = Arc::new(FakeClientTransport::new(|_| {
-            Ok(ResponseEnvelope::Error(AtmError::daemon_unavailable(
-                "synthetic daemon failure",
-            )))
+            Ok(ResponseEnvelope::Error(
+                atm_error::atm_daemon_unavailable_default("synthetic daemon failure"),
+            ))
         }));
         let composition = CliComposition::from_fake_transport(transport, &observability);
 
@@ -1088,12 +1091,9 @@ pub(crate) mod tests {
             .await
             .expect_err("protocol error");
 
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::DaemonUnavailable
-        );
+        assert_eq!(error.code(), atm_error::ATM_DAEMON_UNAVAILABLE);
         assert!(error.to_string().contains("synthetic daemon failure"));
-        assert!(error.message().contains("Recovery:"));
+        assert!(atm_error::render(&error).contains("Recovery:"));
     }
 
     #[tokio::test]
@@ -1282,10 +1282,7 @@ pub(crate) mod tests {
             .await
             .expect_err("self-addressed send must fail");
 
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::SelfAddressedSendInvalid
-        );
+        assert_eq!(error.code(), atm_error::ATM_SELF_ADDRESSED_SEND_INVALID);
         assert!(fixture.inbox_contents(TEST_SENDER).is_empty());
     }
 
@@ -1325,7 +1322,7 @@ pub(crate) mod tests {
             if let Err(error) = result {
                 assert_eq!(
                     error.code(),
-                    atm_core::error_codes::AtmErrorCode::MailboxLockTimeout,
+                    atm_error::ATM_MAILBOX_LOCK_TIMEOUT,
                     "{label} response: {result:?}"
                 );
             }
@@ -1520,10 +1517,7 @@ pub(crate) mod tests {
             .send(fixture.send_request_to(&self_address, "hello self"))
             .await
             .expect_err("self-addressed send must fail");
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::SelfAddressedSendInvalid
-        );
+        assert_eq!(error.code(), atm_error::ATM_SELF_ADDRESSED_SEND_INVALID);
     }
 
     #[tokio::test]
@@ -1587,7 +1581,12 @@ pub(crate) mod tests {
             .await
             .expect_err("cross-agent loopback read must fail");
 
-        assert!(error.is_validation(), "{error:?}");
+        assert!(
+            atm_error::VALIDATION_CLASSES
+                .iter()
+                .any(|class| error.class_is(*class)),
+            "{error:?}"
+        );
         assert!(
             error.message().contains("owner-only `atm read`"),
             "{error:?}"
@@ -1847,10 +1846,7 @@ pub(crate) mod tests {
 
         let error = result.expect_err("missing ATM_HOME/home should fail");
 
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::AtmHomeUnresolved
-        );
+        assert_eq!(error.code(), atm_error::ATM_HOME_UNRESOLVED);
         assert!(logs.contains("raw cli runtime-root failure"));
         assert!(logs.contains("ATM_HOME_UNRESOLVED"));
     }
@@ -1863,10 +1859,7 @@ pub(crate) mod tests {
         let error =
             resolve_command_runtime_context("send").expect_err("missing ATM_HOME should fail");
 
-        assert_eq!(
-            error.code(),
-            atm_core::error_codes::AtmErrorCode::AtmHomeUnresolved
-        );
+        assert_eq!(error.code(), atm_error::ATM_HOME_UNRESOLVED);
     }
 
     #[cfg(unix)]

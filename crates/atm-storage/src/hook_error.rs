@@ -1,14 +1,6 @@
-//! Hook and cron error constructors (design §9.1).
-//!
-//! Each constructor fixes its wire code and display prefix. Codes whose
-//! catalog guidance is non-empty get the usual `Recovery:` line; the hook's
-//! own refusal text is returned verbatim.
+//! Typed hook-exit causes rendered by the shared ATM error registry.
 
 use std::path::PathBuf;
-
-use crate::error::AtmError;
-use crate::error_codes::AtmErrorCode;
-use crate::hook_types::PhaseId;
 
 /// Why a hook process produced no usable reply.
 ///
@@ -30,54 +22,16 @@ pub enum HookExitCause {
     Missing(String),
 }
 
-impl AtmError {
-    /// Deliberately renders a typed runner cause as one stable `ATM_HOOK_EXIT`
-    /// message; the cause is not retained as a separate error field.
-    pub fn hook_exit(cause: HookExitCause) -> Self {
-        let detail = match cause {
-            HookExitCause::Exit { code, stderr_tail } => format!("exit {code}: {stderr_tail}"),
-            HookExitCause::Signal(signal) => format!("terminated by signal {signal}"),
-            HookExitCause::Spawn { path, cause } => {
-                format!("cannot run {}: {cause}", path.display())
-            }
-            HookExitCause::Read { stream, cause } => format!("cannot read {stream}: {cause}"),
-            HookExitCause::Panic(payload) => format!("hook runner panicked: {payload}"),
-            HookExitCause::Missing(what) => what,
-        };
-        Self::new(AtmErrorCode::HookExit, format!("HOOK.EXIT: {detail}"))
-    }
-
-    pub fn hook_timeout(phase: &PhaseId, detail: &str) -> Self {
-        Self::new(
-            AtmErrorCode::HookTimeout,
-            format!("HOOK.TIMEOUT: phase {phase}: {detail}"),
-        )
-    }
-
-    pub fn hook_malformed(detail: &str) -> Self {
-        Self::new(
-            AtmErrorCode::HookMalformed,
-            format!("HOOK.MALFORMED: {detail}"),
-        )
-    }
-
-    pub fn hook_module_invalid(detail: &str) -> Self {
-        Self::new(
-            AtmErrorCode::HookModuleInvalid,
-            format!("HOOK.MODULE_INVALID: {detail}"),
-        )
-    }
-
-    /// The hook's refusal message, shown verbatim with no `Recovery:` line.
-    pub fn hook_refused(message: &str) -> Self {
-        Self::new(AtmErrorCode::HookRefused, message)
-    }
-
-    pub fn cron_expr_invalid(detail: &str) -> Self {
-        Self::new(
-            AtmErrorCode::CronExprInvalid,
-            format!("CRON.EXPR_INVALID: {detail}"),
-        )
+impl std::fmt::Display for HookExitCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exit { code, stderr_tail } => write!(f, "exit {code}: {stderr_tail}"),
+            Self::Signal(signal) => write!(f, "terminated by signal {signal}"),
+            Self::Spawn { path, cause } => write!(f, "cannot run {}: {cause}", path.display()),
+            Self::Read { stream, cause } => write!(f, "cannot read {stream}: {cause}"),
+            Self::Panic(payload) => write!(f, "hook runner panicked: {payload}"),
+            Self::Missing(what) => f.write_str(what),
+        }
     }
 }
 
@@ -86,13 +40,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::HookExitCause;
-    use crate::error::AtmError;
-    use crate::hook_types::PhaseId;
 
     #[test]
-    fn hook_error_constructors_format_and_classify() {
-        let exit = |cause| AtmError::hook_exit(cause).into_message();
-        let recovery = "Fix the hook module so it starts and exits with a valid reply, then retry.";
+    fn hook_exit_causes_display_their_details() {
         for (cause, detail) in [
             (
                 HookExitCause::Exit {
@@ -125,59 +75,7 @@ mod tests {
                 "python3 not found on PATH",
             ),
         ] {
-            assert_eq!(
-                exit(cause),
-                format!("HOOK.EXIT: {detail}\n  Recovery: {recovery}")
-            );
-        }
-
-        let phase = PhaseId::parse("bk").expect("phase");
-        let timeout = AtmError::hook_timeout(&phase, "no reply within 2500 ms");
-        assert_eq!(
-            timeout.message(),
-            concat!(
-                "HOOK.TIMEOUT: phase bk: no reply within 2500 ms\n  Recovery: ",
-                "Make the hook reply within its timeout or raise the timeout within the budget, then retry."
-            )
-        );
-        assert_eq!(
-            AtmError::hook_malformed("empty atm-action list").message(),
-            "HOOK.MALFORMED: empty atm-action list\n  Recovery: Make the hook reply match the JSON reply contract, then retry."
-        );
-        assert_eq!(
-            AtmError::hook_module_invalid("cron.tick is not a task hook").message(),
-            concat!(
-                "HOOK.MODULE_INVALID: cron.tick is not a task hook\n  Recovery: ",
-                "Register a task hook module path and name the hook from the supported list, then retry."
-            )
-        );
-        assert_eq!(
-            AtmError::cron_expr_invalid("bad field").message(),
-            concat!(
-                "CRON.EXPR_INVALID: bad field\n  Recovery: ",
-                "Use a five-field cron expression or an --until time later than now, then retry."
-            )
-        );
-
-        let refused = AtmError::hook_refused("bd not ready");
-        assert_eq!(refused.message(), "bd not ready");
-        assert_eq!(refused.to_string(), "bd not ready");
-        assert!(!refused.to_string().contains("Recovery:"));
-
-        let validation_codes = [
-            AtmError::hook_module_invalid("x"),
-            AtmError::cron_expr_invalid("x"),
-            AtmError::hook_refused("x"),
-        ];
-        for error in &validation_codes {
-            assert!(error.is_validation(), "{}", error.code().as_str());
-        }
-        for error in [
-            AtmError::hook_exit(HookExitCause::Signal(1)),
-            timeout,
-            AtmError::hook_malformed("x"),
-        ] {
-            assert!(!error.is_validation(), "{}", error.code().as_str());
+            assert_eq!(cause.to_string(), detail);
         }
     }
 }

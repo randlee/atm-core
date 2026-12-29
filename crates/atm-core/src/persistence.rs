@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use ulid::Ulid;
 
-use crate::error::{AtmError, AtmErrorCode};
+use sc_error::Error;
 
 /// Atomically replace one shared mutable ATM-owned state file.
 ///
@@ -17,13 +17,13 @@ use crate::error::{AtmError, AtmErrorCode};
 pub(crate) fn atomic_write_bytes(
     path: &Path,
     bytes: &[u8],
-    kind: AtmErrorCode,
+    kind: sc_error::Code,
     label: &str,
     recovery: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
-            AtmError::new(
+            atm_error::from_code_with_defaults(
                 kind,
                 format!(
                     "failed to create parent directory {}: {error}",
@@ -37,7 +37,7 @@ pub(crate) fn atomic_write_bytes(
 
     {
         let mut file = File::create(&temp_path).map_err(|error| {
-            AtmError::new(
+            atm_error::from_code_with_defaults(
                 kind,
                 format!(
                     "failed to create {label} temp file {}: {error}",
@@ -46,7 +46,7 @@ pub(crate) fn atomic_write_bytes(
             )
         })?;
         file.write_all(bytes).map_err(|error| {
-            AtmError::new(
+            atm_error::from_code_with_defaults(
                 kind,
                 format!(
                     "failed to write {label} temp file {}: {error}",
@@ -55,7 +55,7 @@ pub(crate) fn atomic_write_bytes(
             )
         })?;
         file.sync_all().map_err(|error| {
-            AtmError::new(
+            atm_error::from_code_with_defaults(
                 kind,
                 format!(
                     "failed to sync {label} temp file {}: {error}",
@@ -66,7 +66,7 @@ pub(crate) fn atomic_write_bytes(
     }
 
     fs::rename(&temp_path, path).map_err(|error| {
-        AtmError::new(
+        atm_error::from_code_with_defaults(
             kind,
             format!("failed to replace {}: {error}", path.display()),
         )
@@ -82,34 +82,34 @@ fn temp_path_for_atomic_write(path: &Path, label: &str) -> PathBuf {
             .and_then(|name| name.to_str())
             .unwrap_or(label),
         std::process::id(),
-        Ulid::new()
+        Ulid::generate()
     ))
 }
 
 pub(crate) fn atomic_write_string(
     path: &Path,
     contents: &str,
-    kind: AtmErrorCode,
+    kind: sc_error::Code,
     label: &str,
     recovery: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     atomic_write_bytes(path, contents.as_bytes(), kind, label, recovery)
 }
 
 #[cfg(unix)]
 fn sync_parent_directory(
     path: &Path,
-    kind: AtmErrorCode,
+    kind: sc_error::Code,
     label: &str,
     _recovery: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
 
     #[cfg(test)]
     if tests::forced_parent_sync_failure() {
-        return Err(AtmError::new(
+        return Err(atm_error::from_code_with_defaults(
             kind,
             format!(
                 "failed to sync parent directory {} after replacing {}: synthetic parent-directory sync failure",
@@ -120,7 +120,7 @@ fn sync_parent_directory(
     }
 
     let directory = File::open(parent).map_err(|error| {
-        AtmError::new(
+        atm_error::from_code_with_defaults(
             kind,
             format!(
                 "failed to open parent directory {} for {} durability sync: {error}",
@@ -130,7 +130,7 @@ fn sync_parent_directory(
         )
     })?;
     directory.sync_all().map_err(|error| {
-        AtmError::new(
+        atm_error::from_code_with_defaults(
             kind,
             format!(
                 "failed to sync parent directory {} after replacing {}: {error}",
@@ -144,10 +144,10 @@ fn sync_parent_directory(
 #[cfg(not(unix))]
 fn sync_parent_directory(
     _path: &Path,
-    _kind: AtmErrorCode,
+    _kind: sc_error::Code,
     _label: &str,
     _recovery: &str,
-) -> Result<(), AtmError> {
+) -> Result<(), Error> {
     Ok(())
 }
 
@@ -159,7 +159,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{atomic_write_bytes, temp_path_for_atomic_write};
-    use crate::error::AtmErrorCode;
+
     #[cfg(unix)]
     use crate::test_support::lock_env;
 
@@ -199,7 +199,7 @@ mod tests {
         atomic_write_bytes(
             &path,
             br#"{"value":1}"#,
-            AtmErrorCode::MailboxWriteFailed,
+            atm_error::ATM_MAILBOX_WRITE_FAILED,
             "state file",
             "retry after fixing the state file path",
         )
@@ -207,7 +207,7 @@ mod tests {
         atomic_write_bytes(
             &path,
             br#"{"value":2}"#,
-            AtmErrorCode::MailboxWriteFailed,
+            atm_error::ATM_MAILBOX_WRITE_FAILED,
             "state file",
             "retry after fixing the state file path",
         )
@@ -256,17 +256,14 @@ mod tests {
         let error = atomic_write_bytes(
             &path,
             br#"{"value":1}"#,
-            AtmErrorCode::MailboxWriteFailed,
+            atm_error::ATM_MAILBOX_WRITE_FAILED,
             "state file",
             "retry after fixing the state file path",
         )
         .expect_err("parent sync failure");
 
-        assert_eq!(
-            error.code(),
-            crate::error_codes::AtmErrorCode::MailboxWriteFailed
-        );
-        assert!(error.message().contains("failed to sync parent directory"));
+        assert!(error.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
+        assert!(atm_error::render(&error).contains("failed to sync parent directory"));
     }
 
     #[cfg(not(unix))]
@@ -278,7 +275,7 @@ mod tests {
         atomic_write_bytes(
             &path,
             br#"{"value":1}"#,
-            AtmErrorCode::MailboxWriteFailed,
+            atm_error::ATM_MAILBOX_WRITE_FAILED,
             "state file",
             "retry after fixing the state file path",
         )
