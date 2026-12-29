@@ -1,0 +1,50 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "wave 2 development completion and workspace validation",
+    "base 5d0e51f132ca725090eb61529edd7aaaec46bac2",
+    "atm: 10383 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-core: 24407 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-cron: 2837 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-daemon: 33 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-daemon-bootstrap: 6023 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-daemon-client: 436 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-error: 855 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-graft: 1752 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-graft-python: 1943 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-herdr: 2292 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-http-runtime: 12835 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-observability: 2121 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-peer-tls-interop: 110 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-query-python: 129 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-runtime: 1793 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-storage: 8767 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-storage-rusqlite: 16560 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-storage-sqlserver-proof: 60 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "atm-template-sc-compose: 344 sc-lint production lines; crate limit not configured (per-file limit 1000)",
+    "peer-tls: 380 sc-lint production lines; crate limit not configured (per-file limit 1000)"
+  ],
+  "frozen_head": "3eea07a0ff416a49296b8b553726d11bb79cf08b",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-bx.54",
+      "severity": "blocking",
+      "location": "Cargo.lock:1",
+      "summary": "Committed lockfile out of sync; cargo metadata --locked fails. Cargo regenerated a 25-line addition.",
+      "net_line_delta": 25,
+      "outcome": "fixed dc5dd8ca3"
+    },
+    {
+      "id": "atm-phase-bx.55",
+      "severity": "blocking",
+      "location": "crates/atm-core/src/service_runtime.rs:1159",
+      "summary": "Workspace test targets fail to compile or lint after error API migration; smallest fix ports existing tests, line delta not estimated.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 25,
+  "summary": "All 15 listed development beads closed; no reviewers selected. cargo metadata --locked failed on clean frozen checkout; Cargo regenerated lockfile before clippy and test, and both commands failed. Two real blocking findings retained, no ceremony drops; blast-radius remedies are update the committed lockfile and port affected test code without weakening assertions. Sc-lint has a 1000-line per-file limit, no crate limits; crate array omitted rather than invent limits. Existing cron engine and HTTP unix_socket file overages persist. Formal schema validator unavailable; required fields checked."
+}

@@ -1,0 +1,19 @@
+{
+ "reviewer": "hexide-bd-reviewer",
+ "mode": "conservative",
+ "scope": ["crates/atm-query-python", "crates/atm-graft-python"],
+ "frozen_head": "ee44875397e5a0ec51912eb0ad2329d1a2b8e43e",
+ "crates": [
+  {"crate": "atm-query-python", "lines": 142, "limit": 0},
+  {"crate": "atm-graft-python", "lines": 2201, "limit": 0}
+ ],
+ "findings": [
+  {"id": "atm-phase-bx.63", "severity": "minor", "location": "crates/atm-query-python/tests/wheel_smoke.py:1", "summary": "wheel_smoke.py has no consumer", "net_line_delta": -34, "outcome": "open"},
+  {"id": "atm-phase-bx.65", "severity": "minor", "location": "crates/atm-query-python/src/lib.rs:72", "summary": "python_parameters builds the same validation error twice", "net_line_delta": -5, "outcome": "open"},
+  {"id": "atm-phase-bx.60", "severity": "minor", "location": "crates/atm-query-python/src/lib.rs:158", "summary": "Tests repeat the cause-message extraction", "net_line_delta": -18, "outcome": "open"},
+  {"id": "atm-phase-bx.64", "severity": "minor", "location": "crates/atm-graft-python/src/lib.rs:132", "summary": "Constructors still raise ad-hoc Python exceptions (11 sites)", "net_line_delta": -10, "outcome": "open"},
+  {"id": "atm-phase-bx.62", "severity": "minor", "location": "crates/atm-graft-python/tests/python_api.rs:6", "summary": "python_api.rs asserts only the package name", "net_line_delta": -9, "outcome": "open"},
+  {"id": "atm-phase-bx.61", "severity": "minor", "location": "crates/atm-graft-python/src/tool_types.rs:602", "summary": "Test name says unstructured Python errors but tests a native error", "net_line_delta": -9, "outcome": "open"}
+ ],
+ "net_line_delta": -85
+}
