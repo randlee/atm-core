@@ -1930,61 +1930,55 @@ mod tests {
     }
 
     #[test]
-    fn send_tool_does_not_refresh_or_advise_resend_after_an_uncertain_write() {
+    fn send_tool_projects_check_effects_guidance_for_each_uncertain_code() {
         Python::initialize();
-        let initial_calls = Arc::new(AtomicUsize::new(0));
-        let replacement_calls = Arc::new(AtomicUsize::new(0));
-        let initial_calls_for_transport = Arc::clone(&initial_calls);
-        let replacement_calls_for_transport = Arc::clone(&replacement_calls);
-        let session = test_session(
-            Arc::new(FakeClientTransport::new(Box::new(move |request| {
-                assert!(matches!(request, RequestEnvelope::Write(_)));
-                initial_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Err(atm_error::atm_daemon_may_have_executed(
-                    "request write was interrupted",
-                ))
-            }))),
-            Arc::new(FakeClientTransport::new(Box::new(move |request| {
-                assert!(matches!(request, RequestEnvelope::Write(_)));
-                replacement_calls_for_transport.fetch_add(1, Ordering::SeqCst);
-                Ok(ResponseEnvelope::Send(SendResponseEnvelope::Sent(
-                    send_outcome(),
-                )))
-            }))),
-        );
-
-        Python::attach(|py| {
-            let result = session
-                .send_tool(
-                    py,
-                    Some(format!("{TEST_RECIPIENT}@{TEST_TEAM}")),
-                    "do not resend an uncertain write".to_owned(),
-                    false,
-                    None,
-                )
-                .expect("typed uncertainty result");
-            let result = result.bind(py);
-            assert!(result.is_instance_of::<AtmToolError>());
-            assert_eq!(
-                result
-                    .getattr("code")
-                    .expect("code")
-                    .extract::<String>()
-                    .expect("string code"),
-                atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED.wire()
+        for code in [
+            atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED,
+            atm_error::REMOTE_DELIVERY_UNCONFIRMED,
+            atm_error::ATM_WAIT_TIMEOUT,
+        ] {
+            let session = test_session(
+                Arc::new(FakeClientTransport::new(Box::new(move |_| {
+                    Err(sc_error::Error::from_code(
+                        code,
+                        "request outcome is uncertain",
+                    ))
+                }))),
+                Arc::new(FakeClientTransport::new(Box::new(|_| {
+                    panic!("delivery-uncertain send must not reconnect")
+                }))),
             );
-            let recovery = result
-                .getattr("recovery")
-                .expect("recovery")
-                .extract::<String>()
-                .expect("string recovery");
-            assert!(recovery.contains("Inspect the mailbox"));
-            assert!(!recovery.contains("retry this send"));
-        });
 
-        assert_eq!(initial_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(session.reconnect_attempts.load(Ordering::SeqCst), 0);
-        assert_eq!(replacement_calls.load(Ordering::SeqCst), 0);
+            Python::attach(|py| {
+                let result = session
+                    .send_tool(
+                        py,
+                        Some(format!("{TEST_RECIPIENT}@{TEST_TEAM}")),
+                        "do not resend an uncertain write".to_owned(),
+                        false,
+                        None,
+                    )
+                    .expect("typed uncertainty result");
+                let result = result.bind(py);
+                assert!(result.is_instance_of::<AtmToolError>());
+                assert_eq!(
+                    result
+                        .getattr("code")
+                        .expect("code")
+                        .extract::<String>()
+                        .expect("string code"),
+                    code.wire()
+                );
+                assert_eq!(
+                    result
+                        .getattr("recovery")
+                        .expect("recovery")
+                        .extract::<String>()
+                        .expect("string recovery"),
+                    crate::tool_types::DELIVERY_UNCERTAIN_RECOVERY
+                );
+            });
+        }
     }
 
     #[test]
