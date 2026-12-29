@@ -62,11 +62,15 @@ class ReleaseWheelMatrixTests(unittest.TestCase):
             text = (ROOT / ".github/workflows" / workflow).read_text()
             step = text.split("      - name: Build Linux wheel in policy container\n", 1)[1]
             step = step.split("      - name:", 1)[0]
+            self.assertIn("matrix.build_system == 'maturin' && matrix.container_policy != ''", step)
             self.assertIn("uses: PyO3/maturin-action@", step)
             self.assertIn("manylinux: ${{ matrix.container_policy }}", step)
             self.assertIn("target: ${{ matrix.target }}", step)
+            self.assertIn("container: ${{ matrix.container }}", step)
             self.assertIn("--compatibility pypi", step)
             self.assertNotIn("--skip-auditwheel", step)
+            self.assertIn("python-wheel-matrix --manifest", text)
+            self.assertIn("Verify declared wheel platform", text)
 
 
 if __name__ == "__main__":
