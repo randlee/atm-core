@@ -352,12 +352,16 @@ mod tests {
     async fn invoke_transfer_script_kills_a_wedged_child_after_its_deadline() {
         let dir = tempfile::tempdir().expect("tempdir");
         let fifo = dir.path().join("blocked-input");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .expect("mkfifo starts")
-                .success()
+        use std::os::unix::ffi::OsStrExt;
+        let fifo_path =
+            std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("FIFO path has no NUL");
+        // SAFETY: fifo_path is a valid NUL-terminated path and remains live for the call.
+        let result = unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) };
+        assert_eq!(
+            result,
+            0,
+            "create FIFO: {}",
+            std::io::Error::last_os_error()
         );
         // No writer opens the FIFO, so the script cannot finish before the
         // paused Tokio clock advances to the deadline.

@@ -11,6 +11,8 @@ use sc_error::Error;
 use super::PyMessage;
 use crate::observability::ObservabilityStatus;
 
+pub(super) const DELIVERY_UNCERTAIN_RECOVERY: &str = "the request outcome is uncertain; inspect mailbox or service-side effects before attempting it again";
+
 /// Diagnostic information attached when the fallback writer could not retain
 /// an event. It is intentionally optional so successful calls remain compact.
 #[pyclass]
@@ -501,10 +503,15 @@ impl AtmToolError {
 
     pub(crate) fn from_native_error(error: &Error) -> Self {
         let fields = error.fields();
+        let recovery = if atm_error::is_delivery_uncertain(fields.code) {
+            DELIVERY_UNCERTAIN_RECOVERY.to_owned()
+        } else {
+            fields.hints.join("; ")
+        };
         Self {
             code: fields.code.wire().to_owned(),
             message: fields.message.into_owned(),
-            recovery: fields.hints.join("; "),
+            recovery,
             layer: "native_client".to_owned(),
             observability: None,
         }
