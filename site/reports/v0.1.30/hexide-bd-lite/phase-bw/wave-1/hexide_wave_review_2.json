@@ -1,0 +1,30 @@
+{
+  "reviewer": "hexide-bd-reviewer (agent ac6e9867dad039132, re-review)",
+  "mode": "normal",
+  "scope": [
+    "PR #2733 fix round",
+    "git diff b4fc69f219ac8e5e96f2f9542903dc9b0e8a4e90 d78c6974b69de7d2eb2855a462c6afb31793eab6"
+  ],
+  "frozen_head": "d78c6974b69de7d2eb2855a462c6afb31793eab6",
+  "crates": [],
+  "findings": [
+    {
+      "id": "2733-r2-1",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/peer_dial.rs:58",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Under virtual time remaining() panics (expect) on any RequestDeadline not registered via peer_dial::after/test_after_at; a trap for future tests, not a present defect. Optional fix.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "2733-r2-2",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/router_support.rs:146",
+      "summary": "Reviewer severity 'nit' mapped to schema 'minor'. Test clock now asserts the caller deadline equals deadline_at; not a weakened assertion. Reviewer: none required.",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    }
+  ],
+  "net_line_delta": 0,
+  "summary": "Verdict PASS: round-1 findings 1 and 2 closed at d78c6974b; no new pub item, no zero-cost violation, no widening."
+}

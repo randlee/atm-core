@@ -1,0 +1,23 @@
+{
+  "reviewer": "hexide-bd-reviewer (agent ac18bb0b54ba13f0b, wave-end)",
+  "mode": "conservative",
+  "scope": [
+    "PR #2734 fix/bw-review-findings",
+    "git diff d72b4f4b01ae1a4b7e802cf9eae2f3a819304bc9 da02b6a9821438ab979a7c3377b7a5d3bf34ac50",
+    "stack merge 0646856d6 (restore.rs, teams.rs)"
+  ],
+  "frozen_head": "da02b6a9821438ab979a7c3377b7a5d3bf34ac50",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-bw.waves-wave_1.2",
+      "severity": "important",
+      "location": ".claude/skills/smoke-test/SKILL.md:57",
+      "summary": "Smoke skill still starts the daemon with --direct-peer-port 43201, which the launch_flags refusal (peer_launch_config.rs:179) now rejects; a refusal must not break an existing valid caller.",
+      "net_line_delta": 0,
+      "outcome": "fixed 2dabf75129302e14a110f1dc769e887a377529ac"
+    }
+  ],
+  "net_line_delta": 0,
+  "summary": "Verdict FAIL (item 4 launch_flags not done because of the smoke-skill caller); items 1-3,5,6 done, fuzz_probe not_reproducible confirmed, merge_ok true. Note: the bead close reason records 2dabf7512f9ed357486c22415b00674c4fbfb006, which does not exist; the real commit is 2dabf75129302e14a110f1dc769e887a377529ac (+3/-3)."
+}
