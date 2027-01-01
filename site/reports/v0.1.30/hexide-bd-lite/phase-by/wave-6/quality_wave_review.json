@@ -1,0 +1,22 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 6 identity, conflict reporting, unregistered sender, lint/tests, changed tests, and focused governed-interface compatibility",
+    "sc-lint production totals: atm 10738, atm-core 24063, atm-daemon-bootstrap 6817, atm-herdr 2352, atm-http-runtime 13318, atm-storage 7781, atm-storage-rusqlite 16324; crate-wide limits not configured (1000 is per file)"
+  ],
+  "frozen_head": "7e89130f777cadf96514511a2c97b29666d9de51",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.20",
+      "severity": "blocking",
+      "location": "crates/atm-core/src/protocol.rs:394",
+      "summary": "BY-W6-QA-001: released 1.18 heartbeat pid and session_id are silently ignored by the new handler; blast fix-smaller.",
+      "net_line_delta": 15,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 15,
+  "summary": "QA FAIL. Independent just lint 39/39 and just test 5/5 passed. Schema reviewer: 1 blocking finding; ceremony-screen 0 dropped; blastr fix-smaller, +15 minimum estimated lines unmeasured. Rust QA and flaky-test QA: 0 findings. Identity and admission reviews found no further confirmed issue but were partial; prior-binary compatibility was assessed from released source, not a live previous binary."
+}

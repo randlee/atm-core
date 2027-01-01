@@ -1,0 +1,111 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "normal",
+  "scope": [
+    "crates/atm",
+    "crates/atm-core",
+    "crates/atm-storage",
+    "crates/atm-storage-rusqlite",
+    "crates/atm-http-runtime",
+    "crates/atm-daemon-bootstrap",
+    "crates/atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "7e89130f777cadf96514511a2c97b29666d9de51",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.21",
+      "severity": "blocking",
+      "location": "crates/atm-core/doctor/mod.rs:803",
+      "summary": "Herdr status moved to herdr_status but doctor, health counts, picker, task list and RosterOnly wake still read the hook-only state",
+      "net_line_delta": 0
+    },
+    {
+      "id": "atm-phase-by.22",
+      "severity": "important",
+      "location": "crates/atm-core/protocol.rs:565-572",
+      "summary": "the launch kind of a member with no running session is decided four different ways",
+      "net_line_delta": -30
+    },
+    {
+      "id": "atm-phase-by.23",
+      "severity": "important",
+      "location": "crates/atm/openapi.yaml:515",
+      "summary": "HeartbeatRequest documents a pid \"for older daemon decoders\" that no code sends or reads",
+      "net_line_delta": -1
+    },
+    {
+      "id": "atm-phase-by.24",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/storage_and_nudge_router.rs:139-143",
+      "summary": "the request path reads HOSTNAME and COMPUTERNAME from the environment",
+      "net_line_delta": -12
+    },
+    {
+      "id": "atm-phase-by.25",
+      "severity": "minor",
+      "location": "crates/atm-core/service_runtime.rs:875-882",
+      "summary": "OS process probes are called directly from core logic",
+      "net_line_delta": 0
+    },
+    {
+      "id": "atm-phase-by.26",
+      "severity": "important",
+      "location": "crates/atm/commands/members.rs:336",
+      "summary": "the duplicate-identity rule is written twice, once inside the CLI",
+      "net_line_delta": -8
+    },
+    {
+      "id": "atm-phase-by.27",
+      "severity": "important",
+      "location": "crates/atm/commands/register.rs:124-139",
+      "summary": "the harness PID rule is implemented twice with opposite precedence for Claude",
+      "net_line_delta": -12
+    },
+    {
+      "id": "atm-phase-by.28",
+      "severity": "minor",
+      "location": "crates/atm-daemon-bootstrap/received_hook_selector/direct_session_emitters.rs:104-112",
+      "summary": "pid_gone repeats atm_core::process presence probing",
+      "net_line_delta": -10
+    },
+    {
+      "id": "atm-phase-by.29",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/storage_and_nudge_router/session_register.rs:147-164",
+      "summary": "heartbeat acceptance is re-derived from timestamp equality instead of returned by apply",
+      "net_line_delta": -15
+    },
+    {
+      "id": "atm-phase-by.30",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/roster_store.rs:439-446",
+      "summary": "a decoder for a row format that never reached develop",
+      "net_line_delta": -10
+    },
+    {
+      "id": "atm-phase-by.31",
+      "severity": "minor",
+      "location": "crates/atm-storage/contract.rs:612-617",
+      "summary": "set_app_session_binding still accepts None although no production caller clears a binding",
+      "net_line_delta": -6
+    },
+    {
+      "id": "atm-phase-by.32",
+      "severity": "minor",
+      "location": "crates/atm/commands/send.rs:759",
+      "summary": "the built-in sender name \"unregistered\" is a literal repeated across CLI and daemon",
+      "net_line_delta": 0
+    },
+    {
+      "id": "atm-phase-by.33",
+      "severity": "minor",
+      "location": "crates/atm-core/service_runtime.rs:861-895",
+      "summary": "session ownership clones every team roster on each write that carries a session id",
+      "net_line_delta": 0
+    }
+  ],
+  "net_line_delta": -104,
+  "summary": "Wave 6 (session identity, ATM-vs-Herdr disagreements, unregistered sender): 1 blocking, 4 important, 8 minor; all routed to wave 7. quality-mgr's blocking .20 (1.18 heartbeat pid dropped) is in the QA panel. Smallest fixes sum to -104 net lines."
+}
