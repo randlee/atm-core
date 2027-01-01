@@ -6,7 +6,7 @@
 | Status | Accepted (phase by, approved by Rand) |
 | Date | 2026-12-31 |
 | Scope | `atm register`, the daemon route `/v1/atm/session/register`, the `team_roster.harness_session_json` column, the daemon's Claude Code socket and Codex queue delivery paths, their fallback, their global switches and their `atm doctor` checks |
-| Relates to | ADR-054 (frozen `nudge` identifier list; amended below), ADR-058 (herdr backend), ADR-061 (schema versioning), ADR-069 (cron lifecycle deliveries), ADR-019 §6 (amended below), ADR-045 (exception below), ADR-023 and ADR-037 (caller identity), ADR-007 (platform scope), ADR-012, ADR-006, ADR-027 and ADR-042 (client/daemon compatibility), ADR-035 and ADR-041 (delivery deadline); REQ-CORE-RUNTIME-002 and REQ-CORE-RUNTIME-004 (exception below), REQ-P-RUNTIME-001, REQ-ATM-CMD-002, REQ-P-PLATFORM-002; phase-by anchors ANC-002 to ANC-009; bead atm-338w |
+| Relates to | ADR-054 (frozen `nudge` identifier list; amended below), ADR-058 (herdr backend), ADR-061 (schema versioning), ADR-069 (cron lifecycle deliveries), ADR-019 §6 (amended below), ADR-045 (exception below), ADR-023 and ADR-037 (caller identity), ADR-007 (platform scope), ADR-012, ADR-006, ADR-027 and ADR-042 (client/daemon compatibility), ADR-035 and ADR-041 (delivery deadline), ADR-018 §4, ADR-033 and ADR-034 (ingress), ADR-037 and ADR-039 (identity and graft sessions), ADR-069 BK-9; REQ-DAEMON-PLATFORM-001, REQ-DAEMON-PLATFORM-002, REQ-DAEMON-CONFIG-001, REQ-P-CRON-004; REQ-CORE-RUNTIME-002 and REQ-CORE-RUNTIME-004 (exception below), REQ-P-RUNTIME-001, REQ-ATM-CMD-002, REQ-P-PLATFORM-002; phase-by anchors ANC-002 to ANC-009; bead atm-338w |
 
 ## Context
 
@@ -53,7 +53,11 @@ daemon route `/v1/atm/session/register` (HTTP API 1.19.0). Claude Code adds the
 socket path from `CLAUDE_CODE_MESSAGING_SOCKET` and the `crossSessionInbound`
 value; Codex adds the session UUID. The harness session id is opaque metadata:
 it is logged, never stored as an address and never used for addressing or
-queries (ADR-037). If the resolved caller carries a chat-id, the registration
+queries (ADR-037). The wire field is `harness_session_id`; it is neither an
+ADR-037 chat-id nor an ADR-039 session binding. The route is local-only: the
+handler calls `require_local_ingress`, and `AuthenticatedIngress::Peer` is
+rejected with a typed error code (ADR-033, ADR-034). A caller that is not the
+named member gets the existing PERMISSION class (HTTP 400). If the resolved caller carries a chat-id, the registration
 applies to the base member and the chat-id is dropped with a log line.
 
 `atm register` follows the normal daemon auto-start (REQ-P-RUNTIME-001); the
@@ -89,6 +93,13 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
   stem at delivery time.
 - Codex: `codex queue --thread <uuid> --message <text>`, without `--resume`.
 
+For cron lifecycle dispatches only (REQ-P-CRON-004, ADR-069 BK-9), a direct
+attempt that timed out or was killed may already have handed off, so the
+receipt is `DeliveryReceipt` unknown with a typed `retry_cause` and no fallback
+runs. Fallback on a cron lifecycle dispatch happens only after a proven
+no-handoff failure: socket missing or connect refused, pid dead, binary not
+found, or Codex stale "no rollout found".
+
 The direct attempt is capped at `min(remaining/2, 5s)` of the request's
 remaining budget (ADR-035, ADR-041, ADR-058 D10), so the fallback always keeps
 time to run. The emitter path reads no store: the switch and the fallback come
@@ -108,7 +119,7 @@ silent.
 `$HOME/.atm.toml` carries `[claude_socket] enabled` and `[codex_queue] enabled`
 (plus `[codex] binary_path`) as daemon-bootstrap sections, following the
 `[herdr]` precedent (they are not ATM-owned `[atm]` config; `atm-core` never
-parses them). Both default to on. Turning one off sends those
+parses them). Both default to on. An invalid value in any of the three sections is a typed daemon startup failure (REQ-DAEMON-CONFIG-001). Turning one off sends those
 members through their herdr or tmux backend and does not affect the other.
 
 ### D5. Doctor checks
@@ -164,17 +175,29 @@ New production identifiers for this feature do not contain the word `nudge`
   `PostSendEmissionPath` variants `ClaudeSocket` and `CodexQueue`, the widened
   `rebuild_received_hook_dispatch` and `BuiltInPostSendDispatch` (new `direct`
   field), and the cron lifecycle `emit` signature (new `direct` argument).
+  ADR-054:393-399 is also amended: the selector chooses `ClaudeSocket` or
+  `CodexQueue` ahead of the classifier's channel, and the classifier still owns
+  the configured channel that is used for fallback.
 - **ADR-019 §6.** The direct-session emitters join the receiver-side handoff
   list, and daemon-owned harness session registration is in scope (ADR-019 said
   it was not required, not that it was forbidden).
 - **ADR-061.** D5 (HTTP 1.19.0) and D6 (storage 3.1.0) entries are recorded in
-  ADR-061 by this phase.
+  ADR-061 by this phase. The D5 entry lists the new error codes, and a 1.18
+  consumer maps them to `UnknownAtmErrorCode`.
 - **Platform scope (ADR-007, REQ-P-PLATFORM-002).** The Claude Code socket path
   is unix-only (macOS, Linux): Claude Code's verified transport is a unix
   socket. On Windows the daemon returns a typed unsupported error and uses the
   logged fallback (ADR-007 exception for this path only), and the user
   documentation says so. The Codex queue path behaves the same on macOS, Linux
   and Windows.
+- **ADR-018 §4.** `HarnessSessionAnnouncement`, the request-side value, is the
+  canonical `HarnessSessionRegistration` minus `registered_at`, because the
+  client must not supply `registered_at`; the daemon stamps it. This is an
+  accepted exception to ADR-018 §4.
+- **REQ-DAEMON-PLATFORM-001 and REQ-DAEMON-PLATFORM-002.** The Claude socket
+  path is unix-only, Windows returns a typed unsupported error, and the
+  emitter holds a cfg-split `pid_alive`. `docs/atm-daemon/requirements.md` is
+  amended with this exception in the same phase.
 - **ADR-012.** The Codex thread id is a validated text UUID (`CodexThreadId`),
   not a message identity; no uuid crate is added.
 - **Switch reload (ADR-006).** The two switches are read at daemon start; a
