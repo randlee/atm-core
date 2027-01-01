@@ -156,6 +156,7 @@ New production identifiers for this feature do not contain the word `nudge`
   telemetry ingress. It adds no session id or pid to SQLite. The exception is
   recorded in `docs/requirements.md` §22.1, with a boundary record and a
   regression test through `.just/check_runtime_observation_boundary.py`.
+- **ADR-045 liveness pid.** The Claude liveness check uses a pid parsed from the registered socket file name at delivery time. It is not ADR-045 telemetry pid or `RuntimeMemberState`, and is the one pid-based delivery input this exception allows.
 - **ADR-054.** Supersedes ADR-054:410-412 for Codex (a daemon-side Codex
   delivery path now exists). Direct-target selection happens outside
   `classify_delivery_channel`, which stays the sole owner of the member's

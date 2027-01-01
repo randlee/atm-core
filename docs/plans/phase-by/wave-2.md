@@ -8,7 +8,7 @@ Persistence ruling: SQLite stores routing data only. Claude `{socket_path, cross
 
 ## w2_records: every requirements/architecture doc edit (no deps)
 
-Owned paths: docs/requirements.md, docs/atm-core/requirements.md, docs/atm-daemon/requirements.md, docs/atm-rusqlite/{requirements,architecture,boundaries}.md, docs/adr/ADR-061-governed-interface-schema-versioning.md, docs/user-documents/ (new setup page `harness-session-delivery.md` plus the index line in docs/user-documents/README.md).
+Owned paths: docs/requirements.md, docs/atm/requirements.md, docs/atm/commands/register.md, docs/atm-core/requirements.md, docs/atm-daemon/requirements.md, docs/atm-rusqlite/{requirements,architecture,boundaries}.md, docs/adr/ADR-061-governed-interface-schema-versioning.md, docs/user-documents/ (new setup page `harness-session-delivery.md` plus the index line in docs/user-documents/README.md).
 
 - I17 docs/requirements.md:
   - §22.1: one exception line naming ADR-071 as the exception to REQ-CORE-RUNTIME-002/004 (registration is durable routing data, never RuntimeMemberState, not telemetry ingress; boundary record and regression test in `.just/check_runtime_observation_boundary.py`, owned by w2_storage).
@@ -18,6 +18,8 @@ Owned paths: docs/requirements.md, docs/atm-core/requirements.md, docs/atm-daemo
   - An "Approved additive CLI feature for the Phase `BY` line: `atm register`" line plus a register behaviour section (auto-start, hook ignores non-zero exit, version gate).
   - Platform note: Claude socket delivery is unix-only, Codex queue is cross-platform (REQ-P-PLATFORM-002).
 - docs/atm-core/requirements.md and docs/atm-daemon/requirements.md: amend the pid lines (atm-core/requirements.md:356-357, atm-daemon/requirements.md:533-540) to say the registered socket path, `crossSessionInbound` and Codex thread are durable routing data and no pid or session id is persisted.
+- docs/atm-daemon/requirements.md:533-540 amendment also states that a pid derived from the socket file stem inside the emitter is not a daemon-boundary value (the pid newtype rule there does not apply).
+- docs/atm/requirements.md (REQ-ATM-RUNTIME-001): add `atm register` to the §4 command list and the session-registration route to the §6 resource list; add docs/atm/commands/register.md beside the other command pages.
 - docs/atm-rusqlite/{requirements,architecture,boundaries}.md: the `team_roster.harness_session_json` column and schema 3.1.0 (REQ-CORE-STORE-001, REQ-RUSQLITE-MIGRATION-001).
 - ADR-061: append the D5 (HTTP API 1.19.0, additive route `/v1/atm/session/register`) and D6 (storage schema 3.1.0, additive column) records.
 - docs/user-documents setup page: SessionStart hook for Claude and Codex, `"crossSessionInbound": "accept"`, the `[claude_socket]` / `[codex_queue]` / `[codex]` settings, the unix-only note; a `reviewed_for_release` header (ADR-025); validated fenced toml/json examples.
@@ -53,16 +55,16 @@ pub struct RosterMember {
 }
 ```
 
-- I2: add the nullable column `harness_session_json TEXT` in three places: the team_roster DDL (shared_db.rs:74), `ensure_team_roster_columns` (shared_db.rs:798, one ensure_column call) and the rebuild staging DDL (team_roster_schema.rs:20, plus its explicit column copy list). `load_roster` reads the field. `save_roster` preserves the stored `harness_session_json` of the existing row and never writes the in-memory copy (a stale copy would lose a registration written between a CLI load and save; ADR-056 replace-all semantics). Restore clears `harness_session_json`; backup omits it. `atm teams update-member` therefore keeps the registration.
+- I2: add the nullable column `harness_session_json TEXT` in three places: the team_roster DDL (shared_db.rs:74), `ensure_team_roster_columns` (shared_db.rs:798, one ensure_column call) and the rebuild staging DDL (team_roster_schema.rs:20, plus its explicit column copy list). `load_roster` reads the field. `save_roster` preserves the stored `harness_session_json` of the existing row and never writes the in-memory copy (a stale copy would lose a registration written between a CLI load and save; ADR-056 replace-all semantics). Backup keeps `harness_session_json`; only restore clears it (a restored registration would point at a dead session) (ADR-016, ADR-018). `atm teams update-member` therefore keeps the registration.
 - I3: STORAGE_SCHEMA_VERSION goes from "3.0.0" to "3.1.0" (additive, ADR-061 minor).
 - I4: `fn set_harness_session(conn, team: &TeamName, agent: &AgentName, reg: Option<&HarnessSessionRegistration>) -> Result<bool, Error>` is a single `UPDATE team_roster SET harness_session_json=?3 WHERE team_name=?1 AND agent_name=?2`. It returns false when no member row matches and never calls save_roster. It runs as one typed write submission to the single SQLite writer (ADR-ATM-RUSQLITE-002): no second connection.
-- I8 (trait side and impl, moved here from w2_core): `RosterStore::set_harness_session(&self, team, member, reg: Option<HarnessSessionRegistration>) -> Result<bool, Error>` in crates/atm-storage/src/contract.rs (trait at contract.rs:609); the rusqlite impl wraps I4 and updates the RAM master roster record (RosterRuntimeMirror, ADR-045 paired write-through handles) in the same step; the in-memory double in crates/atm-storage/src/testing.rs implements it too. w2_core and w2_http use I8, never the rusqlite I4 function.
-- Boundary record and regression test: boundaries/atm-storage/ gets a record stating that the registration is routing data outside RuntimeMemberState, and `.just/check_runtime_observation_boundary.py` (with its test `.just/tests/test_runtime_observation_boundary.py`) gains the check (ADR-045, ADR-071).
+- I8 (trait side and impl, moved here from w2_core): `RosterStore::set_harness_session(&self, team, member, reg: Option<HarnessSessionRegistration>) -> Result<bool, Error>` in crates/atm-storage/src/contract.rs (trait at contract.rs:609); the rusqlite impl wraps I4 and updates the RAM master roster record (RosterRuntimeMirror, ADR-045 paired write-through handles) in the same step; the in-memory double in crates/atm-storage/src/testing.rs implements it too. `set_harness_session` is a semantic `RosterStore` mutation, not a per-operation DTO, and the in-memory double keeps the contract backend-neutral (ADR-018). w2_core and w2_http use I8, never the rusqlite I4 function.
+- Boundary record and regression test: boundaries/atm-storage/ gets a record stating that the registration is routing data outside RuntimeMemberState; the liveness check uses a pid parsed from the registered socket file name at delivery time, which is not ADR-045 telemetry pid or RuntimeMemberState and is the one pid-based delivery input the ADR-071 exception allows; and `.just/check_runtime_observation_boundary.py` (with its test `.just/tests/test_runtime_observation_boundary.py`) gains the check (ADR-045, ADR-071).
 - Review step: the ADR-061 schema-reviewer pass runs on this sprint's layer before the wave review.
 - Tests:
   - legacy database gains the column (pattern shared_db.rs:1682);
   - rebuild keeps the column (team_roster_schema.rs:102);
-  - `roster_write_through_production_path.rs`: register then update-member keeps the registration; load, register, save keeps the stored value (stale in-memory copy never overwrites it); restore clears it;
+  - `roster_write_through_production_path.rs`: register then update-member keeps the registration; load, register, save keeps the stored value (stale in-memory copy never overwrites it); restore clears it, backup keeps it;
   - set on an unknown member returns false;
   - previous-consumer proof: a frozen 3.0.0 DDL set reads and writes after the column is added (pattern `pre_bk_ddl_set_reads_and_writes_after_hook_tables_created`);
   - register through I8 then read the RAM master roster entry: the entry carries the registration without a reload.
@@ -115,8 +117,10 @@ Direct-target selection happens outside `classify_delivery_channel` (ADR-054 ame
 - I6 rule (one function, `fn direct_session_target(member: &RosterEntry) -> Option<DirectSessionTarget>`, in delivery_policy.rs):
   - ClaudeCode: only when `cross_session_inbound == "accept"`.
   - CodexCli: always.
+  - Returns None when the dispatch destination carries a chat_id (the configured backend is used, ADR-037).
+  - Returns None for graft-backed members (roster harness hermes or python-graft): they keep the graft path (ADR-039).
   - Called when building every dispatch, the queue-replay rebuild (crates/atm-core/src/nudge_dispatch.rs) and the cron lifecycle target.
-  - Existing target selection is unchanged, so a member with no tmux or herdr backend still gets `direct` and its current QueuePull or Graft target.
+  - Existing target selection is unchanged, so a member with no tmux or herdr backend (and not graft-backed) still gets `direct` and its current QueuePull target.
   - The widened cron `emit` signature also changes `CronLifecycleNudgerAdapter` (crates/atm-http-runtime/src/cron_delivery.rs) and `RecordingCronLifecycleNudgeEmitter` (crates/atm-runtime-test-support/src/lib.rs); w2_core owns both.
 - I7: doctor/harness_session.rs, modelled on doctor/roster_names.rs:
   - `push_harness_session_warnings(team, roster, findings)` raises ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT for a ClaudeCode registration whose value is not "accept". Remediation: set `"crossSessionInbound": "accept"` in Claude Code settings.
@@ -133,7 +137,7 @@ Direct-target selection happens outside `classify_delivery_channel` (ADR-054 ame
 - Tests:
   - protocol round-trip (protocol.rs:618);
   - previous-consumer: a pinned 1.18 fixture for the route (a 1.18 client request and a 1.18 daemon response both still decode) (ADR-061);
-  - `direct_session_target` over the four registration cases;
+  - `direct_session_target` over the four registration cases, a destination carrying a chat_id (None), and a hermes and a python-graft member (None);
   - cron `emit` and the recording double carry the `direct` argument;
   - the doctor warnings (doctor/mod.rs:2511 pattern);
   - each I16 code appears in the catalog and in docs/atm-error-codes.md with the class row.
@@ -143,7 +147,7 @@ Direct-target selection happens outside `classify_delivery_channel` (ADR-054 ame
 - Decode arm in message_handler.rs, dispatch arm in non_write_dispatch.rs, handler in a new `storage_and_nudge_router/session_register.rs`. The router file gets one `mod` line and nothing else.
 - The handler authenticates the caller as in heartbeat (storage_and_nudge_router.rs:529), compares canonical names returned by the existing membership check (alias-aware, REQ-ROSTER-NAME-010) to require that `member` is the caller's own identity, and calls I8 through control_path_sync_bridge.run. The write updates the RAM master roster in the same step (I8).
 - Returns `stored=false` when there is no roster row; never creates a member. The session id is logged only. Errors use w2_core:I16.
-- Tests: mirror storage_and_nudge_router.rs:2910 for the stored case, the not-the-caller rejection, registering through an alias, the unknown-member case, and register-then-dispatch in the same daemon asserting `dispatch.direct` is Some.
+- Tests: mirror storage_and_nudge_router.rs:2910 for the stored case, the not-the-caller rejection, registering through an alias, the unknown-member case, and register-then-dispatch in the same daemon asserting `dispatch.direct` is Some. The stored case asserts `registered_at` ends in `Z` (UTC, ADR-065).
 
 ## w2_bootstrap (atm-daemon-bootstrap): I10-I13
 
@@ -171,7 +175,7 @@ async fn run_bounded_process(program: &OsStr, args: &[&OsStr], deadline: Request
 ```
 
 - I10:
-  - Check `socket_path` exists, parse the pid from the socket file stem, then check the pid is alive through one cfg-split `fn pid_alive(pid: u32) -> bool` (unix: `libc::kill(pid, 0) == 0` or errno EPERM; windows: false). The emitter holds it as an in-crate `fn(u32) -> bool` field set by the constructor, so tests inject "not alive" (ADR-008; no pub item, no reliance on a reaped pid staying dead).
+  - Check `socket_path` exists, parse the pid from the socket file stem, then check the pid is alive through one cfg-split `fn pid_alive(pid: u32) -> bool` (no daemon pid newtype exists in crates/, so the stem parses to a plain u32 inside the emitter) (unix: `libc::kill(pid, 0) == 0` or errno EPERM; windows: false). The emitter holds it as an in-crate `fn(u32) -> bool` field set by the constructor, so tests inject "not alive" (ADR-008; no pub item, no reliance on a reaped pid staying dead).
   - `tokio::net::UnixStream::connect`, then write one line `{"type":"user","message":{"role":"user","content":<text>}}\n` with serde_json, then shutdown. All of it within the direct-attempt budget (below).
   - The text is the rendered nudge already in the dispatch, unchanged.
   - Platform scope (ADR-007, recorded in ADR-071): the Claude socket path is unix-only; on Windows the function returns the I16 unsupported-platform error and delivery takes the logged fallback. The Codex path (I11) is the same on macOS, Linux and Windows, and its tests run on all three.
@@ -184,6 +188,7 @@ async fn run_bounded_process(program: &OsStr, args: &[&OsStr], deadline: Request
   - Budget: the direct attempt is capped at `min(remaining/2, 5s)` of the request deadline (ADR-035, ADR-041, ADR-058 D10); the fallback runs with the rest.
   - `DirectSessionReceivedHook::emit_received_message` tries the direct path. On any error it logs a warning (member, harness, error code) through the atm-observability facade (ADR-020) and calls the emitter the existing match would have chosen for `dispatch.target`, returning that emitter's PostSendEmissionPath.
   - On success it returns ClaudeSocket or CodexQueue. For a QueuePull member the QueuePull FIFO append still happens after a direct success (the FIFO is the pull-side record); tested.
+  - Queue-replay rule (ADR-054): a direct success on a queue-replay dispatch is a successful handoff and re-arms or clears the pending marker exactly as the fallback's success does; a direct failure followed by fallback uses the fallback emitter's outcome for `requeue_pending` or `release_pending`. One replay test per rule.
   - The CronLifecycleNudgeEmitter impl follows the same order, using the new `direct` argument, and the direct target stays derived from the persisted creator's roster row (ADR-069).
 - I13: the two switches are independent, and turning one off changes only that harness. They are read once at bootstrap; a change takes effect on daemon restart (no SIGHUP reload; ADR-006 reload scope is unchanged, recorded in ADR-071).
 - Boundaries and lint:
@@ -195,6 +200,7 @@ async fn run_bounded_process(program: &OsStr, args: &[&OsStr], deadline: Request
   - Socket: bind a tokio UnixListener in a tempdir, accept, read_line, assert the exact JSON. Fallback cases: a missing socket path, an injected not-alive pid check, a socket stem that is not a pid, and a dropped listener. Each asserts that the fake tmux or herdr emitter received the dispatch.
   - Codex: a `[[bin]] fake-codex` test-utils target records its argv to the path in FAKE_CODEX_RECORD and exits according to FAKE_CODEX_MODE: `ok`; `stale` (stderr "no rollout found", exit 1); `hang` (blocks on a stdin read, never sleeps). It is injected through `DirectSessionConfig.codex_binary` (`env!("CARGO_BIN_EXE_fake-codex")`), and PATH is never changed. The `hang` case asserts the child is killed and reaped and that the fallback emitter still receives the dispatch inside the request deadline.
   - Switches: each switch off means the fallback is used while the other harness is unaffected.
+  - Replay: one test for direct success on a replay dispatch, one for direct failure then fallback outcome.
   - QueuePull member with a direct success: returns ClaudeSocket/CodexQueue and the FIFO append still happened.
   - Config parsing follows herdr_config.rs:84.
 
@@ -208,7 +214,7 @@ pub struct RegisterCommand {
 }
 ```
 
-- No `--as` and no `--team`: identity and team come from ATM_IDENTITY / ATM_TEAM only (ADR-023; `atm teams update-member` precedent), via the existing mutation caller-context resolver; never .atm.toml. A chat-id on the identity is dropped with a log line and the registration applies to the base member (ADR-037). The harness session id is opaque metadata, never an address.
+- No `--as` and no `--team`: identity and team come from ATM_IDENTITY / ATM_TEAM only (ADR-023; `atm teams update-member` precedent), via the existing mutation caller-context resolver; never .atm.toml. A chat-id from any resolved source (ATM_CHAT_ID, or embedded in ATM_IDENTITY) is dropped with a log line and the registration applies to the base member (ADR-037). The harness session id is opaque metadata, never an address.
 - Claude:
   - The socket comes from CLAUDE_CODE_MESSAGING_SOCKET.
   - session_id comes from the SessionStart stdin JSON (`session_id`); `crossSessionInbound` comes from the existing §3.4 Claude settings resolver (explicit override, `.claude/settings.local.json`, `.claude/settings.json`, global `{ATM_HOME}/.claude/settings.json`), not a literal `~`.
@@ -225,7 +231,8 @@ pub struct RegisterCommand {
   - clap parse (no `--as`, no `--team`);
   - run_with_endpoint (the existing heartbeat test seam, ADR-026: no new runtime root, lock or endpoint selection) against an isolated endpoint, for both harnesses and for the no-socket no-op;
   - run_with_endpoint against a 1.18 endpoint: exit 0 with the one warning and no request sent;
-  - chat-id on the identity is dropped with a log line.
+  - chat-id embedded in the identity is dropped with a log line;
+  - ATM_CHAT_ID set is dropped with a log line (same case, second source).
 
 ## Prototype
 
