@@ -1,0 +1,30 @@
+{
+  "baseline": {
+    "p50_floor": 35000.0,
+    "revision": 1
+  },
+  "binary_hashes": {
+    "atm": "e59238cf9b18b1554867f54c767e4fa609c846920a0c3be2d13f8b00daa6f8f9",
+    "atm-daemon": "c994b0cc09c96429660659cdd549403037ed36174045dbf8c57fcc25a0746a97"
+  },
+  "binary_versions": {
+    "atm": "atm 1.7.2",
+    "atm-daemon": "atm-daemon 1.7.2"
+  },
+  "campaign_id": "20270101T174034Z-m5-atmbench",
+  "direct_sqlite_message_write": null,
+  "durability_after_restart": null,
+  "frames_per_connection": 0,
+  "generated_at": "2027-01-01T17:40:35.126882Z",
+  "host_label": "m5-atmbench",
+  "incomplete_reason": "not measured: --bin-dir does not ship atm-daemon-benchmark; no local build was run",
+  "messages_admitted": 0,
+  "messages_durable": 0,
+  "messages_requested": 0,
+  "metrics": null,
+  "os": "macos",
+  "schema_version": 4,
+  "source_revision": "c14578f64ea4085535d35ca52144b36321274721",
+  "status": "INCOMPLETE",
+  "target": "sqlite"
+}

@@ -1,0 +1,101 @@
+{
+  "artifact_kind": "send_message_benchmark_summary",
+  "benchmark_target": "sqlite",
+  "campaign_id": null,
+  "cleanup_failure": null,
+  "command": "just benchmark --target sqlite",
+  "daemon_version": "atm 1.7.2",
+  "direct_sqlite_message_write": {
+    "accepted_count": 793000,
+    "admissions_per_second": 39625.7210730378,
+    "elapsed_seconds": 20.012254125,
+    "kind": "async_storage_admission",
+    "requested_count": 793000,
+    "worker_count": 512
+  },
+  "doctor_after_restart_status": "passed",
+  "doctor_status": "passed",
+  "durability_after_restart": {
+    "expected_accepted_count": 793000,
+    "method": "public_cli_mailbox_count_after_restart",
+    "observed_mailbox_count": 793000,
+    "passed": true
+  },
+  "execution_daemon": "direct_production_writer",
+  "failure": null,
+  "frames_per_connection": 2,
+  "generated_at": "2027-01-01T17:53:10.711079Z",
+  "hook_mode": "active",
+  "host_arch": "arm64",
+  "host_label": "m5-atmbench",
+  "host_os": "darwin",
+  "host_state_isolation": "dedicated_benchmark_os_account",
+  "messages_per_connection": 2,
+  "metrics": {
+    "accepted_count": 793000,
+    "admissions_per_second": {
+      "max": 48875.855327468234,
+      "min": 12011.747537138312,
+      "p50": 39134.922537312705,
+      "p95": 47394.674459488626,
+      "p99": 48206.32461194149
+    },
+    "application_wire_bytes": {
+      "request": 0,
+      "response": 0,
+      "total": 0
+    },
+    "application_wire_bytes_per_second": {
+      "max": 0.0,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0
+    },
+    "connection_count": 0,
+    "connections_per_second": {
+      "max": 0.0,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0
+    },
+    "first_failure": null,
+    "interval_count": 793,
+    "interval_latency_ms": {
+      "max": 0.0,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0
+    },
+    "passed_interval_count": 793,
+    "request_frames_per_second": {
+      "max": 48875.855327468234,
+      "min": 12011.747537138312,
+      "p50": 39134.922537312705,
+      "p95": 47394.674459488626,
+      "p99": 48206.32461194149
+    },
+    "requested_count": 793000,
+    "response_count": 793000,
+    "time_to_send_1k_s": {
+      "max": 0.083251833,
+      "min": 0.02046,
+      "p50": 0.025552625,
+      "p95": 0.031227833,
+      "p99": 0.043446416
+    }
+  },
+  "minimum_sample_count": 10,
+  "passed": true,
+  "peer_wire_security": null,
+  "requested_messages_per_sample": 1000,
+  "run_duration_s": 20.010634548,
+  "sample_count": 793,
+  "schema_version": 3,
+  "source_revision": "c14578f64ea4085535d35ca52144b36321274721",
+  "target_duration_s": 20.0,
+  "transport": "sqlite",
+  "worker_limit": 512
+}
