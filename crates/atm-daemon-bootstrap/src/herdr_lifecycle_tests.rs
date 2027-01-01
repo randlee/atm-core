@@ -32,6 +32,7 @@ struct Fixture {
 
 fn herdr_member(team: &TeamName, agent: AgentName) -> RosterEntry {
     RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent,
         member_kind: RosterMemberKind::Permanent,

@@ -928,6 +928,7 @@ mod tests {
 
     fn graft_roster_entry(team: &TeamName, agent: &str, root: &std::path::Path) -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: agent.parse().expect("agent"),
             member_kind: RosterMemberKind::Permanent,

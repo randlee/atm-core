@@ -2697,6 +2697,7 @@ mod tests {
 
         fn roster_entry(team: &TeamName, agent: &str) -> atm_core::boundary::RosterEntry {
             atm_core::boundary::RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent.parse().expect("agent"),
                 member_kind: atm_core::boundary::RosterMemberKind::Permanent,

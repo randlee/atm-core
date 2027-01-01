@@ -1902,6 +1902,7 @@ pub(crate) mod tests {
                     .iter()
                     .copied()
                     .map(|agent_name| RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
                         member_kind: RosterMemberKind::Permanent,
@@ -3219,6 +3220,7 @@ pub(crate) mod tests {
                 members: ["recipient", "sender"]
                     .into_iter()
                     .map(|agent_name| RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
                         member_kind: RosterMemberKind::Permanent,

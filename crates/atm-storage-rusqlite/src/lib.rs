@@ -3647,6 +3647,7 @@ mod tests {
             .save_roster(&RosterSnapshot {
                 team_name: team(),
                 members: vec![RosterMember {
+                    harness_session: None,
                     team_name: team(),
                     agent_name: agent(),
                     member_kind: RosterMemberKind::Permanent,
@@ -4441,6 +4442,7 @@ mod tests {
         let roster = RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent(),
                 member_kind: RosterMemberKind::Permanent,
@@ -4468,6 +4470,7 @@ mod tests {
         RosterSnapshot {
             team_name: team_name.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name,
                 agent_name: agent.parse().expect("agent"),
                 member_kind: RosterMemberKind::Permanent,
@@ -4511,7 +4514,7 @@ mod tests {
         let left_handle = std::thread::spawn(move || {
             left_barrier.wait();
             left_sender
-                .send(left_store.save_roster(&left))
+                .send(left_store.save_roster(&left).map(|_| ()))
                 .expect("test receiver is alive");
         });
         let right_store = Arc::clone(&concurrent_store);
@@ -4519,7 +4522,7 @@ mod tests {
         let right_handle = std::thread::spawn(move || {
             barrier.wait();
             right_sender
-                .send(right_store.save_roster(&right))
+                .send(right_store.save_roster(&right).map(|_| ()))
                 .expect("test receiver is alive");
         });
         let results = [

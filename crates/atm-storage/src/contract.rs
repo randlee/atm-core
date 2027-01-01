@@ -608,7 +608,13 @@ pub trait AsyncMailboxReader: sealed::Sealed + Send + Sync {
 
 pub trait RosterStore: sealed::Sealed + Send + Sync {
     fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error>;
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error>;
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error>;
+    fn set_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        registration: Option<HarnessSessionRegistration>,
+    ) -> Result<bool, Error>;
     fn list_teams(&self) -> Result<Vec<TeamName>, Error>;
 
     /// Lists every effective roster name across the durable database.
@@ -1100,11 +1106,12 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
 mod tests {
     use super::{
         AckRequirementState, AtmMessageId, BuiltInNudgeTemplateKind, CertificateFingerprint,
-        GraftReceiverEndpointStore, GraftReceiverRegistration, Message, MessageKey, MessageQuery,
-        MessageStore, NudgeClaim, NudgeTemplateOverrideStore, PendingNudgeStore, PrivateKeyRef,
-        RosterHarness, RosterMember, RosterMemberKind, RosterSnapshot, RosterStore,
-        RosterUniqueName, StaleNudgeTemplateOverrideKind, TeamNudgeTemplateOverrideMode,
-        TeamNudgeTemplateOverrideRow, derive_ack_requirement, roster_write_delta, sealed,
+        GraftReceiverEndpointStore, GraftReceiverRegistration, HarnessSessionRegistration, Message,
+        MessageKey, MessageQuery, MessageStore, NudgeClaim, NudgeTemplateOverrideStore,
+        PendingNudgeStore, PrivateKeyRef, RosterHarness, RosterMember, RosterMemberKind,
+        RosterSnapshot, RosterStore, RosterUniqueName, StaleNudgeTemplateOverrideKind,
+        StoredHarnessSessions, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow,
+        derive_ack_requirement, roster_write_delta, sealed,
     };
     use crate::ROLE_WORKER;
     use sc_error::Error;
@@ -1195,8 +1202,17 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), Error> {
-            Ok(())
+        fn save_roster(&self, _roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error> {
+            Ok(Default::default())
+        }
+
+        fn set_harness_session(
+            &self,
+            _team: &TeamName,
+            _member: &AgentName,
+            _registration: Option<HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -1310,6 +1326,7 @@ mod tests {
         let roster = RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent.clone(),
                 member_kind: RosterMemberKind::Permanent,

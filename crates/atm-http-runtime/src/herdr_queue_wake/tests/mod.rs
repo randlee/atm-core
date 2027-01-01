@@ -274,6 +274,7 @@ impl AsyncMessageReceivedHookEmitter for FakeEmitter {
 
 fn herdr_member_with_session(team: &TeamName, agent: &str, session: &str) -> RosterEntry {
     RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent.parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,
@@ -3038,8 +3039,20 @@ impl atm_storage::contract::RosterStore for CountingRosterStore {
         Ok(self.roster.clone())
     }
 
-    fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), Error> {
+    fn save_roster(
+        &self,
+        _roster: &RosterSnapshot,
+    ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
         unreachable!("herdr candidate test never mutates the durable roster")
+    }
+
+    fn set_harness_session(
+        &self,
+        _team: &atm_storage::TeamName,
+        _member: &atm_storage::AgentName,
+        _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+    ) -> Result<bool, Error> {
+        Ok(false)
     }
 
     fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

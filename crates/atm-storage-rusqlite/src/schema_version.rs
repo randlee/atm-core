@@ -5,11 +5,11 @@ use sc_error::Error;
 
 /// Semver for the SQLite schema installed by this crate.
 ///
-/// The 3.0.0 major removes the retired signed tool-sender tables.
-pub const STORAGE_SCHEMA_VERSION: &str = "3.0.0";
+/// Version 3.1.0 adds the nullable roster session registration.
+pub const STORAGE_SCHEMA_VERSION: &str = "3.1.0";
 
 const STORAGE_SCHEMA_MAJOR: i64 = 3;
-const STORAGE_SCHEMA_MINOR: i64 = 0;
+const STORAGE_SCHEMA_MINOR: i64 = 1;
 const STORAGE_SCHEMA_PATCH: i64 = 0;
 
 const STORAGE_SCHEMA_VERSION_DDL: &str = r#"

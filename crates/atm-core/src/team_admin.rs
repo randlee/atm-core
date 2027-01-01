@@ -278,11 +278,13 @@ fn replace_roster(
     team: &TeamName,
     members: &[RosterEntry],
 ) -> Result<(), Error> {
-    store.save_roster(&RosterSnapshot {
-        team_name: team.clone(),
-        members: members.to_vec(),
-        refreshed_at: None,
-    })
+    store
+        .save_roster(&RosterSnapshot {
+            team_name: team.clone(),
+            members: members.to_vec(),
+            refreshed_at: None,
+        })
+        .map(|_| ())
 }
 
 /// List teams currently discoverable from canonical ATM roster state.
@@ -528,12 +530,24 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
             self.teams
                 .lock()
                 .expect("roster store lock")
                 .insert(roster.team_name.clone(), roster.members.clone());
-            Ok(())
+            Ok(Default::default())
+        }
+
+        fn set_harness_session(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -638,6 +652,7 @@ mod tests {
 
     fn roster_member(team: &str, agent: &str) -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: team.parse().expect("team"),
             agent_name: agent.parse().expect("agent"),
             member_kind: RosterMemberKind::Permanent,

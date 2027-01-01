@@ -264,6 +264,7 @@ impl RetainedServiceRuntime for TestRuntime {
                 .cloned();
         }
         Some(RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: agent.clone(),
             member_kind: RosterMemberKind::Permanent,
@@ -312,6 +313,7 @@ impl RetainedServiceRuntime for TestRuntime {
 
 fn roster_entry(agent_name: AgentName, harness: DeliveryHarnessPath) -> RosterEntry {
     RosterEntry {
+        harness_session: None,
         team_name: TeamName::from_validated(TEST_TEAM),
         agent_name,
         member_kind: RosterMemberKind::Permanent,
@@ -465,6 +467,7 @@ fn write_ingress_carries_canonical_roster_members_forward() {
                 serde_json::Value::String(alias.to_owned()),
             );
             RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: AgentName::from_validated(name),
                 member_kind: RosterMemberKind::Permanent,
@@ -530,6 +533,7 @@ fn unique_name_d03_default_retained_runtime_resolves_bare_alias_to_remote_owner(
     let runtime = TestRuntime {
         team_roster_override: Some(vec![
             RosterEntry {
+                harness_session: None,
                 team_name: local_team.clone(),
                 agent_name: AgentName::from_validated("sender"),
                 member_kind: RosterMemberKind::Permanent,
@@ -540,6 +544,7 @@ fn unique_name_d03_default_retained_runtime_resolves_bare_alias_to_remote_owner(
                 metadata_json: Map::new(),
             },
             RosterEntry {
+                harness_session: None,
                 team_name: remote_team.clone(),
                 agent_name: AgentName::from_validated("recipient"),
                 member_kind: RosterMemberKind::Permanent,
@@ -575,6 +580,7 @@ fn unique_name_d13_host_qualified_alias_keeps_wire_token_and_resolves_on_ingress
     );
     let runtime = TestRuntime::new(None, DeliveryHarnessPath::ClaudeCode).with_team_roster(vec![
         RosterEntry {
+            harness_session: None,
             team_name: local_team.clone(),
             agent_name: AgentName::from_validated("sender"),
             member_kind: RosterMemberKind::Permanent,
@@ -585,6 +591,7 @@ fn unique_name_d13_host_qualified_alias_keeps_wire_token_and_resolves_on_ingress
             metadata_json: Map::new(),
         },
         RosterEntry {
+            harness_session: None,
             team_name: remote_team.clone(),
             agent_name: AgentName::from_validated("recipient"),
             member_kind: RosterMemberKind::Permanent,
@@ -628,6 +635,7 @@ fn unique_name_d12_self_send_via_alias_is_rejected_after_ingress_resolution() {
     );
     let runtime = TestRuntime {
         team_roster_override: Some(vec![RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: AgentName::from_validated("sender"),
             member_kind: RosterMemberKind::Permanent,

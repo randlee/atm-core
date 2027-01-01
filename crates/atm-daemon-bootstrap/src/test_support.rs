@@ -135,6 +135,7 @@ impl ControlledCronComposition {
                 members: [TEST_SENDER, TEST_RECIPIENT]
                     .into_iter()
                     .map(|name| atm_core::boundary::RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: name.parse().expect("fixed test agent name is valid"),
                         member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -157,6 +158,7 @@ impl ControlledCronComposition {
                     .collect(),
                 refreshed_at: None,
             })
+            .map(|_| ())
     }
 
     /// Executes one decoded CLI request through the production router.

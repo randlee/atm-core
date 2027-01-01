@@ -40,6 +40,7 @@ impl Fixture {
         let members = [ASSIGNER, ASSIGNEE]
             .into_iter()
             .map(|agent| RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent.parse().expect("agent"),
                 member_kind: RosterMemberKind::Permanent,

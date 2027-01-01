@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS team_roster (
     source TEXT,
     recipient_pane_id TEXT NULL,
     updated_at TEXT NOT NULL,
+    harness_session_json TEXT,
     PRIMARY KEY (team_name, agent_name)
 );
 
@@ -495,6 +496,7 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
+            | WriteOpResult::HarnessSessionStored(_)
             | WriteOpResult::DiagnosticsPruned(_) => {
                 Err(atm_error::atm_daemon_unavailable_default(
                     "sqlite writer returned the wrong result for atomic message commit",
@@ -523,6 +525,7 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
+            | WriteOpResult::HarnessSessionStored(_)
             | WriteOpResult::DiagnosticsPruned(_) => {
                 Err(atm_error::atm_daemon_unavailable_default(
                     "sqlite writer returned the wrong result for acknowledgement admission",
@@ -556,6 +559,7 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
+            | WriteOpResult::HarnessSessionStored(_)
             | WriteOpResult::DiagnosticsPruned(_) => {
                 Err(atm_error::atm_daemon_unavailable_default(
                     "sqlite writer returned the wrong result for async acknowledgement admission",
@@ -806,6 +810,11 @@ fn ensure_team_roster_columns(
             "team_roster",
             "metadata_json",
             "ALTER TABLE team_roster ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';",
+        ),
+        (
+            "team_roster",
+            "harness_session_json",
+            "ALTER TABLE team_roster ADD COLUMN harness_session_json TEXT;",
         ),
     ];
     ensure_columns(connection, target, TEAM_ROSTER_COLUMNS)
@@ -1650,6 +1659,49 @@ mod tests {
             )
             .expect("count rows after idempotent ensure");
         assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn frozen_3_0_roster_consumer_reads_and_writes_after_registration_upgrade() {
+        let mut connection = rusqlite::Connection::open_in_memory().expect("open legacy db");
+        let target = SharedDbTarget::InMemory {
+            uri: "frozen-3.0-roster".to_owned(),
+        };
+        connection.execute_batch(r#"CREATE TABLE team_roster (
+    team_name TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    member_kind TEXT NOT NULL CHECK(member_kind IN ('permanent', 'ephemeral')),
+    harness TEXT NOT NULL CHECK(harness IN ('claude-code', 'codex-cli', 'gemini-cli', 'opencode', 'hermes', 'python-graft')),
+    agent_type TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    source TEXT,
+    recipient_pane_id TEXT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (team_name, agent_name)
+);"#).expect("install frozen 3.0 roster DDL");
+        const OLD_INSERT: &str = "INSERT INTO team_roster
+            (team_name, agent_name, member_kind, harness, updated_at)
+            VALUES ('team', ?1, 'permanent', 'codex-cli', 'now')";
+        connection
+            .execute(OLD_INSERT, ["first"])
+            .expect("previous consumer inserts before upgrade");
+        ensure_schema(&mut connection, &target).expect("upgrade 3.0 schema");
+        connection
+            .execute(OLD_INSERT, ["second"])
+            .expect("previous consumer inserts after upgrade");
+        let count: i64 = connection.query_row(
+            "SELECT count(*) FROM team_roster WHERE team_name = 'team' AND harness_session_json IS NULL",
+            [],
+            |row| row.get(0),
+        ).expect("new column defaults to NULL for old and new rows");
+        assert_eq!(count, 2);
+        let roster: String = connection.query_row(
+            "SELECT group_concat(agent_name ORDER BY agent_name) FROM team_roster WHERE team_name = 'team'",
+            [],
+            |row| row.get(0),
+        ).expect("previous consumer can read both rows");
+        assert_eq!(roster, "first,second");
     }
 
     #[test]

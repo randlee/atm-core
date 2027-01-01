@@ -22,11 +22,12 @@
 //! test-support callers) must use instead of hand-rolling an equivalent type.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use atm_storage::contract::{
-    RosterMember, RosterMemberEphemeralState, RosterRuntimeMirror, RosterRuntimeMutationOutcome,
-    RosterRuntimeObservation, RosterRuntimeObservationUpdate, RuntimeMemberState,
+    HarnessSessionRegistration, RosterMember, RosterMemberEphemeralState, RosterRuntimeMirror,
+    RosterRuntimeMutationOutcome, RosterRuntimeObservation, RosterRuntimeObservationUpdate,
+    RuntimeMemberState, StoredHarnessSessions,
 };
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{RosterSnapshot, RosterStore, WriteThroughRosterStore};
@@ -94,9 +95,21 @@ impl TeamRosterRecord {
 #[derive(Default)]
 struct RosterRuntimeState {
     teams: RwLock<BTreeMap<TeamName, Arc<RwLock<TeamRosterRecord>>>>,
+    writes: Mutex<BTreeMap<TeamName, Weak<Mutex<()>>>>,
 }
 
 impl RosterRuntimeState {
+    fn write_lock(&self, team: &TeamName) -> Arc<Mutex<()>> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(lock) = writes.get(team).and_then(Weak::upgrade) {
+            return lock;
+        }
+        writes.retain(|_, lock| lock.strong_count() != 0);
+        let lock = Arc::new(Mutex::new(()));
+        writes.insert(team.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
     fn team_lock(&self, team: &TeamName) -> Option<Arc<RwLock<TeamRosterRecord>>> {
         let teams = self
             .teams
@@ -270,11 +283,39 @@ impl RosterStore for WriteThroughRosterView {
         })
     }
 
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
-        self.durable.save_roster(roster)?;
-        self.state
-            .replace_roster(&roster.team_name, &roster.members);
-        Ok(())
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error> {
+        let lock = self.state.write_lock(&roster.team_name);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = self.durable.save_roster(roster)?;
+        let mut members = roster.members.clone();
+        for member in &mut members {
+            member.harness_session = stored.get(&member.agent_name).cloned();
+        }
+        self.state.replace_roster(&roster.team_name, &members);
+        Ok(stored)
+    }
+
+    fn set_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        registration: Option<HarnessSessionRegistration>,
+    ) -> Result<bool, Error> {
+        let lock = self.state.write_lock(team);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let updated = self
+            .durable
+            .set_harness_session(team, member, registration.clone())?;
+        if updated && let Some(lock) = self.state.team_lock(team) {
+            let mut record = lock.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = Arc::make_mut(&mut record.entries)
+                .iter_mut()
+                .find(|entry| entry.agent_name == *member)
+            {
+                entry.harness_session = registration;
+            }
+        }
+        Ok(updated)
     }
 
     fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -550,9 +591,15 @@ mod tests {
             .any(|(name, value)| name == field_name && value.trim_matches('"') == expected_value)
     }
 
+    struct SavePause {
+        read_done: tokio::sync::oneshot::Sender<()>,
+        resume: tokio::sync::oneshot::Receiver<()>,
+    }
+
     #[derive(Default)]
     struct FakeDurableRoster {
         rosters: Mutex<BTreeMap<TeamName, Vec<RosterMember>>>,
+        save_pause: Mutex<Option<SavePause>>,
         fail_list_teams: std::sync::atomic::AtomicBool,
         fail_load_roster: std::sync::atomic::AtomicBool,
     }
@@ -577,14 +624,54 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error> {
             let mut rosters = self.rosters.lock().unwrap();
-            if roster.members.is_empty() {
-                rosters.remove(&roster.team_name);
-            } else {
-                rosters.insert(roster.team_name.clone(), roster.members.clone());
+            let previous = rosters.remove(&roster.team_name).unwrap_or_default();
+            let mut members = roster.members.clone();
+            for member in &mut members {
+                member.harness_session = previous
+                    .iter()
+                    .find(|prior| prior.agent_name == member.agent_name)
+                    .and_then(|prior| prior.harness_session.clone());
             }
-            Ok(())
+            let stored = members
+                .iter()
+                .filter_map(|member| {
+                    member
+                        .harness_session
+                        .clone()
+                        .map(|registration| (member.agent_name.clone(), registration))
+                })
+                .collect();
+            if !members.is_empty() {
+                rosters.insert(roster.team_name.clone(), members);
+            }
+            drop(rosters);
+            if let Some(pause) = self.save_pause.lock().unwrap().take() {
+                pause
+                    .read_done
+                    .send(())
+                    .expect("signal saved registrations");
+                pause.resume.blocking_recv().expect("resume roster save");
+            }
+            Ok(stored)
+        }
+
+        fn set_harness_session(
+            &self,
+            team: &TeamName,
+            member: &AgentName,
+            registration: Option<HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            let mut rosters = self.rosters.lock().unwrap();
+            let Some(entry) = rosters
+                .get_mut(team)
+                .and_then(|entries| entries.iter_mut().find(|entry| entry.agent_name == *member))
+            else {
+                return Ok(false);
+            };
+            entry.harness_session = registration;
+            Ok(true)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -601,8 +688,89 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn registration_and_roster_save_are_serialized_through_the_ram_update() {
+        use atm_storage::testing::HANG_GUARD;
+        use tokio::{sync::oneshot, task::spawn_blocking, time::timeout};
+
+        let durable = Arc::new(FakeDurableRoster::default());
+        let state = Arc::new(RosterRuntimeState::default());
+        let store = Arc::new(WriteThroughRosterView {
+            durable: durable.clone(),
+            state: Arc::clone(&state),
+        });
+        let member = member(TEST_TEAM, TEST_AGENT);
+        let team = member.team_name.clone();
+        let agent = member.agent_name.clone();
+        let stale = RosterSnapshot {
+            team_name: team.clone(),
+            members: vec![member],
+            refreshed_at: None,
+        };
+        store.save_roster(&stale).expect("seed roster");
+
+        let (read_done, read) = oneshot::channel();
+        let (resume, resume_save) = oneshot::channel();
+        *durable.save_pause.lock().unwrap() = Some(SavePause {
+            read_done,
+            resume: resume_save,
+        });
+        let saving_store = Arc::clone(&store);
+        let saving = spawn_blocking(move || saving_store.save_roster(&stale));
+        timeout(HANG_GUARD, read)
+            .await
+            .expect("save snapshots durable state")
+            .expect("read signal");
+        assert!(
+            matches!(
+                state.write_lock(&team).try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "the save must hold its team write lock before updating RAM"
+        );
+
+        let registration = HarnessSessionRegistration::ClaudeCode {
+            socket_path: "/tmp/cc-socks/12345.sock".into(),
+            cross_session_inbound: "accept".to_owned(),
+            registered_at: "2026-12-31T00:00:00Z".parse().expect("timestamp"),
+        };
+        let expected = Some(registration.clone());
+        let registering_store = Arc::clone(&store);
+        let registering_team = team.clone();
+        let (about_to_set, starting) = oneshot::channel();
+        let registering = spawn_blocking(move || {
+            about_to_set.send(()).expect("signal registration start");
+            registering_store.set_harness_session(&registering_team, &agent, Some(registration))
+        });
+        timeout(HANG_GUARD, starting)
+            .await
+            .expect("registration starts")
+            .expect("start signal");
+        resume
+            .send(())
+            .expect("release save after registration starts");
+        timeout(HANG_GUARD, saving)
+            .await
+            .expect("save returns")
+            .expect("join save")
+            .expect("save succeeds");
+        assert!(
+            timeout(HANG_GUARD, registering)
+                .await
+                .expect("registration returns")
+                .expect("join registration")
+                .expect("registration succeeds")
+        );
+        assert_eq!(store.load_team_roster(&team)[0].harness_session, expected);
+        assert_eq!(
+            durable.load_roster(&team).unwrap().members[0].harness_session,
+            expected
+        );
+    }
+
     fn member(team: &str, agent: &str) -> RosterMember {
         RosterMember {
+            harness_session: None,
             team_name: TeamName::from_validated(team.to_string()),
             agent_name: AgentName::from_validated(agent.to_string()),
             member_kind: RosterMemberKind::Permanent,

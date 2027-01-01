@@ -428,6 +428,7 @@ mod tests {
         RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name: team,
                 agent_name: member,
                 member_kind: RosterMemberKind::Permanent,

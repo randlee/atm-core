@@ -864,6 +864,7 @@ mod tests {
         let mut metadata_json = Map::new();
         metadata_json.insert("alias".to_owned(), Value::String("atm-lead".to_owned()));
         let roster = [RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: AgentName::from_validated(ROLE_TEAM_LEAD),
             member_kind: RosterMemberKind::Permanent,
@@ -924,6 +925,7 @@ mod tests {
         let mut metadata_json = Map::new();
         metadata_json.insert("alias".to_owned(), Value::String("atm-lead".to_owned()));
         let roster = [RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: AgentName::from_validated(ROLE_TEAM_LEAD),
             member_kind: RosterMemberKind::Permanent,
@@ -982,6 +984,7 @@ mod tests {
         let local_team = TeamName::from_validated(TEST_TEAM);
         let remote_team = TeamName::from_validated("remote-team");
         let local = vec![RosterEntry {
+            harness_session: None,
             team_name: local_team.clone(),
             agent_name: AgentName::from_validated("bob"),
             member_kind: RosterMemberKind::Permanent,
@@ -994,6 +997,7 @@ mod tests {
         let mut remote_metadata = Map::new();
         remote_metadata.insert("alias".to_owned(), Value::String("lead-alias".to_owned()));
         let remote = vec![RosterEntry {
+            harness_session: None,
             team_name: remote_team.clone(),
             agent_name: AgentName::from_validated(ROLE_TEAM_LEAD),
             member_kind: RosterMemberKind::Permanent,
@@ -1270,6 +1274,7 @@ mod tests {
             agent: &AgentName,
         ) -> Option<boundary::RosterEntry> {
             self.roster_present.then(|| boundary::RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent.clone(),
                 member_kind: RosterMemberKind::Permanent,

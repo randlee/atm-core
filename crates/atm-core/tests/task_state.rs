@@ -47,6 +47,7 @@ fn member(team: &TeamName, agent: &str, harness: RosterHarness) -> RosterEntry {
         ),
     };
     RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent.parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,

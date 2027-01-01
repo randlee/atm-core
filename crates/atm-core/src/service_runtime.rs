@@ -1250,8 +1250,20 @@ mod tests {
             unreachable!("task-store absence test does not read rosters")
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
             unreachable!("task-store absence test does not write rosters")
+        }
+
+        fn set_harness_session(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

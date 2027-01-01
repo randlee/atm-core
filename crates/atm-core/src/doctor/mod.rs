@@ -1387,8 +1387,20 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
             unreachable!("doctor tests do not mutate the roster store boundary")
+        }
+
+        fn set_harness_session(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -1547,6 +1559,7 @@ mod tests {
 
     fn roster_member(team: &str, member: &str) -> atm_storage::RosterMember {
         atm_storage::RosterMember {
+            harness_session: None,
             team_name: team.parse().expect("team"),
             agent_name: AgentName::from_validated(member),
             member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -2515,6 +2528,7 @@ mod tests {
             r#"{{"members":[{{"name":"{TEST_SENDER}","home_dir":"/repo/config"}}]}}"#
         ));
         let mut roster_member = atm_storage::RosterMember {
+            harness_session: None,
             team_name: TEST_TEAM.parse().expect("team"),
             agent_name: AgentName::from_validated(TEST_SENDER),
             member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -2924,6 +2938,7 @@ mod tests {
             team_name: team.clone(),
             members: vec![
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "lead-one".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2934,6 +2949,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "lead-two".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2944,6 +2960,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "atm-daemon".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2954,6 +2971,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: worker.clone(),
                     member_kind: RosterMemberKind::Permanent,
@@ -3020,6 +3038,7 @@ mod tests {
             members: ["worker-one", "worker-two"]
                 .into_iter()
                 .map(|agent| atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: agent.parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,

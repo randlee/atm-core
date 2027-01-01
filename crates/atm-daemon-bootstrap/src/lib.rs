@@ -1258,6 +1258,7 @@ mod replacement_runtime_tests {
                 members: ["recipient", "sender"]
                     .into_iter()
                     .map(|agent_name| RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
                         member_kind: RosterMemberKind::Permanent,
@@ -1399,6 +1400,7 @@ mod replacement_runtime_tests {
                 team_name: team.clone(),
                 members: vec![
                     RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: "recipient".parse().expect("recipient"),
                         member_kind: RosterMemberKind::Permanent,
@@ -1409,6 +1411,7 @@ mod replacement_runtime_tests {
                         metadata_json: recipient_metadata,
                     },
                     RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: "no-task".parse().expect("no-task"),
                         member_kind: RosterMemberKind::Permanent,

@@ -9,8 +9,8 @@ use crate::search_schema::{
 use crate::shared_db::{SharedDbTarget, serialize_json, sqlite_error, sqlite_thread_mode};
 use atm_storage::TaskCloseOutcome;
 use atm_storage::contract::{
-    AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, MailboxScope,
-    Message, MessageKey,
+    AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource,
+    HarnessSessionRegistration, MailboxScope, Message, MessageKey,
 };
 use atm_storage::schema::MessageEnvelope;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
@@ -77,6 +77,11 @@ pub(crate) enum WriteOp {
     AdmitDecomposedMessage(Box<DecomposedMessageAdmission>),
     AdmitTemplateMessage(Box<TemplateMessageAdmission>),
     /// Lower-priority callers submit bounded, already-redacted batches only.
+    SetHarnessSession {
+        team: TeamName,
+        member: AgentName,
+        registration: Option<HarnessSessionRegistration>,
+    },
     RecordDiagnostics(Vec<DiagnosticEvent>),
     /// Retention shares the lower-priority diagnostic writer lane.
     PruneDiagnostics {
@@ -132,6 +137,7 @@ impl std::fmt::Debug for WriteOp {
                 .debug_tuple("AdmitTemplateMessage")
                 .field(&admission.record.message_key)
                 .finish(),
+            Self::SetHarnessSession { .. } => formatter.write_str("SetHarnessSession(..)"),
             Self::RecordDiagnostics(events) => formatter
                 .debug_tuple("RecordDiagnostics")
                 .field(&events.len())
@@ -179,6 +185,7 @@ pub(crate) enum WriteOpResult {
         task_rejection: Option<Error>,
         task_events: Vec<atm_storage::TaskEventRow>,
     },
+    HarnessSessionStored(bool),
     DiagnosticsRecorded,
     DiagnosticsPruned(u64),
 }
@@ -242,6 +249,23 @@ pub(crate) fn execute(
         }
         WriteOp::AdmitTemplateMessage(admission) => {
             ops_admission::execute_admit_template_message(admission, connection, target)
+        }
+        WriteOp::SetHarnessSession {
+            team,
+            member,
+            registration,
+        } => {
+            let json = registration
+                .as_ref()
+                .map(|value| serialize_json(value, "roster session registration"))
+                .transpose()?;
+            connection
+                .execute(
+                    "UPDATE team_roster SET harness_session_json = ?3 WHERE team_name = ?1 AND agent_name = ?2",
+                    params![team.as_str(), member.as_str(), json],
+                )
+                .map(|updated| WriteOpResult::HarnessSessionStored(updated != 0))
+                .map_err(|error| sqlite_error(target, "failed to update roster session registration", error))
         }
         WriteOp::RecordDiagnostics(events) => execute_diagnostic_batch(events, connection, target),
         WriteOp::PruneDiagnostics { now_unix_ms } => {

@@ -31,6 +31,7 @@ fn member(team: &TeamName, backend: &str) -> RosterEntry {
         metadata_json.insert("herdrSession".to_owned(), serde_json::json!("ax5-test"));
     }
     RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: "recipient".parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,

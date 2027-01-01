@@ -153,6 +153,56 @@ impl<'de> Deserialize<'de> for AgentType {
     }
 }
 
+/// Validated Codex conversation UUID.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CodexThreadId(String);
+
+impl CodexThreadId {
+    pub fn parse(value: &str) -> Result<Self, Error> {
+        if value.len() == 36
+            && value.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_hexdigit()
+                }
+            })
+        {
+            return Ok(Self(value.to_owned()));
+        }
+        Err(atm_error::atm_message_validation_failed_default(
+            "Codex thread ID must be an 8-4-4-4-12 hexadecimal UUID",
+        ))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for CodexThreadId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "harness", rename_all = "snake_case")]
+pub enum HarnessSessionRegistration {
+    ClaudeCode {
+        socket_path: std::path::PathBuf,
+        /// Verbatim crossSessionInbound value, empty when unset.
+        cross_session_inbound: String,
+        registered_at: IsoTimestamp,
+    },
+    CodexCli {
+        thread: CodexThreadId,
+        registered_at: IsoTimestamp,
+    },
+}
+
+pub type StoredHarnessSessions = BTreeMap<AgentName, HarnessSessionRegistration>;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RosterMember {
     pub team_name: TeamName,
@@ -167,6 +217,8 @@ pub struct RosterMember {
     pub recipient_pane_id: Option<PaneId>,
     #[serde(default)]
     pub metadata_json: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_session: Option<HarnessSessionRegistration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -361,6 +413,35 @@ mod agent_type_builtin_tests {
                 serde_json::to_string(&parsed).unwrap(),
                 format!("\"{name}\"")
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod codex_thread_id_tests {
+    use super::CodexThreadId;
+
+    #[test]
+    fn validates_uuid_form_on_parse_and_deserialize() {
+        let valid = "01234567-89ab-CDEF-0123-456789ABCDEF";
+        let parsed = CodexThreadId::parse(valid).expect("mixed hex case is allowed");
+        assert_eq!(parsed.as_str(), valid);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap(),
+            serde_json::json!(valid)
+        );
+        assert_eq!(
+            serde_json::from_value::<CodexThreadId>(serde_json::json!(valid)).unwrap(),
+            parsed
+        );
+        for invalid in [
+            "",
+            "0123456789abcdef0123456789ABCDEF",
+            "01234567-89ab-CDEF-0123-456789ABCDEG",
+            "01234567_89ab-CDEF-0123-456789ABCDEF",
+        ] {
+            assert!(CodexThreadId::parse(invalid).is_err());
+            assert!(serde_json::from_value::<CodexThreadId>(serde_json::json!(invalid)).is_err());
         }
     }
 }

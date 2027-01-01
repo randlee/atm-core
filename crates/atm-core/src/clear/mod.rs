@@ -407,6 +407,7 @@ mod tests {
             agent: &AgentName,
         ) -> Option<boundary::RosterEntry> {
             self.roster_present.then(|| boundary::RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent.clone(),
                 member_kind: RosterMemberKind::Permanent,

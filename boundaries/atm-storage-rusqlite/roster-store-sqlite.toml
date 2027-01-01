@@ -63,5 +63,6 @@ state = "active"
 notes = [
   "durable roster truth remains distinct from live status caches",
   "the canonical table is explicit member rows; daemon-owned pid continuity is not persisted here",
+  "Harness session registration is durable routing data outside RuntimeMemberState. ADR-071 permits delivery-time liveness checks using the PID from the registered Claude socket file name, independent of ADR-045 telemetry PID",
   "SQLite roster persistence is a backend-only implementation of the shared atm-storage RosterStore trait",
 ]

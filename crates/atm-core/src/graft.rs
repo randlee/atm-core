@@ -1345,6 +1345,7 @@ mod tests {
 
     fn roster_entry(team: &TeamName, agent: &AgentName) -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: agent.clone(),
             member_kind: RosterMemberKind::Permanent,

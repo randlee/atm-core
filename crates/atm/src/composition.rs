@@ -771,6 +771,7 @@ pub(crate) mod tests {
             let members = [TEST_SENDER, recipient, TEST_LEAD]
                 .into_iter()
                 .map(|agent| boundary::RosterEntry {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: agent.parse().expect("agent"),
                     member_kind: boundary::RosterMemberKind::Permanent,
