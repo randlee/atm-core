@@ -6,7 +6,7 @@
 | Status | Accepted (phase by, approved by Rand) |
 | Date | 2026-12-31 |
 | Scope | `atm register`, the daemon route `/v1/atm/session/register`, the `team_roster.harness_session_json` column, the daemon's Claude Code socket and Codex queue delivery paths, their fallback, their global switches and their `atm doctor` checks |
-| Relates to | ADR-054 (frozen `nudge` identifier list), ADR-058 (herdr backend), ADR-061 (schema versioning), ADR-069 (cron lifecycle deliveries); phase-by anchors ANC-002 to ANC-009; bead atm-338w |
+| Relates to | ADR-054 (frozen `nudge` identifier list; amended below), ADR-058 (herdr backend), ADR-061 (schema versioning), ADR-069 (cron lifecycle deliveries), ADR-019 §6 (amended below), ADR-045 (exception below), ADR-023 and ADR-037 (caller identity), ADR-007 (platform scope), ADR-012, ADR-006, ADR-027 and ADR-042 (client/daemon compatibility), ADR-035 and ADR-041 (delivery deadline); REQ-CORE-RUNTIME-002 and REQ-CORE-RUNTIME-004 (exception below), REQ-P-RUNTIME-001, REQ-ATM-CMD-002, REQ-P-PLATFORM-002; phase-by anchors ANC-002 to ANC-009; bead atm-338w |
 
 ## Context
 
@@ -47,16 +47,36 @@ Rand's rulings (verbatim, phase-by anchors):
 
 ### D1. Session registration
 `atm register --harness claude|codex` is called from the harness's SessionStart
-hook. It POSTs the session id, ATM identity and ATM team to the daemon route
-`/v1/atm/session/register` (HTTP API 1.19.0). Claude Code adds the socket path
-from `CLAUDE_CODE_MESSAGING_SOCKET`, the session pid and the
-`crossSessionInbound` value; Codex adds the session UUID. If no daemon is
-running, the command does nothing.
+hook. It takes identity and team from `ATM_IDENTITY` and `ATM_TEAM` only (no
+`--as`, no `--team`; ADR-023), and POSTs them with the harness session id to the
+daemon route `/v1/atm/session/register` (HTTP API 1.19.0). Claude Code adds the
+socket path from `CLAUDE_CODE_MESSAGING_SOCKET` and the `crossSessionInbound`
+value; Codex adds the session UUID. The harness session id is opaque metadata:
+it is logged, never stored as an address and never used for addressing or
+queries (ADR-037). If the resolved caller carries a chat-id, the registration
+applies to the base member and the chat-id is dropped with a log line.
 
-The daemon stores the registration in one nullable roster column,
+`atm register` follows the normal daemon auto-start (REQ-P-RUNTIME-001); the
+hook script ignores a non-zero exit so the session never blocks. The command
+first checks the daemon's advertised `HTTP_API_VERSION` (ADR-027 schema-verified
+connection, ADR-042 capability gate): against a daemon older than 1.19.0 it
+exits 0 with one stderr warning.
+
+The daemon stores routing data only, in one nullable roster column,
 `team_roster.harness_session_json` (storage schema 3.1.0, an additive minor
-bump under ADR-061), written for one row at a time; it never rewrites the team.
+bump under ADR-061): for Claude Code `{socket_path, cross_session_inbound,
+registered_at}`, for Codex `{thread, registered_at}` (`thread` is a
+`CodexThreadId`, a validated text UUID). No pid and no Claude session id is
+persisted; the pid is derived from the socket file stem at delivery time.
 Each SessionStart replaces the member's previous registration.
+
+The registration is one typed write through the single SQLite writer
+(ADR-ATM-RUSQLITE-002) for one row, and updates the daemon's RAM master roster
+in the same write-through step, so a dispatch after registration sees the
+direct target without a restart. `save_roster` preserves the stored
+`harness_session_json` of the existing row and never writes a stale in-memory
+copy, so a concurrent CLI roster edit cannot clobber or resurrect a
+registration. A roster restore clears the column.
 
 ### D2. Delivery
 The ATM daemon on the member's host delivers the normal notification text, with
@@ -65,8 +85,18 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
   `{"type":"user","message":{"role":"user","content":<text>}}` written to the
   registered unix socket. This path is used only when the member is registered,
   the socket file exists, the registered pid is alive and the registered
-  `crossSessionInbound` is `"accept"`.
+  `crossSessionInbound` is `"accept"`. The pid is parsed from the socket file
+  stem at delivery time.
 - Codex: `codex queue --thread <uuid> --message <text>`, without `--resume`.
+
+The direct attempt is capped at `min(remaining/2, 5s)` of the request's
+remaining budget (ADR-035, ADR-041, ADR-058 D10), so the fallback always keeps
+time to run. The emitter path reads no store: the switch and the fallback come
+only from the bootstrap `DirectSessionConfig` and `dispatch.target`. A direct
+success returns `ClaudeSocket` or `CodexQueue`; a QueuePull member still gets
+its QueuePull FIFO append, because the FIFO is the pull-side record and the
+two paths deliver to different readers. Logging goes through the
+`atm-observability` facade (ADR-020).
 
 ### D3. No opt-in; logged fallback
 There is no per-member opt-in. When the direct path is not usable, or the socket
@@ -76,7 +106,9 @@ silent.
 
 ### D4. Two independent global switches
 `$HOME/.atm.toml` carries `[claude_socket] enabled` and `[codex_queue] enabled`
-(plus `[codex] binary_path`). Both default to on. Turning one off sends those
+(plus `[codex] binary_path`) as daemon-bootstrap sections, following the
+`[herdr]` precedent (they are not ATM-owned `[atm]` config; `atm-core` never
+parses them). Both default to on. Turning one off sends those
 members through their herdr or tmux backend and does not affect the other.
 
 ### D5. Doctor checks
@@ -111,7 +143,41 @@ New production identifiers for this feature do not contain the word `nudge`
   Rejected: `save_roster` rewrites the whole team and races CLI edits; a
   separate table adds a second member key to keep in step. One nullable column
   written per row keeps the registration beside the member's tmux/herdr backend
-  (ANC-005) without either cost.
+  (ANC-005) without either cost; `save_roster` only preserves the column.
+- **Persisting the Claude session id and pid.** Rejected: REQ-CORE-RUNTIME-002
+  keeps both out of SQLite. The pid is derived from the socket file stem when
+  needed.
+
+### Exceptions and amendments
+
+- **REQ-CORE-RUNTIME-002 and REQ-CORE-RUNTIME-004, ADR-045.** This ADR is the
+  named exception: the registration is durable routing data (socket path,
+  `crossSessionInbound`, Codex thread), never `RuntimeMemberState`, and is not
+  telemetry ingress. It adds no session id or pid to SQLite. The exception is
+  recorded in `docs/requirements.md` §22.1, with a boundary record and a
+  regression test through `.just/check_runtime_observation_boundary.py`.
+- **ADR-054.** Supersedes ADR-054:410-412 for Codex (a daemon-side Codex
+  delivery path now exists). Direct-target selection happens outside
+  `classify_delivery_channel`, which stays the sole owner of the member's
+  configured channel. ADR-054 BK-14 is extended with the new
+  `PostSendEmissionPath` variants `ClaudeSocket` and `CodexQueue`, the widened
+  `rebuild_received_hook_dispatch` and `BuiltInPostSendDispatch` (new `direct`
+  field), and the cron lifecycle `emit` signature (new `direct` argument).
+- **ADR-019 §6.** The direct-session emitters join the receiver-side handoff
+  list, and daemon-owned harness session registration is in scope (ADR-019 said
+  it was not required, not that it was forbidden).
+- **ADR-061.** D5 (HTTP 1.19.0) and D6 (storage 3.1.0) entries are recorded in
+  ADR-061 by this phase.
+- **Platform scope (ADR-007, REQ-P-PLATFORM-002).** The Claude Code socket path
+  is unix-only (macOS, Linux): Claude Code's verified transport is a unix
+  socket. On Windows the daemon returns a typed unsupported error and uses the
+  logged fallback (ADR-007 exception for this path only), and the user
+  documentation says so. The Codex queue path behaves the same on macOS, Linux
+  and Windows.
+- **ADR-012.** The Codex thread id is a validated text UUID (`CodexThreadId`),
+  not a message identity; no uuid crate is added.
+- **Switch reload (ADR-006).** The two switches are read at daemon start; a
+  change takes effect on daemon restart. SIGHUP reload scope is unchanged.
 
 ## Consequences
 
