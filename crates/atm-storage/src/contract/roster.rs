@@ -234,6 +234,18 @@ pub struct HarnessIdentity {
     pub delivery: DirectDelivery,
 }
 
+impl HarnessIdentity {
+    pub fn process_checked(&self) -> bool {
+        self.launch != LaunchKind::App
+    }
+}
+
+pub fn pid_confirmed(registered: Option<u32>, observed: Option<u32>) -> Option<bool> {
+    registered
+        .zip(observed)
+        .map(|(registered, observed)| registered == observed)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HarnessProcessStatus {
     Alive,
@@ -296,7 +308,7 @@ impl MemberHarnessSessions {
                 .filter(|other| other.session_state == SessionState::Running);
             let duplicate = running
                 && earlier_running.clone().any(|other| {
-                    other.launch != LaunchKind::App
+                    other.process_checked()
                         && previous_process(other) == HarnessProcessStatus::Alive
                 });
             let accepts_activity = if running {
@@ -311,7 +323,7 @@ impl MemberHarnessSessions {
                 if entry.session_state == SessionState::Ended {
                     return false;
                 }
-                if entry.launch == LaunchKind::App {
+                if !entry.process_checked() {
                     return true;
                 }
                 let status = previous_process(entry);
@@ -342,8 +354,7 @@ fn same_harness_session(entry: &HarnessIdentity, report: &HarnessIdentity) -> bo
     entry.host == report.host
         && entry.harness == report.harness
         && (same_process
-            || same_id
-                && (entry.launch == LaunchKind::App || entry.pid.is_none() || report.pid.is_none()))
+            || same_id && (!entry.process_checked() || entry.pid.is_none() || report.pid.is_none()))
 }
 
 pub type StoredAppSessionBindings = BTreeMap<AgentName, AppSessionBinding>;
@@ -678,6 +689,30 @@ mod harness_identity_tests {
         let duplicate = sessions.apply(report(42, "other", SessionState::Running, t1), &mut alive);
         assert!(duplicate.duplicate);
         assert!(!duplicate.accepts_activity);
+    }
+
+    #[test]
+    fn pidless_report_from_a_detached_hook_preserves_cli_identity() {
+        let mut sessions = MemberHarnessSessions::default();
+        let mut unexpected_probe = |_: &HarnessIdentity| panic!("matching report needs no probe");
+        let initial = report(41, "owner", SessionState::Running, "2026-12-01T00:00:00Z");
+        sessions.apply(initial, &mut unexpected_probe);
+
+        let mut detached = report(41, "owner", SessionState::Running, "2026-12-01T00:00:01Z");
+        detached.launch = LaunchKind::App;
+        detached.pid = None;
+        let observed_at = detached.observed_at;
+        assert!(
+            sessions
+                .apply(detached, &mut unexpected_probe)
+                .accepts_activity
+        );
+
+        assert_eq!(sessions.sessions.len(), 1);
+        let entry = sessions.primary().unwrap();
+        assert_eq!(entry.pid, Some(41));
+        assert_eq!(entry.launch, LaunchKind::Cli);
+        assert_eq!(entry.observed_at, observed_at);
     }
 
     #[test]

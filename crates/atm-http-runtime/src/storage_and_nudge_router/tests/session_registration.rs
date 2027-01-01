@@ -232,6 +232,91 @@ async fn codex_app_persists_the_thread_and_resolves_only_while_running() {
     );
 }
 
+#[test]
+fn session_owner_checks_cli_processes_and_accepts_app_sessions() {
+    use atm_core::process::ProcessIdentity;
+    use atm_core::test_support::{
+        FixedProcessProbe,
+        contract::{
+            HarnessIdentity,
+            HarnessProcessStatus::{Alive, Gone, Unknown},
+            SessionState,
+        },
+    };
+    use atm_core::types::SessionId;
+
+    let fixture = fixture(true, None, None);
+    let team = "test-team".parse().unwrap();
+    let member: AgentName = "recipient".parse().unwrap();
+    let process = ProcessIdentity {
+        name: "claude".into(),
+        started_at: 42,
+        parent: None,
+    };
+    let with_probe = |presence, identity| {
+        fixture
+            .router
+            .service_runtime
+            .clone()
+            .with_process_probe(Arc::new(FixedProcessProbe { presence, identity }))
+    };
+    let runtime = with_probe(Alive, Some(process.clone()));
+    let at = "2030-01-01T00:00:00Z".parse().unwrap();
+    let mut report = HarnessIdentity {
+        harness: atm_core::boundary::RosterHarness::ClaudeCode,
+        pid: Some(47),
+        process_name: None,
+        process_started_at: None,
+        session_id: SessionId::new("cli-test-session").unwrap(),
+        session_state: SessionState::Running,
+        launch: LaunchKind::Cli,
+        product: None,
+        host: None,
+        observed_at: at,
+        changed_at: at,
+        delivery: Default::default(),
+    };
+    runtime
+        .report_harness_session(&team, &member, report.clone())
+        .unwrap();
+    for probe in [runtime.clone(), with_probe(Unknown, None)] {
+        assert_eq!(
+            probe
+                .session_owner(&report.session_id, false)
+                .unwrap()
+                .member,
+            member
+        );
+    }
+
+    let reused = ProcessIdentity {
+        started_at: 43,
+        ..process
+    };
+    let gone = with_probe(Gone, None);
+    for probe in [&gone, &with_probe(Alive, Some(reused))] {
+        assert!(
+            probe
+                .session_owner(&report.session_id, false)
+                .unwrap_err()
+                .is(atm_error::ATM_IDENTITY_UNAVAILABLE)
+        );
+    }
+
+    report.launch = LaunchKind::App;
+    report.pid = Some(48);
+    report.session_id = SessionId::new("app-test-session").unwrap();
+    runtime
+        .report_harness_session(&team, &member, report.clone())
+        .unwrap();
+    assert_eq!(
+        gone.session_owner(&report.session_id, false)
+            .unwrap()
+            .member,
+        member
+    );
+}
+
 async fn dispatch(router: &StorageAndNudgeRouter, request: ApiRequest) -> ResponseEnvelope {
     tokio::time::timeout(
         Duration::from_secs(10),

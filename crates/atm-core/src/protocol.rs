@@ -514,7 +514,7 @@ pub fn has_duplicate_harness_identity(
         .filter(|entry| entry.session_state == SessionState::Running);
     running.next().is_some_and(|original| {
         running.next().is_some()
-            && original.launch != LaunchKind::App
+            && original.process_checked()
             && process_status(original) == atm_storage::contract::HarnessProcessStatus::Alive
     })
 }
@@ -569,9 +569,7 @@ pub fn herdr_absence_episode(
 impl RuntimeMemberObservation {
     /// Reports whether ancestry agrees with the registered PID, if both are known.
     pub fn pid_confirmed(&self) -> Option<bool> {
-        self.pid
-            .zip(self.observed_pid)
-            .map(|(registered, seen)| registered == seen)
+        atm_storage::contract::pid_confirmed(self.pid, self.observed_pid)
     }
 
     #[must_use]

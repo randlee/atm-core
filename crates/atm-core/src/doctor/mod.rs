@@ -824,8 +824,11 @@ pub fn runtime_condition_findings(
         })
         .collect();
     findings.extend(snapshot.members.iter().filter_map(|member| {
+        if member.pid_confirmed() != Some(false) {
+            return None;
+        }
         let (registered, observed) = member.pid.zip(member.observed_pid)?;
-        (registered != observed).then(|| DoctorFinding {
+        Some(DoctorFinding {
             severity: DoctorSeverity::Warning,
             code: atm_error::ATM_WARNING_IDENTITY_DRIFT,
             message: format!("member {}@{} has a harness PID mismatch (registered {registered}, observed {observed})", member.member, member.team),

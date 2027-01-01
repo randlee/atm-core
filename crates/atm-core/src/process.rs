@@ -5,10 +5,30 @@ pub trait ProcessProbe: sealed::Sealed + Send + Sync {
     fn is_cli_harness(&self, _pid: u32) -> bool {
         false
     }
+    /// Checks a previously captured process identity without treating probe failure as death.
     fn harness_process_status(
         &self,
-        identity: &atm_storage::contract::HarnessIdentity,
-    ) -> atm_storage::contract::HarnessProcessStatus;
+        entry: &atm_storage::contract::HarnessIdentity,
+    ) -> atm_storage::contract::HarnessProcessStatus {
+        use atm_storage::contract::HarnessProcessStatus::{Alive, Gone, Unknown};
+        let (Some(pid), Some(name), Some(started_at)) =
+            (entry.pid, &entry.process_name, entry.process_started_at)
+        else {
+            return Unknown;
+        };
+        match self.process_identity(pid) {
+            Some(current) if current.name == *name && current.started_at == started_at => {
+                if self.pid_presence(pid) == Alive {
+                    Alive
+                } else {
+                    Unknown
+                }
+            }
+            Some(_) => Gone,
+            None if self.pid_presence(pid) == Gone => Gone,
+            None => Unknown,
+        }
+    }
 }
 
 pub(crate) mod sealed {
@@ -34,39 +54,6 @@ impl ProcessProbe for OsProcessProbe {
                     .any(|part| part.as_os_str().to_string_lossy().ends_with(".app"))
         })
     }
-    fn harness_process_status(
-        &self,
-        identity: &atm_storage::contract::HarnessIdentity,
-    ) -> atm_storage::contract::HarnessProcessStatus {
-        harness_process_status(identity)
-    }
-}
-
-#[cfg(unix)]
-pub fn process_is_alive(pid: u32) -> bool {
-    process_presence(pid) == atm_storage::contract::HarnessProcessStatus::Alive
-}
-
-#[cfg(windows)]
-pub fn process_is_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    // SAFETY: OpenProcess is called read-only for process liveness inspection.
-    let process_id: u32 = pid;
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    if handle.is_null() {
-        return false;
-    }
-
-    let mut exit_code = 0u32;
-    // SAFETY: handle was returned by OpenProcess and remains valid until CloseHandle below.
-    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
-    // SAFETY: handle was opened successfully above and must be closed once.
-    unsafe { CloseHandle(handle) };
-    ok != 0 && exit_code == STILL_ACTIVE as u32
 }
 
 /// Local process identity read by the daemon to distinguish reused PIDs.
@@ -187,30 +174,6 @@ fn find_harness_pid(
     None
 }
 
-/// Checks a previously captured process identity without treating probe failure as death.
-fn harness_process_status(
-    entry: &atm_storage::contract::HarnessIdentity,
-) -> atm_storage::contract::HarnessProcessStatus {
-    use atm_storage::contract::HarnessProcessStatus::{Alive, Gone, Unknown};
-    let (Some(pid), Some(name), Some(started_at)) =
-        (entry.pid, &entry.process_name, entry.process_started_at)
-    else {
-        return Unknown;
-    };
-    match process_identity(pid) {
-        Some(current) if current.name == *name && current.started_at == started_at => {
-            if process_is_alive(pid) {
-                Alive
-            } else {
-                Unknown
-            }
-        }
-        Some(_) => Gone,
-        None if process_presence(pid) == Gone => Gone,
-        None => Unknown,
-    }
-}
-
 #[cfg(unix)]
 fn process_presence(pid: u32) -> atm_storage::contract::HarnessProcessStatus {
     use atm_storage::contract::HarnessProcessStatus::{Alive, Gone, Unknown};
@@ -231,16 +194,6 @@ fn process_presence(pid: u32) -> atm_storage::contract::HarnessProcessStatus {
 #[cfg(not(unix))]
 fn process_presence(_pid: u32) -> atm_storage::contract::HarnessProcessStatus {
     atm_storage::contract::HarnessProcessStatus::Unknown
-}
-
-#[cfg(test)]
-mod tests {
-    use super::process_is_alive;
-
-    #[test]
-    fn process_is_alive_reports_current_process() {
-        assert!(process_is_alive(std::process::id()));
-    }
 }
 
 #[cfg(test)]

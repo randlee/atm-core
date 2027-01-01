@@ -336,3 +336,20 @@ mod tracing_capture {
         }
     }
 }
+
+/// Controlled observations for a single process in runtime tests.
+pub struct FixedProcessProbe {
+    pub presence: contract::HarnessProcessStatus,
+    pub identity: Option<crate::process::ProcessIdentity>,
+}
+
+impl crate::process::sealed::Sealed for FixedProcessProbe {}
+impl crate::process::ProcessProbe for FixedProcessProbe {
+    fn pid_presence(&self, _pid: u32) -> contract::HarnessProcessStatus {
+        self.presence
+    }
+
+    fn process_identity(&self, _pid: u32) -> Option<crate::process::ProcessIdentity> {
+        self.identity.clone()
+    }
+}

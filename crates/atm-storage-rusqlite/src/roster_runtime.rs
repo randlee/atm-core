@@ -496,8 +496,7 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
                 .sessions
                 .iter_mut()
                 .find(|entry| entry.session_state == atm_storage::contract::SessionState::Running)
-                && session.pid.is_some()
-                && session.pid == observation.pid
+                && atm_storage::contract::pid_confirmed(session.pid, observation.pid) == Some(true)
             {
                 session.observed_at = session.observed_at.max(observation.observed_at);
             }
