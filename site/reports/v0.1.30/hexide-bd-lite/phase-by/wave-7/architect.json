@@ -1,0 +1,163 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm",
+    "atm-core",
+    "atm-storage",
+    "atm-storage-rusqlite",
+    "atm-http-runtime",
+    "atm-daemon-bootstrap",
+    "atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb",
+  "crates": [
+    {
+      "crate": "atm",
+      "lines": 10748,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-core",
+      "lines": 24202,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-daemon-bootstrap",
+      "lines": 6815,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-herdr",
+      "lines": 2352,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-http-runtime",
+      "lines": 13397,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage",
+      "lines": 7813,
+      "limit": 1000
+    },
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 16347,
+      "limit": 1000
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-by.34",
+      "severity": "blocking",
+      "location": "crates/atm/src/commands/internal_heartbeat.rs:72",
+      "summary": "A-1 blocking atm/commands/internal_heartbeat.rs:72-93: hook heartbeats no longer carry a harness pid or cli launch, so a heartbeat-created session is a pid-less App session",
+      "net_line_delta": 5,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.35",
+      "severity": "important",
+      "location": "crates/atm-core/src/delivery_policy.rs:450",
+      "summary": "B-1 important atm-core/delivery_policy.rs:450-461: the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller",
+      "net_line_delta": -19,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.36",
+      "severity": "minor",
+      "location": "crates/atm-core/src/doctor/mod.rs:827",
+      "summary": "B-2 minor atm-core/doctor/mod.rs:827-828: doctor writes the pid mismatch rule again instead of calling pid_confirmed",
+      "net_line_delta": -1,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": -15,
+  "triage": [
+    {
+      "finding": "atm-phase-by.34",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves8-wave_8.wave-w8_one_report",
+      "reason": "real defect in this wave: internal_heartbeat.rs:72-93 sends the raw hook report (pid None, launch app), so a heartbeat-created CLI session becomes a permanent pid-less App primary (roster.rs:314); one enrichment fn shared with register.rs:133-143",
+      "triage_bead": "atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.35",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves8-wave_8.wave-w8_one_rule_each",
+      "reason": "test probe re-implements the pid-reuse rule (delivery_policy.rs:450-461) so production process.rs:191-212 is untested; make harness_process_status a provided trait method and drive tests via with_process_probe",
+      "triage_bead": "atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.36",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves8-wave_8.wave-w8_one_rule_each",
+      "reason": "doctor/mod.rs:827-828 duplicates the pid_confirmed rule (protocol.rs:574); call pid_confirmed",
+      "triage_bead": "atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.33",
+      "call": "declined",
+      "fix_bead": "",
+      "reason": "declined: excessive blast radius: per-write O(members) clone via verify_session_owner (storage_and_nudge_router.rs:1048 at 7e89130f7), no observed latency defect; the fix needs a new storage port method (+43) larger than the defect",
+      "triage_bead": "atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [
+    {
+      "crate": "w7_one_rule",
+      "plan_followed": "yes, all six findings delivered",
+      "over_designed": "yes, about 45 lines of CLI/App launch reclassification no finding asked for",
+      "wrong_layer": "no; one duplicate pid comparison in doctor",
+      "missed_in_plan": "yes: ancestry walk under the launcher, observed_pid, ephemeral observation field, session-method move",
+      "action": "limit change +40 to +110; new bead atm-phase-by.waves8-wave_8.wave-w8_one_rule_each for the duplicate. Explore audit measured about +99 (+158 raw, with arch-ctm's probe work inside solar's commit) against +106 reported and a +110 cap. Missed in plan: ancestry walk under the launcher, observed_pid wire field, ephemeral CallerPidObservation, session-method move. Over-designed: about 45 lines of CLI/App launch reclassification (process.rs executable_path, is_cli_harness, register.rs:134-142) no finding asked for; accepted because design \u00a73.1 requires Cli to be recognised positively and w8_one_report makes it the single enrichment. Duplicate pid comparison (doctor) goes to w8_one_rule_each."
+    },
+    {
+      "crate": "w7_cleanup",
+      "plan_followed": "yes for .23-.32; .33 dropped by replan",
+      "over_designed": "yes: dead process_is_alive, three probe accessors",
+      "wrong_layer": "yes: host env read in http-runtime, not the bootstrap composition root",
+      "missed_in_plan": "yes: the ProcessProbe port added by architect ruling",
+      "action": "limit change -30 to +44; new bead atm-phase-by.waves8-wave_8.wave-w8_one_rule_each corrects the excess. Explore audit measured about +66 against +49 reported and the +44 boundary I set; the reported figure was low because the probe port sat in solar's commit. Dead process_is_alive (~10), three probe accessors (~6), the emitter's hard-wired OsProcessProbe and the .24 host read left in http-runtime are corrected in w8_one_rule_each (budget -30)."
+    }
+  ],
+  "limit_changes": [
+    {
+      "crate": "w7_one_rule",
+      "from": 40,
+      "to": 110,
+      "reason": "rule (a): ancestry walk, --ancestry-from, observed_pid, ephemeral observation field added by architect rulings after the pour"
+    },
+    {
+      "crate": "w7_cleanup",
+      "from": -30,
+      "to": 44,
+      "reason": "rule (a): ProcessProbe port added by architect ruling; later accepted +49 without an audit, which was wrong; audit measured +66, excess corrected in wave 8"
+    }
+  ],
+  "wave": {
+    "net_production_delta_approx": 165,
+    "budget_sum": 154,
+    "dev_design_questions": 14
+  },
+  "removal_accounting": [
+    {
+      "finding": "atm-phase-by.35",
+      "crate": "atm-core",
+      "lines_saved": 19,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.36",
+      "crate": "atm-core",
+      "lines_saved": 1,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    }
+  ],
+  "summary": "finding|call|fix bead|reason\n.34|fix|w8_one_report (P1, blocking)|register and heartbeat enrich the hook report differently\n.35|fix|w8_one_rule_each (P2)|test fake re-implements the reuse rule\n.36|fix|w8_one_rule_each (P2)|doctor duplicates pid_confirmed\n.33|declined|-|excessive blast radius (was an invalid 'keep' call, corrected)\nDecider for all: fenix, triage bead atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage. Wave 7: 3 new findings, 3 fix calls, 2 fix beads (1 and 2 findings per bead). Phase totals so far: 36 findings.\nCritical evaluation (architect): I triaged wave 6 and 7 findings one at a time while 17 findings (.20-.36) accumulated on one rule, the harness pid and identity. I did not review that rule against its records until Rand pointed it out. The review found launch kind decided in 7 places, the 'App is not probed' test written 8 times, 3 pid comparisons and 4 liveness implementations, and records (ADR-071, daemon requirements) contradicting the code. I also accepted wave 7 budget overruns from developer-reported numbers; the explore audit measured +99/+66 against +106/+49 reported. Wave 8 targets the rule duplication directly and the records bead now carries the record corrections. Decisions this wave: atm-phase-by.37 (record edits land without judge-jev, carried in atm-190k0 pending raptor#118) and atm-phase-by.38 (identity rulings not yet in records)."
+}

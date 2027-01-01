@@ -1,0 +1,13 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 7: verify carried .20-.33, changed-test determinism, independent lint and tests",
+    "sc-lint production totals: atm 10748, atm-core 24202, atm-daemon-bootstrap 6815, atm-herdr 2352, atm-http-runtime 13397, atm-storage 7813, atm-storage-rusqlite 16347; crate-wide limits not configured (1000 is per file)"
+  ],
+  "frozen_head": "a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Independent just lint 39/39 and just test 5/5 passed. Static flaky-test review: 0 findings. Twelve carried fixes verified at f158ed139 or a1ebafb5; .20 declined per Rand approval and coexistence waiver recorded in its comment, and .33 declined per architect keep ruling on w7_cleanup. ADR-061 1.19 record remains assigned to recordsjev-w2_records_req_adr. No new findings, ceremony drops, or blast triage."
+}
