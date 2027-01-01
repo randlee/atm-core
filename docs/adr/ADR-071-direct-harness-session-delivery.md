@@ -37,54 +37,65 @@ Rand's rulings (ANC-002 to ANC-009) are quoted verbatim in docs/plans/phase-by/a
 
 ## Decision
 
-### D1. Session registration
-`atm register --harness claude|codex` is called from the harness's SessionStart
-hook. It takes identity and team from `ATM_IDENTITY` and `ATM_TEAM` only (no
-`--as`, no `--team`; ADR-023), and POSTs them with the harness session id to the
-daemon route `/v1/atm/session/register` (HTTP API 1.19.0). Claude Code adds the
-socket path from `CLAUDE_CODE_MESSAGING_SOCKET` and the `crossSessionInbound`
-value; Codex adds the session UUID. The harness session id is opaque metadata:
-it is logged, never stored as an address and never used for addressing or
-queries (ADR-037). The wire field is `harness_session_id`; it is neither an
-ADR-037 chat-id nor an ADR-039 session binding. The route is local-only: the
-handler calls `require_local_ingress`, and `AuthenticatedIngress::Peer` is
-rejected with a typed error code (ADR-033, ADR-034). A caller that is not the
-named member gets the existing PERMISSION class (HTTP 400). If the resolved caller carries a chat-id, the registration
-applies to the base member and the chat-id is dropped with a log line.
+### D1. Session registration and identity
 
-`atm register` follows the normal daemon auto-start (REQ-P-RUNTIME-001); the
-hook script ignores a non-zero exit so the session never blocks. The command
-first checks the daemon's advertised `HTTP_API_VERSION` (ADR-027 schema-verified
-connection, ADR-042 capability gate): against a daemon older than 1.19.0 it
-exits 0 with one stderr warning. If the daemon answers `stored=false` (no roster
-row for the member), `atm register` prints one stderr warning naming the member
-and exits 0, so the SessionStart hook never fails.
+`atm register --harness claude|codex` reports the harness SessionStart input;
+`ATM_IDENTITY` and `ATM_TEAM` identify the member and team, with no `--as` or
+`--team` override. The agent-invoked `atm register` form obtains the session ID
+from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. The request to the local-only
+`POST /v1/atm/session/register` carries the team, member, and a typed harness
+report (session ID, harness, launch kind, optional pid and product marker), plus
+the optional Claude socket and `crossSessionInbound` value. The product marker is
+display-only. A chat-qualified caller is registered as its base member.
 
-The daemon validates a Claude announcement before any write: `socket_path` must
-be absolute, must contain no `..` component, and its file name must be
-`<digits>.sock` (numeric stem). Anything else is rejected with a new
-invalid-argument error code (HTTP 400, added with the other codes in the
-contract sprint) and nothing is stored. The `<pid>.sock` naming is an observed
-assumption, not a documented Claude Code contract: it was observed live on
-2027-01-01 at `/tmp/cc-socks/<pid>.sock`. A registration whose stem is not
-numeric yields no direct target, so the member uses its configured backend.
+Local ingress resolves the requested roster member, including its alias; it does
+not carry a separate authenticated caller identity and therefore cannot reject a
+caller/member mismatch. A peer request is refused. A missing roster member
+returns `stored=false`, and the CLI warns and exits successfully. Registration
+checks the daemon's HTTP API version: a daemon older than 1.19.0 causes a warning
+and a successful exit. When no daemon answers, `atm register` returns a typed
+unavailable error; the SessionStart hook ignores a nonzero exit.
 
-The daemon stores routing data only, in one nullable roster column,
-`team_roster.harness_session_json` (storage schema 3.1.0, an additive minor
-bump under ADR-061): for Claude Code `{socket_path, cross_session_inbound,
-registered_at}`, for Codex `{thread, registered_at}` (`thread` is a
-`CodexThreadId`, a validated text UUID). No pid and no Claude session id is
-persisted; the pid is derived from the socket file stem at delivery time.
-Each SessionStart replaces the member's previous registration.
+A Claude socket announcement must be an absolute path without `..`, ending in a
+numeric `<pid>.sock` filename; if the report carries a pid it must match the
+socket stem. Invalid announcements are rejected before a write. The filename
+convention is an observed Claude surface, not a published Claude contract.
 
-The registration is one typed write through the single SQLite writer
-(ADR-ATM-RUSQLITE-002) for one row, and updates the daemon's RAM master roster
-in the same write-through step, so a dispatch after registration sees the
-direct target without a restart. `save_roster` preserves the stored
-`harness_session_json` and never overwrites it with a stale in-memory copy, so a
-concurrent CLI roster edit cannot clobber or resurrect a registration in the
-database or in RAM. A roster restore clears the column and the RAM entry as its
-last step; a backup copies the row unchanged.
+The runtime owns one per-member `MemberHarnessSessions` record. It keeps each
+session's harness, pid, process identity, session ID, running/ended state,
+launch kind, product, host and observation/change times, with Claude socket and
+inbound setting as transient delivery data. On daemon restart live entries are
+unknown until a hook confirms them. Only an App session's typed `{harness,
+session_id}` binding is persisted in nullable `team_roster.harness_session_json`
+(schema 3.1.0); socket paths, process IDs and liveness are not stored. A roster
+save preserves the App binding; restore clears it.
+
+For CLI and Herdr sessions, a new process with the same identity is a duplicate
+only while the old process is proven alive by pid, start time and process name.
+Both entries are kept and the original remains the routing target; the new agent
+is told to notify the lead, and the user is warned to wait. A dead old process
+can be replaced; a new session ID for the same pid is the same agent. App
+sessions are running after a hook report and end on SessionEnd; an absent process
+alone does not make them not running. Unknown process presence is not death.
+
+Caller resolution uses `ATM_IDENTITY` and `ATM_TEAM` when present, otherwise a
+Running registered session ID. A supplied `ATM_TEAM` must match a resolved
+session's team; a mismatched identity or team is a typed conflict. Without a
+registered session, `atm send` may use `unregistered@<team>` only with a harness
+session ID and a team selected from `ATM_TEAM`, `--team`, the qualified recipient,
+or the repo default, in that order. The daemon accepts one plain message only to
+the team's lead, at most ten per session until registration; it rejects task
+operations, acknowledgements, thread replies, other recipients and peer ingress.
+The CLI rejects attachments and fan-out before staging. The additive optional
+`unregistered_session_id` send field is reserved for this path; it is not an
+`ActivityObservation`. The daemon prefixes the body with the session and host.
+
+The CLI and hook find the first ancestor named `claude`, `claude.exe` or `codex`
+through the `ProcessProbe` boundary. The hook passes its parent via hidden
+`--ancestry-from` for `_internal-heartbeat`; its optional `observed_pid` is an
+observation, not a routing, admission or liveness decision. Members and doctor
+show it as confirmed, unconfirmed or mismatch against the registered harness
+pid. Missing ancestry is not an error. Process presence `Unknown` is not death.
 
 ### D2. Delivery
 The ATM daemon on the member's host delivers the normal notification text, with
@@ -94,9 +105,9 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
   registered unix socket. This path is used only when the member is registered,
   the registered `crossSessionInbound` is `"accept"`, the socket file exists,
   an lstat of it shows a unix socket that is not a symlink and is owned by the
-  daemon's uid, and the registered pid is alive. The pid is parsed from the
-  socket file stem at delivery time; a non-numeric stem means no direct target.
-  Any failed check takes the logged fallback.
+  daemon's uid, and a reported harness pid is not proven gone. The pid is the
+  current in-memory harness identity; unknown presence is not treated as dead.
+  A failed check takes the logged fallback.
 - Codex: `codex queue --thread <uuid> --message=<text>`, without `--resume`. At most one enqueue is outstanding per registered thread; later dispatches coalesce until the member reads or acks its ATM mailbox or re-registers (heartbeats and session events never clear it); the bound is held in memory and resets on daemon restart, so an offline thread cannot be flooded. Messages always remain in the ATM mailbox. The text is one `--message=` argv item, so a text starting with `-` is never read as an option.
 
 For every dispatch mode (immediate, queue replay and cron lifecycle;
@@ -119,10 +130,9 @@ path, which appends as today. Logging goes through the `atm-observability`
 facade (ADR-020).
 
 ### D3. No opt-in; logged fallback
-There is no per-member opt-in. When the direct path is not usable, or the socket
-write or `codex queue` spawn fails, the daemon delivers through the member's
-configured herdr or tmux backend and logs the failure; the fallback is never
-silent.
+There is no per-member opt-in. A proven no-handoff failure uses the configured
+fallback and is logged. An uncertain handoff does not fall back, as specified
+in D2.
 
 ### D4. Two independent global switches
 `$HOME/.atm.toml` carries `[claude_socket] enabled` and `[codex_queue] enabled`
@@ -136,8 +146,8 @@ the same `[codex] binary_path` to resolve the searched codex binary.
 ### D5. Doctor checks
 `atm doctor` warns when a Claude Code registration's `crossSessionInbound` is
 not `accept` (remediation: set `"crossSessionInbound": "accept"` in Claude Code
-settings and restart the session to re-register), and when the codex binary is
-not found.
+settings and restart the session to re-register). It warns when the codex
+binary is not found only if a member in scope has a Codex registration.
 
 ### D6. Out of scope
 A published SessionStart wheel for Claude, Codex and other harnesses, and
@@ -162,24 +172,22 @@ command stays tmux-only.
 - **Storing the registration through `save_roster` or a separate table.**
   Rejected: `save_roster` rewrites the whole team and races CLI edits; a
   separate table adds a second member key to keep in step. One nullable column
-  written per row keeps the registration beside the member's tmux/herdr backend
-  (ANC-005) without either cost; `save_roster` only preserves the column.
-- **Persisting the Claude session id and pid.** Rejected: REQ-CORE-RUNTIME-002
-  keeps both out of SQLite. The pid is derived from the socket file stem when
-  needed.
+  holds the App binding beside the member's tmux/herdr backend (ANC-005);
+  `save_roster` preserves the column. Live delivery data remain in memory.
+- **Persisting live pid, socket or liveness data.** Rejected: the single
+  runtime record owns live observations; only App session bindings are durable.
 
 ### Exceptions and amendments
 
-- **REQ-CORE-RUNTIME-002 and REQ-CORE-RUNTIME-004, ADR-045.** This ADR is the
-  named exception: the registration is durable routing data (socket path,
-  `crossSessionInbound`, Codex thread), never `RuntimeMemberState`, and is not
-  telemetry ingress. It adds no session id or pid to SQLite. The exception is
-  recorded in `docs/requirements.md` §22.1.
-- **Socket naming assumption.** The `<pid>.sock` file naming (numeric stem) is
-  an observed assumption, observed live on 2027-01-01 at
-  `/tmp/cc-socks/<pid>.sock`. Registration rejects other names and the
-  delivery path falls back when the stem is not numeric.
-- **ADR-045 liveness pid.** The Claude liveness check uses a pid parsed from the registered socket file name at delivery time. It is not ADR-045 telemetry pid or `RuntimeMemberState`, and is the one pid-based delivery input this exception allows.
+- **REQ-CORE-RUNTIME-002 and REQ-CORE-RUNTIME-004, ADR-045.** The App
+  `{harness, session_id}` binding is the only persisted session identity.
+  Socket and live process data remain in the runtime record. The registered
+  harness pid may support direct-delivery liveness; the separately observed
+  CLI ancestry pid is diagnostic only and never controls delivery or admission.
+  The optional `unregistered_session_id` is send admission data, not telemetry.
+- **Socket naming assumption.** Claude socket stems are numeric process IDs;
+  registration checks the observed `<pid>.sock` convention and refuses invalid
+  announcements. A missing or unusable direct target takes the D2 fallback.
 - **ADR-054.** Supersedes ADR-054:410-412 for Codex (a daemon-side Codex
   delivery path now exists). Direct-target selection happens outside
   `classify_delivery_channel`, which stays the sole owner of the member's
@@ -201,13 +209,11 @@ command stays tmux-only.
   logged fallback (ADR-007 exception for this path only), and the user
   documentation says so. The Codex queue path behaves the same on macOS, Linux
   and Windows.
-- **ADR-018 §4.** `HarnessSessionAnnouncement`, the request-side value, is the
-  canonical `HarnessSessionRegistration` minus `registered_at`, because the
-  client must not supply `registered_at`; the daemon stamps it. This is an
-  accepted exception to ADR-018 §4.
+- **ADR-018 §4.** `HarnessHookReport` is the request-side observation; the
+  runtime owns the complete session record and its observation timestamps.
 - **REQ-DAEMON-PLATFORM-001 and REQ-DAEMON-PLATFORM-002.** The Claude socket
   path is unix-only, Windows returns a typed unsupported error, and the
-  emitter holds a cfg-split `pid_alive`. `docs/atm-daemon/requirements.md` is
+  emitter holds a cfg-split process-presence check. `docs/atm-daemon/requirements.md` is
   amended with this exception in the same phase.
 - **ADR-012.** The Codex thread id is a validated text UUID (`CodexThreadId`),
   not a message identity; no uuid crate is added.

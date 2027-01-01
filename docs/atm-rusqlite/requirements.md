@@ -58,6 +58,11 @@ Initial crate requirement IDs:
 - `REQ-RUSQLITE-MIGRATION-001` `atm-storage-rusqlite` must own deterministic schema
   bootstrap and migration execution. Satisfies:
   `REQ-CORE-STORE-001`, `REQ-CORE-STORE-002`.
+- Phase BY schema `3.1.0` adds nullable `team_roster.harness_session_json`
+  for the typed App `{harness, session_id}` binding (ADR-061 D6, ADR-071).
+  Roster save preserves the binding and restore clears it; live socket, pid
+  and liveness data are not persisted. The frozen 3.0 roster consumer test
+  reads and writes after the additive migration.
 - `REQ-RUSQLITE-MIGRATION-002` schema `3.0.0` removes the five retired signed
   tool-sender tables under the approved BW.1 migration.
 - `REQ-RUSQLITE-MIGRATION-003` schema `2.3.0` additively upgrades existing
