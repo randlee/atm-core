@@ -400,6 +400,8 @@ pub struct TeamMemberHeartbeatRequest {
     pub activity: HeartbeatActivity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<HarnessHookReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_pid: Option<u32>,
 }
 
 /// One daemon heartbeat response after canonical roster-state application.
@@ -489,6 +491,8 @@ pub struct RuntimeMemberObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_active_at: Option<IsoTimestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_changed_by: Option<RuntimeObservationSource>,
@@ -500,52 +504,54 @@ pub struct RuntimeMemberObservation {
     pub session_changed_at: Option<IsoTimestamp>,
 }
 
-/// Selects activity without treating missing Herdr data as process death.
-#[must_use]
-pub fn effective_activity(
-    launch: crate::protocol::LaunchKind,
-    hook_state: crate::protocol::RuntimeMemberState,
-    hook_changed_at: Option<crate::types::IsoTimestamp>,
-    herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
-) -> crate::protocol::RuntimeMemberState {
-    if launch == crate::protocol::LaunchKind::Herdr {
-        herdr_status
-            .filter(|observation| observation.absent_since.is_none())
-            .map_or(hook_state, |observation| {
-                if hook_state == crate::protocol::RuntimeMemberState::Active
-                    && hook_changed_at
-                        .is_some_and(|changed_at| changed_at > observation.observed_at)
-                {
-                    hook_state
-                } else {
-                    observation.status
-                }
-            })
-    } else {
-        hook_state
-    }
+/// A duplicate has another running session and a positively live original process.
+pub fn has_duplicate_harness_identity(
+    sessions: &[HarnessIdentity],
+    process_status: impl FnOnce(&HarnessIdentity) -> atm_storage::contract::HarnessProcessStatus,
+) -> bool {
+    let mut running = sessions
+        .iter()
+        .filter(|entry| entry.session_state == SessionState::Running);
+    running.next().is_some_and(|original| {
+        running.next().is_some()
+            && original.launch != LaunchKind::App
+            && process_status(original) == atm_storage::contract::HarnessProcessStatus::Alive
+    })
 }
 
-/// Returns the transition time for the selected activity source.
+/// Classifies the member from the running session or a Herdr observation.
+pub fn member_launch(sessions: &[HarnessIdentity], has_herdr_status: bool) -> LaunchKind {
+    sessions
+        .iter()
+        .find(|entry| entry.session_state == SessionState::Running)
+        .map_or(
+            if has_herdr_status {
+                LaunchKind::Herdr
+            } else {
+                LaunchKind::Cli
+            },
+            |entry| entry.launch,
+        )
+}
+
+/// Returns activity and its transition time from the same source.
 #[must_use]
-pub fn effective_activity_changed_at(
-    launch: crate::protocol::LaunchKind,
-    hook_state: crate::protocol::RuntimeMemberState,
-    hook_changed_at: Option<crate::types::IsoTimestamp>,
+pub fn effective_activity(
+    launch: LaunchKind,
+    hook_state: RuntimeMemberState,
+    hook_changed_at: Option<IsoTimestamp>,
     herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
-) -> Option<crate::types::IsoTimestamp> {
-    let hook_overrides = hook_state == crate::protocol::RuntimeMemberState::Active
-        && hook_changed_at
-            .zip(herdr_status.map(|status| status.observed_at))
-            .is_some_and(|(hook, herdr)| hook > herdr);
-    if launch == crate::protocol::LaunchKind::Herdr && !hook_overrides {
-        herdr_status
-            .filter(|status| status.absent_since.is_none())
-            .map(|status| status.changed_at)
-            .or(hook_changed_at)
-    } else {
-        hook_changed_at
-    }
+) -> (RuntimeMemberState, Option<IsoTimestamp>) {
+    herdr_status
+        .filter(|status| {
+            launch == LaunchKind::Herdr
+                && status.absent_since.is_none()
+                && !(hook_state == RuntimeMemberState::Active
+                    && hook_changed_at.is_some_and(|at| at > status.observed_at))
+        })
+        .map_or((hook_state, hook_changed_at), |status| {
+            (status.status, Some(status.changed_at))
+        })
 }
 
 /// Returns the start of a sufficiently observed Herdr absence for escalation only.
@@ -561,14 +567,21 @@ pub fn herdr_absence_episode(
 }
 
 impl RuntimeMemberObservation {
+    /// Reports whether ancestry agrees with the registered PID, if both are known.
+    pub fn pid_confirmed(&self) -> Option<bool> {
+        self.pid
+            .zip(self.observed_pid)
+            .map(|(registered, seen)| registered == seen)
+    }
+
     #[must_use]
-    pub fn effective_activity(&self) -> RuntimeMemberState {
-        let launch = self
-            .harness_sessions
-            .iter()
-            .find(|entry| entry.session_state == SessionState::Running)
-            .map_or(LaunchKind::Cli, |entry| entry.launch);
-        effective_activity(launch, self.state, self.state_changed_at, self.herdr_status)
+    pub fn effective_activity(&self) -> (RuntimeMemberState, Option<IsoTimestamp>) {
+        effective_activity(
+            member_launch(&self.harness_sessions, self.herdr_status.is_some()),
+            self.state,
+            self.state_changed_at,
+            self.herdr_status,
+        )
     }
 }
 
@@ -776,6 +789,7 @@ mod tests {
     fn heartbeat_request_envelope_round_trips() {
         let observed_at = IsoTimestamp::now();
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+            observed_pid: None,
             report: Some(super::HarnessHookReport {
                 session_id: SessionId::new("session-1").unwrap(),
                 harness: atm_storage::contract::RosterHarness::ClaudeCode,
@@ -845,6 +859,7 @@ mod tests {
     fn heartbeat_accepts_legacy_payloads_without_a_hook_report() {
         let observed_at = IsoTimestamp::now();
         let request = TeamMemberHeartbeatRequest {
+            observed_pid: None,
             report: None,
             team: Some(TeamName::from_validated("test-team")),
             member: Some(AgentName::from_validated("test-agent")),
@@ -972,6 +987,7 @@ mod tests {
             degraded_ingest: false,
             member_counts: RuntimeStatusCounts::default(),
             members: vec![RuntimeMemberObservation {
+                observed_pid: None,
                 herdr_status: None,
                 harness_sessions: Vec::new(),
                 team: TeamName::from_validated("test-team"),
@@ -1337,6 +1353,7 @@ mod tests {
                 http_api_version: HttpApiVersion::parse("1.12.0").expect("1.12.0"),
             }),
             RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+                observed_pid: None,
                 report: None,
                 team: Some(team.clone()),
                 member: Some(sender.clone()),

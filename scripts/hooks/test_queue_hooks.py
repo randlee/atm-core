@@ -42,6 +42,7 @@ class HookTestHelpers:
         harness: str = "claude",
         debounce_seconds: str = "0",
         token: str | None = None,
+        ancestry_from: int | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = {
             **os.environ,
@@ -57,6 +58,8 @@ class HookTestHelpers:
         command = [sys.executable, str(HOOK), "--event", event, "--harness", harness]
         if token is not None:
             command.extend(("--token", token))
+        if ancestry_from is not None:
+            command.extend(("--ancestry-from", str(ancestry_from)))
         return subprocess.run(
             command,
             capture_output=True,
@@ -130,7 +133,7 @@ class QueueHookTests(HookTestHelpers, unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-c",
                      "import sys; sys.path.insert(0, sys.argv.pop(1)); "
-                     "import atm_queue_hook as hook; hook.harness_ancestor = lambda *_: None; "
+                     "import atm_queue_hook as hook; "
                      "raise SystemExit(hook.main())",
                      str(HOOK.parent), "--event", "session-start", "--harness", harness],
                     input=payload, capture_output=True, text=True, timeout=5,
@@ -145,15 +148,8 @@ class QueueHookTests(HookTestHelpers, unittest.TestCase):
                 report = json.loads(fake.with_suffix(".report").read_text())
                 self.assertEqual(report["session_id"], "test-session")
                 self.assertEqual(report["launch"], "herdr")
-                self.assertEqual(report["pid"], 421 if harness == "claude" else None)
+                self.assertNotIn("pid", report)
                 self.assertEqual(fake.with_suffix(".stdin").read_text(), payload)
-
-    def test_harness_walk_uses_the_first_matching_ancestor(self):
-        from scripts.hooks.atm_queue_hook import harness_ancestor
-
-        processes = {17: (12, "/bin/zsh", True), 12: (5, "/opt/bin/codex", True), 5: (1, "/opt/bin/codex", True)}
-        self.assertEqual(harness_ancestor("codex", 17, processes.get), (12, "/opt/bin/codex", True))
-        self.assertIsNone(harness_ancestor("claude", 17, processes.get))
 
     def test_stop_pull_blocks_with_literal_json_and_completes_idle_inline(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,9 +205,9 @@ class QueueHookTests(HookTestHelpers, unittest.TestCase):
             state.mkdir()
             pending = state / "pending-idle"
             pending.write_text("token-T", encoding="utf-8")
-            matched = self.run_hook("idle-expired", fake, state, token="token-T")
+            matched = self.run_hook("idle-expired", fake, state, token="token-T", ancestry_from=421)
             self.assertEqual(matched.returncode, 0)
-            self.assertEqual(self.calls_for(fake), ["_internal-heartbeat --activity idle --as test-agent"])
+            self.assertEqual(self.calls_for(fake), ["_internal-heartbeat --activity idle --as test-agent --ancestry-from 421"])
             self.assertFalse(pending.exists())
 
         with tempfile.TemporaryDirectory() as directory:

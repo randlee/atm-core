@@ -239,7 +239,7 @@ impl RuntimeHealth {
             .collect::<Vec<_>>();
         let mut counts = RuntimeStatusCounts::default();
         for member in &members {
-            match member.state {
+            match member.effective_activity().0 {
                 RuntimeMemberState::Active => counts.active_members += 1,
                 RuntimeMemberState::Idle => counts.idle_members += 1,
                 RuntimeMemberState::Offline => counts.offline_members += 1,
@@ -298,6 +298,9 @@ fn project_member(
         .primary()
         .or_else(|| record.harness_sessions.sessions.last());
     RuntimeMemberObservation {
+        observed_pid: record
+            .caller_pid_observation
+            .and_then(|observation| observation.pid),
         harness_sessions: record.harness_sessions.sessions.clone(),
         team: team.clone(),
         member: agent.clone(),

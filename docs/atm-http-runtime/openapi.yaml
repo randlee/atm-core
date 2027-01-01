@@ -367,6 +367,7 @@ components:
       type: object
       required: [team, member, state]
       properties:
+        observed_pid: { type: integer, format: uint32, description: Harness PID observed by the CLI ancestry walk. This value is diagnostic only. }
         harness_sessions: { type: array, items: { $ref: '#/components/schemas/HarnessIdentity' } }
         team: { type: string }
         member: { type: string }
@@ -507,12 +508,12 @@ components:
       description: Local hook report. A known App binding can confirm the member when team and member are absent.
       required: [observed_at, activity]
       properties:
+        observed_pid: { type: integer, format: uint32, description: Harness PID observed by the CLI ancestry walk. This value is diagnostic only. }
         team: { type: string }
         member: { type: string }
         observed_at: { type: string, format: date-time }
         activity: { type: string, enum: [active_tool_use, idle, session_ended] }
         report: { $ref: '#/components/schemas/HarnessHookReport' }
-        pid: { type: integer, format: uint32, description: PID provided for older daemon decoders. }
     HeartbeatResponse:
       type: object
       description: Team-member heartbeat result.

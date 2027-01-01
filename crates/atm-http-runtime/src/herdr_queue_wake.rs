@@ -354,10 +354,11 @@ impl HerdrQueueWakePump {
                         .service_runtime
                         .roster_ephemeral_state(candidate.key.team(), candidate.key.agent())
                     {
+                        let (state, state_changed_at) = member_activity(&record.runtime);
                         let observation = MemberObservation {
                             member: candidate.key.clone(),
-                            state: record.runtime.state,
-                            state_changed_at: record.runtime.state_changed_at,
+                            state,
+                            state_changed_at,
                         };
                         let idle = observation.state == RuntimeMemberState::Idle;
                         task_candidates.push(observation);
@@ -1012,46 +1013,24 @@ fn member_order(left: &MemberKey, right: &MemberKey) -> std::cmp::Ordering {
 }
 
 pub(crate) fn member_activity(
-    runtime: &LocalServiceRuntime,
-    member: &MemberKey,
     observation: &RosterRuntimeObservation,
 ) -> (RuntimeMemberState, Option<IsoTimestamp>) {
-    let launch = observation
-        .harness_sessions
-        .primary()
-        .map(|session| session.launch)
-        .unwrap_or_else(|| {
-            runtime
-                .load_roster_member(member.team(), member.agent())
-                .map(|member| match local_message_received_backend(&member) {
-                    Some(atm_core::delivery_channel::LocalMessageReceivedBackend::Herdr {
-                        ..
-                    }) => atm_core::protocol::LaunchKind::Herdr,
-                    _ => atm_core::protocol::LaunchKind::Cli,
-                })
-                .unwrap_or(atm_core::protocol::LaunchKind::Cli)
-        });
-    let state = atm_core::doctor::effective_activity(
+    let launch = atm_core::protocol::member_launch(
+        &observation.harness_sessions.sessions,
+        observation.herdr_status.is_some(),
+    );
+    atm_core::doctor::effective_activity(
         launch,
         observation.state,
         observation.state_changed_at,
         observation.herdr_status,
-    );
-    let changed_at = atm_core::doctor::effective_activity_changed_at(
-        launch,
-        observation.state,
-        observation.state_changed_at,
-        observation.herdr_status,
-    );
-    (state, changed_at)
+    )
 }
 
 fn still_idle(runtime: &LocalServiceRuntime, member: &MemberKey) -> bool {
     runtime
         .roster_ephemeral_state(member.team(), member.agent())
-        .is_some_and(|state| {
-            member_activity(runtime, member, &state.runtime).0 == RuntimeMemberState::Idle
-        })
+        .is_some_and(|state| member_activity(&state.runtime).0 == RuntimeMemberState::Idle)
 }
 
 #[cfg(test)]

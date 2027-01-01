@@ -811,7 +811,9 @@ fn render_task_rows(
                         .iter()
                         .find(|member| member.team == row.team && member.member == row.assignee)
                 })
-                .map_or("unknown", |member| runtime_state_name(member.state));
+                .map_or("unknown", |member| {
+                    runtime_state_name(member.effective_activity().0)
+                });
             writeln!(output, "{}", member_state_header(&row.assignee, state))
                 .expect("writing to String cannot fail");
             writeln!(

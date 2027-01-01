@@ -94,6 +94,7 @@ mod tests {
             team: "local-team".parse().expect("team"),
             member: "local-agent".parse().expect("agent"),
             session_id: Some(SessionId::new("session-17").expect("session")),
+            pid: None,
         };
         let write = WriteRequest::new(
             PathBuf::from("/tmp"),
@@ -149,6 +150,7 @@ mod tests {
             team: "local-team".parse().expect("team"),
             member: "local-agent".parse().expect("agent"),
             session_id: Some(SessionId::new("session-17").expect("session")),
+            pid: None,
         };
         let temp_dir = std::env::temp_dir();
         let request = AckRequest {

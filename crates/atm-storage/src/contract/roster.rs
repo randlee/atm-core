@@ -241,6 +241,12 @@ pub enum HarnessProcessStatus {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HarnessReportOutcome {
+    pub duplicate: bool,
+    pub accepts_activity: bool,
+}
+
 impl MemberHarnessSessions {
     pub fn primary(&self) -> Option<&HarnessIdentity> {
         self.sessions
@@ -248,37 +254,28 @@ impl MemberHarnessSessions {
             .find(|session| session.session_state == SessionState::Running)
     }
 
-    /// Applies one serialized hook report. Returns whether a different live session owns the identity.
+    /// Applies one hook report and reports its effect on member activity.
     pub fn apply(
         &mut self,
         mut report: HarnessIdentity,
         previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
-    ) -> bool {
-        let existing = self.sessions.iter().position(|entry| {
-            let same_id = entry.session_id == report.session_id;
-            let same_process = entry.pid.is_some()
-                && entry.pid == report.pid
-                && entry
-                    .process_started_at
-                    .zip(report.process_started_at)
-                    .is_none_or(|(a, b)| a == b);
-            entry.host == report.host
-                && entry.harness == report.harness
-                && (same_process
-                    || same_id
-                        && (entry.launch == LaunchKind::App
-                            || entry.pid.is_none()
-                            || report.pid.is_none()))
-        });
-        if let Some(index) = existing {
+    ) -> HarnessReportOutcome {
+        let existing = self
+            .sessions
+            .iter()
+            .position(|entry| same_harness_session(entry, &report));
+        let (duplicate, accepts_activity) = if let Some(index) = existing {
             let (predecessors, slot) = self.sessions.split_at_mut(index);
             let entry = &mut slot[0];
-            report.pid = report.pid.or(entry.pid);
+            if report.pid.is_none() {
+                report.launch = entry.launch;
+                report.pid = entry.pid;
+            }
             if report.observed_at < entry.observed_at
                 || report.session_state == SessionState::Ended
                     && (report.session_id != entry.session_id || report.pid != entry.pid)
             {
-                return false;
+                return HarnessReportOutcome::default();
             }
             if report.pid == entry.pid {
                 report.process_started_at = report.process_started_at.or(entry.process_started_at);
@@ -292,13 +289,22 @@ impl MemberHarnessSessions {
                     report.changed_at = entry.changed_at;
                 }
             }
+            let running = report.session_state == SessionState::Running;
             *entry = report;
-            return entry.session_state == SessionState::Running
-                && predecessors.iter().any(|other| {
-                    other.session_state == SessionState::Running
-                        && other.launch != LaunchKind::App
+            let earlier_running = predecessors
+                .iter()
+                .filter(|other| other.session_state == SessionState::Running);
+            let duplicate = running
+                && earlier_running.clone().any(|other| {
+                    other.launch != LaunchKind::App
                         && previous_process(other) == HarnessProcessStatus::Alive
                 });
+            let accepts_activity = if running {
+                earlier_running.count() == 0
+            } else {
+                self.primary().is_none()
+            };
+            (duplicate, accepts_activity)
         } else if report.session_state == SessionState::Running {
             let mut duplicate = false;
             self.sessions.retain(|entry| {
@@ -312,11 +318,32 @@ impl MemberHarnessSessions {
                 duplicate |= status == HarnessProcessStatus::Alive;
                 status != HarnessProcessStatus::Gone
             });
+            let accepts_activity = self.sessions.is_empty();
             self.sessions.push(report);
-            return duplicate;
+            (duplicate, accepts_activity)
+        } else {
+            return HarnessReportOutcome::default();
+        };
+        HarnessReportOutcome {
+            duplicate,
+            accepts_activity,
         }
-        false
     }
+}
+
+fn same_harness_session(entry: &HarnessIdentity, report: &HarnessIdentity) -> bool {
+    let same_id = entry.session_id == report.session_id;
+    let same_process = entry.pid.is_some()
+        && entry.pid == report.pid
+        && entry
+            .process_started_at
+            .zip(report.process_started_at)
+            .is_none_or(|(a, b)| a == b);
+    entry.host == report.host
+        && entry.harness == report.harness
+        && (same_process
+            || same_id
+                && (entry.launch == LaunchKind::App || entry.pid.is_none() || report.pid.is_none()))
 }
 
 pub type StoredAppSessionBindings = BTreeMap<AgentName, AppSessionBinding>;
@@ -594,20 +621,63 @@ mod harness_identity_tests {
         let mut state = MemberHarnessSessions::default();
         let mut alive = |_: &HarnessIdentity| HarnessProcessStatus::Alive;
         let mut gone = |_: &HarnessIdentity| HarnessProcessStatus::Gone;
-        assert!(!state.apply(report(41, "initial", SessionState::Running, t0), &mut alive));
-        assert!(state.apply(report(42, "fork", SessionState::Running, t1), &mut alive));
-        assert!(state.apply(report(42, "fork", SessionState::Running, t2), &mut alive));
+        assert!(
+            !state
+                .apply(report(41, "initial", SessionState::Running, t0), &mut alive)
+                .duplicate
+        );
+        assert!(
+            state
+                .apply(report(42, "fork", SessionState::Running, t1), &mut alive)
+                .duplicate
+        );
+        assert!(
+            state
+                .apply(report(42, "fork", SessionState::Running, t2), &mut alive)
+                .duplicate
+        );
         assert_eq!(state.primary().unwrap().pid, Some(41));
-        assert!(!state.apply(report(41, "cleared", SessionState::Running, t2), &mut alive));
+        assert!(
+            !state
+                .apply(report(41, "cleared", SessionState::Running, t2), &mut alive)
+                .duplicate
+        );
         assert_eq!(state.sessions.len(), 2);
         assert_eq!(state.primary().unwrap().session_id.as_ref(), "cleared");
-        assert!(!state.apply(report(41, "initial", SessionState::Ended, t2), &mut alive));
+        assert!(
+            !state
+                .apply(report(41, "initial", SessionState::Ended, t2), &mut alive)
+                .duplicate
+        );
         assert_eq!(state.primary().unwrap().pid, Some(41));
-        assert!(!state.apply(report(41, "cleared", SessionState::Ended, t2), &mut alive));
+        assert!(
+            !state
+                .apply(report(41, "cleared", SessionState::Ended, t2), &mut alive)
+                .duplicate
+        );
         assert_eq!(state.primary().unwrap().pid, Some(42));
-        assert!(!state.apply(report(43, "cleared", SessionState::Running, t2), &mut gone));
+        assert!(
+            !state
+                .apply(report(43, "cleared", SessionState::Running, t2), &mut gone)
+                .duplicate
+        );
         assert_eq!(state.sessions.len(), 1);
         assert_eq!(state.primary().unwrap().pid, Some(43));
+    }
+
+    #[test]
+    fn report_outcome_distinguishes_primary_duplicate_and_stale_updates() {
+        let t0 = "2026-12-01T00:00:00Z";
+        let t1 = "2026-12-01T00:00:01Z";
+        let mut sessions = MemberHarnessSessions::default();
+        let mut alive = |_: &HarnessIdentity| HarnessProcessStatus::Alive;
+        let now = sessions.apply(report(41, "owner", SessionState::Running, t1), &mut alive);
+        assert!(now.accepts_activity);
+        let stale = sessions.apply(report(41, "owner", SessionState::Running, t0), &mut alive);
+        assert!(!stale.accepts_activity);
+        let duplicate = sessions.apply(report(42, "other", SessionState::Running, t1), &mut alive);
+        assert!(duplicate.duplicate);
+        assert!(!duplicate.accepts_activity);
     }
 
     #[test]
@@ -620,15 +690,23 @@ mod harness_identity_tests {
         let mut resumed = report(42, "desktop", SessionState::Running, t1);
         resumed.launch = LaunchKind::App;
         let mut forbidden_probe = |_: &HarnessIdentity| panic!("app PID must not be probed");
-        assert!(!state.apply(first, &mut forbidden_probe));
-        assert!(!state.apply(resumed, &mut forbidden_probe));
+        assert!(!state.apply(first, &mut forbidden_probe).duplicate);
+        assert!(!state.apply(resumed, &mut forbidden_probe).duplicate);
         assert_eq!(state.sessions.len(), 1);
         assert_eq!(state.primary().unwrap().pid, Some(42));
 
         let mut state = MemberHarnessSessions::default();
         let mut unknown = |_: &HarnessIdentity| HarnessProcessStatus::Unknown;
-        assert!(!state.apply(report(41, "old", SessionState::Running, t0), &mut unknown));
-        assert!(!state.apply(report(42, "new", SessionState::Running, t1), &mut unknown));
+        assert!(
+            !state
+                .apply(report(41, "old", SessionState::Running, t0), &mut unknown)
+                .duplicate
+        );
+        assert!(
+            !state
+                .apply(report(42, "new", SessionState::Running, t1), &mut unknown)
+                .duplicate
+        );
         assert_eq!(state.primary().unwrap().pid, Some(41));
     }
 }

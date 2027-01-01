@@ -62,6 +62,7 @@ pub struct PickerMember {
 pub enum PickerMemberStatus {
     Active,
     Idle,
+    Blocked,
     Dead,
 }
 
@@ -72,8 +73,8 @@ impl From<RuntimeMemberState> for PickerMemberStatus {
             RuntimeMemberState::Idle => Self::Idle,
             RuntimeMemberState::Offline
             | RuntimeMemberState::Unknown
-            | RuntimeMemberState::IdentityConflict
-            | RuntimeMemberState::Blocked => Self::Dead,
+            | RuntimeMemberState::IdentityConflict => Self::Dead,
+            RuntimeMemberState::Blocked => Self::Blocked,
         }
     }
 }
@@ -106,7 +107,9 @@ pub fn build_picker_members_projection(
         .map(|member| {
             let key = MemberKey::new(team.clone(), member.name.clone());
             let observation = runtime_states.get(&key);
-            let state = observation.map_or(RuntimeMemberState::Unknown, |value| value.state);
+            let state = observation.map_or(RuntimeMemberState::Unknown, |member| {
+                member.effective_activity().0
+            });
             let availability = observation
                 .map_or(RuntimeObservationAvailability::Unobserved, |value| {
                     value.availability
@@ -174,6 +177,7 @@ pub fn build_picker_members_projection_from_runtime_status(
 
 fn unavailable_runtime_observation(team: TeamName, member: AgentName) -> RuntimeMemberObservation {
     RuntimeMemberObservation {
+        observed_pid: None,
         herdr_status: None,
         harness_sessions: Vec::new(),
         team,
@@ -227,6 +231,7 @@ mod tests {
 
     fn observation(state: RuntimeMemberState) -> RuntimeMemberObservation {
         RuntimeMemberObservation {
+            observed_pid: None,
             herdr_status: None,
             harness_sessions: Vec::new(),
             team: team(),
@@ -267,6 +272,28 @@ mod tests {
             blocking_core_bridge_stalls_total: 0,
             write_source_preflight_stalls_total: 0,
         }
+    }
+
+    #[test]
+    fn herdr_only_blocked_member_is_not_dead() {
+        let at = "2027-01-01T00:00:00Z".parse().unwrap();
+        let mut observed = observation(RuntimeMemberState::Unknown);
+        observed.herdr_status = Some(atm_storage::contract::HerdrStatusObservation {
+            status: RuntimeMemberState::Blocked,
+            observed_at: at,
+            changed_at: at,
+            absent_since: None,
+        });
+        let team = observed.team.clone();
+        let key = MemberKey::new(team.clone(), observed.member.clone());
+        let roster = [member(observed.member.as_str(), None, None)];
+        let projection =
+            build_picker_members_projection(&team, &roster, &BTreeMap::from([(key, observed)]));
+        assert_eq!(
+            projection.members[0].runtime_state,
+            RuntimeMemberState::Blocked
+        );
+        assert_ne!(projection.members[0].status, PickerMemberStatus::Dead);
     }
 
     #[test]

@@ -378,27 +378,30 @@ mod tests {
         store.save_roster(&roster).unwrap();
         let observed_at = "2027-01-01T00:00:00Z".parse().unwrap();
         assert_eq!(
-            runtime.service_runtime.report_harness_session(
-                &roster.team_name,
-                &roster.members[0].agent_name,
-                atm_core::protocol::HarnessIdentity {
-                    harness: atm_core::boundary::RosterHarness::CodexCli,
-                    pid: None,
-                    process_started_at: None,
-                    process_name: None,
-                    session_id: atm_core::types::SessionId::new(
-                        "01234567-89ab-cdef-0123-456789abcdef"
-                    )
-                    .unwrap(),
-                    session_state: atm_core::protocol::SessionState::Running,
-                    launch: atm_core::protocol::LaunchKind::Cli,
-                    product: None,
-                    host: None,
-                    observed_at,
-                    changed_at: observed_at,
-                    delivery: Default::default(),
-                }
-            ),
+            runtime
+                .service_runtime
+                .report_harness_session(
+                    &roster.team_name,
+                    &roster.members[0].agent_name,
+                    atm_core::protocol::HarnessIdentity {
+                        harness: atm_core::boundary::RosterHarness::CodexCli,
+                        pid: None,
+                        process_started_at: None,
+                        process_name: None,
+                        session_id: atm_core::types::SessionId::new(
+                            "01234567-89ab-cdef-0123-456789abcdef"
+                        )
+                        .unwrap(),
+                        session_state: atm_core::protocol::SessionState::Running,
+                        launch: atm_core::protocol::LaunchKind::Cli,
+                        product: None,
+                        host: None,
+                        observed_at,
+                        changed_at: observed_at,
+                        delivery: Default::default(),
+                    }
+                )
+                .map(|outcome| outcome.duplicate),
             Some(false)
         );
         let command = DoctorCommand {

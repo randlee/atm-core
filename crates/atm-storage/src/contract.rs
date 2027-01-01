@@ -613,7 +613,7 @@ pub trait RosterStore: sealed::Sealed + Send + Sync {
         &self,
         team: &TeamName,
         member: &AgentName,
-        registration: Option<AppSessionBinding>,
+        registration: AppSessionBinding,
     ) -> Result<bool, Error>;
     fn list_teams(&self) -> Result<Vec<TeamName>, Error>;
 
@@ -694,6 +694,7 @@ impl RosterStateRevision {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RosterRuntimeObservation {
     pub harness_sessions: MemberHarnessSessions,
+    pub caller_pid_observation: Option<CallerPidObservation>,
     pub revision: RosterStateRevision,
     pub state: RuntimeMemberState,
     pub herdr_status: Option<HerdrStatusObservation>,
@@ -706,6 +707,13 @@ pub struct RosterRuntimeObservation {
     pub last_active_at: Option<IsoTimestamp>,
     pub state_changed_by: Option<RuntimeObservationSource>,
     pub state_changed_at: Option<IsoTimestamp>,
+}
+
+/// Latest CLI ancestry observation, independent of the registered PID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallerPidObservation {
+    pub pid: Option<u32>,
+    pub observed_at: IsoTimestamp,
 }
 
 /// Last successful Herdr poll, independent of hook-owned state.
@@ -870,14 +878,15 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
         team: &TeamName,
         agent: &AgentName,
     ) -> Option<RosterMemberEphemeralState>;
-    /// Accepts one local hook report and returns whether an existing live session owns the identity.
+    /// Applies one local hook report and returns its effect on the member.
     fn report_harness_session(
         &self,
         team: &TeamName,
         member: &AgentName,
         report: HarnessIdentity,
         previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
-    ) -> Option<bool>;
+    ) -> Option<HarnessReportOutcome>;
+    fn observe_caller_pid(&self, team: &TeamName, member: &AgentName, report: CallerPidObservation);
     /// Runs one terminal-admission operation while holding the member team's
     /// roster read guard. Runtime observations and roster replacements take
     /// the paired write guard, so they cannot change an admitted state or
@@ -1238,7 +1247,7 @@ mod tests {
             &self,
             _team: &TeamName,
             _member: &AgentName,
-            _registration: Option<AppSessionBinding>,
+            _registration: AppSessionBinding,
         ) -> Result<bool, Error> {
             Ok(false)
         }

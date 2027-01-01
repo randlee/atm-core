@@ -243,11 +243,7 @@ fn episode_is_current(
         .roster_ephemeral_state(member.team(), member.agent())
         .is_some_and(|record| {
             let (state, changed_at) =
-                crate::herdr_queue_wake::task_pass::member_escalation_activity(
-                    &pump.service_runtime,
-                    member,
-                    &record.runtime,
-                );
+                crate::herdr_queue_wake::task_pass::member_escalation_activity(&record.runtime);
             pump.escalation_state.observe(
                 member,
                 state,

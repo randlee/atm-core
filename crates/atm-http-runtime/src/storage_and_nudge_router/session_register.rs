@@ -144,22 +144,25 @@ pub(super) fn heartbeat_caller(
     }
 }
 
-pub(super) fn accepts_activity(
+pub(super) fn heartbeat_response(
+    team: atm_core::types::TeamName,
+    member: atm_core::types::AgentName,
     current: &atm_core::protocol::RosterRuntimeObservation,
-    report: &HarnessHookReport,
-    ending: bool,
-    observed_at: IsoTimestamp,
-) -> bool {
-    let sessions = &current.harness_sessions;
-    let matches = |entry: &HarnessIdentity| {
-        entry.session_id == report.session_id
-            && report.pid.is_none_or(|pid| entry.pid == Some(pid))
-            && entry.observed_at == observed_at
-    };
-    if ending {
-        sessions.primary().is_none() && sessions.sessions.iter().any(matches)
-    } else {
-        sessions.primary().is_some_and(matches)
+    prior_pid: Option<u32>,
+) -> atm_core::protocol::TeamMemberHeartbeatResponse {
+    let recorded = current
+        .harness_sessions
+        .primary()
+        .or_else(|| current.harness_sessions.sessions.last());
+    let pid = recorded.and_then(|entry| entry.pid);
+    atm_core::protocol::TeamMemberHeartbeatResponse {
+        team,
+        member,
+        pid: pid.unwrap_or_default(),
+        pid_changed: prior_pid.is_some_and(|previous| pid != Some(previous)),
+        session_id: recorded.map(|entry| entry.session_id.clone()),
+        last_active_at: current.last_active_at,
+        state: current.state,
     }
 }
 

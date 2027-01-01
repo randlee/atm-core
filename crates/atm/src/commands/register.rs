@@ -5,6 +5,7 @@ use anyhow::Result;
 use atm_core::api::{ApiRequest, DaemonApiClient};
 use atm_core::boundary::RosterHarness;
 use atm_core::caller_context::resolve_cli_mutation_caller_context;
+use atm_core::process::{OsProcessProbe, ProcessProbe};
 use atm_core::protocol::LaunchKind;
 use atm_core::protocol::{
     CLI_SCHEMA_VERSION, CompatibilityPreflight, CompatibilityVerdict, HarnessHookReport,
@@ -121,25 +122,6 @@ fn build_registration(
     })
 }
 
-fn session_pid(harness: RegisterHarness) -> Option<u32> {
-    if matches!(harness, RegisterHarness::Claude) {
-        return std::env::var("CLAUDE_PID")
-            .ok()?
-            .parse::<u32>()
-            .ok()
-            .filter(|pid| *pid != 0);
-    }
-    let mut pid = std::process::id();
-    for _ in 0..12 {
-        let process = atm_core::process::process_identity(pid)?;
-        if matches!(process.name.as_str(), "codex" | "codex.exe") {
-            return Some(pid);
-        }
-        pid = process.parent.filter(|pid| *pid > 1)?;
-    }
-    None
-}
-
 impl RegisterCommand {
     pub async fn run(self, _observability: &CliObservability) -> Result<()> {
         let caller = resolve_cli_mutation_caller_context(None)?;
@@ -148,7 +130,17 @@ impl RegisterCommand {
         }
         let socket = read_claude_socket();
         let (harness, session, identity) = if let Some(harness) = self.harness {
-            let hook = hook_invocation()?;
+            let hook = hook_invocation()?.map(|mut report| {
+                report.pid = atm_core::process::harness_pid(None, Some(report.harness));
+                if report.launch != LaunchKind::Herdr
+                    && report
+                        .pid
+                        .is_some_and(|pid| OsProcessProbe.is_cli_harness(pid))
+                {
+                    report.launch = LaunchKind::Cli;
+                }
+                report
+            });
             if matches!(harness, RegisterHarness::Claude) && hook.is_none() && socket.is_none() {
                 return Ok(());
             }
@@ -189,7 +181,7 @@ impl RegisterCommand {
                     session_id: SessionId::new(&session_id)?,
                     harness: harness.roster(),
                     launch: LaunchKind::App,
-                    pid: session_pid(harness),
+                    pid: atm_core::process::harness_pid(None, Some(harness.roster())),
                     product,
                 }),
             )

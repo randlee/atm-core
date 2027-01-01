@@ -125,6 +125,7 @@ fn unavailable_runtime_snapshot(
         .members
         .iter()
         .map(|member| RuntimeMemberObservation {
+            observed_pid: None,
             harness_sessions: Vec::new(),
             team: outcome.team.clone(),
             member: member.name.clone(),
@@ -206,7 +207,12 @@ fn print_members_result(
         let runtime_text = render_runtime_observation(observation);
         let identity_text = render_harness_identities(
             observation.map_or(&[], |value| value.harness_sessions.as_slice()),
-            &atm_core::process::harness_process_status,
+            &|entry| {
+                atm_core::process::ProcessProbe::harness_process_status(
+                    &atm_core::process::OsProcessProbe,
+                    entry,
+                )
+            },
         );
         let disagreements = observation
             .map(|observation| {
@@ -303,7 +309,8 @@ fn members_json(
                     }
                 }
             }
-            member["effective_activity"] = serde_json::to_value(observation.effective_activity())?;
+            member["effective_activity"] =
+                serde_json::to_value(observation.effective_activity().0)?;
             let disagreements = herdr.disagreements(
                 &observation.member,
                 observation.state,
@@ -329,11 +336,7 @@ fn render_harness_identities(
     if sessions.is_empty() {
         return " identity=unknown".to_owned();
     }
-    let running: Vec<_> = sessions
-        .iter()
-        .filter(|entry| entry.session_state == SessionState::Running)
-        .collect();
-    let duplicate = matches!(running.as_slice(), [first, _, ..] if first.launch != LaunchKind::App && process_status(first) == HarnessProcessStatus::Alive);
+    let duplicate = atm_core::protocol::has_duplicate_harness_identity(sessions, process_status);
     let mut rendered = if duplicate {
         " identity=DUPLICATE".to_owned()
     } else {
@@ -372,7 +375,7 @@ fn render_harness_identities(
 
 fn render_runtime_observation(observation: Option<&RuntimeMemberObservation>) -> String {
     let Some(observation) = observation.filter(|value| {
-        !(value.state == RuntimeMemberState::Unknown
+        !(value.effective_activity().0 == RuntimeMemberState::Unknown
             && value.revision.get() == 0
             && value.availability == atm_core::protocol::RuntimeObservationAvailability::Unobserved
             && value.session_id.is_none()
@@ -385,7 +388,7 @@ fn render_runtime_observation(observation: Option<&RuntimeMemberObservation>) ->
     }) else {
         return String::new();
     };
-    let state = serde_json::to_value(observation.effective_activity())
+    let state = serde_json::to_value(observation.effective_activity().0)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned());
@@ -411,6 +414,14 @@ fn render_runtime_observation(observation: Option<&RuntimeMemberObservation>) ->
             format!("{}h", age / 3_600)
         };
         rendered.push_str(&format!(" age={age}"));
+    }
+    match observation.pid_confirmed() {
+        Some(true) => rendered.push_str(" pid_observation=confirmed"),
+        Some(false) => rendered.push_str(&format!(
+            " pid_observation=mismatch observed_pid={}",
+            observation.observed_pid.unwrap_or_default()
+        )),
+        None => rendered.push_str(" pid_observation=unconfirmed"),
     }
     if let Some(pid) = observation.pid {
         rendered.push_str(&format!(" pid={pid}"));

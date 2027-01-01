@@ -1,8 +1,6 @@
 use super::{DoctorFinding, DoctorSeverity};
 use crate::types::{AgentName, TeamName};
-use atm_storage::contract::{
-    HarnessProcessStatus, RosterHarness, RosterRuntimeObservation, SessionState,
-};
+use atm_storage::contract::{RosterHarness, RosterRuntimeObservation, SessionState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexBinaryProbe {
@@ -14,6 +12,7 @@ pub enum CodexBinaryProbe {
 pub(super) fn push_harness_session_warnings(
     team: &TeamName,
     observations: &[(AgentName, RosterRuntimeObservation)],
+    probe: &dyn crate::process::ProcessProbe,
     findings: &mut Vec<DoctorFinding>,
 ) {
     for (member, observation) in observations {
@@ -23,10 +22,10 @@ pub(super) fn push_harness_session_warnings(
             .iter()
             .filter(|entry| entry.session_state == SessionState::Running)
             .collect::<Vec<_>>();
-        if let [original, _, ..] = running.as_slice()
-            && original.launch != crate::protocol::LaunchKind::App
-            && crate::process::harness_process_status(original) == HarnessProcessStatus::Alive
-        {
+        if crate::protocol::has_duplicate_harness_identity(
+            &observation.harness_sessions.sessions,
+            |entry| probe.harness_process_status(entry),
+        ) {
             findings.push(DoctorFinding {
                 severity: DoctorSeverity::Warning,
                 code: atm_error::ATM_IDENTITY_CONFLICT,
@@ -118,7 +117,12 @@ mod tests {
             )
         });
         let mut findings = Vec::new();
-        push_harness_session_warnings(&"example".parse().unwrap(), &roster, &mut findings);
+        push_harness_session_warnings(
+            &"example".parse().unwrap(),
+            &roster,
+            &crate::process::OsProcessProbe,
+            &mut findings,
+        );
         assert_eq!(findings.len(), 2);
         for (finding, member) in findings.iter().zip(["member-deny", "member-unset"]) {
             assert_eq!(

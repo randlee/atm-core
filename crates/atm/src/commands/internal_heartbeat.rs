@@ -41,6 +41,8 @@ pub struct InternalHeartbeatCommand {
     pub team: Option<String>,
     #[arg(long = "as")]
     pub actor: Option<String>,
+    #[arg(long, hide = true)]
+    pub ancestry_from: Option<u32>,
 }
 
 impl InternalHeartbeatCommand {
@@ -83,6 +85,7 @@ impl InternalHeartbeatCommand {
             Err(error) => return Err(error.into()),
         };
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+            observed_pid: atm_core::process::harness_pid(self.ancestry_from, None),
             team,
             member,
             observed_at: IsoTimestamp::now(),
@@ -178,6 +181,7 @@ mod tests {
             activity: InternalHeartbeatActivity::Idle,
             team: Some("aq25-ac8-team".to_owned()),
             actor: None,
+            ancestry_from: None,
         };
 
         let started = std::time::Instant::now();
