@@ -158,4 +158,4 @@ why = "Needs sc-error >= 0.2.5 Error::without_row_hint (randlee/sc-error#26); cr
 [[known_gap]]
 check = "records-jev"
 what = "ADR-071 has no judge-jev verdict."
-why = "atm-core has no .raptor/raptor.toml, and Raptor's validator rejects three-digit ADR ids (expects ADR-0071). ADR-061..070 were committed the same way. Owner decision bead atm-phase-by.decision-raptor-adr-ids."
+why = "atm-core has no .raptor/raptor.toml, and Raptor's validator rejects three-digit ADR ids (expects ADR-0071). ADR-061..070 were committed the same way. Owner decision bead atm-phase-by.1."
