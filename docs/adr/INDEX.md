@@ -77,6 +77,7 @@ crate-local ADR records that remain embedded in crate architecture documents.
 - [ADR-068 — Task Hooks: One JSON Contract Per Hook, Run By The Daemon In A Fixed Environment](./ADR-068-task-hooks-one-json-contract-daemon-runner.md)
 - [ADR-069 — `atm cron`: Schedules Persist In The Daemon Store, One Daemon Worker Ticks Them](./ADR-069-atm-cron-schedules-in-daemon-store.md)
 - [ADR-070 — An Awaited `tokio::time::sleep` Is Not A Thread-Blocking Defect](./ADR-070-awaited-tokio-sleep-not-thread-blocking.md)
+- [ADR-071 — Direct Harness Session Delivery For Claude Code And Codex](./ADR-071-direct-harness-session-delivery.md)
 
 ## Phase BB amendments
 
