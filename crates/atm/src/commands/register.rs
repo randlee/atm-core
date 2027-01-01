@@ -399,5 +399,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../tests/register_feature_acceptance.rs"]
+#[path = "register/feature_acceptance_tests.rs"]
 mod register_feature_acceptance;
