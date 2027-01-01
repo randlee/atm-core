@@ -1,0 +1,185 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm-storage-rusqlite",
+    "atm-http-runtime",
+    "boundaries"
+  ],
+  "frozen_head": "c9c2a38ad872bc424ee8fe952c6f6ab7d98dfdb6",
+  "crates": [
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 27421,
+      "limit": 0
+    },
+    {
+      "crate": "atm-http-runtime",
+      "lines": 28904,
+      "limit": 0
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-by.waves-wave_1.6",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/reader_pool.rs:566",
+      "summary": "B-4 minor atm-storage-rusqlite/src/reader_pool.rs:566-582: submit_tool_blocking hand-rolls a second generation/wait_for_",
+      "net_line_delta": -15,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.8",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/template_catalog_store.rs:45",
+      "summary": "Wave BY-1 decoder exceeds function-length lint cap",
+      "net_line_delta": 5,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.9",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/bounded_submit.rs:43",
+      "summary": "Wave BY-1 bounded-submit wait fails runtime lint",
+      "net_line_delta": 5,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.10",
+      "severity": "important",
+      "location": "boundaries/atm-http-runtime/http-runtime.toml:31",
+      "summary": "Wave BY-1 Tokio dev dependencies do not match boundary records",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.3",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/writer/batch.rs:240",
+      "summary": "B-1 important atm-storage-rusqlite/src/writer/batch.rs:240: collect_batch busy-spins on yield_now until the batch deadli",
+      "net_line_delta": -3,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.4",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/batch.rs:105",
+      "summary": "B-2 minor atm-storage-rusqlite/src/writer/batch.rs:105-125: receive_next_work duplicates the Submit/Shutdown handling in",
+      "net_line_delta": -15,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.5",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/batch.rs:150",
+      "summary": "B-3 minor atm-storage-rusqlite/src/writer/batch.rs:150-165: process_diagnostic_batch has two identical written_total bra",
+      "net_line_delta": -5,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.7",
+      "severity": "minor",
+      "location": "crates/atm-storage-rusqlite/src/writer/task_ops.rs:323",
+      "summary": "B-5 minor atm-storage-rusqlite/src/writer/task_ops.rs:323: eight functions suppress clippy::too_many_arguments instead o",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.1",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/herdr_queue_wake.rs:157",
+      "summary": "B-1 minor atm-http-runtime/src/herdr_queue_wake.rs:157-160: fixed 5s poll loop (default 14)",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.2",
+      "severity": "minor",
+      "location": "crates/atm-http-runtime/src/unix_socket.rs:477",
+      "summary": "B-2 minor atm-http-runtime/src/unix_socket.rs:477: sleep backoff retry in liveness probe (default 14)",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    }
+  ],
+  "net_line_delta": -28,
+  "triage": [
+    {
+      "finding": "atm-phase-by.waves-wave_1.6",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.w1fix-fix_w1_gates",
+      "reason": "reader_pool.rs:566-582 submit_tool_blocking (new this wave) duplicates bounded_submit.rs wait protocol; one generic loop",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.8",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.w1fix-fix_w1_gates",
+      "reason": "template_catalog_store.rs:45 grew past just lint function-length cap in this wave; landing blocker",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.9",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.w1fix-fix_w1_gates",
+      "reason": "bounded_submit.rs:43 (new this wave) fails sc-lint sc-runtime SCB-RUNTIME-002; landing blocker",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.10",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.w1fix-fix_w1_gates",
+      "reason": "wave's tokio dev-deps fail SCB-MANIFEST-006 vs boundaries http-runtime.toml:31, otel-exporter.toml:25, tracing-bridge.toml:25; landing blocker",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.waves-wave_1.3",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "batch.rs:240 yield_now poll loop exists unchanged at base f32c39031; real busy-spin, carried to next phase",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.waves-wave_1.4",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "batch.rs:105-125 duplicated Submit/Shutdown arms pre-date the wave (4 Shutdown arms at base and head); carry",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.waves-wave_1.5",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "batch.rs:150-165 duplicate written_total branches unchanged by the wave; carry",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.waves-wave_1.7",
+      "call": "declined",
+      "fix_bead": "",
+      "reason": "task_ops.rs:323 too_many_arguments allows pre-date the wave (wave removed 13 lines there); removes 0, no record requires a params struct",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.waves-wave_1.1",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "herdr_queue_wake.rs:157-160 poll loop untouched by the wave; Herdr push source needs design; carry",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.waves-wave_1.2",
+      "call": "declined",
+      "fix_bead": "",
+      "reason": "unix_socket.rs:477 untouched by the wave; bounded 3-attempt backoff with inode re-check is a probe, not a poll loop",
+      "triage_bead": "atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [],
+  "limit_changes": [],
+  "wave": {
+    "net_production_delta_approx": -145,
+    "budget_sum": 672,
+    "dev_design_questions": 3
+  },
+  "summary": "Wave 1 architect triage (decider bead atm-phase-by.waves-wave_1.wave_end-hexide_wave_triage). 10 findings: 4 fix (one grouped bead atm-phase-by.waves-wave_2.w1fix-fix_w1_gates, 4 findings per fix bead), 4 decision (deferred, label phase-bz-carry), 2 declined, 0 ceremony, 0 duplicate. Phase so far: 10 triaged, 4 fix calls, 1 distinct fix bead.\n\n|finding|call|fix bead|reason|\n|---|---|---|---|\n|atm-phase-by.waves-wave_1.6|fix|atm-phase-by.waves-wave_2.w1fix-fix_w1_gates|reader_pool.rs:566-582 submit_tool_blocking (new this wave) duplicates bounded_submit.rs wait protocol; one generic loop|\n|atm-phase-by.8|fix|atm-phase-by.waves-wave_2.w1fix-fix_w1_gates|template_catalog_store.rs:45 grew past just lint function-length cap in this wave; landing blocker|\n|atm-phase-by.9|fix|atm-phase-by.waves-wave_2.w1fix-fix_w1_gates|bounded_submit.rs:43 (new this wave) fails sc-lint sc-runtime SCB-RUNTIME-002; landing blocker|\n|atm-phase-by.10|fix|atm-phase-by.waves-wave_2.w1fix-fix_w1_gates|wave's tokio dev-deps fail SCB-MANIFEST-006 vs boundaries http-runtime.toml:31, otel-exporter.toml:25, tracing-bridge.toml:25; landing blocker|\n|atm-phase-by.waves-wave_1.3|decision|-|batch.rs:240 yield_now poll loop exists unchanged at base f32c39031; real busy-spin, carried to next phase|\n|atm-phase-by.waves-wave_1.4|decision|-|batch.rs:105-125 duplicated Submit/Shutdown arms pre-date the wave (4 Shutdown arms at base and head); carry|\n|atm-phase-by.waves-wave_1.5|decision|-|batch.rs:150-165 duplicate written_total branches unchanged by the wave; carry|\n|atm-phase-by.waves-wave_1.7|declined|-|task_ops.rs:323 too_many_arguments allows pre-date the wave (wave removed 13 lines there); removes 0, no record requires a params struct|\n|atm-phase-by.waves-wave_1.1|decision|-|herdr_queue_wake.rs:157-160 poll loop untouched by the wave; Herdr push source needs design; carry|\n|atm-phase-by.waves-wave_1.2|declined|-|unix_socket.rs:477 untouched by the wave; bounded 3-attempt backoff with inode re-check is a probe, not a poll loop|\n\nRemoval accounting (atm-storage-rusqlite): estimated 38, landed 0, kept 0, obsolete 0, pending 38 (B-4 15 in the fix bead; B-1 3, B-2 15, B-3 5 carried). atm-http-runtime: estimated 0, all kept/pending at 0.\n\nCritical evaluation: wave 1 delivered all five carried-fix sprints and shrank production code (~-145 net src lines incl. inline test modules, against a summed budget of 672, which was set generously for the storage reduction work). The four fix calls are all gate failures the wave itself introduced (function-length, sc-runtime, sc-boundary manifest) plus one duplication the wave created between two new wait loops; none would have been caught by the dev sanity step, so quality-mgr's lint pass earned its keep. The hexide reviewer's other findings were accurate but pointed at code the wave did not touch; they are carried, not fixed in-phase. Discrepancies: none (no 1:1 fix beads; every closed finding has triage_reason)."
+}

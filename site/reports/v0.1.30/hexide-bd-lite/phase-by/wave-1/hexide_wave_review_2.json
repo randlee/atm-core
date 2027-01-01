@@ -1,0 +1,15 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "normal",
+  "scope": [
+    "atm-storage diff 03a8dfc92..c9c2a38ad is one line: chrono moved to workspace = true (workspace pins 0.4.46, same version; removes a duplicate version source)",
+    "no poll loops or sleeps in atm-storage/src",
+    "tls.rs only consumer is atm-peer-tls-interop, a documented conditional-retain reference adapter in CLAUDE.md, not reported",
+    "not reviewed: [{\"what\":\".sc/hexide/context.md and exception.yaml\",\"why\":\"neither file exists in the worktree or main repo; no exceptions applied\"},{\"what\":\"full aggressive size/duplicate sweep of atm-storage (13.6k lines; contract.rs, types.rs, testing.rs, task_state.rs)\",\"why\":\"shallow pass only; no evidenced duplicate or removable code found within the budget\"}]"
+  ],
+  "frozen_head": "c9c2a38ad",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": -0,
+  "summary": "0 findings; 0 lines removable"
+}
