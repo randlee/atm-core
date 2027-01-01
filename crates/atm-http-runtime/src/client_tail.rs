@@ -100,21 +100,9 @@ impl UnixSocketConnector {
         &self,
         generation: TransportGeneration,
     ) -> Result<Arc<GenerationalReqwestClient>, HttpRuntimeClientFailure> {
-        let mut guard = self
-            .transport
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(current) = guard
-            .as_ref()
-            .filter(|cached| cached.generation == generation)
-            .map(Arc::clone)
-        {
-            return Ok(current);
-        }
-        let client = build_unix_socket_reqwest_client(&self.socket_path)?;
-        let fresh = Arc::new(GenerationalReqwestClient { client, generation });
-        *guard = Some(Arc::clone(&fresh));
-        Ok(fresh)
+        cached_transport(&self.transport, generation, || {
+            build_unix_socket_reqwest_client(&self.socket_path)
+        })
     }
 }
 
@@ -236,21 +224,7 @@ fn build_outbound_reqwest_request(
     let mut outbound = reqwest::Request::new(method, url);
     *outbound.body_mut() = Some(request.body.into());
     for header in request.headers {
-        let (name, value) = header.split_once(':').ok_or_else(|| {
-            HttpRuntimeClientFailure::RequestWrite(format!(
-                "shared HTTP request has a malformed header `{header}`"
-            ))
-        })?;
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
-            HttpRuntimeClientFailure::RequestWrite(format!(
-                "shared HTTP request has an invalid header name `{name}`: {source}"
-            ))
-        })?;
-        let value = HeaderValue::from_str(value.trim_start()).map_err(|source| {
-            HttpRuntimeClientFailure::RequestWrite(format!(
-                "shared HTTP request has an invalid value for `{name}`: {source}"
-            ))
-        })?;
+        let (name, value) = parse_header(&header)?;
         outbound.headers_mut().append(name, value);
     }
     if let Some((name, value)) = additional_header {

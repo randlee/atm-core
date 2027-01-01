@@ -231,7 +231,7 @@ pub(crate) async fn serve_authenticated_peer_http1(
                 };
                 let router = canonical_api_router(
                     handler,
-                    AuthenticatedConnector::peer(accepted.source_host),
+                    AuthenticatedConnector::Peer { source_host: accepted.source_host },
                     limits,
                     timeouts,
                 );

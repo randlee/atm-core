@@ -114,7 +114,7 @@ pub use client::unix_socket_client;
 pub use client::{DIRECT_PEER_TCP_PORT, direct_peer_port};
 pub use client::{
     SAME_HOST_REQUEST_DEADLINE, diagnostics_query, direct_peer_tcp_client, loopback_tcp_client,
-    preferred_local_client, selected_write_transport, shared_direct_peer_client,
+    preferred_local_client, shared_direct_peer_client,
 };
 pub use cron_delivery::{CronLifecycleNudgerAdapter, CronModuleMailDeliveryAdapter};
 pub use diagnostics_route::DEFAULT_DIAGNOSTICS_LIMIT;
@@ -487,30 +487,29 @@ impl HttpRuntime<Configured> {
     /// configured Unix socket is bound additively and uses the same router as
     /// the authenticated loopback listener.
     pub async fn start(self) -> Result<HttpRuntime<Running>, Error> {
+        let health = self.health.clone();
+        self.start_inner()
+            .await
+            .inspect_err(|error| health.mark_not_ready(atm_error::render(error)))
+    }
+
+    async fn start_inner(self) -> Result<HttpRuntime<Running>, Error> {
         ensure_process_descriptor_limit();
         let (listener, local_address) =
-            runtime_listener::bind_loopback_listener(&self.state.config, &self.health).await?;
+            runtime_listener::bind_loopback_listener(&self.state.config).await?;
         // Every enabled listener must be bound before publishing the loopback
         // endpoint record.  Otherwise a client could observe a Ready-looking
         // record while the additive UDS adapter still fails to start.
-        let direct_peer_listener = runtime_listener::bind_configured_direct_peer_listener(
-            &self.state.config,
-            &self.health,
-        )
-        .await?;
+        let direct_peer_listener =
+            runtime_listener::bind_configured_direct_peer_listener(&self.state.config).await?;
         let direct_peer_address = direct_peer_listener
             .as_ref()
             .and_then(|listener| listener.local_addr().ok());
         #[cfg(unix)]
         let unix_listener =
-            runtime_listener::bind_configured_unix_listener(&self.state.config, &self.health)
-                .await?;
-        let (capability, endpoint_record) = runtime_listener::publish_loopback_endpoint(
-            &self.state.config,
-            local_address,
-            &self.health,
-        )
-        .await?;
+            runtime_listener::bind_configured_unix_listener(&self.state.config).await?;
+        let (capability, endpoint_record) =
+            runtime_listener::publish_loopback_endpoint(&self.state.config, local_address).await?;
         let (shutdown_tx, shutdown_rx) = watch::channel(());
         let maintenance_shutdown_rx = shutdown_rx.clone();
         let (server_stopped_tx, server_stopped_rx) = watch::channel(false);
@@ -569,7 +568,7 @@ impl HttpRuntime<Configured> {
 
         canonical_api_router(
             Arc::clone(&self.state.handler),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             self.state.config.limits,
             self.state.config.timeouts,
         )
@@ -1335,24 +1334,33 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn direct_peer_port_collision_rejects_runtime_startup() {
         let temporary_directory = tempfile::tempdir().expect("temporary directory");
-        let occupied_listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .await
-            .expect("reserve a direct peer port");
+        let occupied_listener = tokio::time::timeout(
+            Duration::from_secs(1),
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)),
+        )
+        .await
+        .expect("bind deadline")
+        .expect("reserve a direct peer port");
         let occupied_port = occupied_listener
             .local_addr()
             .expect("read reserved peer address")
             .port();
         let endpoint_record = temporary_directory.path().join("local-http.json");
         let health = RuntimeHealth::with_owner(42);
+        health.mark_ready();
         let config = config_with_record(0, endpoint_record.clone())
             .with_direct_peer_tcp(DirectPeerTcpConfig::new(occupied_port));
 
-        let startup = HttpRuntimeBuilder::new(config, Arc::new(TestRouter))
-            .with_runtime_health(health.clone())
-            .build()
-            .expect("the fixed peer port is valid configuration")
-            .start()
-            .await;
+        let startup = tokio::time::timeout(
+            Duration::from_secs(1),
+            HttpRuntimeBuilder::new(config, Arc::new(TestRouter))
+                .with_runtime_health(health.clone())
+                .build()
+                .expect("the fixed peer port is valid configuration")
+                .start(),
+        )
+        .await
+        .expect("startup deadline");
         let error = match startup {
             Ok(_) => panic!("a peer-port collision rejects singleton runtime startup"),
             Err(error) => error,
@@ -1758,7 +1766,7 @@ mod tests {
         let body = serde_json::to_vec(&write).expect("encode canonical write body");
         let expected = super::canonical_api_router(
             handler.clone(),
-            super::AuthenticatedConnector::local(),
+            super::AuthenticatedConnector::Local,
             limits(1024, 8),
             timeouts(Duration::from_secs(1)),
         )

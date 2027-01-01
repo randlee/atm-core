@@ -19,7 +19,7 @@ pub(super) fn build_direct_peer_server(
             listener,
             canonical_api_router(
                 handler,
-                AuthenticatedConnector::peer_socket(),
+                AuthenticatedConnector::PeerSocket,
                 config.limits,
                 config.timeouts,
             ),

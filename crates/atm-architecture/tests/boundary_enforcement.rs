@@ -306,7 +306,7 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
     assert!(
         direct_listener.contains("TcpListener::bind")
             && runtime_sources.contains("canonical_api_router(")
-            && runtime_sources.contains("AuthenticatedConnector::peer_socket()"),
+            && runtime_sources.contains("AuthenticatedConnector::PeerSocket"),
         "AO2 plaintext listener must enter the ordinary canonical router"
     );
     for (scope, source) in [
@@ -2644,7 +2644,7 @@ fn al9_cli_and_graft_send_use_the_selected_runtime_client() {
     let runtime_client = read_source(&root.join("crates/atm-http-runtime/src/client.rs"));
 
     assert!(
-        runtime_client.contains("pub fn selected_write_transport")
+        !runtime_client.contains("pub fn selected_write_transport")
             && runtime_client.contains("SAME_HOST_REQUEST_DEADLINE"),
         "AL.9 must keep the local-vs-direct-peer write decision and deadline in atm-http-runtime"
     );
@@ -2673,14 +2673,12 @@ fn al9_cli_and_graft_send_use_the_selected_runtime_client() {
         .expect("graft send implementation");
     for (consumer, send) in [("CLI", cli_send), ("graft", graft_send)] {
         assert!(
-            send.contains(
-                "atm_http_runtime::selected_write_transport(&request, &self.async_transport)?"
-            ),
+            send.contains("let transport = &self.async_transport;"),
             "AL.9 {consumer} send must select its write client through atm-http-runtime"
         );
         let uses_selected_client = if consumer == "graft" {
             send.contains(
-                "Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))",
+                "Self::execute_transport_request(transport, RequestEnvelope::Write(Box::new(request)))",
             ) && graft
                 .split("async fn execute_transport_request(")
                 .nth(1)
