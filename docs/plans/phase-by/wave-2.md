@@ -236,4 +236,14 @@ pub struct RegisterCommand {
 
 ## Prototype
 
-Prototype branch `scratch/phase-by-wave-2-direct-session` (the commits are listed below once built): I10, I11 and I12 against fakes, which is where the design risk is. The other items mirror existing heartbeat, column and doctor code cited above.
+Prototype branch `scratch/phase-by-wave-2-direct-session`: I10, I11 and I12 against fakes, which is where the design risk is. The other items mirror existing heartbeat, column and doctor code cited above.
+
+Built at `161a32609`: I10-I13 and `DirectSessionTarget`, about 570 production and 540 test lines (estimated by hand). Clippy is clean, the core and bootstrap tests pass, the direct_session tests passed 15/15 on three runs, and the nudge-taxonomy check passes. Findings the sprints adopt:
+
+- `CodexThreadId` validates the 8-4-4-4-12 hex UUID form, and serde re-validates it.
+- The emitters return a private typed `DirectSessionError`: SocketMissing, SessionProcessDead, SocketUnsupported (non-unix), SocketIo, CodexBinaryNotFound, CodexStaleSession, CodexFailed, Process, Deadline. The composite logs it with `tracing::warn!`, which reaches the facade through the atm-observability `TracingBridgeLayer`. No new atm-error codes.
+- One bounded spawn helper serves tmux and codex. It holds `ChildStdin` open, so the hang mode never sees EOF, and it captures stderr to detect "no rollout found". On timeout the child is killed and reaped.
+- `fake-codex` is a `[[bin]]` with `required-features = ["test-support"]`, enabled by a self dev-dependency. The integration test `tests/fake_codex_contract.rs` pins the fake's ok and stale modes, and it also makes sure the bin is built. Unit tests find the bin beside `current_exe()`. `FAKE_CODEX_MODE` is set through `EnvGuard`.
+- The existing emitter match is extracted into `existing_emitter()`, which the selector and the composite share, so there is no second copy of the match.
+- Correction for w2_bootstrap: the hang test must prove reaping from the child handle's exit status, not from pid liveness, because a reused pid would make that check wrong. The hang test stays bounded by a deadline that always expires. It has no sleeps, and its outcome does not depend on load.
+
