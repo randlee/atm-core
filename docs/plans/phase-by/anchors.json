@@ -211,7 +211,7 @@
       "id": "ANC-007",
       "source_type": "ANC",
       "source_ref": "ANC-BY-007",
-      "statement": "The feature ships this phase; the SessionStart wheel for Claude, Codex and other harnesses, and Codex/Neon nudge features, are next phase.",
+      "statement": "The feature ships this phase; the SessionStart wheel for Claude, Codex and other harnesses, and Antigravity (Neon) nudge features, are next phase.",
       "quote": "\"I feel like we need to release the feature, then work on the wheel in the next phase.  we should look at similar features on codex and neon in the next wave as well.\"",
       "kind": "directive",
       "stated_by": "Rand",
@@ -225,7 +225,7 @@
         "fail": []
       },
       "question_overrides": {},
-      "version": 1,
+      "version": 2,
       "status": "locked",
       "promoted_to": null,
       "beads": {
@@ -237,6 +237,11 @@
         {
           "at": "2027-01-01T03:52:37+00:00",
           "event": "locked",
+          "by": "Rand"
+        },
+        {
+          "at": "2027-01-01T05:26:58+00:00",
+          "event": "amended: Codex moved into phase by (ANC-009)",
           "by": "Rand"
         }
       ]
@@ -270,6 +275,40 @@
       "history": [
         {
           "at": "2027-01-01T03:52:37+00:00",
+          "event": "locked",
+          "by": "Rand"
+        }
+      ]
+    },
+    {
+      "id": "ANC-009",
+      "source_type": "ANC",
+      "source_ref": "ANC-BY-009",
+      "statement": "Phase by plans and ships the session nudge path for both Claude Code and Codex. Codex: registration records the Codex session id; the daemon nudges with `codex queue --thread <id> --message <text>` (proven live 2027-01-01 against solar), with the same fallback (ANC-005) and global disable (ANC-008).",
+      "quote": "\"complete /hexide-bd-planning for phase-by for both Claude and codex including /plan-hardening and quality-mgr review\"",
+      "kind": "directive",
+      "stated_by": "Rand",
+      "stated_at": "2027-01-01",
+      "context": "phase-by intake with fenix",
+      "summary": "Phase by plans and ships the session nudge path for both Claude Code and Codex. ",
+      "scope": "phase-by",
+      "deterministic_check": null,
+      "fixtures": {
+        "pass": [],
+        "fail": []
+      },
+      "question_overrides": {},
+      "version": 1,
+      "status": "locked",
+      "promoted_to": null,
+      "beads": {
+        "anchor": null,
+        "plan_questions": null,
+        "dev_questions": null
+      },
+      "history": [
+        {
+          "at": "2027-01-01T05:26:58+00:00",
           "event": "locked",
           "by": "Rand"
         }

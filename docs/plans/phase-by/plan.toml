@@ -33,10 +33,10 @@ design = "wave-1.md"
 
 [[wave]]
 n = 2
-slug = "claude-socket-nudge"
+slug = "session-nudge"
 branch = "wave/phase-by-2"
 mode = "conservative"
-anchors = ["ANC-002", "ANC-003", "ANC-004", "ANC-005", "ANC-006", "ANC-007", "ANC-008"]
+anchors = ["ANC-002", "ANC-003", "ANC-004", "ANC-005", "ANC-006", "ANC-007", "ANC-008", "ANC-009"]
 records = ["ADR-061", "ADR-054", "ADR-058"]
 evidence = "bead atm-338w; socket tests 2026-12-30 (fenix -> team-lead pid 6608)"
 blocked_on = []
