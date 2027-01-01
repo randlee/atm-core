@@ -1,0 +1,38 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 1 QA: assigned task completion, lint/tests and changed test determinism",
+    "sc-lint production totals: atm 10008, atm-core 23370, atm-daemon-bootstrap 6001, atm-graft 1747, atm-http-runtime 12268, atm-storage-rusqlite 16095; crate limits not configured (1000 is a per-file limit)"
+  ],
+  "frozen_head": "c9c2a38ad872bc424ee8fe952c6f6ab7d98dfdb6",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.8",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/template_catalog_store.rs:45",
+      "summary": "BY-W1-QA-001: decoder exceeds the function-length lint cap; blast: fix-smaller.",
+      "net_line_delta": 3,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.9",
+      "severity": "important",
+      "location": "crates/atm-storage-rusqlite/src/bounded_submit.rs:43",
+      "summary": "BY-W1-QA-002: discarded condition-variable timeout result fails SCB-RUNTIME-002; blast: fix-smaller.",
+      "net_line_delta": 3,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.10",
+      "severity": "important",
+      "location": "crates/atm-http-runtime/Cargo.toml:1",
+      "summary": "BY-W1-QA-003: three boundary records omit newly declared test-only Tokio dependencies; blast: fix-smaller.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 6,
+  "summary": "QA FAIL: rust-qa-agent: 3 important findings, 0 ceremony-dropped, all blast fix-smaller; flaky-test-qa: 0 findings. Estimated deltas are minimum unmeasured projections. Focused storage and HTTP tests, fmt, all-features clippy and sc-lint line counts passed. just lint exited 5: these findings plus missing-tool/bootstrap setup failures; full workspace tests were interrupted. No crate-wide sc-lint limits are configured."
+}
