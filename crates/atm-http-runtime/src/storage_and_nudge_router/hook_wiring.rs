@@ -33,6 +33,7 @@ pub(crate) struct HookWiring {
     pub chains: Arc<ChainTracker>,
     /// Stamped as the caller host of every hook request this router filters.
     pub local_host: Option<HostName>,
+    pub unregistered_host: String,
 }
 
 impl Default for HookWiring {
@@ -44,6 +45,11 @@ impl Default for HookWiring {
             cron: Arc::new(OnceLock::new()),
             chains: Arc::new(ChainTracker::new()),
             local_host: None,
+            unregistered_host: super::unregistered_host(
+                None,
+                std::env::var("HOSTNAME").ok(),
+                std::env::var("COMPUTERNAME").ok(),
+            ),
         }
     }
 }
@@ -102,6 +108,7 @@ impl StorageAndNudgeRouter {
 
     #[must_use]
     pub fn with_local_host(mut self, host: HostName) -> Self {
+        self.hooks.unregistered_host = host.to_string();
         self.hooks.local_host = Some(host);
         self
     }

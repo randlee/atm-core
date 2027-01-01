@@ -9,14 +9,14 @@ impl StorageAndNudgeRouter {
         request_id: RequestId,
     ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
         Box::pin(async move {
-            if request.caller_identity.as_str() != "unregistered"
+            if request.caller_identity.as_str() != atm_core::caller_context::UNREGISTERED_SENDER
                 && request.unregistered_session_id.is_some()
             {
                 return Err(atm_error::atm_message_validation_failed(
                     "unregistered_session_id is restricted to unregistered sends",
                 ));
             }
-            if request.caller_identity.as_str() == "unregistered" {
+            if request.caller_identity.as_str() == atm_core::caller_context::UNREGISTERED_SENDER {
                 self.validate_unregistered_send(&request, ingress.clone())?;
                 return self
                     .write_unhooked(request, ingress, deadline, request_id)

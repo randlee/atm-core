@@ -132,7 +132,7 @@ impl RosterStore for SqliteRosterStore {
                 }
                 let metadata_json = serialize_json(&member.metadata_json, "team-roster metadata")?;
                 let binding = prior_sessions.get(member.agent_name.as_str())
-                    .map(|json| decode_app_binding(json)).transpose()?.flatten();
+                    .map(|json| decode_app_binding(json)).transpose()?;
                 let session_json = binding.as_ref()
                     .map(|binding| serialize_json(binding, "App session binding")).transpose()?;
                 if let Some(binding) = binding {
@@ -176,7 +176,7 @@ impl RosterStore for SqliteRosterStore {
         &self,
         team: &TeamName,
         member: &AgentName,
-        registration: Option<AppSessionBinding>,
+        registration: AppSessionBinding,
     ) -> Result<bool, Error> {
         match self.db.submit_writer_op(WriteOp::SetHarnessSession {
             team: team.clone(),
@@ -431,18 +431,12 @@ fn build_roster_member(
             .as_deref()
             .map(decode_app_binding)
             .transpose()
-            .map_err(|error| ("harness_session_json", error.to_string()))?
-            .flatten(),
+            .map_err(|error| ("harness_session_json", error.to_string()))?,
     })
 }
 
-fn decode_app_binding(json: &str) -> Result<Option<AppSessionBinding>, Error> {
-    let value: Value = deserialize_json(json, "App session binding")?;
-    // Pre-release rows stored delivery details without an App session ID.
-    if value.get("session_id").is_none() && value.get("registered_at").is_some() {
-        return Ok(None);
-    }
-    deserialize_json(json, "App session binding").map(Some)
+fn decode_app_binding(json: &str) -> Result<AppSessionBinding, Error> {
+    deserialize_json(json, "App session binding")
 }
 
 #[cfg(test)]

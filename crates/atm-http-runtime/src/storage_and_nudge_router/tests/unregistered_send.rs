@@ -148,6 +148,18 @@ async fn lead_only_limit_and_registration_reset() {
 
 #[test]
 fn absent_host_sources_are_reported_as_unknown() {
+    assert_eq!(
+        super::super::unregistered_host(
+            Some("configured".into()),
+            Some("hostname".into()),
+            Some("computer".into())
+        ),
+        "configured"
+    );
+    assert_eq!(
+        super::super::unregistered_host(None, Some("hostname".into()), Some("computer".into())),
+        "hostname"
+    );
     assert_eq!(super::super::unregistered_host(None, None, None), "unknown");
     assert_eq!(
         super::super::unregistered_host(None, Some(String::new()), Some("computer".into())),

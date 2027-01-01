@@ -633,14 +633,14 @@ mod tests {
             &self,
             team: &atm_storage::TeamName,
             member: &atm_storage::AgentName,
-            registration: Option<atm_storage::contract::AppSessionBinding>,
+            registration: atm_storage::contract::AppSessionBinding,
         ) -> Result<bool, Error> {
             let mut teams = self.teams.lock().expect("roster store lock");
             if let Some(entry) = teams
                 .get_mut(team)
                 .and_then(|members| members.iter_mut().find(|entry| entry.agent_name == *member))
             {
-                entry.harness_session = registration;
+                entry.harness_session = Some(registration);
                 return Ok(true);
             }
             Ok(false)
@@ -1358,7 +1358,7 @@ mod tests {
         for member in &roster.members {
             assert!(
                 live_roster
-                    .set_app_session_binding(&team, &member.agent_name, Some(registration.clone()),)
+                    .set_app_session_binding(&team, &member.agent_name, registration.clone(),)
                     .unwrap()
             );
         }

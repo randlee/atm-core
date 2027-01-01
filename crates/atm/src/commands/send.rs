@@ -322,7 +322,7 @@ impl SendCommand {
 
     fn validate_send_shape(&self, nudge_mode: NudgeMode) -> Result<&'static str> {
         let caller = self.resolve_caller_context()?;
-        if caller.caller_identity.as_str() == "unregistered" {
+        if caller.caller_identity.as_str() == atm_core::caller_context::UNREGISTERED_SENDER {
             if nudge_mode != NudgeMode::Immediate {
                 return Err(atm_error::atm_identity_unavailable().into());
             }
@@ -401,7 +401,8 @@ impl SendCommand {
             .transpose()?
             .unwrap_or(input::default_message_max_bytes());
         let caller_context = self.resolve_caller_context()?;
-        let unregistered_session_id = (caller_context.caller_identity.as_str() == "unregistered"
+        let unregistered_session_id = (caller_context.caller_identity.as_str()
+            == atm_core::caller_context::UNREGISTERED_SENDER
             && atm_core::caller_context::read_cli_identity_from_env()?.is_none()
             && !atm_core::caller_context::has_registered_cli_caller())
         .then(atm_core::caller_context::harness_session_from_env)
@@ -756,7 +757,7 @@ impl SendCommand {
                         .and_then(|config| config.default_team)
                         .ok_or_else(atm_error::atm_identity_unavailable)?,
                 };
-                let member = "unregistered".parse()?;
+                let member = atm_core::caller_context::UNREGISTERED_SENDER.parse()?;
                 atm_core::caller_context::CallerContext {
                     caller_identity: member,
                     caller_chat_id: None,

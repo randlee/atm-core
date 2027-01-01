@@ -80,7 +80,7 @@ pub(crate) enum WriteOp {
     SetHarnessSession {
         team: TeamName,
         member: AgentName,
-        registration: Option<AppSessionBinding>,
+        registration: AppSessionBinding,
     },
     RecordDiagnostics(Vec<DiagnosticEvent>),
     /// Retention shares the lower-priority diagnostic writer lane.
@@ -254,7 +254,7 @@ pub(crate) fn execute(
             team,
             member,
             registration,
-        } => set_app_session_binding(connection, team, member, registration.as_ref(), target),
+        } => set_app_session_binding(connection, team, member, registration, target),
         WriteOp::RecordDiagnostics(events) => execute_diagnostic_batch(events, connection, target),
         WriteOp::PruneDiagnostics { now_unix_ms } => {
             execute_diagnostic_prune(*now_unix_ms, connection, target)
@@ -266,12 +266,10 @@ fn set_app_session_binding(
     connection: &Connection,
     team: &TeamName,
     member: &AgentName,
-    registration: Option<&AppSessionBinding>,
+    registration: &AppSessionBinding,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
-    let json = registration
-        .map(|value| serialize_json(value, "roster session registration"))
-        .transpose()?;
+    let json = serialize_json(registration, "roster session registration")?;
     let sql = "UPDATE team_roster SET harness_session_json=?3 WHERE team_name=?1 AND agent_name=?2";
     let n = connection
         .execute(sql, params![team.as_str(), member.as_str(), json])
