@@ -1,0 +1,30 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 8: verify carried .11, .19, .34-.36; changed-test determinism; independent lint and tests",
+    "sc-lint production totals: atm 10761, atm-core 24180, atm-daemon-bootstrap 6811, atm-http-runtime 13442, atm-storage 7822, atm-storage-rusqlite 16346; crate-wide limits not configured (1000 is per file)"
+  ],
+  "frozen_head": "b450c866fe892bdce904e106eb9f570730071acf",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.11",
+      "severity": "important",
+      "location": "docs/plans/phase-by/wave-2.md:179",
+      "summary": "ADR corrected, but caller-mismatch claims and test remain in the plan as named in original acceptance; fix-smaller, subject to architect ruling.",
+      "net_line_delta": -4,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.35",
+      "severity": "important",
+      "location": "crates/atm-core/src/service_runtime.rs:432",
+      "summary": "Shared probe rule added, but with_process_probe remains unused despite use-or-delete acceptance; fix-smaller.",
+      "net_line_delta": -3,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": -7,
+  "summary": "Wave QA has two carried important findings still open; no new findings. .19, .34 and .36 verified fixed. Ceremony screen 0 dropped; blast fix-smaller for both open items; line deltas estimated, unmeasured. Independent just lint 39/39 and just test 5/5 passed. Flaky-test static review: 0 findings. .38 accepted residual remains recorded."
+}
