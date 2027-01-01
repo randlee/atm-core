@@ -23,6 +23,6 @@ rustls.workspace = true
 x509-parser.workspace = true
 zeroize.workspace = true
 sha2.workspace = true
-chrono = { version = "0.4.46", features = ["serde"] }
+chrono = { workspace = true, features = ["serde"] }
 ulid.workspace = true
 async-trait.workspace = true

@@ -57,7 +57,7 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 tokio-rustls = "0.26.6"
 x509-parser = "0.18.1"
 zeroize = "1.9.2"
-tokio = { version = "1.55.1", default-features = false, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+tokio = { version = "1.55.1", default-features = false, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 hyper = { version = "1.13.1", default-features = false, features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["server", "service", "tokio"] }
@@ -74,6 +74,17 @@ semver = { version = "1.0.28", features = ["serde"] }
 async-trait = "0.1.95"
 wait-timeout = "0.2"
 rustix = { version = "1.1.7", features = ["process"] }
+chrono = "0.4.46"
+tempfile = "3.27.0"
+serial_test = "4.0.1"
+toml = "1.2.3"
+tokio-stream = "0.1.19"
+opentelemetry-proto = { version = "0.33.1", default-features = false }
+interprocess = "2.4.11"
+libc = "0.2.192"
+pyo3 = "0.30.1"
+rcgen = "0.14.12"
+windows-sys = "0.101.0"
 atm-core = { package = "agent-team-mail-core", path = "crates/atm-core", version = "1.7.2" }
 atm-cron = { path = "crates/atm-cron", version = "1.7.2" }
 atm-observability = { path = "crates/atm-observability", version = "1.7.2" }

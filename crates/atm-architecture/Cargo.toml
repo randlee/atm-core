@@ -14,4 +14,4 @@ cargo_metadata.workspace = true
 serde.workspace = true
 syn.workspace = true
 quote = "1.0.47"
-toml = "1.2.3"
+toml.workspace = true

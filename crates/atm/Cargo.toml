@@ -96,7 +96,7 @@ atm-daemon-client.workspace = true
 atm-http-runtime.workspace = true
 atm-storage.workspace = true
 anyhow.workspace = true
-chrono = { version = "0.4.46", features = ["serde"] }
+chrono = { workspace = true, features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 sc-observability.workspace = true
 sc-observability-types.workspace = true
@@ -104,11 +104,11 @@ serde.workspace = true
 serde_json.workspace = true
 noyalib.workspace = true
 time = "0.3.55"
-toml = "1.2.3"
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 async-trait.workspace = true
-libc = "0.2.192"
+libc.workspace = true
 tokio.workspace = true
 ulid.workspace = true
 
@@ -118,9 +118,10 @@ atm-graft = { workspace = true, features = ["test-support"] }
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-runtime-test-support.workspace = true
 # In-process OTLP gRPC log collector for the CLI log-destination proof.
-opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs"] }
+opentelemetry-proto = { workspace = true, features = ["gen-tonic", "logs"] }
 sc-observability = { workspace = true, features = ["fault-injection"] }
-serial_test = "4.0.1"
-tempfile = "3.27.0"
-tokio-stream = { version = "0.1.19", features = ["net"] }
+serial_test.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router"] }
