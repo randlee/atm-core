@@ -22,10 +22,10 @@ targets = []
 
 [[wave]]
 n = 1
-critical_path = 2
-width = 6
-sprints = 7
-must_follow = 1  # w1_storage_read after w1_storage_writer: shared atm-storage-rusqlite lib.rs
+critical_path = 1
+width = 5
+sprints = 5
+must_follow = 0  # all five sprints are parallel_safe; w1_storage_writer makes no lib.rs edit, w1_storage_read owns lib.rs
 slug = "carried-findings"
 branch = "wave/phase-by-1"
 mode = "aggressive"
@@ -37,27 +37,28 @@ design = "wave-1.md"
 
 [[wave.sprint]]
 bead = "w1_manifests"
-closure_type = "removal"
-target_boundary = "workspace manifests"
+closure_type = "boundary"
+target_boundary = "workspace manifests and atm-graft-python test"
 design = "wave-1.md#w1_manifests"
 crate = "workspace"
-findings = ["atm-phase-bx.9", "atm-phase-bx.10", "atm-phase-bx.29"]
-owned_paths = ["Cargo.toml", "crates/*/Cargo.toml"]
-records = ["ADR-064", "ADR-049"]
+vertical_rationale = "defect/removal fix: the named caller in the second crate changes in the same commit (atm-graft-python test file and its [[test]] manifest entry; every other manifest moves floors to the workspace)"
+findings = ["atm-phase-bx.9", "atm-phase-bx.10", "atm-phase-bx.29", "atm-phase-bx.62"]
+owned_paths = ["Cargo.toml", "crates/*/Cargo.toml", "crates/atm-graft-python/tests/python_api.rs"]
+records = ["ADR-064", "ADR-049", "REQ-GRAFT-CLIENT-001"]
 est_net_prod_lines = 7
 [[wave.sprint]]
 bead = "w1_storage_writer"
-closure_type = "removal"
+closure_type = "boundary"
 target_boundary = "atm-storage-rusqlite writer"
 design = "wave-1.md#w1_storage_writer"
 crate = "atm-storage-rusqlite"
 findings = ["atm-phase-bx.11", "atm-phase-bx.12", "atm-phase-bx.13", "atm-phase-bx.14", "atm-phase-bx.15", "atm-phase-bx.17", "atm-phase-bx.20", "atm-phase-bx.21"]
-owned_paths = ["crates/atm-storage-rusqlite/src/writer/**", "crates/atm-storage-rusqlite/src/shared_db.rs", "crates/atm-storage-rusqlite/src/shared_db_support.rs", "crates/atm-storage-rusqlite/src/schema_support.rs", "crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs", "crates/atm-storage-rusqlite/src/template_catalog_schema.rs", "crates/atm-storage-rusqlite/src/message_store.rs", "crates/atm-storage-rusqlite/src/mailbox_reader.rs", "crates/atm-storage-rusqlite/src/store_support.rs", "crates/atm-storage-rusqlite/src/search_reader.rs"]
+owned_paths = ["crates/atm-storage-rusqlite/src/writer/**", "crates/atm-storage-rusqlite/src/shared_db_reader_lanes.rs", "crates/atm-storage-rusqlite/src/shared_db.rs", "crates/atm-storage-rusqlite/src/shared_db_support.rs", "crates/atm-storage-rusqlite/src/schema_support.rs", "crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs", "crates/atm-storage-rusqlite/src/template_catalog_schema.rs", "crates/atm-storage-rusqlite/src/message_store.rs", "crates/atm-storage-rusqlite/src/mailbox_reader.rs", "crates/atm-storage-rusqlite/src/store_support.rs", "crates/atm-storage-rusqlite/src/search_reader.rs"]
 records = ["ADR-008", "ADR-059", "ADR-046", "ADR-ATM-RUSQLITE-002", "ADR-070", "R-READ-CONC-2"]
 est_net_prod_lines = -239
 [[wave.sprint]]
 bead = "w1_storage_read"
-closure_type = "removal"
+closure_type = "boundary"
 target_boundary = "atm-storage-rusqlite read pools"
 design = "wave-1.md#w1_storage_read"
 crate = "atm-storage-rusqlite"
@@ -67,51 +68,33 @@ records = ["ADR-008", "ADR-059", "ADR-046", "ADR-070", "R-READ-CONC-2"]
 est_net_prod_lines = -86
 [[wave.sprint]]
 bead = "w1_http_message"
-closure_type = "removal"
+closure_type = "boundary"
 target_boundary = "atm-http-runtime message/listener"
 design = "wave-1.md#w1_http_message"
 crate = "atm-http-runtime"
+vertical_rationale = "defect/removal fix: the named caller in the second crate changes in the same commit (selected_write_transport callers in atm-graft and the atm-architecture source-string test)"
 findings = ["atm-phase-bx.30", "atm-phase-bx.31", "atm-phase-bx.32", "atm-phase-bx.33", "atm-phase-bx.34", "atm-phase-bx.35", "atm-phase-bx.36", "atm-phase-bx.39", "atm-phase-bx.45"]
 owned_paths = ["crates/atm-http-runtime/src/message_handler.rs", "crates/atm-http-runtime/src/client.rs", "crates/atm-http-runtime/src/client_tail.rs", "crates/atm-http-runtime/src/lib.rs", "crates/atm-http-runtime/src/runtime_listener.rs", "crates/atm-http-runtime/src/runtime_health.rs", "crates/atm-graft/src/lib.rs", "crates/atm-architecture/tests/boundary_enforcement.rs"]
 records = ["ADR-059", "ADR-061", "ADR-047", "REQ-GRAFT-CLIENT-001"]
 est_net_prod_lines = -125
 [[wave.sprint]]
-bead = "w1_http_hooks"
-closure_type = "removal"
-target_boundary = "atm-http-runtime hook/cron routes"
-design = "wave-1.md#w1_http_hooks"
+bead = "w1_http_routes"
+closure_type = "boundary"
+target_boundary = "atm-http-runtime hook/cron routes, router and escalation"
+design = "wave-1.md#w1_http_routes"
 crate = "atm-http-runtime"
-findings = ["atm-phase-bx.37", "atm-phase-bx.38", "atm-phase-bx.41", "atm-phase-bx.47"]
-owned_paths = ["crates/atm-http-runtime/src/hook_registry_routes.rs", "crates/atm-http-runtime/src/hook_actions.rs", "crates/atm-http-runtime/src/hook_filter.rs", "crates/atm-core/src/boundary (TriggerDelay file)"]
-records = ["ADR-061"]
-est_net_prod_lines = -35
-[[wave.sprint]]
-bead = "w1_http_router"
-closure_type = "removal"
-target_boundary = "atm-http-runtime router/escalation"
-design = "wave-1.md#w1_http_router"
-crate = "atm-http-runtime"
-findings = ["atm-phase-bx.40", "atm-phase-bx.42", "atm-phase-bx.43", "atm-phase-bx.44", "atm-phase-bx.46", "atm-phase-bx.48"]
-owned_paths = ["crates/atm-http-runtime/src/herdr_escalation.rs", "crates/atm-http-runtime/src/diagnostics_route.rs", "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs", "crates/atm-http-runtime/src/storage_and_nudge_router.rs", "crates/atm-http-runtime/src/peer_connection_pool.rs", "crates/atm-daemon-bootstrap/src/replacement_handler.rs"]
-records = ["ADR-008", "ADR-057", "ADR-060", "ADR-058", "ADR-062", "ADR-047", "ADR-070"]
-est_net_prod_lines = -23
-[[wave.sprint]]
-bead = "w1_graft_py"
-closure_type = "removal"
-target_boundary = "atm-graft-python tests"
-design = "wave-1.md#w1_graft_py"
-crate = "atm-graft-python"
-findings = ["atm-phase-bx.62"]
-owned_paths = ["crates/atm-graft-python/tests/python_api.rs"]
-records = ["REQ-GRAFT-CLIENT-001"]
-est_net_prod_lines = 0
+vertical_rationale = "defect/removal fix: the named caller in the second crate changes in the same commit (TriggerDelay::from_secs in atm-core for its atm-http-runtime caller; required router constructor input and its atm-daemon-bootstrap replacement_handler caller)"
+findings = ["atm-phase-bx.37", "atm-phase-bx.38", "atm-phase-bx.41", "atm-phase-bx.47", "atm-phase-bx.40", "atm-phase-bx.42", "atm-phase-bx.43", "atm-phase-bx.44", "atm-phase-bx.46", "atm-phase-bx.48"]
+owned_paths = ["crates/atm-http-runtime/src/hook_registry_routes.rs", "crates/atm-http-runtime/src/hook_actions.rs", "crates/atm-http-runtime/src/hook_filter.rs", "crates/atm-core/src/boundary/cron_scheduler.rs", "crates/atm-http-runtime/src/herdr_escalation.rs", "crates/atm-http-runtime/src/diagnostics_route.rs", "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs", "crates/atm-http-runtime/src/storage_and_nudge_router.rs", "crates/atm-http-runtime/src/peer_connection_pool.rs", "crates/atm-daemon-bootstrap/src/replacement_handler.rs"]
+records = ["ADR-061", "ADR-008", "ADR-057", "ADR-060", "ADR-058", "ADR-062", "ADR-047", "ADR-070"]
+est_net_prod_lines = -58
 
 [[wave]]
 n = 2
-critical_path = 4  # w2_storage -> w2_core -> w2_bootstrap -> w2_cli
-width = 2
-sprints = 6
-must_follow = 6  # each names a consumed item: w2_storage:I1, w2_core:I5/I6/I16, w2_storage:I8, w2_bootstrap:I12
+critical_path = 3  # w2_contract -> (w2_http | w2_bootstrap) -> w2_cli; w2_records depends on nothing
+width = 3  # w2_http, w2_bootstrap and w2_records together after w2_contract
+sprints = 5
+must_follow = 5  # w2_http/w2_bootstrap/w2_cli -> w2_contract (I5 types, I6, I8, I13 parser, I16), w2_cli -> w2_http (route), w2_cli -> w2_bootstrap (emitters)
 slug = "session-nudge"
 branch = "wave/phase-by-2"
 mode = "conservative"
@@ -126,7 +109,7 @@ design = "wave-2.md"
 # "(wave 2 edit)" marks a file a wave 1 sprint also owns; wave 2 starts after wave 1 merges.
 [[wave.sprint]]
 bead = "w2_records"
-closure_type = "records"
+closure_type = "docs"
 target_boundary = "docs (requirements, ADR pointers, user docs)"
 design = "wave-2.md#w2_records"
 crate = "docs"
@@ -136,59 +119,59 @@ uses = []
 records = ["ADR-071", "ADR-061", "ADR-045", "REQ-CORE-RUNTIME-002", "REQ-CORE-RUNTIME-004", "ADR-025", "REQ-CORE-STORE-001", "REQ-RUSQLITE-MIGRATION-001", "REQ-P-IDENTITY-001", "REQ-ATM-CMD-002", "REQ-P-PLATFORM-002", "REQ-P-PRODUCT-001", "REQ-CORE-CONFIG-001", "REQ-ATM-RUNTIME-001", "ADR-019", "REQ-DAEMON-PLATFORM-001", "REQ-DAEMON-PLATFORM-002", "REQ-P-USER-DOCS-001", "REQ-P-USER-DOCS-002"]
 
 [[wave.sprint]]
-bead = "w2_storage"
+bead = "w2_contract"
 closure_type = "contract"
-target_boundary = "atm-storage RosterStore contract + atm-storage-rusqlite schema"
-design = "wave-2.md#w2_storage"
-crate = "atm-storage + atm-storage-rusqlite"
-delivers = ["I1 HarnessSessionRegistration (Claude {socket_path, cross_session_inbound, registered_at}; Codex {thread, registered_at}) + CodexThreadId + RosterMember.harness_session field", "I2 team_roster.harness_session_json column (DDL, ensure_column, rebuild DDL); load reads it, save_roster preserves the stored value, backup keeps it, restore clears it", "I3 STORAGE_SCHEMA_VERSION 3.1.0", "I4 one-row registration write through the single SQLite writer that never rewrites the team", "I8 RosterStore::set_harness_session (trait in crates/atm-storage/src/contract.rs, rusqlite impl wrapping I4 and updating the RAM master roster in the same step, in-memory double in testing.rs); no default body, so every RosterStore implementor (grep -rn \"RosterStore for\" crates/) gains the method in this sprint and the write-through wrappers forward it"]
-owned_paths = ["crates/atm-storage/src/contract/roster.rs", "crates/atm-storage/src/contract.rs", "crates/atm-storage/src/testing.rs", "crates/atm-storage-rusqlite/src/shared_db.rs (wave 2 edit: team_roster DDL + ensure_team_roster_columns only)", "crates/atm-storage-rusqlite/src/team_roster_schema.rs", "crates/atm-storage-rusqlite/src/roster_store.rs", "crates/atm-storage-rusqlite/src/roster_runtime.rs", "crates/atm-storage-rusqlite/src/schema_version.rs", "crates/atm-storage-rusqlite/tests/roster_write_through_production_path.rs", "boundaries/atm-storage/", "boundaries/atm-storage-rusqlite/", ".just/check_runtime_observation_boundary.py", ".just/tests/test_runtime_observation_boundary.py", "crates/atm-storage/src/factory.rs (write-through wrapper forwards set_harness_session)", "crates/atm-storage-sqlserver-proof/src/lib.rs", "crates/atm-core/src/ack/admission_tests.rs (RosterStore test double only)", "crates/atm-core/src/doctor/mod.rs (RosterStore test double only; w2_core later adds its mod line and call after this layer)", "crates/atm-core/src/send_to.rs (RosterStore test double only)", "crates/atm-core/src/service_runtime.rs (RosterStore test double only)", "crates/atm-core/src/team_admin.rs (RosterStore test double only)", "crates/atm-core/src/team_admin/member_mutation.rs (RosterStore test double only)", "crates/atm-core/src/team_admin/restore.rs (RosterStore test double only)", "crates/atm-http-runtime/src/herdr_queue_wake/tests/mod.rs (RosterStore test double only)"]
+target_boundary = "RosterStore contract + rusqlite schema + atm-core delivery/protocol types + atm-error codes + direct-session config parser"
+design = "wave-2.md#w2_contract"
+crate = "atm-storage + atm-storage-rusqlite + atm-core + atm-error"
+vertical_rationale = "one interface change spanning atm-storage, atm-storage-rusqlite, atm-core and atm-error; storage is included because atm-http-runtime and atm-daemon-bootstrap build against atm-storage-rusqlite, so the trait method, its rusqlite impl and every implementor double must land together for the layers to build in parallel"
+delivers = ["I1 HarnessSessionRegistration (Claude {socket_path, cross_session_inbound, registered_at}; Codex {thread, registered_at}) + CodexThreadId + RosterMember.harness_session field", "I2 team_roster.harness_session_json column (DDL, ensure_column, rebuild DDL); load reads it, save_roster preserves the stored value, backup keeps it, restore clears it", "I3 STORAGE_SCHEMA_VERSION 3.1.0", "I4 one-row registration write through the single SQLite writer that never rewrites the team", "I8 RosterStore::set_harness_session (trait in crates/atm-storage/src/contract.rs, rusqlite impl wrapping I4 and updating the RAM master roster in the same step, in-memory double in testing.rs); no default body, so every RosterStore implementor (grep -rn \"RosterStore for\" crates/) gains the method in this sprint and the write-through wrappers forward it", "I5 SessionRegisterRequest/Response and HarnessSessionAnnouncement types only", "I6 DirectSessionTarget (ClaudeSocket{socket_path} | CodexQueue{thread}) on BuiltInPostSendDispatch and the cron lifecycle target (widened emit signature incl. CronLifecycleNudgerAdapter and RecordingCronLifecycleNudgeEmitter), new PostSendEmissionPath variants, filled from RosterEntry.harness_session", "I7 doctor warnings: Claude registration without crossSessionInbound accept; codex binary not found (consumer side: RuntimeDoctorPorts.codex_binary_probe)", "I13 parser: atm_core::config::DirectSessionConfig::parse for [claude_socket], [codex_queue], [codex] binary_path (REQ-CORE-CONFIG-001)", "I16 all new AtmErrorCode entries with catalog text, exit/HTTP class rows and docs/atm-error-codes.md rows", "compile-edit part: minimal edits in other crates so cargo check --workspace --all-targets passes at this sprint's head (wave-2.md table of breaks and owners)"]
+owned_paths = ["crates/atm-storage/src/contract/roster.rs", "crates/atm-storage/src/contract.rs", "crates/atm-storage/src/testing.rs", "crates/atm-storage-rusqlite/src/shared_db.rs (wave 2 edit: team_roster DDL + ensure_team_roster_columns only)", "crates/atm-storage-rusqlite/src/team_roster_schema.rs", "crates/atm-storage-rusqlite/src/roster_store.rs", "crates/atm-storage-rusqlite/src/roster_runtime.rs", "crates/atm-storage-rusqlite/src/schema_version.rs", "crates/atm-storage-rusqlite/tests/roster_write_through_production_path.rs", "boundaries/atm-storage/", "boundaries/atm-storage-rusqlite/", ".just/check_runtime_observation_boundary.py", ".just/tests/test_runtime_observation_boundary.py", "crates/atm-storage/src/factory.rs (write-through wrapper forwards set_harness_session)", "crates/atm-storage-sqlserver-proof/src/lib.rs", "crates/atm-core/src/ack/admission_tests.rs (RosterStore test double only)", "crates/atm-core/src/send_to.rs (RosterStore test double only)", "crates/atm-core/src/service_runtime.rs (RosterStore test double only)", "crates/atm-core/src/team_admin.rs (RosterStore test double only)", "crates/atm-core/src/team_admin/member_mutation.rs (RosterStore test double only)", "crates/atm-core/src/team_admin/restore.rs (RosterStore test double only)", "crates/atm-http-runtime/src/herdr_queue_wake/tests/mod.rs (RosterStore test double only)", "crates/atm-core/src/protocol.rs (types only)", "crates/atm-core/src/boundary/mod.rs (wave 2 edit)", "crates/atm-core/src/boundary/cron_lifecycle_nudge_emitter.rs (wave 2 edit)", "crates/atm-core/src/delivery_policy.rs", "crates/atm-core/src/nudge_dispatch.rs", "crates/atm-core/src/send/hook.rs", "crates/atm-core/src/doctor/harness_session.rs", "crates/atm-core/src/doctor/mod.rs (mod line, doctor call, RosterStore test double, RuntimeDoctorPorts literals)", "crates/atm-core/src/doctor/team_scope.rs", "crates/atm-core/src/config/direct_session.rs", "crates/atm-core/src/config/mod.rs (mod line only)", "crates/atm-error/src/codes.rs", "crates/atm-http-runtime/src/cron_delivery.rs", "crates/atm-runtime-test-support/src/lib.rs", "docs/atm-error-codes.md", "boundaries/atm-core/ (all but message-received-hook-emitter.toml)", "compile-edit part (minimal arm / `direct: None` / `harness_session: None` / `codex_binary_probe: NotProbed` / new `direct` parameter only): crates/atm-core/src/graft.rs", "crates/atm-graft/src/nudge_sink.rs", "crates/atm-graft/src/runtime/mod.rs", "crates/atm-daemon-bootstrap/src/queue_drain.rs", "crates/atm-daemon-bootstrap/src/received_hook_selector.rs", "crates/atm-daemon-bootstrap/src/replacement_handler.rs", "crates/atm-daemon-bootstrap/src/telemetry_lifecycle_tests.rs", "crates/atm-herdr/src/doctor_probe.rs", "crates/atm-http-runtime/src/storage_and_nudge_router.rs", "crates/atm-runtime/src/doctor_projection.rs", "crates/atm-runtime/src/storage_backends.rs"]
+commands = "cargo check --workspace --all-targets plus clippy and tests for atm-storage, atm-storage-rusqlite, agent-team-mail-core, atm-error"
+line_budget = 380
 uses = []
-records = ["ADR-012", "ADR-036", "ADR-024", "ADR-061", "ADR-056", "ADR-045", "ADR-071", "REQ-CORE-STORE-001", "REQ-RUSQLITE-MIGRATION-001", "REQ-CORE-RUNTIME-002", "ADR-ATM-RUSQLITE-002", "REQ-P-TEAMS-001", "ADR-016", "ADR-018", "ADR-065"]
-
-[[wave.sprint]]
-bead = "w2_core"
-closure_type = "contract"
-target_boundary = "atm-core protocol/delivery types + atm-error codes"
-design = "wave-2.md#w2_core"
-crate = "atm-core + atm-error"
-delivers = ["I5 SessionRegister request/response (route-specific wire JSON; envelopes internal), route /v1/atm/session/register, HTTP_API_VERSION 1.19.0, docs/atm-daemon/http-api.md row, openapi.yaml, surface baseline", "I6 DirectSessionTarget (ClaudeSocket{socket_path} | CodexQueue{thread}) on BuiltInPostSendDispatch and the cron lifecycle target (widened emit signature incl. CronLifecycleNudgerAdapter and RecordingCronLifecycleNudgeEmitter), filled from RosterEntry.harness_session", "I7 doctor warnings: Claude registration without crossSessionInbound accept; codex binary not found", "I16 all new AtmErrorCode entries with catalog text, exit/HTTP class rows and docs/atm-error-codes.md rows"]
-owned_paths = ["crates/atm-core/src/protocol.rs", "crates/atm-core/src/api.rs", "crates/atm-core/src/boundary/ (wave 2 edit)", "crates/atm-core/src/delivery_policy.rs", "crates/atm-core/src/nudge_dispatch.rs", "crates/atm-core/src/send/hook.rs", "crates/atm-core/src/doctor/harness_session.rs", "crates/atm-core/src/doctor/mod.rs (after w2_storage via uses w2_storage:I1: mod line and doctor call only)", "crates/atm-core/src/doctor/team_scope.rs", "crates/atm-error/src/codes.rs", "crates/atm-http-runtime/src/cron_delivery.rs", "crates/atm-runtime-test-support/src/lib.rs", "crates/atm/tests/openapi_surface_baseline.json", "docs/atm-error-codes.md", "docs/atm-daemon/http-api.md", "docs/atm-http-runtime/openapi.yaml", "boundaries/atm-core/ (all but message-received-hook-emitter.toml)"]
-uses = ["w2_storage:I1"]
-records = ["ADR-012", "ADR-032", "ADR-033", "ADR-027", "ADR-036", "ADR-037", "ADR-035", "ADR-019", "ADR-061", "ADR-054", "ADR-045", "ADR-042", "ADR-071", "ADR-069", "REQ-P-HTTP-COMPAT-001", "REQ-P-ERROR-001", "REQ-CORE-RUNTIME-004", "REQ-P-DOCTOR-001", "ADR-023", "ADR-039", "ADR-001"]
+records = ["ADR-012", "ADR-036", "ADR-024", "ADR-061", "ADR-056", "ADR-045", "ADR-071", "REQ-CORE-STORE-001", "REQ-RUSQLITE-MIGRATION-001", "REQ-CORE-RUNTIME-002", "ADR-ATM-RUSQLITE-002", "REQ-P-TEAMS-001", "ADR-016", "ADR-018", "ADR-065", "ADR-032", "ADR-033", "ADR-027", "ADR-037", "ADR-035", "ADR-019", "ADR-054", "ADR-042", "ADR-069", "REQ-P-HTTP-COMPAT-001", "REQ-P-ERROR-001", "REQ-CORE-RUNTIME-004", "REQ-P-DOCTOR-001", "ADR-023", "ADR-039", "ADR-001", "REQ-CORE-CONFIG-001", "REQ-DAEMON-CONFIG-001"]
 
 [[wave.sprint]]
 bead = "w2_http"
-closure_type = "layer"
+closure_type = "boundary"
 target_boundary = "atm-http-runtime route handler"
 design = "wave-2.md#w2_http"
-crate = "atm-http-runtime"
-delivers = ["I9 register route decode + handler persisting through I8 and the RAM master roster"]
-owned_paths = ["crates/atm-http-runtime/src/message_handler.rs (wave 2 edit: decode arm only)", "crates/atm-http-runtime/src/storage_and_nudge_router/non_write_dispatch.rs", "crates/atm-http-runtime/src/storage_and_nudge_router/session_register.rs", "boundaries/atm-http-runtime/", "crates/atm-architecture/tests/boundary_enforcement.rs (wave 2 edit: residual set and scanned files only)"]
-uses = ["w2_core:I5", "w2_core:I16", "w2_storage:I8"]
+crate = "atm-http-runtime + atm-core (route table)"
+vertical_rationale = "the route is one vertical in two crates: the atm-core route table and envelopes (api.rs) and the atm-http-runtime handler that decodes and serves it"
+delivers = ["I5 route wiring: SESSION_REGISTER_PATH, HttpRouteKind::SessionRegister, HTTP_ROUTE_SPECS row, envelope variants, HTTP_API_VERSION 1.19.0, docs/atm-daemon/http-api.md row, openapi.yaml, surface baseline, pinned 1.18 previous-consumer fixture", "I9 register route decode + handler persisting through I8 and the RAM master roster"]
+owned_paths = ["crates/atm-http-runtime/src/message_handler.rs (wave 2 edit: decode arm only)", "crates/atm-http-runtime/src/storage_and_nudge_router.rs (wave 2 edit: one mod line and the dispatch arm only)", "crates/atm-http-runtime/src/storage_and_nudge_router/non_write_dispatch.rs", "crates/atm-http-runtime/src/storage_and_nudge_router/session_register.rs", "crates/atm-core/src/api.rs", "crates/atm-core/src/protocol.rs (HTTP_API_VERSION constant only)", "crates/atm/tests/openapi_surface_baseline.json", "docs/atm-daemon/http-api.md", "docs/atm-http-runtime/openapi.yaml", "boundaries/atm-http-runtime/", "crates/atm-architecture/tests/boundary_enforcement.rs (wave 2 edit: residual set and scanned files only)"]
+commands = "cargo check --workspace --all-targets plus clippy and tests for atm-http-runtime, atm-architecture, agent-team-mail-core"
+line_budget = 150
+uses = ["w2_contract:I5", "w2_contract:I8", "w2_contract:I16"]
 records = ["ADR-033", "ADR-032", "ADR-023", "ADR-045", "ADR-051", "ADR-061", "ADR-071", "REQ-ROSTER-NAME-010", "REQ-DAEMON-RPC-IDENTITY-001", "ADR-036", "ADR-065", "ADR-034", "ADR-059"]
 
 [[wave.sprint]]
 bead = "w2_bootstrap"
-closure_type = "layer"
+closure_type = "boundary"
 target_boundary = "atm-daemon-bootstrap received-hook emitters"
 design = "wave-2.md#w2_bootstrap"
 crate = "atm-daemon-bootstrap"
-delivers = ["I10 ClaudeSocketReceivedHook: UnixStream JSON-line write after socket-exists and pid-alive checks (pid parsed from the socket file stem into a plain u32 inside the emitter)", "I11 CodexQueueReceivedHook: spawns `codex queue --thread <uuid> --message <text>` (no --resume) through one process helper shared with the tmux emitter, kill+reap on deadline", "I12 fallback composition in select_emitter and the CronLifecycleNudgeEmitter impl: direct target first (capped at min(remaining/2, 5s)), else/on failure the member's tmux or herdr emitter; a direct success on queue-replay re-arms or clears the pending marker like the fallback's success; QueuePull FIFO append kept", "I13 $HOME/.atm.toml [claude_socket] enabled and [codex_queue] enabled (+ [codex] binary_path) loaded at bootstrap, independent, both default on"]
-owned_paths = ["docs/atm-core/boundaries.md (DirectSessionReceivedHook implementer line only)", "crates/atm-daemon-bootstrap/src/received_hook_selector.rs", "crates/atm-daemon-bootstrap/src/direct_session_emitters.rs", "crates/atm-daemon-bootstrap/src/direct_session_config.rs", "crates/atm-daemon-bootstrap/src/replacement_handler.rs (wave 2 edit)", "crates/atm-daemon-bootstrap/src/lib.rs", "crates/atm-daemon-bootstrap/Cargo.toml (wave 2 edit)", "boundaries/atm-daemon-bootstrap/", "boundaries/atm-core/message-received-hook-emitter.toml"]
-uses = ["w2_core:I6", "w2_core:I16"]
+delivers = ["I10 ClaudeSocketReceivedHook: UnixStream JSON-line write after socket-exists and pid-alive checks (pid parsed from the socket file stem into a plain u32 inside the emitter)", "I11 CodexQueueReceivedHook: spawns `codex queue --thread <uuid> --message <text>` (no --resume) through one process helper shared with the tmux emitter, kill+reap on deadline", "I12 fallback composition in select_emitter and the CronLifecycleNudgeEmitter impl: direct target first (capped at min(remaining/2, 5s)), else/on failure the member's tmux or herdr emitter; a direct success on queue-replay re-arms or clears the pending marker like the fallback's success; QueuePull FIFO append kept", "I13 loading: $HOME/.atm.toml read once at bootstrap through the w2_contract atm-core parser (thin consumer), the two switches independent, both default on"]
+owned_paths = ["docs/atm-core/boundaries.md (DirectSessionReceivedHook implementer line only)", "crates/atm-daemon-bootstrap/src/received_hook_selector.rs", "crates/atm-daemon-bootstrap/src/direct_session_emitters.rs", "crates/atm-daemon-bootstrap/src/direct_session_config.rs (thin consumer of the atm-core parser, or removed)", "crates/atm-daemon-bootstrap/src/replacement_handler.rs (wave 2 edit)", "crates/atm-daemon-bootstrap/src/lib.rs", "crates/atm-daemon-bootstrap/Cargo.toml (wave 2 edit)", "boundaries/atm-daemon-bootstrap/", "boundaries/atm-core/message-received-hook-emitter.toml", "sc-lint.toml (separate part: the direct_session socket write, process spawn and io_owns entries for this sprint's code only)"]
+commands = "cargo clippy -p atm-daemon-bootstrap --all-targets -- -D warnings && cargo test -p atm-daemon-bootstrap"
+line_budget = 450
+uses = ["w2_contract:I6", "w2_contract:I13", "w2_contract:I16"]
 records = ["ADR-006", "ADR-007", "ADR-008", "ADR-012", "ADR-019", "ADR-035", "ADR-032", "ADR-020", "ADR-054", "ADR-058", "ADR-041", "ADR-045", "ADR-055", "ADR-071", "ADR-069", "ADR-070", "REQ-CORE-COMPAT-003", "REQ-P-PLATFORM-002", "ADR-037", "ADR-039", "ADR-001", "ADR-003", "REQ-P-TEST-001", "REQ-CORE-TEST-RUNTIME-001", "REQ-DAEMON-PLATFORM-001", "REQ-DAEMON-PLATFORM-002", "REQ-DAEMON-CONFIG-001", "REQ-P-CRON-004"]
 
 [[wave.sprint]]
 bead = "w2_cli"
 closure_type = "integration"
-target_boundary = "atm CLI + SessionStart hook (end-to-end register path)"
+target_boundary = "atm CLI + SessionStart hook + doctor (end-to-end register path, feature-level acceptance)"
 design = "wave-2.md#w2_cli"
 crate = "atm"
-delivers = ["I14 `atm register --harness claude|codex` (no --as, no --team; identity/team from ATM_IDENTITY/ATM_TEAM; version gate >= 1.19.0; schema-verified dispatch); owns sc-lint.toml env_var_boundary entry for the CLAUDE_CODE_MESSAGING_SOCKET reader and the sc-lint.toml entries w2_bootstrap's code needs", "I15 SessionStart hook mode in scripts/hooks (ignores non-zero exit) and cli_surface_baseline register entry"]
-owned_paths = ["crates/atm/src/commands/register.rs", "crates/atm/src/commands/mod.rs", "crates/atm/tests/cli_surface_baseline.json", "scripts/hooks/atm_queue_hook.py", "scripts/hooks/README.md", "scripts/hooks/test_queue_hooks.py", "boundaries/atm/", ".just/check_env_var_boundary.py (allowlist entry only)", "sc-lint.toml"]
-uses = ["w2_core:I5", "w2_core:I16", "w2_bootstrap:I12"]
-records = ["ADR-023", "ADR-025", "ADR-027", "ADR-037", "ADR-026", "ADR-042", "ADR-055", "ADR-071", "REQ-P-IDENTITY-001", "REQ-ATM-CMD-002", "REQ-P-RUNTIME-001", "ADR-032", "REQ-ATM-RUNTIME-001", "ADR-003", "REQ-P-TEST-001", "REQ-CORE-TEST-RUNTIME-001", "ADR-061"]
+vertical_rationale = "integration sprint: the command, the hook script and the doctor probe producer are one user path and the doctor entry points live in the same crate"
+delivers = ["I14 `atm register --harness claude|codex` (no --as, no --team; identity/team from ATM_IDENTITY/ATM_TEAM; version gate >= 1.19.0; schema-verified dispatch); owns the sc-lint.toml env_var_boundary entry for the CLAUDE_CODE_MESSAGING_SOCKET reader only", "I15 SessionStart hook mode in scripts/hooks (ignores non-zero exit) and cli_surface_baseline register entry", "I7 producer: codex-binary probe computed in crates/atm/src/commands/doctor.rs and composition.rs from the atm-core parser, carried in RuntimeDoctorPorts.codex_binary_probe, tested through the real doctor entry point", "feature-level composition test crates/atm/tests/register_feature_acceptance.rs: real daemon-composition endpoint, atm register for both harnesses, dispatch reaching the fake socket listener and the fake-codex bin, doctor raising ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT, switches default on"]
+owned_paths = ["crates/atm/src/commands/register.rs", "crates/atm/src/commands/mod.rs", "crates/atm/src/commands/doctor.rs (codex probe producer only)", "crates/atm/src/composition.rs (codex probe producer only)", "crates/atm/Cargo.toml (wave 2 edit: dev-dependency on atm-daemon-bootstrap with test-support)", "crates/atm/tests/register_feature_acceptance.rs", "crates/atm/tests/cli_surface_baseline.json", "scripts/hooks/atm_queue_hook.py", "scripts/hooks/README.md", "scripts/hooks/test_queue_hooks.py", "boundaries/atm/", ".just/check_env_var_boundary.py (allowlist entry only)", "sc-lint.toml (separate part: the CLAUDE_CODE_MESSAGING_SOCKET env_var_boundary entry only)"]
+commands = "cargo build -p atm-daemon-bootstrap --bin fake-codex --features test-support && cargo clippy -p agent-team-mail --all-targets -- -D warnings && cargo test -p agent-team-mail"
+line_budget = 170
+uses = ["w2_contract:I5", "w2_contract:I7", "w2_contract:I13", "w2_contract:I16", "w2_http:I9", "w2_bootstrap:I12"]
+records = ["ADR-023", "ADR-025", "ADR-027", "ADR-037", "ADR-026", "ADR-042", "ADR-055", "ADR-071", "REQ-P-IDENTITY-001", "REQ-ATM-CMD-002", "REQ-P-RUNTIME-001", "ADR-032", "REQ-ATM-RUNTIME-001", "ADR-003", "REQ-P-TEST-001", "REQ-CORE-TEST-RUNTIME-001", "ADR-061", "REQ-CORE-CONFIG-001", "REQ-P-DOCTOR-001"]
 
 [records]
 existing = ["ADR-001", "ADR-003", "ADR-006", "ADR-007", "ADR-008", "ADR-012", "ADR-016", "ADR-018", "ADR-019", "ADR-020", "ADR-023", "ADR-024", "ADR-025", "ADR-026", "ADR-027", "ADR-032", "ADR-033", "ADR-034", "ADR-035", "ADR-036", "ADR-037", "ADR-039", "ADR-041", "ADR-042", "ADR-045", "ADR-046", "ADR-047", "ADR-049", "ADR-051", "ADR-054", "ADR-055", "ADR-056", "ADR-057", "ADR-058", "ADR-059", "ADR-060", "ADR-061", "ADR-062", "ADR-064", "ADR-065", "ADR-069", "ADR-070", "ADR-071", "ADR-ATM-RUSQLITE-002", "R-READ-CONC-2", "REQ-ATM-CMD-002", "REQ-ATM-RUNTIME-001", "REQ-CORE-COMPAT-003", "REQ-CORE-CONFIG-001", "REQ-CORE-RUNTIME-002", "REQ-CORE-RUNTIME-004", "REQ-CORE-STORE-001", "REQ-CORE-TEST-RUNTIME-001", "REQ-DAEMON-CONFIG-001", "REQ-DAEMON-PLATFORM-001", "REQ-DAEMON-PLATFORM-002", "REQ-DAEMON-RPC-IDENTITY-001", "REQ-GRAFT-CLIENT-001", "REQ-P-DOCTOR-001", "REQ-P-ERROR-001", "REQ-P-HTTP-COMPAT-001", "REQ-P-IDENTITY-001", "REQ-P-PLATFORM-002", "REQ-P-CRON-004", "REQ-P-PRODUCT-001", "REQ-P-RUNTIME-001", "REQ-P-TEAMS-001", "REQ-P-TEST-001", "REQ-P-USER-DOCS-001", "REQ-P-USER-DOCS-002", "REQ-ROSTER-NAME-010", "REQ-RUSQLITE-MIGRATION-001"]
