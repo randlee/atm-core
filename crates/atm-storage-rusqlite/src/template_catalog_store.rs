@@ -68,29 +68,8 @@ fn decode_decomposed_message(
     )?);
     let tags: Vec<atm_storage::InstanceTag> =
         deserialize_json(&tags_json, "decomposed message tags")?;
-    let workflow_snapshot = match (scope_kind, scope_id, state, stage, transition, iteration) {
-        (
-            Some(scope_kind),
-            Some(scope_id),
-            Some(state),
-            Some(stage),
-            Some(transition),
-            iteration,
-        ) => Some(WorkflowSnapshot {
-            scope_kind: WorkflowScopeKind::new(scope_kind)?,
-            scope_id: WorkflowScopeId::new(scope_id)?,
-            state: WorkflowState::new(state)?,
-            stage: WorkflowStage::new(stage)?,
-            transition: WorkflowTransition::new(transition)?,
-            iteration: iteration.map(WorkflowIteration::new).transpose()?,
-        }),
-        (None, None, None, None, None, None) => None,
-        _ => {
-            return Err(atm_error::atm_mailbox_read_failed(
-                "stored decomposed workflow snapshot is incomplete",
-            ));
-        }
-    };
+    let workflow_snapshot =
+        decode_workflow_snapshot(scope_kind, scope_id, state, stage, transition, iteration)?;
     let workflow = match (workflow_snapshot, applied_tags_json, effective_tags_json) {
         (Some(snapshot), Some(applied), Some(effective)) => {
             let tag_provenance = decode_tag_provenance(
@@ -123,6 +102,37 @@ fn decode_decomposed_message(
         content_format,
         workflow,
     })
+}
+
+fn decode_workflow_snapshot(
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
+    state: Option<String>,
+    stage: Option<String>,
+    transition: Option<String>,
+    iteration: Option<String>,
+) -> Result<Option<WorkflowSnapshot>, Error> {
+    match (scope_kind, scope_id, state, stage, transition, iteration) {
+        (
+            Some(scope_kind),
+            Some(scope_id),
+            Some(state),
+            Some(stage),
+            Some(transition),
+            iteration,
+        ) => Ok(Some(WorkflowSnapshot {
+            scope_kind: WorkflowScopeKind::new(scope_kind)?,
+            scope_id: WorkflowScopeId::new(scope_id)?,
+            state: WorkflowState::new(state)?,
+            stage: WorkflowStage::new(stage)?,
+            transition: WorkflowTransition::new(transition)?,
+            iteration: iteration.map(WorkflowIteration::new).transpose()?,
+        })),
+        (None, None, None, None, None, None) => Ok(None),
+        _ => Err(atm_error::atm_mailbox_read_failed(
+            "stored decomposed workflow snapshot is incomplete",
+        )),
+    }
 }
 
 impl SqliteTemplateCatalogStore {

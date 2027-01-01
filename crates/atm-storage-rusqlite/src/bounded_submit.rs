@@ -35,20 +35,21 @@ impl DequeueSignal {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn wait_for_change(&self, observed: u64, deadline: Instant) {
+    pub(crate) fn wait_for_change(&self, observed: u64, deadline: Instant) -> bool {
         let generation = self
             .generation
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        drop(
-            self.changed
-                .wait_timeout_while(
-                    generation,
-                    deadline.saturating_duration_since(Instant::now()),
-                    |current| *current == observed,
-                )
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let (guard, timeout) = self
+            .changed
+            .wait_timeout_while(
+                generation,
+                deadline.saturating_duration_since(Instant::now()),
+                |current| *current == observed,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(guard);
+        timeout.timed_out()
     }
 }
 
@@ -57,6 +58,55 @@ pub(crate) enum SubmitError<T> {
     Saturated(T),
     DeadlineExpired(T),
     Closed(T),
+}
+
+pub(crate) enum Retry<E> {
+    Full(E),
+    Closed(E),
+}
+
+pub(crate) fn wait_bounded<R, E>(
+    signal: &DequeueSignal,
+    deadline: Instant,
+    try_operation: impl FnMut() -> Result<R, Retry<E>>,
+) -> Result<R, SubmitError<E>> {
+    wait_bounded_with(
+        signal,
+        deadline,
+        try_operation,
+        Instant::now,
+        DequeueSignal::wait_for_change,
+    )
+}
+
+fn wait_bounded_with<R, E>(
+    signal: &DequeueSignal,
+    deadline: Instant,
+    mut try_operation: impl FnMut() -> Result<R, Retry<E>>,
+    now: impl Fn() -> Instant,
+    mut wait: impl FnMut(&DequeueSignal, u64, Instant) -> bool,
+) -> Result<R, SubmitError<E>> {
+    let mut waited = false;
+    loop {
+        // Capture before trying so a concurrent release cannot be missed.
+        let generation = signal.generation();
+        let value = match try_operation() {
+            Ok(value) => return Ok(value),
+            Err(Retry::Closed(error)) => return Err(SubmitError::Closed(error)),
+            Err(Retry::Full(value)) => value,
+        };
+        if now() >= deadline {
+            return Err(if waited {
+                SubmitError::DeadlineExpired(value)
+            } else {
+                SubmitError::Saturated(value)
+            });
+        }
+        if wait(signal, generation, deadline) || now() >= deadline {
+            return Err(SubmitError::DeadlineExpired(value));
+        }
+        waited = true;
+    }
 }
 
 pub(crate) fn submit_bounded<T>(
@@ -78,32 +128,30 @@ pub(crate) fn submit_bounded<T>(
 fn submit_bounded_with<T>(
     sender: &Sender<T>,
     signal: &DequeueSignal,
-    mut item: T,
+    item: T,
     deadline: Instant,
     now: impl Fn() -> Instant,
-    mut wait: impl FnMut(&DequeueSignal, u64, Instant),
+    wait: impl FnMut(&DequeueSignal, u64, Instant) -> bool,
 ) -> Result<(), SubmitError<T>> {
-    let mut waited = false;
-    loop {
-        // Capture before trying the queue so a concurrent dequeue cannot be missed.
-        let generation = signal.generation();
-        match sender.try_send(item) {
-            Ok(()) => return Ok(()),
-            Err(TrySendError::Closed(item)) => return Err(SubmitError::Closed(item)),
-            Err(TrySendError::Full(returned)) => item = returned,
+    match wait_bounded_with(
+        signal,
+        deadline,
+        || {
+            sender.try_reserve().map_err(|error| match error {
+                TrySendError::Full(()) => Retry::Full(()),
+                TrySendError::Closed(()) => Retry::Closed(()),
+            })
+        },
+        now,
+        wait,
+    ) {
+        Ok(permit) => {
+            permit.send(item);
+            Ok(())
         }
-        if now() >= deadline {
-            return Err(if waited {
-                SubmitError::DeadlineExpired(item)
-            } else {
-                SubmitError::Saturated(item)
-            });
-        }
-        wait(signal, generation, deadline);
-        if now() >= deadline {
-            return Err(SubmitError::DeadlineExpired(item));
-        }
-        waited = true;
+        Err(SubmitError::Saturated(())) => Err(SubmitError::Saturated(item)),
+        Err(SubmitError::DeadlineExpired(())) => Err(SubmitError::DeadlineExpired(item)),
+        Err(SubmitError::Closed(())) => Err(SubmitError::Closed(item)),
     }
 }
 
@@ -146,7 +194,10 @@ mod tests {
             2,
             deadline,
             || now.get(),
-            |_, _, limit| now.set(limit),
+            |_, _, limit| {
+                now.set(limit);
+                false
+            },
         );
         assert!(matches!(error, Err(SubmitError::DeadlineExpired(2))));
     }
@@ -170,7 +221,7 @@ mod tests {
                     if let Some(waiting) = waiting.take() {
                         let _ = waiting.send(());
                     }
-                    signal.wait_for_change(generation, deadline);
+                    signal.wait_for_change(generation, deadline)
                 },
             )
         });
@@ -186,6 +237,54 @@ mod tests {
             .expect("join submitter")
             .expect("queue accepts second item");
         assert_eq!(receiver.try_recv().expect("dequeue second item"), 2);
+    }
+
+    #[test]
+    fn released_tool_permit_uses_the_shared_wait_protocol() {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut held = Some(
+            Arc::clone(&semaphore)
+                .try_acquire_owned()
+                .expect("initial permit"),
+        );
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(1);
+        let result = wait_bounded_with(
+            &DequeueSignal::new(),
+            deadline,
+            || {
+                Arc::clone(&semaphore)
+                    .try_acquire_owned()
+                    .map_err(|error| match error {
+                        tokio::sync::TryAcquireError::NoPermits => Retry::Full(()),
+                        tokio::sync::TryAcquireError::Closed => Retry::Closed(()),
+                    })
+            },
+            || start,
+            |_, _, _| {
+                drop(held.take());
+                false
+            },
+        );
+        assert!(result.is_ok(), "released permit must be acquired");
+    }
+
+    #[test]
+    fn timed_out_wait_returns_deadline_without_retrying() {
+        let start = Instant::now();
+        let tries = Cell::new(0);
+        let result: Result<(), SubmitError<()>> = wait_bounded_with(
+            &DequeueSignal::new(),
+            start + Duration::from_secs(1),
+            || {
+                tries.set(tries.get() + 1);
+                Err(Retry::Full(()))
+            },
+            || start,
+            |_, _, _| true,
+        );
+        assert!(matches!(result, Err(SubmitError::DeadlineExpired(()))));
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use rusqlite::{Connection, InterruptHandle};
 use sc_error::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::bounded_submit::{DequeueSignal, SubmitError, submit_bounded};
+use crate::bounded_submit::{DequeueSignal, Retry, SubmitError, submit_bounded, wait_bounded};
 use crate::shared_db::SharedDbTarget;
 use crate::shared_db_reader_lanes::open_read_connection_for_target;
 
@@ -564,23 +564,22 @@ impl ReaderPool {
         let deadline = self.deadline_budget(deadline);
         let expires_at = deadline_at(deadline)?;
         let signal = &self.inner.tool_class_release;
-        let permit = loop {
-            let generation = signal.generation();
-            match Arc::clone(&self.inner.tool_class_slots).try_acquire_owned() {
-                Ok(permit) => break permit,
-                Err(tokio::sync::TryAcquireError::Closed) => {
-                    return Err(ReadLaneError::Unavailable {
-                        message: "tool read capacity closed".to_owned(),
-                    });
-                }
-                Err(tokio::sync::TryAcquireError::NoPermits) if Instant::now() >= expires_at => {
-                    return Err(deadline_expired("waiting for tool read capacity", deadline));
-                }
-                Err(tokio::sync::TryAcquireError::NoPermits) => {
-                    signal.wait_for_change(generation, expires_at);
-                }
+        let permit = wait_bounded(signal, expires_at, || {
+            Arc::clone(&self.inner.tool_class_slots)
+                .try_acquire_owned()
+                .map_err(|error| match error {
+                    tokio::sync::TryAcquireError::Closed => Retry::Closed(()),
+                    tokio::sync::TryAcquireError::NoPermits => Retry::Full(()),
+                })
+        })
+        .map_err(|error| match error {
+            SubmitError::Closed(()) => ReadLaneError::Unavailable {
+                message: "tool read capacity closed".to_owned(),
+            },
+            SubmitError::Saturated(()) | SubmitError::DeadlineExpired(()) => {
+                deadline_expired("waiting for tool read capacity", deadline)
             }
-        };
+        })?;
         self.submit_blocking_with_class_at(
             expires_at,
             deadline,
