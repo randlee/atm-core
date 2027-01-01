@@ -10,6 +10,81 @@ mod team_scope;
 
 pub use harness_session::CodexBinaryProbe;
 
+pub use crate::protocol::{
+    effective_activity, effective_activity_changed_at, herdr_absence_episode,
+};
+
+#[cfg(test)]
+#[test]
+fn effective_activity_uses_herdr_only_for_herdr_launches() {
+    use crate::protocol::{LaunchKind, RuntimeMemberState};
+    let at = "2027-01-01T00:00:00Z".parse().unwrap();
+    let herdr = Some(atm_storage::contract::HerdrStatusObservation {
+        status: RuntimeMemberState::Blocked,
+        observed_at: at,
+        changed_at: at,
+        absent_since: None,
+    });
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(at),
+            herdr
+        ),
+        RuntimeMemberState::Blocked
+    );
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(at),
+            None
+        ),
+        RuntimeMemberState::Active
+    );
+    assert_eq!(
+        effective_activity(LaunchKind::Cli, RuntimeMemberState::Active, Some(at), herdr),
+        RuntimeMemberState::Active
+    );
+    assert_eq!(
+        effective_activity(LaunchKind::App, RuntimeMemberState::Active, Some(at), herdr),
+        RuntimeMemberState::Active
+    );
+    let later = "2027-01-01T00:00:01Z".parse().unwrap();
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(later),
+            herdr
+        ),
+        RuntimeMemberState::Active
+    );
+    let newer_poll = herdr.map(|mut status| {
+        status.observed_at = later;
+        status
+    });
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(at),
+            newer_poll
+        ),
+        RuntimeMemberState::Blocked
+    );
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Idle,
+            Some(later),
+            herdr
+        ),
+        RuntimeMemberState::Blocked
+    );
+}
+
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -1028,6 +1103,8 @@ mod tests {
             ordinal,
             name: AgentName::from_validated(name.to_owned()),
             herdr_agent: Some(crate::HerdrAgentName::new(name).expect("valid Herdr test name")),
+            agent_session: None,
+            foreground_pids: Vec::new(),
             outcome,
         };
         let observation = |members| HerdrEndpointObservation {
@@ -1119,6 +1196,8 @@ mod tests {
             ordinal: 0,
             name: AgentName::from_validated("canonical-member"),
             herdr_agent: Some(crate::HerdrAgentName::new("herdr-alias").expect("valid alias")),
+            agent_session: None,
+            foreground_pids: Vec::new(),
             outcome: HerdrPresenceOutcome::Visible,
         };
 
@@ -3086,6 +3165,7 @@ mod tests {
             degraded_ingest: false,
             member_counts: Default::default(),
             members: vec![crate::protocol::RuntimeMemberObservation {
+                herdr_status: None,
                 harness_sessions: Vec::new(),
                 team: "ax6-doctor".parse().expect("team"),
                 member: "blocked".parse().expect("member"),

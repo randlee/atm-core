@@ -470,6 +470,8 @@ pub struct RuntimeMemberObservation {
     pub team: TeamName,
     pub member: AgentName,
     pub state: RuntimeMemberState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
     #[serde(default)]
     pub revision: RosterStateRevision,
     #[serde(default)]
@@ -496,6 +498,78 @@ pub struct RuntimeMemberObservation {
     pub session_changed_by: Option<RuntimeObservationSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_changed_at: Option<IsoTimestamp>,
+}
+
+/// Selects activity without treating missing Herdr data as process death.
+#[must_use]
+pub fn effective_activity(
+    launch: crate::protocol::LaunchKind,
+    hook_state: crate::protocol::RuntimeMemberState,
+    hook_changed_at: Option<crate::types::IsoTimestamp>,
+    herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
+) -> crate::protocol::RuntimeMemberState {
+    if launch == crate::protocol::LaunchKind::Herdr {
+        herdr_status
+            .filter(|observation| observation.absent_since.is_none())
+            .map_or(hook_state, |observation| {
+                if hook_state == crate::protocol::RuntimeMemberState::Active
+                    && hook_changed_at
+                        .is_some_and(|changed_at| changed_at > observation.observed_at)
+                {
+                    hook_state
+                } else {
+                    observation.status
+                }
+            })
+    } else {
+        hook_state
+    }
+}
+
+/// Returns the transition time for the selected activity source.
+#[must_use]
+pub fn effective_activity_changed_at(
+    launch: crate::protocol::LaunchKind,
+    hook_state: crate::protocol::RuntimeMemberState,
+    hook_changed_at: Option<crate::types::IsoTimestamp>,
+    herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
+) -> Option<crate::types::IsoTimestamp> {
+    let hook_overrides = hook_state == crate::protocol::RuntimeMemberState::Active
+        && hook_changed_at
+            .zip(herdr_status.map(|status| status.observed_at))
+            .is_some_and(|(hook, herdr)| hook > herdr);
+    if launch == crate::protocol::LaunchKind::Herdr && !hook_overrides {
+        herdr_status
+            .filter(|status| status.absent_since.is_none())
+            .map(|status| status.changed_at)
+            .or(hook_changed_at)
+    } else {
+        hook_changed_at
+    }
+}
+
+/// Returns the start of a sufficiently observed Herdr absence for escalation only.
+#[must_use]
+pub fn herdr_absence_episode(
+    status: Option<atm_storage::contract::HerdrStatusObservation>,
+) -> Option<crate::types::IsoTimestamp> {
+    let status = status?;
+    let since = status.absent_since?;
+    ((status.observed_at.into_inner() - since.into_inner()).num_milliseconds()
+        >= 2 * crate::boundary::TASK_REMINDER_INTERVAL_MS)
+        .then_some(since)
+}
+
+impl RuntimeMemberObservation {
+    #[must_use]
+    pub fn effective_activity(&self) -> RuntimeMemberState {
+        let launch = self
+            .harness_sessions
+            .iter()
+            .find(|entry| entry.session_state == SessionState::Running)
+            .map_or(LaunchKind::Cli, |entry| entry.launch);
+        effective_activity(launch, self.state, self.state_changed_at, self.herdr_status)
+    }
 }
 
 /// Process-level daemon liveness state used by doctor and status queries.
@@ -898,6 +972,7 @@ mod tests {
             degraded_ingest: false,
             member_counts: RuntimeStatusCounts::default(),
             members: vec![RuntimeMemberObservation {
+                herdr_status: None,
                 harness_sessions: Vec::new(),
                 team: TeamName::from_validated("test-team"),
                 member: AgentName::from_validated("test-agent"),

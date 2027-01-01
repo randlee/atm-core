@@ -742,6 +742,17 @@ async fn sustained_listing_absence_becomes_offline_after_two_reminder_intervals_
     let (_root, runtime, fake, pump, store, keys, now) =
         build_task_only_pump(vec![HerdrAgentStatus::Idle], false);
     install_escalation_targets(&runtime, store.as_ref(), &keys, &["observer@ax5-task-only"]);
+    runtime.apply_roster_runtime_observations(
+        keys[0].team(),
+        &[
+            atm_core::protocol::RosterRuntimeObservationUpdate::observed(
+                keys[0].agent().clone(),
+                RuntimeMemberState::Active,
+                atm_core::protocol::RuntimeObservationSource::Heartbeat,
+                IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap(),
+            ),
+        ],
+    );
 
     pump.tick_once().await;
     *now.lock().expect("clock") =
@@ -754,7 +765,7 @@ async fn sustained_listing_absence_becomes_offline_after_two_reminder_intervals_
             .expect("first absent observation")
             .runtime
             .state,
-        RuntimeMemberState::Unknown
+        RuntimeMemberState::Active
     );
     assert!(
         daemon_mail_for(&runtime, keys[0].team(), atm_storage::roles::ROLE_TEAM_LEAD,)
@@ -772,7 +783,7 @@ async fn sustained_listing_absence_becomes_offline_after_two_reminder_intervals_
             .expect("pre-threshold observation")
             .runtime
             .state,
-        RuntimeMemberState::Unknown
+        RuntimeMemberState::Active
     );
 
     for timestamp in ["2030-01-01T00:02:01Z", "2030-01-01T00:03:01Z"] {
@@ -785,7 +796,17 @@ async fn sustained_listing_absence_becomes_offline_after_two_reminder_intervals_
         .roster_ephemeral_state(keys[0].team(), keys[0].agent())
         .expect("member observation")
         .runtime;
-    assert_eq!(observation.state, RuntimeMemberState::Offline);
+    assert_eq!(observation.state, RuntimeMemberState::Active);
+    assert_eq!(
+        atm_core::doctor::effective_activity(
+            atm_core::protocol::LaunchKind::Herdr,
+            observation.state,
+            observation.state_changed_at,
+            observation.herdr_status
+        ),
+        RuntimeMemberState::Active
+    );
+    assert!(atm_core::doctor::herdr_absence_episode(observation.herdr_status).is_some());
     assert_eq!(pump.stats().task_reminders, 0);
     assert_eq!(
         daemon_mail_for(&runtime, keys[0].team(), atm_storage::roles::ROLE_TEAM_LEAD,)
@@ -823,7 +844,7 @@ async fn dormant_offline_member_escalates_once_when_a_task_arrives() {
             .expect("offline observation")
             .runtime
             .state,
-        RuntimeMemberState::Offline
+        RuntimeMemberState::Unknown
     );
     assert!(
         daemon_mail_for(&runtime, key.team(), atm_storage::roles::ROLE_TEAM_LEAD)
@@ -905,7 +926,7 @@ async fn active_member_with_open_task_escalates_once_after_going_offline() {
             .expect("offline observation")
             .runtime
             .state,
-        RuntimeMemberState::Offline
+        RuntimeMemberState::Unknown
     );
     assert_eq!(
         daemon_mail_for(&runtime, key.team(), atm_storage::roles::ROLE_TEAM_LEAD)

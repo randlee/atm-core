@@ -302,6 +302,7 @@ fn project_member(
         team: team.clone(),
         member: agent.clone(),
         state: record.state,
+        herdr_status: record.herdr_status,
         revision: record.revision,
         availability: record.availability,
         last_observation_attempt_by: record.last_observation_attempt_by,

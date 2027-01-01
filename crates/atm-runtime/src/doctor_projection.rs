@@ -64,6 +64,7 @@ pub trait DoctorProjection: Send + Sync {
 #[derive(Clone)]
 pub struct StorageDoctorProjection {
     sender: tokio::sync::mpsc::Sender<DoctorJob>,
+    runtime: LocalServiceRuntime,
     endpoint_doctor: Arc<dyn HerdrEndpointDoctor>,
     reader_lanes: Option<ReaderPoolDoctorReport>,
     workers: Arc<DoctorWorkers>,
@@ -124,6 +125,7 @@ impl StorageDoctorProjection {
         }
         Ok(Self {
             sender,
+            runtime,
             endpoint_doctor,
             reader_lanes,
             workers: Arc::new(DoctorWorkers { handles }),
@@ -265,10 +267,29 @@ impl StorageDoctorProjection {
         .await
         {
             Ok(observations) => {
-                let findings = presence_findings_for_team(
+                let mut findings = presence_findings_for_team(
                     &observations,
                     scope.is_all_teams().then_some(&roster.team),
                 );
+                let runtime = self.runtime.roster_runtime_observations(&roster.team);
+                for presence in observations.iter().flat_map(|endpoint| &endpoint.members) {
+                    if let Some((_, record)) =
+                        runtime.iter().find(|(member, _)| *member == presence.name)
+                    {
+                        for difference in presence.disagreements(
+                            record.state,
+                            record.herdr_status,
+                            &record.harness_sessions.sessions,
+                        ) {
+                            findings.push(DoctorFinding {
+                                severity: DoctorSeverity::Warning,
+                                code: atm_error::ATM_WARNING_HERDR_MISMATCH,
+                                message: format!("{}@{} {difference}", presence.name, roster.team),
+                                remediation: Some("Inspect the ATM and Herdr observations; delivery remains available.".to_owned()),
+                            });
+                        }
+                    }
+                }
                 report
                     .herdr
                     .endpoints

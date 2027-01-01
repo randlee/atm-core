@@ -37,7 +37,7 @@ impl MembersCommand {
         let outcome = with_retained_roster_store(|roster_store| {
             team_admin::list_members_with_roster_store(roster_store, query)
         })?;
-        let mut runtime = match self.runtime_snapshot(&team, observability).await {
+        let (mut runtime, herdr) = match self.runtime_snapshot(&team, observability).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 tracing::warn!(
@@ -46,7 +46,7 @@ impl MembersCommand {
                     error = %error.downcast_ref::<sc_error::Error>().map_or_else(|| error.to_string(), atm_error::render),
                     "runtime status unavailable; emitting roster with explicit unavailable state"
                 );
-                unavailable_runtime_snapshot(&outcome)
+                (unavailable_runtime_snapshot(&outcome), Default::default())
             }
         };
         let fallback = unavailable_runtime_snapshot(&outcome);
@@ -67,7 +67,7 @@ impl MembersCommand {
                 "runtime response omitted roster members; marking them unavailable"
             );
         }
-        print_members_result(&outcome, Some(&runtime), json)
+        print_members_result(&outcome, Some(&runtime), &herdr, json)
     }
 
     fn build_query(&self) -> Result<MembersQuery> {
@@ -88,7 +88,7 @@ impl MembersCommand {
         &self,
         team: &TeamName,
         observability: &CliObservability,
-    ) -> Result<RuntimeStatusSnapshot> {
+    ) -> Result<(RuntimeStatusSnapshot, atm_core::doctor::HerdrDoctorReport)> {
         let (home_dir, current_dir) = resolve_command_runtime_context("members")?;
         let caller_team =
             atm_core::caller_context::read_cli_team_from_env_or_warn("atm::members::runtime");
@@ -110,11 +110,11 @@ impl MembersCommand {
             InvocationDir::new(&query.current_dir),
             AtmHomePath::new(&query.home_dir),
         )?;
-        composition
-            .doctor(query)
-            .await?
+        let report = composition.doctor(query).await?;
+        let snapshot = report
             .runtime_status
-            .ok_or_else(|| anyhow::anyhow!("daemon doctor response omitted runtime status"))
+            .ok_or_else(|| anyhow::anyhow!("daemon doctor response omitted runtime status"))?;
+        Ok((snapshot, report.herdr))
     }
 }
 
@@ -129,6 +129,7 @@ fn unavailable_runtime_snapshot(
             team: outcome.team.clone(),
             member: member.name.clone(),
             state: RuntimeMemberState::Unknown,
+            herdr_status: None,
             revision: Default::default(),
             availability: atm_core::protocol::RuntimeObservationAvailability::Unavailable,
             last_observation_attempt_by: None,
@@ -179,35 +180,14 @@ fn short_session_id_for_human(session_id: &atm_core::types::SessionId) -> String
 fn print_members_result(
     outcome: &atm_core::team_admin::MembersList,
     runtime: Option<&RuntimeStatusSnapshot>,
+    herdr: &atm_core::doctor::HerdrDoctorReport,
     json: bool,
 ) -> Result<()> {
     if json {
-        let mut value = serde_json::to_value(outcome)?;
-        if let Some(runtime) = runtime
-            && let Some(members) = value
-                .get_mut("members")
-                .and_then(serde_json::Value::as_array_mut)
-        {
-            for member in members {
-                let Some(name) = member.get("name").and_then(serde_json::Value::as_str) else {
-                    continue;
-                };
-                let Some(observation) = runtime.members.iter().find(|observation| {
-                    observation.team == outcome.team && observation.member.as_str() == name
-                }) else {
-                    continue;
-                };
-                let observation_value = serde_json::to_value(observation)?;
-                if let Some(fields) = observation_value.as_object() {
-                    for (key, field) in fields {
-                        if key != "team" && key != "member" {
-                            member[key] = field.clone();
-                        }
-                    }
-                }
-            }
-        }
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&members_json(outcome, runtime, herdr)?)?
+        );
         return Ok(());
     }
 
@@ -224,8 +204,27 @@ fn print_members_result(
             })
         });
         let runtime_text = render_runtime_observation(observation);
+        let identity_text = render_harness_identities(
+            observation.map_or(&[], |value| value.harness_sessions.as_slice()),
+            &atm_core::process::harness_process_status,
+        );
+        let disagreements = observation
+            .map(|observation| {
+                herdr.disagreements(
+                    &observation.member,
+                    observation.state,
+                    observation.herdr_status,
+                    &observation.harness_sessions,
+                )
+            })
+            .unwrap_or_default();
+        let disagreement_text = disagreements
+            .iter()
+            .map(|difference| format!(" [{difference}]"))
+            .collect::<String>();
+        let herdr_text = render_herdr_observation(herdr, observation);
         println!(
-            "  {} | type={} harness={} model={} home_dir={} live_cwd={} pane={}{}",
+            "  {} | type={} harness={} model={} home_dir={} live_cwd={} pane={}{}{}{}{}",
             member.name,
             empty_dash(&member.agent_type),
             member.harness,
@@ -234,9 +233,141 @@ fn print_members_result(
             empty_dash_opt(member.live_cwd.as_deref()),
             empty_dash_opt(member.tmux_pane_id.as_deref()),
             runtime_text,
+            identity_text,
+            disagreement_text,
+            herdr_text,
         );
     }
     Ok(())
+}
+
+fn render_herdr_observation(
+    herdr: &atm_core::doctor::HerdrDoctorReport,
+    observation: Option<&RuntimeMemberObservation>,
+) -> String {
+    let Some(observation) = observation.filter(|value| {
+        value
+            .harness_sessions
+            .iter()
+            .any(|entry| entry.launch == atm_core::protocol::LaunchKind::Herdr)
+    }) else {
+        return String::new();
+    };
+    let presence = herdr
+        .endpoints
+        .iter()
+        .flat_map(|endpoint| &endpoint.members)
+        .find(|presence| presence.name == observation.member);
+    let session = presence
+        .and_then(|presence| presence.agent_session.as_deref())
+        .unwrap_or("unknown");
+    let pids = presence
+        .filter(|presence| !presence.foreground_pids.is_empty())
+        .map_or_else(
+            || "unknown".to_owned(),
+            |presence| format!("{:?}", presence.foreground_pids),
+        );
+    format!(" herdr_session={session} herdr_foreground_pids={pids}")
+}
+
+fn members_json(
+    outcome: &atm_core::team_admin::MembersList,
+    runtime: Option<&RuntimeStatusSnapshot>,
+    herdr: &atm_core::doctor::HerdrDoctorReport,
+) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(outcome)?;
+    if let Some(runtime) = runtime
+        && let Some(members) = value
+            .get_mut("members")
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        for member in members {
+            let Some(name) = member
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some(observation) = runtime
+                .members
+                .iter()
+                .find(|entry| entry.team == outcome.team && entry.member.as_str() == name)
+            else {
+                continue;
+            };
+            if let Some(fields) = serde_json::to_value(observation)?.as_object() {
+                for (key, field) in fields {
+                    if key != "team" && key != "member" {
+                        member[key] = field.clone();
+                    }
+                }
+            }
+            member["effective_activity"] = serde_json::to_value(observation.effective_activity())?;
+            let disagreements = herdr.disagreements(
+                &observation.member,
+                observation.state,
+                observation.herdr_status,
+                &observation.harness_sessions,
+            );
+            if !disagreements.is_empty() {
+                member["herdr_disagreements"] = serde_json::json!(disagreements);
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn render_harness_identities(
+    sessions: &[atm_core::protocol::HarnessIdentity],
+    process_status: &dyn Fn(
+        &atm_core::protocol::HarnessIdentity,
+    ) -> atm_storage::contract::HarnessProcessStatus,
+) -> String {
+    use atm_core::protocol::{LaunchKind, SessionState};
+    use atm_storage::contract::HarnessProcessStatus;
+    if sessions.is_empty() {
+        return " identity=unknown".to_owned();
+    }
+    let running: Vec<_> = sessions
+        .iter()
+        .filter(|entry| entry.session_state == SessionState::Running)
+        .collect();
+    let duplicate = matches!(running.as_slice(), [first, _, ..] if first.launch != LaunchKind::App && process_status(first) == HarnessProcessStatus::Alive);
+    let mut rendered = if duplicate {
+        " identity=DUPLICATE".to_owned()
+    } else {
+        String::new()
+    };
+    for entry in sessions {
+        let state = if entry.session_state == SessionState::Ended {
+            "ended"
+        } else if entry.launch == LaunchKind::App && entry.pid.is_none() {
+            "no process (resumes on next message)"
+        } else if entry.launch == LaunchKind::App {
+            "running"
+        } else {
+            match process_status(entry) {
+                HarnessProcessStatus::Alive => "running",
+                HarnessProcessStatus::Gone => "ended",
+                HarnessProcessStatus::Unknown => "unknown",
+            }
+        };
+        let launch = match entry.launch {
+            LaunchKind::Herdr => "herdr",
+            LaunchKind::Cli => "cli",
+            LaunchKind::App => "app",
+        };
+        rendered.push_str(&format!(
+            " [session_state={state} launch={launch} pid={} product={} host={}]",
+            entry
+                .pid
+                .map_or_else(|| "-".to_owned(), |pid| pid.to_string()),
+            entry.product.as_deref().unwrap_or("-"),
+            entry.host.as_ref().map_or("-", |host| host.as_str())
+        ));
+    }
+    rendered
 }
 
 fn render_runtime_observation(observation: Option<&RuntimeMemberObservation>) -> String {
@@ -254,7 +385,7 @@ fn render_runtime_observation(observation: Option<&RuntimeMemberObservation>) ->
     }) else {
         return String::new();
     };
-    let state = serde_json::to_value(observation.state)
+    let state = serde_json::to_value(observation.effective_activity())
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned());
@@ -327,6 +458,39 @@ mod tests {
 
     use super::{MembersCommand, short_session_id_for_human};
     use crate::observability::CliObservability;
+
+    #[test]
+    fn identity_display_requires_positive_process_evidence_for_duplicate_or_running() {
+        use atm_storage::contract::HarnessProcessStatus::{Alive, Gone, Unknown};
+        let identity: atm_core::protocol::HarnessIdentity = serde_json::from_value(serde_json::json!({
+            "harness":"codex-cli", "pid":42, "session_id":"session-a", "session_state":"running", "launch":"herdr",
+            "product":"desktop-marker", "host":"host-a", "observed_at":"2027-01-01T00:00:00Z", "changed_at":"2027-01-01T00:00:00Z"
+        })).unwrap();
+        assert!(super::render_harness_identities(&[], &|_| Unknown).contains("identity=unknown"));
+        let running = super::render_harness_identities(std::slice::from_ref(&identity), &|_| Alive);
+        assert!(running.contains(
+            "session_state=running launch=herdr pid=42 product=desktop-marker host=host-a"
+        ));
+        assert!(
+            super::render_harness_identities(std::slice::from_ref(&identity), &|_| Gone)
+                .contains("session_state=ended")
+        );
+        assert!(
+            super::render_harness_identities(&[identity.clone(), identity.clone()], &|_| Alive)
+                .contains("identity=DUPLICATE")
+        );
+        assert!(
+            !super::render_harness_identities(&[identity.clone(), identity.clone()], &|_| Unknown)
+                .contains("DUPLICATE")
+        );
+        let mut app = identity;
+        app.launch = atm_core::protocol::LaunchKind::App;
+        app.pid = None;
+        assert!(
+            super::render_harness_identities(&[app], &|_| Unknown)
+                .contains("no process (resumes on next message)")
+        );
+    }
 
     struct Fixture {
         _tempdir: TempDir,

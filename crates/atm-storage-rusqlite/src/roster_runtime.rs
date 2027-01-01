@@ -182,6 +182,48 @@ fn apply_runtime_observation(
     update: &RosterRuntimeObservationUpdate,
     runtime: &mut RosterRuntimeObservation,
 ) -> RosterRuntimeMutationOutcome {
+    if update.source() == atm_storage::contract::RuntimeObservationSource::HerdrPoll {
+        let previous_state = runtime
+            .herdr_status
+            .map_or(runtime.state, |value| value.status);
+        let state_changed = update
+            .state()
+            .is_some_and(|status| status != previous_state);
+        if let Some(status) = update.state() {
+            let changed_at = runtime
+                .herdr_status
+                .filter(|previous| previous.status == status)
+                .map_or(update.observed_at(), |previous| previous.changed_at);
+            runtime.herdr_status = Some(atm_storage::contract::HerdrStatusObservation {
+                status,
+                observed_at: update.observed_at(),
+                changed_at,
+                absent_since: None,
+            });
+            runtime.revision = runtime.revision.next();
+        } else if update.is_herdr_absent() {
+            let previous = runtime.herdr_status;
+            runtime.herdr_status = Some(atm_storage::contract::HerdrStatusObservation {
+                status: previous.map_or(RuntimeMemberState::Unknown, |value| value.status),
+                observed_at: update.observed_at(),
+                changed_at: previous.map_or(update.observed_at(), |value| value.changed_at),
+                absent_since: Some(
+                    previous
+                        .and_then(|value| value.absent_since)
+                        .unwrap_or(update.observed_at()),
+                ),
+            });
+            runtime.revision = runtime.revision.next();
+        } else {
+            runtime.herdr_status = None;
+        }
+        return RosterRuntimeMutationOutcome {
+            agent: update.agent().clone(),
+            previous_state,
+            current: runtime.clone(),
+            state_changed,
+        };
+    }
     let previous_state = runtime.state;
     let state_changed = update.state().is_some_and(|next| next != runtime.state);
 
@@ -207,6 +249,66 @@ fn apply_runtime_observation(
         current: runtime.clone(),
         state_changed,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn herdr_polls_preserve_hook_state_and_track_actual_status_changes() {
+    use atm_storage::contract::{RosterRuntimeObservationUpdate, RuntimeObservationSource};
+    let member: atm_storage::AgentName = "member".parse().unwrap();
+    let first = "2027-01-01T00:00:00Z".parse().unwrap();
+    let second = "2027-01-01T00:00:01Z".parse().unwrap();
+    let third = "2027-01-01T00:00:02Z".parse().unwrap();
+    let mut runtime = RosterRuntimeObservation::default();
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::observed(
+            member.clone(),
+            RuntimeMemberState::Active,
+            RuntimeObservationSource::Heartbeat,
+            first,
+        ),
+        &mut runtime,
+    );
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(
+            member.clone(),
+            RuntimeMemberState::Idle,
+            first,
+        ),
+        &mut runtime,
+    );
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(
+            member.clone(),
+            RuntimeMemberState::Idle,
+            second,
+        ),
+        &mut runtime,
+    );
+    assert_eq!(runtime.state, RuntimeMemberState::Active);
+    assert_eq!(runtime.herdr_status.unwrap().observed_at, second);
+    assert_eq!(runtime.herdr_status.unwrap().changed_at, first);
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(
+            member.clone(),
+            RuntimeMemberState::Blocked,
+            third,
+        ),
+        &mut runtime,
+    );
+    assert_eq!(runtime.herdr_status.unwrap().changed_at, third);
+    assert_eq!(runtime.state, RuntimeMemberState::Active);
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_absent(member.clone(), third),
+        &mut runtime,
+    );
+    assert_eq!(runtime.herdr_status.unwrap().absent_since, Some(third));
+    assert_eq!(runtime.state, RuntimeMemberState::Active);
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(member, RuntimeMemberState::Blocked, third),
+        &mut runtime,
+    );
+    assert_eq!(runtime.herdr_status.unwrap().absent_since, None);
 }
 
 /// Hydrates the RAM roster mirror from the durable roster store.
@@ -896,8 +998,10 @@ mod tests {
 
         view.with_member_runtime_admission(&team, &agent, &mut |runtime| {
             let runtime = runtime.expect("member remains present");
-            assert_eq!(runtime.runtime.state, RuntimeMemberState::Blocked);
-            assert_eq!(runtime.runtime.state_changed_at, Some(blocked_at));
+            assert_eq!(runtime.runtime.state, RuntimeMemberState::Unknown);
+            let herdr = runtime.runtime.herdr_status.unwrap();
+            assert_eq!(herdr.status, RuntimeMemberState::Blocked);
+            assert_eq!(herdr.changed_at, blocked_at);
             let team_lock = state.team_lock(&team).expect("team lock");
             assert!(
                 team_lock.try_write().is_err(),
@@ -933,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_and_herdr_mutate_one_canonical_record_in_accepted_order() {
+    fn heartbeat_and_herdr_preserve_separate_state_in_accepted_order() {
         let durable = Arc::new(FakeDurableRoster::default());
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_AGENT);
@@ -979,14 +1083,20 @@ mod tests {
         );
         let current = &second[0].current;
         assert_eq!(second[0].previous_state, RuntimeMemberState::Active);
-        assert_eq!(current.state, RuntimeMemberState::Idle);
+        assert_eq!(current.state, RuntimeMemberState::Active);
+        assert_eq!(
+            current.herdr_status.unwrap().status,
+            RuntimeMemberState::Idle
+        );
         assert_eq!(current.revision.get(), 2);
         assert_eq!(
             current.last_observed_by,
-            Some(RuntimeObservationSource::HerdrPoll)
+            Some(RuntimeObservationSource::Heartbeat)
         );
-        assert_eq!(current.last_observed_at, Some(herdr_at));
-        assert_eq!(current.state_changed_at, Some(herdr_at));
+        assert_eq!(current.last_observed_at, Some(heartbeat_at));
+        assert_eq!(current.state_changed_at, Some(heartbeat_at));
+        assert_eq!(current.herdr_status.unwrap().observed_at, herdr_at);
+        assert_eq!(current.herdr_status.unwrap().changed_at, herdr_at);
         assert_eq!(
             current.harness_sessions.primary().unwrap().pid,
             Some(41),
@@ -1063,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn same_state_refreshes_observation_metadata_and_failed_poll_preserves_state() {
+    fn same_herdr_state_refreshes_poll_metadata_and_failed_poll_is_unknown() {
         let durable = Arc::new(FakeDurableRoster::default());
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_AGENT);
@@ -1098,8 +1208,14 @@ mod tests {
         );
         assert!(!refreshed[0].state_changed);
         assert_eq!(refreshed[0].current.revision.get(), 2);
-        assert_eq!(refreshed[0].current.last_observed_at, Some(refresh_at));
-        assert_eq!(refreshed[0].current.state_changed_at, Some(first_at));
+        assert_eq!(
+            refreshed[0].current.herdr_status.unwrap().observed_at,
+            refresh_at
+        );
+        assert_eq!(
+            refreshed[0].current.herdr_status.unwrap().changed_at,
+            first_at
+        );
         assert_eq!(first[0].current.state, refreshed[0].current.state);
 
         let failed = mirror.apply_runtime_observations(
@@ -1110,7 +1226,8 @@ mod tests {
                 failed_at,
             )],
         );
-        assert_eq!(failed[0].current.state, RuntimeMemberState::Idle);
+        assert_eq!(failed[0].current.state, RuntimeMemberState::Unknown);
+        assert_eq!(failed[0].current.herdr_status, None);
         assert_eq!(
             failed[0].current.revision.get(),
             2,
@@ -1118,18 +1235,14 @@ mod tests {
         );
         assert_eq!(
             failed[0].current.availability,
-            RuntimeObservationAvailability::Unavailable
+            RuntimeObservationAvailability::Unobserved
         );
         assert_eq!(
-            failed[0].current.last_observed_at,
-            Some(refresh_at),
-            "failed polls preserve the last successful observation"
+            failed[0].current.last_observed_at, None,
+            "failed Herdr polls cannot change hook observations"
         );
-        assert_eq!(
-            failed[0].current.last_observation_attempt_at,
-            Some(failed_at)
-        );
-        assert_eq!(failed[0].current.state_changed_at, Some(first_at));
+        assert_eq!(failed[0].current.last_observation_attempt_at, None);
+        assert_eq!(failed[0].current.state_changed_at, None);
     }
 
     #[test]

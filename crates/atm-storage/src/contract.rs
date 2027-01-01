@@ -690,13 +690,13 @@ impl RosterStateRevision {
 }
 
 /// The single ephemeral lifecycle record attached to a master-roster member.
-/// Source and timestamps describe accepted mutations; they do not grant one
-/// source precedence over another.
+/// Hook state and Herdr observations have independent ownership.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RosterRuntimeObservation {
     pub harness_sessions: MemberHarnessSessions,
     pub revision: RosterStateRevision,
     pub state: RuntimeMemberState,
+    pub herdr_status: Option<HerdrStatusObservation>,
     pub availability: RuntimeObservationAvailability,
     pub last_observation_attempt_by: Option<RuntimeObservationSource>,
     pub last_observation_attempt_at: Option<IsoTimestamp>,
@@ -706,6 +706,16 @@ pub struct RosterRuntimeObservation {
     pub last_active_at: Option<IsoTimestamp>,
     pub state_changed_by: Option<RuntimeObservationSource>,
     pub state_changed_at: Option<IsoTimestamp>,
+}
+
+/// Last successful Herdr poll, independent of hook-owned state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerdrStatusObservation {
+    pub status: RuntimeMemberState,
+    pub observed_at: IsoTimestamp,
+    pub changed_at: IsoTimestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent_since: Option<IsoTimestamp>,
 }
 
 /// One accepted-order mutation of a roster member's canonical runtime state.
@@ -718,9 +728,37 @@ pub struct RosterRuntimeObservationUpdate {
     availability: RuntimeObservationAvailability,
     source: RuntimeObservationSource,
     observed_at: IsoTimestamp,
+    herdr_absent: bool,
 }
 
 impl RosterRuntimeObservationUpdate {
+    /// Records Herdr activity without writing the hook-owned state.
+    #[must_use]
+    pub fn herdr_status(
+        agent: AgentName,
+        status: RuntimeMemberState,
+        observed_at: IsoTimestamp,
+    ) -> Self {
+        Self::observed(
+            agent,
+            status,
+            RuntimeObservationSource::HerdrPoll,
+            observed_at,
+        )
+    }
+
+    /// Records that a successful Herdr listing omitted this member.
+    #[must_use]
+    pub fn herdr_absent(agent: AgentName, observed_at: IsoTimestamp) -> Self {
+        let mut update = Self::unavailable(agent, RuntimeObservationSource::HerdrPoll, observed_at);
+        update.herdr_absent = true;
+        update
+    }
+
+    #[must_use]
+    pub fn is_herdr_absent(&self) -> bool {
+        self.herdr_absent
+    }
     /// Constructs one successful state observation. Successful observations
     /// are always fresh and advance the member revision when accepted.
     #[must_use]
@@ -736,6 +774,7 @@ impl RosterRuntimeObservationUpdate {
             availability: RuntimeObservationAvailability::Fresh,
             source,
             observed_at,
+            herdr_absent: false,
         }
     }
 
@@ -753,6 +792,7 @@ impl RosterRuntimeObservationUpdate {
             availability: RuntimeObservationAvailability::Unavailable,
             source,
             observed_at,
+            herdr_absent: false,
         }
     }
 

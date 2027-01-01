@@ -248,6 +248,11 @@ fn encode_request(op: HerdrOp<'_>) -> Result<Vec<u8>, HerdrError> {
             "method": "agent.get",
             "params": {"target": agent.to_string()},
         }),
+        HerdrOp::ProcessInfo { pane } => json!({
+            "id": "atm:pane:process_info",
+            "method": "pane.process_info",
+            "params": {"pane_id": pane},
+        }),
         HerdrOp::List => json!({
             "id": "atm:agent:list",
             "method": "agent.list",

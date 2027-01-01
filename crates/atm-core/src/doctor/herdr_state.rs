@@ -236,7 +236,63 @@ pub struct HerdrMemberPresence {
     /// v1.1.0 peer omits this additive v1.2.0 field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_agent: Option<crate::HerdrAgentName>,
+    /// Optional diagnostics; missing or malformed values are unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreground_pids: Vec<u32>,
     pub outcome: HerdrPresenceOutcome,
+}
+
+impl HerdrMemberPresence {
+    /// Compare observations without changing runtime identity, liveness or delivery.
+    #[must_use]
+    pub fn disagreements(
+        &self,
+        hook_state: crate::protocol::RuntimeMemberState,
+        herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
+        sessions: &[crate::protocol::HarnessIdentity],
+    ) -> Vec<String> {
+        use crate::protocol::{LaunchKind, RuntimeMemberState, SessionState};
+        if !matches!(self.outcome, HerdrPresenceOutcome::Visible) {
+            return Vec::new();
+        }
+        let Some(session) = sessions.iter().find(|entry| {
+            entry.launch == LaunchKind::Herdr && entry.session_state == SessionState::Running
+        }) else {
+            return Vec::new();
+        };
+        let mut differences = Vec::new();
+        if let Some(herdr) = herdr_status
+            && hook_state != RuntimeMemberState::Unknown
+            && herdr.status != RuntimeMemberState::Unknown
+            && herdr.status != hook_state
+        {
+            differences.push(format!(
+                "status: atm={} herdr={}",
+                serde_json::to_value(hook_state)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "unknown".to_owned()),
+                serde_json::to_value(herdr.status)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "unknown".to_owned())
+            ));
+        }
+        if let Some(herdr) = &self.agent_session
+            && session.session_id.as_ref() != herdr
+        {
+            differences.push(format!("session: atm={} herdr={herdr}", session.session_id));
+        }
+        if let Some(pid) = session.pid
+            && !self.foreground_pids.is_empty()
+            && !self.foreground_pids.contains(&pid)
+        {
+            differences.push(format!("pid: atm={pid} herdr={:?}", self.foreground_pids));
+        }
+        differences
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +392,75 @@ mod duration_millis {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comparisons_show_only_known_disagreements_without_changing_sessions() {
+        use super::{HerdrMemberPresence, HerdrPresenceOutcome};
+        use crate::protocol::{HarnessIdentity, RuntimeMemberState};
+        let identity: HarnessIdentity = serde_json::from_value(serde_json::json!({
+            "harness":"codex-cli", "pid":42, "session_id":"session-a", "session_state":"running", "launch":"herdr",
+            "observed_at":"2027-01-01T00:00:00Z", "changed_at":"2027-01-01T00:00:00Z"
+        })).unwrap();
+        let original = identity.clone();
+        let mut presence = HerdrMemberPresence {
+            ordinal: 0,
+            name: "member".parse().unwrap(),
+            herdr_agent: None,
+            agent_session: Some("session-a".into()),
+            foreground_pids: vec![42],
+            outcome: HerdrPresenceOutcome::Visible,
+        };
+        assert!(
+            presence
+                .disagreements(
+                    RuntimeMemberState::Active,
+                    None,
+                    std::slice::from_ref(&identity)
+                )
+                .is_empty()
+        );
+        let at = "2027-01-01T00:00:00Z".parse().unwrap();
+        let blocked = Some(atm_storage::contract::HerdrStatusObservation {
+            status: RuntimeMemberState::Blocked,
+            observed_at: at,
+            changed_at: at,
+            absent_since: None,
+        });
+        presence.agent_session = Some("session-b".into());
+        presence.foreground_pids = vec![99];
+        let differences = presence.disagreements(
+            RuntimeMemberState::Active,
+            blocked,
+            std::slice::from_ref(&identity),
+        );
+        assert_eq!(differences.len(), 3);
+        assert!(differences[0].contains("status: atm=active herdr=blocked"));
+        assert!(differences[1].contains("session: atm=session-a herdr=session-b"));
+        assert!(differences[2].contains("pid: atm=42 herdr=[99]"));
+        presence.agent_session = None;
+        presence.foreground_pids.clear();
+        assert!(
+            presence
+                .disagreements(
+                    RuntimeMemberState::Active,
+                    None,
+                    std::slice::from_ref(&identity)
+                )
+                .is_empty()
+        );
+        assert!(
+            presence
+                .disagreements(RuntimeMemberState::Active, None, &[])
+                .is_empty()
+        );
+        assert_eq!(identity, original);
+        let mut cli = identity.clone();
+        cli.launch = crate::protocol::LaunchKind::Cli;
+        assert!(
+            presence
+                .disagreements(RuntimeMemberState::Active, blocked, &[cli])
+                .is_empty()
+        );
+    }
     use std::path::Path;
 
     use super::{HerdrEndpointDisplay, HerdrEndpointDisplayRoot, HerdrVersion};
