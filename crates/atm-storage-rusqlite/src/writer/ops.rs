@@ -254,24 +254,29 @@ pub(crate) fn execute(
             team,
             member,
             registration,
-        } => {
-            let json = registration
-                .as_ref()
-                .map(|value| serialize_json(value, "roster session registration"))
-                .transpose()?;
-            connection
-                .execute(
-                    "UPDATE team_roster SET harness_session_json = ?3 WHERE team_name = ?1 AND agent_name = ?2",
-                    params![team.as_str(), member.as_str(), json],
-                )
-                .map(|updated| WriteOpResult::HarnessSessionStored(updated != 0))
-                .map_err(|error| sqlite_error(target, "failed to update roster session registration", error))
-        }
+        } => set_harness_session(connection, team, member, registration.as_ref(), target),
         WriteOp::RecordDiagnostics(events) => execute_diagnostic_batch(events, connection, target),
         WriteOp::PruneDiagnostics { now_unix_ms } => {
             execute_diagnostic_prune(*now_unix_ms, connection, target)
         }
     }
+}
+
+fn set_harness_session(
+    connection: &Connection,
+    team: &TeamName,
+    member: &AgentName,
+    registration: Option<&HarnessSessionRegistration>,
+    target: &SharedDbTarget,
+) -> Result<WriteOpResult, Error> {
+    let json = registration
+        .map(|value| serialize_json(value, "roster session registration"))
+        .transpose()?;
+    let sql = "UPDATE team_roster SET harness_session_json=?3 WHERE team_name=?1 AND agent_name=?2";
+    let n = connection
+        .execute(sql, params![team.as_str(), member.as_str(), json])
+        .map_err(|e| sqlite_error(target, "failed to update roster session registration", e))?;
+    Ok(WriteOpResult::HarnessSessionStored(n != 0))
 }
 
 fn execute_read_display_state_op(
