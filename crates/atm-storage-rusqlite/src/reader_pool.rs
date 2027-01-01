@@ -5,7 +5,6 @@
 //! Tokio callers only await bounded channels and oneshots: normal read fan-out
 //! never passes through a global blocking bridge.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
@@ -18,6 +17,7 @@ use rusqlite::{Connection, InterruptHandle};
 use sc_error::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::bounded_submit::{DequeueSignal, SubmitError, submit_bounded};
 use crate::shared_db::SharedDbTarget;
 use crate::shared_db_reader_lanes::open_read_connection_for_target;
 
@@ -87,33 +87,6 @@ pub struct ReaderLaneMetricsSnapshot {
     pub retired_replaced_workers: u64,
     pub quarantine_exhausted_rejections: u64,
     pub pool_size: usize,
-}
-
-/// Backend-neutral value export for reader diagnostics. Lanes are keyed by
-/// name so a future lane can join without changing this public value shape.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReaderLanesMetricsSnapshot {
-    lanes: BTreeMap<&'static str, ReaderLaneMetricsSnapshot>,
-}
-
-impl ReaderLanesMetricsSnapshot {
-    pub(crate) fn from_lanes(lanes: impl IntoIterator<Item = ReaderLaneMetricsSnapshot>) -> Self {
-        Self {
-            lanes: lanes
-                .into_iter()
-                .map(|snapshot| (snapshot.lane, snapshot))
-                .collect(),
-        }
-    }
-
-    #[must_use]
-    pub fn lane(&self, name: &str) -> Option<&ReaderLaneMetricsSnapshot> {
-        self.lanes.get(name)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &ReaderLaneMetricsSnapshot)> {
-        self.lanes.iter().map(|(&name, snapshot)| (name, snapshot))
-    }
 }
 
 #[derive(Debug)]
@@ -268,6 +241,7 @@ struct PoolInner {
     next_worker_id: AtomicUsize,
     next_request: AtomicUsize,
     tool_class_slots: Arc<Semaphore>,
+    tool_class_release: Arc<DequeueSignal>,
     metrics: Arc<ReaderLaneMetrics>,
     #[cfg(test)]
     deadline_policy: Mutex<Option<Duration>>,
@@ -307,6 +281,7 @@ struct WorkerState {
     status: AtomicUsize,
     active: AtomicBool,
     active_request: AtomicUsize,
+    dequeue: DequeueSignal,
 }
 
 struct WorkerReservation {
@@ -316,11 +291,23 @@ struct WorkerReservation {
     state: Arc<WorkerState>,
 }
 
+struct ToolClassPermit {
+    permit: Option<OwnedSemaphorePermit>,
+    release: Arc<DequeueSignal>,
+}
+
+impl Drop for ToolClassPermit {
+    fn drop(&mut self) {
+        drop(self.permit.take());
+        self.release.notify();
+    }
+}
+
 struct Request {
     id: RequestId,
     queued_at: Instant,
     deadline: Instant,
-    _tool_class_slot: Option<OwnedSemaphorePermit>,
+    _tool_class_slot: Option<ToolClassPermit>,
     run: Box<ReaderJob>,
 }
 
@@ -391,6 +378,7 @@ impl ReaderPool {
             next_worker_id: AtomicUsize::new(config.pool_size.get()),
             next_request: AtomicUsize::new(0),
             tool_class_slots: Arc::new(Semaphore::new(config.tool_class_max_in_flight)),
+            tool_class_release: Arc::new(DequeueSignal::new()),
             metrics: Arc::new(ReaderLaneMetrics::new(lane, config.pool_size.get())),
             #[cfg(test)]
             deadline_policy: Mutex::new(None),
@@ -450,14 +438,26 @@ impl ReaderPool {
         .map_err(|_| ReadLaneError::Unavailable {
             message: "tool read capacity closed".to_owned(),
         })?;
-        self.submit_with_class_at(expires_at, deadline, Some(permit), operation)
-            .await
+        self.submit_with_class_at(
+            expires_at,
+            deadline,
+            Some(self.tool_class_permit(permit)),
+            operation,
+        )
+        .await
+    }
+
+    fn tool_class_permit(&self, permit: OwnedSemaphorePermit) -> ToolClassPermit {
+        ToolClassPermit {
+            permit: Some(permit),
+            release: Arc::clone(&self.inner.tool_class_release),
+        }
     }
 
     async fn submit_with_class<T, F>(
         &self,
         deadline: Duration,
-        tool_class_slot: Option<OwnedSemaphorePermit>,
+        tool_class_slot: Option<ToolClassPermit>,
         operation: F,
     ) -> Result<T, ReadLaneError>
     where
@@ -473,7 +473,7 @@ impl ReaderPool {
         &self,
         expires_at: Instant,
         deadline: Duration,
-        tool_class_slot: Option<OwnedSemaphorePermit>,
+        tool_class_slot: Option<ToolClassPermit>,
         operation: F,
     ) -> Result<T, ReadLaneError>
     where
@@ -563,7 +563,9 @@ impl ReaderPool {
     {
         let deadline = self.deadline_budget(deadline);
         let expires_at = deadline_at(deadline)?;
+        let signal = &self.inner.tool_class_release;
         let permit = loop {
+            let generation = signal.generation();
             match Arc::clone(&self.inner.tool_class_slots).try_acquire_owned() {
                 Ok(permit) => break permit,
                 Err(tokio::sync::TryAcquireError::Closed) => {
@@ -575,11 +577,16 @@ impl ReaderPool {
                     return Err(deadline_expired("waiting for tool read capacity", deadline));
                 }
                 Err(tokio::sync::TryAcquireError::NoPermits) => {
-                    thread::park_timeout(Duration::from_millis(2));
+                    signal.wait_for_change(generation, expires_at);
                 }
             }
         };
-        self.submit_blocking_with_class_at(expires_at, deadline, Some(permit), operation)
+        self.submit_blocking_with_class_at(
+            expires_at,
+            deadline,
+            Some(self.tool_class_permit(permit)),
+            operation,
+        )
     }
 
     /// Submits a synchronous compatibility read through the shared pool.
@@ -634,7 +641,7 @@ impl ReaderPool {
         &self,
         expires_at: Instant,
         deadline: Duration,
-        tool_class_slot: Option<OwnedSemaphorePermit>,
+        tool_class_slot: Option<ToolClassPermit>,
         operation: F,
     ) -> Result<T, ReadLaneError>
     where
@@ -655,6 +662,17 @@ impl ReaderPool {
             }),
         };
         self.enqueue_request(&reservation, request, expires_at, deadline)?;
+        self.wait_for_blocking_response(response, reservation, request_id, expires_at, deadline)
+    }
+
+    fn wait_for_blocking_response<T>(
+        &self,
+        response: mpsc::Receiver<Result<T, ReadLaneError>>,
+        reservation: WorkerReservation,
+        request_id: RequestId,
+        expires_at: Instant,
+        deadline: Duration,
+    ) -> Result<T, ReadLaneError> {
         response
             .recv_timeout(expires_at.saturating_duration_since(Instant::now()))
             .map_err(|error| match error {
@@ -672,37 +690,36 @@ impl ReaderPool {
     fn enqueue_request(
         &self,
         reservation: &WorkerReservation,
-        mut request: Request,
+        request: Request,
         expires_at: Instant,
         deadline: Duration,
     ) -> Result<(), ReadLaneError> {
         let metrics = &self.inner.metrics;
-        loop {
-            metrics.queue_depth.fetch_add(1, Ordering::Relaxed);
-            match reservation.sender.try_send(WorkerMessage::Request(request)) {
-                Ok(()) => return Ok(()),
-                Err(tokio::sync::mpsc::error::TrySendError::Full(WorkerMessage::Request(
-                    returned,
-                ))) => {
-                    metrics.queue_depth.fetch_sub(1, Ordering::Relaxed);
-                    if Instant::now() >= expires_at {
-                        metrics.expired_in_queue.fetch_add(1, Ordering::Relaxed);
-                        return Err(deadline_expired("waiting in queue", deadline));
-                    }
-                    request = returned;
-                    thread::park_timeout(Duration::from_millis(2));
-                }
-                Err(tokio::sync::mpsc::error::TrySendError::Full(WorkerMessage::Shutdown)) => {
-                    unreachable!("reader submissions never send a shutdown message")
-                }
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                    metrics.queue_depth.fetch_sub(1, Ordering::Relaxed);
-                    return Err(ReadLaneError::Unavailable {
-                        message: "reader worker stopped".to_owned(),
-                    });
+        metrics.queue_depth.fetch_add(1, Ordering::Relaxed);
+        let Err(error) = submit_bounded(
+            &reservation.sender,
+            &reservation.state.dequeue,
+            WorkerMessage::Request(request),
+            expires_at,
+        ) else {
+            return Ok(());
+        };
+        metrics.queue_depth.fetch_sub(1, Ordering::Relaxed);
+        Err(match error {
+            SubmitError::Saturated(_) => {
+                metrics.saturated.fetch_add(1, Ordering::Relaxed);
+                ReadLaneError::Saturated {
+                    reason: "bounded reader queue is full",
                 }
             }
-        }
+            SubmitError::DeadlineExpired(_) => {
+                metrics.expired_in_queue.fetch_add(1, Ordering::Relaxed);
+                deadline_expired("waiting in queue", deadline)
+            }
+            SubmitError::Closed(_) => ReadLaneError::Unavailable {
+                message: "reader worker stopped".to_owned(),
+            },
+        })
     }
 
     fn reserve_worker(&self) -> Result<WorkerReservation, ReadLaneError> {
@@ -797,6 +814,7 @@ impl PoolInner {
             status: AtomicUsize::new(WorkerStatus::Ready as usize),
             active: AtomicBool::new(false),
             active_request: AtomicUsize::new(RequestId::NONE),
+            dequeue: DequeueSignal::new(),
         });
         let weak = Arc::downgrade(self);
         let worker_state = Arc::clone(&state);
@@ -1084,6 +1102,7 @@ fn run_worker(
     metrics: Arc<ReaderLaneMetrics>,
 ) -> bool {
     while let Some(message) = receiver.blocking_recv() {
+        state.dequeue.notify();
         let WorkerMessage::Request(request) = message else {
             return false;
         };
@@ -1200,6 +1219,85 @@ mod tests {
             ReaderPoolConfig::shared_defaults().request_deadline,
             expected,
         );
+    }
+
+    #[test]
+    fn expired_submission_to_full_worker_queue_is_saturated() {
+        let pool = test_pool(test_config(1, 1, Duration::from_millis(20), 1));
+        let mut reservation = pool.reserve_worker().expect("reader worker");
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        assert!(sender.try_send(WorkerMessage::Shutdown).is_ok());
+        reservation.sender = sender;
+        let expires_at = Instant::now();
+        let request = Request {
+            id: RequestId::next(&pool.inner.next_request),
+            queued_at: expires_at,
+            deadline: expires_at,
+            _tool_class_slot: None,
+            run: Box::new(|_, _, _| panic!("saturated request must not execute")),
+        };
+        let error = pool
+            .enqueue_request(&reservation, request, expires_at, Duration::ZERO)
+            .expect_err("the worker queue is full");
+        assert!(matches!(
+            error,
+            atm_storage::ReadLaneError::Saturated { .. }
+        ));
+    }
+
+    #[test]
+    fn unanswered_blocking_read_returns_the_typed_deadline() {
+        let pool = test_pool(test_config(1, 1, Duration::from_millis(20), 1));
+        let reservation = pool.reserve_worker().expect("reader worker");
+        let (_reply, response) = mpsc::sync_channel::<Result<(), atm_storage::ReadLaneError>>(1);
+        let id = RequestId::next(&pool.inner.next_request);
+        let error = pool
+            .wait_for_blocking_response(response, reservation, id, Instant::now(), Duration::ZERO)
+            .expect_err("unanswered request must expire");
+        assert_eq!(
+            error,
+            super::deadline_expired("waiting in queue", Duration::ZERO)
+        );
+        assert_eq!(pool.metrics().expired_in_queue, 1);
+    }
+
+    #[tokio::test]
+    async fn saturated_tool_capacity_leaves_a_mailbox_worker_available() {
+        let pool = test_pool(test_config(2, 2, Duration::from_millis(20), 1));
+        let tool_pool = pool.clone();
+        let (started, observed_start) = tokio::sync::oneshot::channel();
+        let (release, proceed) = mpsc::channel();
+        let active_tool = tokio::task::spawn_blocking(move || {
+            tool_pool.submit_tool_blocking(HANG_GUARD, move |_, _| {
+                started.send(()).expect("signal tool start");
+                proceed.recv_timeout(HANG_GUARD).expect("release tool");
+                Ok(())
+            })
+        });
+        tokio::time::timeout(HANG_GUARD, observed_start)
+            .await
+            .expect("tool starts")
+            .expect("start signal");
+        let error =
+            tokio::time::timeout(HANG_GUARD, pool.submit_tool(Duration::ZERO, |_, _| Ok(())))
+                .await
+                .expect("capacity rejection returns")
+                .expect_err("tool capacity is full");
+        assert_eq!(
+            error,
+            super::deadline_expired("waiting for tool read capacity", Duration::ZERO)
+        );
+        let answer = tokio::time::timeout(HANG_GUARD, pool.submit(HANG_GUARD, |_, _| Ok(42)))
+            .await
+            .expect("mailbox read finishes")
+            .expect("mailbox capacity is available");
+        assert_eq!(answer, 42);
+        release.send(()).expect("release tool before joining");
+        tokio::time::timeout(HANG_GUARD, active_tool)
+            .await
+            .expect("tool completes")
+            .expect("join tool submitter")
+            .expect("tool read succeeds");
     }
 
     #[test]

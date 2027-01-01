@@ -263,14 +263,9 @@ impl AsyncMessageSearchStore for SqliteMessageSearchStore {
         query: MessageSearchQuery,
         deadline: SearchDeadline,
     ) -> Result<MessageSearchPage, Error> {
-        tokio::time::timeout(
-            deadline.remaining(),
-            self.db.submit_search_async(query, deadline.remaining()),
-        )
-        .await
-        .map_err(|_| {
-            atm_error::atm_daemon_unavailable_default("search reader lane exceeded its deadline")
-        })?
+        self.db
+            .submit_search_async(query, deadline.remaining())
+            .await
     }
 }
 
@@ -512,14 +507,20 @@ fn decode_workflow_metadata(
     match (snapshot, applied_tags_json, effective_tags_json) {
         (None, None, None) => Ok(None),
         (Some(snapshot), Some(applied), Some(effective)) => {
+            let instance_tags: Vec<atm_storage::InstanceTag> =
+                serde_json::from_str(tags_json.as_deref().unwrap_or("[]")).map_err(|error| {
+                    atm_error::atm_mailbox_read_failed(format!(
+                        "stored instance tags are invalid: {error}"
+                    ))
+                })?;
             let tag_provenance = decode_tag_provenance(
-                tags_json,
+                &instance_tags,
                 template_type,
                 content_format,
-                schema_json,
+                schema_json.as_deref().unwrap_or("{}"),
                 &snapshot,
-                applied,
-                effective,
+                &applied,
+                &effective,
             )?;
             Ok(Some(StoredWorkflowMetadata {
                 snapshot,
@@ -563,37 +564,30 @@ fn decode_workflow_snapshot(
     }
 }
 
-fn decode_tag_provenance(
-    tags_json: Option<String>,
+pub(crate) fn decode_tag_provenance(
+    instance_tags: &[atm_storage::InstanceTag],
     template_type: Option<&str>,
     content_format: Option<&str>,
-    schema_json: Option<String>,
+    schema_json: &str,
     snapshot: &WorkflowSnapshot,
-    applied: String,
-    effective: String,
+    applied: &str,
+    effective: &str,
 ) -> Result<atm_storage::MessageTagProvenance, Error> {
-    let instance_tags: Vec<atm_storage::InstanceTag> =
-        serde_json::from_str(&tags_json.unwrap_or_else(|| "[]".to_owned())).map_err(|error| {
-            atm_error::atm_mailbox_read_failed(format!("stored instance tags are invalid: {error}"))
-        })?;
     let applied_template_tags: Vec<TemplateTag> =
-        serde_json::from_str(&applied).map_err(|error| {
+        serde_json::from_str(applied).map_err(|error| {
             atm_error::atm_mailbox_read_failed(format!("stored applied tags are invalid: {error}"))
         })?;
     let effective_tags: Vec<atm_storage::EffectiveTag> =
-        serde_json::from_str(&effective).map_err(|error| {
+        serde_json::from_str(effective).map_err(|error| {
             atm_error::atm_mailbox_read_failed(format!(
                 "stored effective tags are invalid: {error}"
             ))
         })?;
-    let frontmatter: TemplateFrontmatter =
-        serde_json::from_str(schema_json.as_deref().unwrap_or("{}")).map_err(|error| {
-            atm_error::atm_mailbox_read_failed(format!(
-                "stored template metadata is invalid: {error}"
-            ))
-        })?;
+    let frontmatter: TemplateFrontmatter = serde_json::from_str(schema_json).map_err(|error| {
+        atm_error::atm_mailbox_read_failed(format!("stored template metadata is invalid: {error}"))
+    })?;
     let expected = atm_storage::DecomposedMessageAdmission::expected_tag_provenance_for(
-        &instance_tags,
+        instance_tags,
         &frontmatter.template_tags,
         template_type,
         content_format,

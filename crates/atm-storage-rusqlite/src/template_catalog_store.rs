@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use atm_storage::{
     DecomposedMessageAdmission, DecomposedMessageAdmissionOutcome, DecomposedMessageRecord,
-    EffectiveTag, MergedVarsJson, MessageTagProvenance, StoredTemplate, TemplateCatalogStore,
-    TemplateFirstSeen, TemplateListFilter, TemplateOutputFormat, TemplateRegistration,
-    TemplateRegistrationOutcome, TemplateSummary, WorkflowAdmission, WorkflowIteration,
-    WorkflowScopeId, WorkflowScopeKind, WorkflowSnapshot, WorkflowStage, WorkflowState,
-    WorkflowTransition,
+    MergedVarsJson, StoredTemplate, TemplateCatalogStore, TemplateFirstSeen, TemplateListFilter,
+    TemplateOutputFormat, TemplateRegistration, TemplateRegistrationOutcome, TemplateSummary,
+    WorkflowAdmission, WorkflowIteration, WorkflowScopeId, WorkflowScopeKind, WorkflowSnapshot,
+    WorkflowStage, WorkflowState, WorkflowTransition,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::search_store::decode_tag_provenance;
 use crate::shared_db::{SharedDb, deserialize_json};
 use sc_lint_attributes::sc_lint;
 
@@ -91,22 +91,28 @@ fn decode_decomposed_message(
             ));
         }
     };
-    let tag_provenance = decode_tag_provenance(
-        &tags,
-        content_format.as_deref(),
-        template_type.as_deref(),
-        workflow_snapshot.as_ref(),
-        applied_tags_json,
-        effective_tags_json,
-        &schema_json,
-    )?;
-    let workflow = match (workflow_snapshot, tag_provenance) {
-        (Some(snapshot), Some(tag_provenance)) => Some(WorkflowAdmission {
-            snapshot,
-            tag_provenance,
-        }),
-        (None, None) => None,
-        _ => unreachable!("decoded workflow fields are paired"),
+    let workflow = match (workflow_snapshot, applied_tags_json, effective_tags_json) {
+        (Some(snapshot), Some(applied), Some(effective)) => {
+            let tag_provenance = decode_tag_provenance(
+                &tags,
+                template_type.as_deref(),
+                content_format.as_deref(),
+                &schema_json,
+                &snapshot,
+                &applied,
+                &effective,
+            )?;
+            Some(WorkflowAdmission {
+                snapshot,
+                tag_provenance,
+            })
+        }
+        (None, None, None) => None,
+        _ => {
+            return Err(atm_error::atm_mailbox_read_failed(
+                "stored decomposed tag provenance is incomplete",
+            ));
+        }
     };
     Ok(DecomposedMessageRecord {
         key: key.clone(),
@@ -117,50 +123,6 @@ fn decode_decomposed_message(
         content_format,
         workflow,
     })
-}
-
-fn decode_tag_provenance(
-    tags: &[atm_storage::InstanceTag],
-    content_format: Option<&str>,
-    template_type: Option<&str>,
-    workflow_snapshot: Option<&WorkflowSnapshot>,
-    applied_tags_json: Option<String>,
-    effective_tags_json: Option<String>,
-    schema_json: &str,
-) -> Result<Option<MessageTagProvenance>, Error> {
-    match (workflow_snapshot, applied_tags_json, effective_tags_json) {
-        (Some(snapshot), Some(applied_tags_json), Some(effective_tags_json)) => {
-            let applied_template_tags =
-                deserialize_json(&applied_tags_json, "applied template tags")?;
-            let effective_tags: Vec<EffectiveTag> =
-                deserialize_json(&effective_tags_json, "effective tags")?;
-            let frontmatter: atm_storage::TemplateFrontmatter =
-                deserialize_json(schema_json, "template frontmatter")?;
-            let expected = DecomposedMessageAdmission::expected_tag_provenance_for(
-                tags,
-                &frontmatter.template_tags,
-                template_type,
-                content_format,
-                snapshot,
-            )?;
-            if expected.applied_template_tags != applied_template_tags
-                || expected.effective_tags != effective_tags
-            {
-                return Err(atm_error::atm_mailbox_read_failed(
-                    "stored decomposed tag provenance does not match its immutable admission inputs",
-                ));
-            }
-            Ok(Some(MessageTagProvenance {
-                applied_template_tags,
-                effective_tags,
-                ..expected
-            }))
-        }
-        (None, None, None) => Ok(None),
-        _ => Err(atm_error::atm_mailbox_read_failed(
-            "stored decomposed tag provenance is incomplete",
-        )),
-    }
 }
 
 impl SqliteTemplateCatalogStore {
