@@ -1,0 +1,13 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 3: verify atm-phase-by.12-.16 at frozen head; independent lint, test and static flaky-test review",
+    "sc-lint production totals: atm 10394, atm-core 23615, atm-daemon-bootstrap 6817, atm-http-runtime 12672, atm-storage 7658; crate-wide limits not configured (1000 is per file)"
+  ],
+  "frozen_head": "1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Rust QA: 0 findings; just lint 39 steps and just test 5 steps passed. Flaky-test QA: 0 findings. Static fix verification confirms .12-.16 fixed; each closed at 1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35. No new findings, ceremony drops, or blast triage."
+}
