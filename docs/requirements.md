@@ -118,6 +118,9 @@ Approved additive CLI feature for the Phase `BK` line (section 23, 24):
 - `atm hook register|disable|list`
 - `atm cron start|end|list`
 
+Approved additive CLI feature for the Phase `BY` line:
+- `atm register`
+
 The system must preserve the retained command behavior unless these
 requirements explicitly retire or change it.
 
@@ -230,6 +233,11 @@ Satisfied by:
 
 - `REQ-P-RUNTIME-001` Production ATM commands must connect to the daemon and
   auto-start it when absent.
+
+  Phase BY exception (ADR-071): `atm register` never starts the daemon. It
+  returns a typed unavailable error when no daemon answers; the SessionStart
+  hook ignores a nonzero exit. An API older than 1.19.0 or an absent roster
+  row produces a warning and a successful exit.
 
 - `REQ-P-RUNTIME-002` Daemon singleton is ATM daemon requirement `#1`:
   exactly one `atm-daemon` process may exist per OS account per host. (Rand,
@@ -460,6 +468,10 @@ Satisfied by:
 
 - `REQ-P-PLATFORM-002` Feature parity across supported operating systems is a
   release requirement, not a best-effort goal.
+
+  ADR-071 exception: direct Claude socket delivery is Unix-only. Windows
+  returns a typed unsupported result and uses the logged configured fallback.
+  Codex queue delivery is supported on macOS, Linux and Windows.
 
   Required behavior:
   - every retained ATM feature required for `1.0` must work on every supported
@@ -927,11 +939,19 @@ Required config fields:
   the caller-context matrix
 
 Supported optional config fields:
+- global `$HOME/.atm.toml` `[claude_socket].enabled` and
+  `[codex_queue].enabled` independently select direct delivery and default to
+  true; `[codex].binary_path` optionally selects the Codex executable. The
+  pure `DirectSessionConfig` parser is shared by daemon-bootstrap at startup
+  and CLI doctor. Changes take effect when the daemon restarts (ADR-071).
 - `[atm].team_members`
 - `[atm].aliases` is retired (below, and `REQ-ROSTER-NAME-007/008`): atm
   ignores it except for the doctor pane-alias diagnostic
 
 Runtime caller-context rules:
+- Phase BY exceptions to the rules below are the Running-session lookup and
+  restricted unregistered send in §4.1. The latter alone may use the target
+  team or repo `default_team` when neither `ATM_TEAM` nor `--team` supplies it.
 - repo-local `.atm.toml` `[atm].identity` and the legacy top-level `identity`
   key are not valid runtime identity fallback for the retained multi-agent ATM
   model
@@ -948,12 +968,13 @@ Runtime caller-context rules:
 - runtime caller team for commands that require it must come from:
   - explicit command override when supported
   - `ATM_TEAM`
-- caller-owned CLI commands must resolve identity before daemon dispatch; if no
+- Except for the Phase BY session lookup and restricted unregistered send,
+  caller-owned CLI commands must resolve identity before daemon dispatch; if no
   valid identity exists, the CLI must fail locally and must not contact the
   daemon
-- caller-owned CLI commands must resolve required caller team before daemon
-  dispatch; if no valid required caller team exists, the CLI must fail locally
-  and must not contact the daemon
+- Except for those same Phase BY paths, caller-owned CLI commands must resolve
+  required caller team before daemon dispatch; if no valid required caller team
+  exists, the CLI must fail locally and must not contact the daemon
 - daemon-backed caller-owned request DTOs must carry resolved caller identity
   as required request data
 - daemon-backed caller-owned request DTOs must carry resolved caller team as
@@ -1185,7 +1206,8 @@ The full permutation matrix and its test mapping live in
 
 ### 3.4 Claude Settings Resolution
 
-The system must resolve Claude settings for file-reference policy checks.
+The system must resolve Claude settings for file-reference policy checks and,
+for `atm register` and doctor, the `crossSessionInbound` value (ADR-071).
 
 Resolution order:
 1. explicit settings path override when provided internally
@@ -1244,6 +1266,20 @@ Caller context means:
 
 Global caller-context rules:
 
+- Phase BY (ADR-071) adds a local daemon lookup for a Running harness session
+  when `ATM_IDENTITY` is absent. `ATM_TEAM` alone is not identity; when set it
+  must match a resolved session's team or the CLI returns an identity conflict.
+  No ancestry check selects a caller. The daemon does not read its own ambient
+  identity or team.
+- For `atm send` only, an unregistered harness with a session ID can identify
+  as `unregistered@<team>`. Team precedence is `ATM_TEAM`, `--team`, qualified
+  recipient team, then repo `default_team`; no team or session ID is an error.
+  The daemon accepts only one plain message to that team's lead, with at most
+  ten per session until registration. The send-only typed session carrier is
+  not `ActivityObservation`. Task operations, ack requests and thread replies
+  are refused by the daemon; the CLI refuses attachments and fan-out before
+  staging. The daemon adds the session and host to the message body (ADR-071).
+
 - repo-local `.atm.toml` `[atm].identity` and legacy top-level `identity` are
   not valid runtime caller identity
 - repo-local `.atm.toml` `[atm].default_team` is not valid runtime caller team
@@ -1261,9 +1297,13 @@ Global caller-context rules:
 
 ### 4.1 Caller-Context Matrix
 
+For commands participating in the Phase BY lookup above, a Running registered
+session may supply missing caller context; the ambient sources in this table
+describe the existing explicit and environment inputs.
+
 | Command | Caller identity required | Caller identity may come from | Caller team required | Caller team may come from | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `atm send` | Yes | `--as`, else `--chat-id`, else `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | `--as`/`--chat-id` select caller context; target recipient/team are not caller context; the shipped CLI has no `--from` caller override |
+| `atm send` | Yes | ambient identity, else Running registered session, else restricted `unregistered` sender | Yes | caller team; for unregistered: `ATM_TEAM`, `--team`, recipient team, repo default | `--as`/`--chat-id` do not grant a different mutating sender; the unregistered path is lead-only (ADR-071) |
 | `atm peek` | Yes | `--as`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | inspection-only; `--from` remains a sender filter |
 | `atm read` | Yes | `--as`, else `--chat-id`, else `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | owner-only mutating read path |
 | `atm ack` | Yes | `ATM_CHAT_ID`, else qualified `ATM_IDENTITY`, else `ATM_IDENTITY` | Yes | `--team`, else `ATM_TEAM` | reply target preserves the received full source address |
@@ -1277,6 +1317,7 @@ Global caller-context rules:
 | `atm teams backup` | Yes | `ATM_IDENTITY` | Yes | `ATM_TEAM` | positional `team` is the backup target, not caller team |
 | `atm teams restore` | Yes | `ATM_IDENTITY` | Yes | `ATM_TEAM` | positional `team` is the restore target, not caller team |
 | `atm doctor` | No | not required | No | optional `--team` only | diagnostic scope is optional; `ATM_IDENTITY` / `ATM_TEAM` visibility may be reported but are not required inputs |
+| `atm register` | Yes | `ATM_IDENTITY` | Yes | `ATM_TEAM` | SessionStart or agent-invoked registration; no `--as` or `--team` |
 
 ### 4.2 Command-Specific Notes
 
@@ -2415,6 +2456,8 @@ The initial doctor implementation must cover:
 - blocked runtime episode escalation and retry behavior
 - daemon and per-team escalation recipient configuration and effective-source
   reporting
+- direct-session readiness: Claude inbound acceptance, and the Codex binary
+  when a member in scope has a Codex registration (ADR-071)
 
 Caller-context behavior for `atm doctor`:
 
@@ -2450,6 +2493,10 @@ Each doctor finding must expose at least:
 
 The obsolete config-identity finding must use:
 - `ATM_WARNING_IDENTITY_DRIFT`
+
+Phase BY direct-session warnings use `ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT`
+(remedy: set `crossSessionInbound` to `accept` and restart the session) and
+`ATM_WARNING_CODEX_BINARY_NOT_FOUND` (install Codex or set `codex.binary_path`).
 
 Phase AX.6 doctor findings must use these warning codes and actionable guidance:
 
@@ -4108,6 +4155,14 @@ mail correctness.
 
 ### 22.1 SQLite Mail And Roster Ownership
 
+**Phase BY exception (ADR-071).** The nullable roster column
+`harness_session_json` stores only an App session's `{harness, session_id}`
+binding. The runtime owns live session, socket, process and liveness data. A
+registered harness pid may be used for direct-delivery liveness; the separate
+CLI ancestry observation is diagnostic only. Neither `ActivityObservation`
+nor `observed_pid` grants admission or controls routing or liveness. The typed
+`unregistered_session_id` is send admission data, not telemetry.
+
 #### Task storage
 
 `TaskStore` is the sealed, backend-neutral task-ledger capability. SQLite owns
@@ -4217,18 +4272,24 @@ Task ledger shape (Phase BA):
     member in the write-through RAM roster mirror
   - SQLite stores canonical roster membership and optional routing metadata,
     but not lifecycle state, state revision, observation timestamps, current
-    process `pid`, or session id
+    process `pid`, or session id, except the App session binding in ADR-071
   - the ephemeral record contains one `RuntimeMemberState`; latest observation source,
     typed observation availability, `last_observation_attempt_at`,
     `last_observed_at`, `state_changed_at`, pid, session, and a monotonically
     increasing `RosterStateRevision` are metadata for that one state, not
     parallel state authorities
-  - daemon memory caches the current `pid` and session as observational
-    metadata, not independent liveness-policy inputs
+  - daemon memory owns the registered harness pid and session; direct delivery
+    may use the harness pid for liveness under ADR-071. The separate CLI
+    ancestry observation is diagnostic only.
   - daemon runtime state includes `last_active_at` for each known active
     member entry
   - the shared protocol must expose typed heartbeat request/response DTOs for
     runtime state updates and observational pid continuity
+  - the hook supplies its parent through hidden `--ancestry-from`; heartbeat
+    carries the first `claude`, `claude.exe` or `codex` ancestor as optional
+    `observed_pid`. Absence is not an error. Members and doctor compare it
+    with the registered harness pid as confirmed, unconfirmed or mismatch;
+    process inspection uses `ProcessProbe`, and unknown presence is not death.
   - SQLite must not own live `last_active_at`; it remains daemon-memory-only
     runtime state
   - durable roster fields and ephemeral live fields share one logical member
@@ -4254,7 +4315,8 @@ Task ledger shape (Phase BA):
     startup/active, idle, or stop event) and each successful Herdr `agent list`
     poll update the same in-memory member record
   - no other ingress or daemon side effect may synthesize a canonical state
-    update; the pre-cutover `ActivityObservation` request field remains
+    update; the ADR-071 registration writes harness identity, not
+    `RuntimeMemberState`. The pre-cutover `ActivityObservation` field remains
     tolerated as transient compatibility metadata but cannot update this record
   - accepted runtime ingress order, not client-clock ordering, determines the
     current state; every accepted state observation advances the per-member
@@ -4297,17 +4359,19 @@ Task ledger shape (Phase BA):
   - external hook heartbeat mapping is startup/active → `ActiveToolUse`/`Active`,
     idle → `Idle`, and stop → `SessionEnded`/`Offline`; ATM consumes, but does
     not install or emit, those hooks
-  - identity change and malformed/suppressed observation are retained
+  - telemetry identity change and malformed/suppressed observation are retained
     anomalies, not roster lifecycle state. They must not reject ingress, emit
     `IdentityConflict`, degrade readiness, alter cache eviction, or alter
     routing, notification, or delivery behavior. A future doctor phase may
-    diagnose them.
+    diagnose them. The separate ADR-071 session identity ownership checks may
+    reject a conflicting explicit caller.
   - local read/write request DTOs carry one optional `ActivityObservation`
     (team, member, optional session/pid) for pre-cutover compatibility; it is
     never canonical state ingress, and remote HTTPS ingress clears it before
     shared dispatch
-  - session, pid, and observation metadata must not drive routing,
-    notification, retry, admission, or delivery logic
+  - `ActivityObservation` and the CLI ancestry `observed_pid` must not drive
+    routing, notification, retry, admission, delivery or liveness; the named
+    ADR-071 harness-identity and unregistered-send exceptions use distinct data
   - the sole state-policy exception is the Section 15.4 nudge invariant: the
     nudge path MUST consume the exact canonical `RuntimeMemberState` and MUST
     NOT consume `PickerMemberStatus`, a `RuntimeHealth` projection, raw Herdr

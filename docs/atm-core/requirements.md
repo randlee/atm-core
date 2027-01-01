@@ -355,6 +355,11 @@ Required `atm-core` crate rules:
   - `inbox_ingest`
 - `atm-core` must keep daemon-owned live `pid` state out of the canonical
   roster/member surface
+- ADR-071 distinguishes the durable App `{harness, session_id}` binding from
+  the runtime's per-member live harness record. Socket paths, process IDs,
+  process identity and liveness stay in memory; the separately observed CLI
+  ancestry pid is diagnostic only and cannot decide routing or liveness.
+  OS process inspection uses `ProcessProbe`; unknown presence is not death.
 - `atm-core` must treat `config.json` / `TeamConfig` as config-ingress input
   rather than the durable roster/store contract
 - `atm-core` owns the canonical `message_key` identity format and the required

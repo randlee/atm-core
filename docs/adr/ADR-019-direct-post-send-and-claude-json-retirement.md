@@ -13,6 +13,10 @@
 
 ---
 
+**Amended by [ADR-071](./ADR-071-direct-harness-session-delivery.md):** direct
+session emitters participate in receiver-side handoff; ADR-071 records the
+selector, fallback and daemon-owned registration changes.
+
 ## Context
 
 The accepted runtime drifted away from the original ATM model in three ways:

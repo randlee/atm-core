@@ -100,6 +100,35 @@ AY.3). `STORAGE_SCHEMA_VERSION` is `2.1.0` in
 
 ### D5. HTTP API version record
 
+- **2027-01-01 — Phase BY session and harness identity:** `HTTP_API_VERSION`
+  moves from `1.18.0` to `1.19.0`. `POST /v1/atm/session/register` and the
+  local session-resolution route are added. Registration carries a typed
+  harness report and returns `stored` and `duplicate`; heartbeat gains optional
+  `report` and `observed_pid`; send gains optional `unregistered_session_id`.
+  The error body remains `{code,message}`. New stable codes are
+  `ATM_SESSION_REGISTER_LOCAL_ONLY`, `ATM_SESSION_REGISTER_INVALID_ARGUMENT`,
+  `ATM_CLAUDE_SOCKET_UNAVAILABLE`, `ATM_CLAUDE_SOCKET_WRITE_FAILED`,
+  `ATM_CLAUDE_PID_NOT_ALIVE`, `ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM`,
+  `ATM_CODEX_STALE_SESSION`, `ATM_CODEX_BINARY_NOT_FOUND`,
+  `ATM_CODEX_THREAD_ID_INVALID`, `ATM_UNREGISTERED_RECIPIENT_FORBIDDEN`,
+  `ATM_UNREGISTERED_LIMIT_REACHED`, `ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT`,
+  `ATM_WARNING_CODEX_BINARY_NOT_FOUND`, and `ATM_WARNING_HERDR_MISMATCH`.
+  There is no caller-mismatch registration code. A 1.18 error consumer maps
+  unknown new codes to `UnknownAtmErrorCode`;
+  `session_registration_route_and_previous_consumer_wire_are_compatible`
+  exercises frozen 1.18 queue request/response JSON after the route addition.
+
+  Rand approved the heartbeat compatibility break (2027-01-01, finding
+  `atm-phase-by.20`): a 1.18 client's `pid` and session fields remain accepted
+  on the wire but no longer establish the member's harness identity. The old
+  CLI's own pid is not stored or used. From 1.19.0 the CLI reports the first
+  ancestor named `claude`, `claude.exe` or `codex` as optional `observed_pid`;
+  the hook passes its parent through hidden `--ancestry-from`. Missing ancestry
+  is not an error. Members and doctor show confirmed, unconfirmed or mismatch
+  against the registered harness pid; that observation does not affect
+  admission, routing or liveness. A 1.18 observation is not rejected for a
+  mismatch (ADR-071).
+
 - **2026-10-22 — HTTP compatibility peer doctor:** `HTTP_API_VERSION`
   moves from `1.15.0` to `1.16.0`. `DoctorQuery` gains optional
   `peer_http_api_version` and `peer_wire_security` for authenticated peer
@@ -228,6 +257,15 @@ AY.3). `STORAGE_SCHEMA_VERSION` is `2.1.0` in
   ignore the new field. This is therefore a minor, backward-compatible bump.
 
 ### D6. Storage-schema approval record
+
+- **2027-01-01 — Phase BY App session binding:** storage schema moves from
+  `3.0.0` to `3.1.0`, additively adding nullable
+  `team_roster.harness_session_json TEXT`. It persists only the typed App
+  `{harness, session_id}` binding; socket path, pid and live status remain in
+  memory. `save_roster` preserves the binding and restore clears it. The frozen
+  3.0 DDL previous-consumer proof is
+  `frozen_3_0_roster_consumer_reads_and_writes_after_registration_upgrade`.
+  A daemon restart leaves live identity unknown until a hook confirms it.
 
 SQLite 2.3.0 additively installs `cron_delivery_intent.retry_cause` on older
 databases. Legacy unknown deliveries remain reconciliation work; the frozen

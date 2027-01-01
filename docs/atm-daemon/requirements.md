@@ -73,9 +73,13 @@ Current request/response packet families owned by the daemon transport line:
 - clear
 - doctor
 - heartbeat
+- local harness session registration and resolution (ADR-071)
 
 Receiver-specific post-send handoff rule:
 - receiver implementation details are not modeled as daemon packet families
+- ADR-071 adds daemon-owned local harness session registration and the Claude
+  socket / Codex queue receiver handoffs; the existing configured backend remains
+  fallback, and an uncertain direct handoff is not retried through a second path
 - the accepted daemon line must not require graft session registration,
   fetch/drain inspection, bounded per-session daemon nudge queues (retired
   internal worker queue — unrelated to queue-kind nudges), or a dedicated
@@ -328,6 +332,10 @@ Initial crate requirement IDs:
   only inside the documented daemon portability boundaries for local IPC,
   lifecycle control, and host ownership. Satisfies:
   `REQ-P-PLATFORM-002`, `REQ-CORE-BOUNDARY-001`.
+  ADR-071 exception to `REQ-DAEMON-PLATFORM-001/002`: Claude's direct socket
+  transport is Unix-only; Windows returns a typed unsupported result and uses
+  logged fallback. Codex queue remains cross-platform. The socket emitter owns
+  the cfg-split process-presence check.
 - `REQ-DAEMON-TEST-003` `atm-daemon` same-host functional tests must use one
   shared transport/dispatcher test harness on Unix and Windows, with
   platform-specific test code limited to the owned portability adapters.
@@ -492,6 +500,9 @@ Required runtime rules:
 - platform cfg is allowed only inside owned daemon adapter modules; composition,
   dispatcher, health, and runtime-lane code must not embed transport-
   or control-source-specific OS branching
+- ADR-071 additionally permits the Unix-only Claude socket adapter and its
+  cfg-split process-presence check; Windows uses the typed unsupported result
+  and configured fallback. Codex queue remains cross-platform.
 - supported operating system differences are limited to these daemon-owned
   portability boundaries:
   - local IPC transport adapter
@@ -530,14 +541,18 @@ Required runtime rules:
   multiplexing extension and must not be contradicted by daemon partition docs
 - daemon memory is the live truth for agent status
 - daemon memory must also retain `last_active_at` for each known active agent
-- daemon memory must retain the current agent `pid` as a first-class liveness
-  field, but `pid` is transient runtime state rather than durable roster truth
+- daemon memory retains the registered harness `pid` as transient runtime
+  state rather than durable roster truth; the CLI's observed pid is diagnostic
 - `pid` is a semantic newtype candidate and must not remain an unvalidated raw
   integer at the daemon boundary once the runtime API hardening slice lands
 - SQLite must not own live `last_active_at` or the current process `pid`
-- the daemon-managed member fields (`pid`, `last_active_at`, `state`) must
-  update only through one documented heartbeat socket handler shared by ATM CLI
-  and hook/runtime producers; see `docs/team-member-state.md`
+- ADR-071 permits a durable App `{harness, session_id}` binding in the roster;
+  the runtime owns live session, socket, process and liveness data. The CLI's
+  `observed_pid` is diagnostic only; it never controls routing, admission or
+  liveness. `ProcessProbe` owns OS process inspection and unknown is not death.
+- member activity and state updates use the documented heartbeat handler shared
+  by ATM CLI and hook/runtime producers; harness registration is a separate
+  writer of harness identity (ADR-071)
 - status-cache saturation behavior must keep the retained live-member map
   actually bounded in cardinality; demotion to `unknown` alone is not
   sufficient
@@ -547,10 +562,10 @@ Required runtime rules:
   interim Python hooks installed from `../agent-team-mail`
 - after `schooks 1.0` is released, `schooks` becomes the controlled hook
   environment layer and reports pid/activity updates to `atm-daemon`
-- if a heartbeat reports a different pid while the stored pid is still alive,
-  the daemon must reject the update unless the explicit admin takeover path
-  documented in `docs/team-member-state.md` is active
-- accepted pid changes must update daemon memory and emit `AgentPidChanged`
+- a different registered harness pid does not replace a previous harness proven
+  alive: retain the existing delivery target and report the duplicate. Replace
+  a previous harness proven dead; an unknown process result is not proof of
+  death. A CLI ancestry observation alone never takes over the registration.
 - the semantic pid newtype closure for daemon-owned runtime state is assigned
   to `AA.3`, which already owns the runtime-health and doctor DTO rewrite
 - crash recovery must preserve the ordering rule `SQLite commit -> export`
@@ -586,6 +601,8 @@ Required runtime rules:
   family business logic
 - the socket receive loop must not perform SQL, watcher, notifier, or
   workflow/state-transition logic inline
+- Direct Claude socket and Codex queue emitters follow the existing tmux/Herdr
+  host-integration precedent; ADR-071 supplies their selection and fallback.
 - the daemon must not own client-specific runtime behavior for any plugin crate
   (e.g., `atm-graft`); client-specific receive loops, injection paths, and
   host-integration logic belong in the client plugin crate, not in `atm-daemon`;

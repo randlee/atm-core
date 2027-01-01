@@ -215,6 +215,7 @@ Per-command documentation lives under:
 - [`commands/teams.md`](./commands/teams.md)
 - [`commands/members.md`](./commands/members.md)
 - [`commands/help.md`](./commands/help.md)
+- `atm register` (ADR-071; SessionStart and agent-invoked forms)
 
 Each command document defines:
 
@@ -269,6 +270,7 @@ Required Phase R rules:
   - `read`
   - `clear`
   - `doctor`
+  - session registration and local session resolution (ADR-071)
 - the retained CLI surfaces `log`, `teams`, and `members` are not daemon
   request/response packets in the current Phase S line
 - `atm` must not contain business logic that duplicates `atm-core`
@@ -288,6 +290,10 @@ Required Phase R rules:
     and renders match metadata when additional matches remain
 - daemon auto-start is a supervised runtime entry concern, not a side effect of
   transport object construction
+- `atm register` does not auto-start the daemon. An unavailable daemon is a
+  typed error; the hook ignores a nonzero exit. An older API or missing roster
+  member yields a warning and successful exit. Identity and team come from
+  `ATM_IDENTITY` and `ATM_TEAM`, with no `--as` or `--team` (ADR-071).
 - the CLI-side auto-start path must acquire the documented pre-spawn launch
   gate before daemon fork/exec so concurrent CLIs cannot race into second-daemon
   startup attempts
