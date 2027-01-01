@@ -125,6 +125,27 @@ pub(crate) fn active_received_hook_transports_with_health_and_fifo(
     ))
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn fixture_received_hook_transports(
+    runtime: LocalServiceRuntime,
+    herdr: Arc<dyn HerdrProcessAdapter>,
+    health: RuntimeHealth,
+    bare_cli: crate::bare_cli_runtime::BareCliRuntime,
+    config: DirectSessionConfig,
+    env: Vec<(OsString, OsString)>,
+) -> ReceivedHookTransports {
+    let mut selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
+        runtime,
+        herdr,
+        health,
+        bare_cli.fifo(),
+        bare_cli.queue_full_drops(),
+        config,
+    );
+    selector.direct.set_child_env(env);
+    ReceivedHookTransports::from_replacement(Arc::new(selector))
+}
+
 /// Mode accepted exclusively by the separately compiled benchmark binary.
 #[cfg(feature = "benchmark-harness")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

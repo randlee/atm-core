@@ -296,6 +296,11 @@ impl DirectSessionReceivedHook {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn set_child_env(&mut self, env: Vec<(OsString, OsString)>) {
+        self.child_env = env;
+    }
+
     pub(super) fn enabled(&self, target: &DirectSessionTarget) -> bool {
         match target {
             DirectSessionTarget::ClaudeSocket { .. } => self.config.claude_socket_enabled,
