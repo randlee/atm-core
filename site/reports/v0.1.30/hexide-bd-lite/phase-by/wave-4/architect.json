@@ -1,0 +1,47 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm",
+    "atm-core",
+    "docs"
+  ],
+  "frozen_head": "f230d68980268ce562d047fa90b0dd90994737e3",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.19",
+      "severity": "important",
+      "location": "docs/adr/ADR-071-direct-harness-session-delivery.md:137",
+      "summary": "ADR-071 D5 still says doctor warns whenever the codex binary is missing",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 0,
+  "triage": [
+    {
+      "finding": "atm-phase-by.19",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr",
+      "reason": "record edit joins the records bead, blocked on atm-phase-by.1",
+      "triage_bead": "atm-phase-by.waves4-wave_4.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [],
+  "limit_changes": [
+    {
+      "crate": "fix_ci_landing",
+      "from": 5,
+      "to": 10,
+      "reason": "roster load not budgeted; rule (a)"
+    }
+  ],
+  "wave": {
+    "net_production_delta_approx": 10,
+    "budget_sum": 5,
+    "dev_design_questions": 1
+  },
+  "removal_accounting": [],
+  "summary": "Wave 4 triage (atm-phase-by.waves4-wave_4.wave_end-hexide_wave_triage), frozen head f230d68980268ce562d047fa90b0dd90994737e3. Decider: fenix.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-by.19 | fix | atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr | ADR-071 D5 doctor wording predates the wave-4 fix; record edit joins the records bead, blocked on atm-phase-by.1 |\n\nCounts: 1 finding, 1 fix call, 0 new fix beads (joins an existing one). quality-mgr: lint 39/39 and test 5/5 pass, 0 findings; the shared-host smoke evidence (PR #2763 CI Test jobs) was still pending at its read, so smoke is NOT verified by this wave's QA; team-lead checks it before landing.\n\nWave row: net production delta +10 against line_budget +5 (approved +10, rule a). Design questions: 1 (smoke evidence route).\n\nCritical evaluation: wave 4 fixed the two CI blockers at their cause (the smoke script is unedited). The remaining landing gate is the CI smoke run, which nobody has yet seen pass."
+}
