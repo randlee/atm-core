@@ -34,9 +34,17 @@ pub(super) fn push_harness_session_warnings(
 
 pub(super) fn push_codex_binary_warning(
     probe: &CodexBinaryProbe,
+    roster: &[RosterEntry],
     findings: &mut Vec<DoctorFinding>,
 ) {
-    if let CodexBinaryProbe::NotFound { searched } = probe {
+    if let CodexBinaryProbe::NotFound { searched } = probe
+        && roster.iter().any(|member| {
+            matches!(
+                member.harness_session,
+                Some(HarnessSessionRegistration::CodexCli { .. })
+            )
+        })
+    {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
             code: atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND,
@@ -86,10 +94,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_codex_binary_without_codex_registration_is_not_a_warning() {
+        let mut findings = Vec::new();
+        push_codex_binary_warning(
+            &CodexBinaryProbe::NotFound {
+                searched: "PATH".to_owned(),
+            },
+            &[],
+            &mut findings,
+        );
+        assert!(findings.is_empty());
+    }
+
+    #[test]
     fn diagnoses_a_missing_codex_binary_and_names_the_search_source() {
         let mut findings = Vec::new();
-        push_codex_binary_warning(&CodexBinaryProbe::NotProbed, &mut findings);
-        push_codex_binary_warning(&CodexBinaryProbe::Found, &mut findings);
+        let member = serde_json::from_value::<RosterEntry>(json!({
+            "team_name": "example", "agent_name": "codex", "member_kind": "permanent",
+            "harness": "codex-cli", "harness_session": {
+                "harness": "codex_cli", "thread": "01234567-89ab-cdef-0123-456789abcdef",
+                "registered_at": "2027-01-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        let roster = [member];
+        push_codex_binary_warning(&CodexBinaryProbe::NotProbed, &roster, &mut findings);
+        push_codex_binary_warning(&CodexBinaryProbe::Found, &roster, &mut findings);
         assert!(findings.is_empty());
 
         let searched = "/opt/bin/codex";
@@ -97,6 +127,7 @@ mod tests {
             &CodexBinaryProbe::NotFound {
                 searched: searched.to_owned(),
             },
+            &roster,
             &mut findings,
         );
         assert_eq!(findings.len(), 1);

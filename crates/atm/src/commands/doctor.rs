@@ -192,16 +192,13 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
-        metadata.permissions().mode() & 0o111 != 0
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        metadata.is_file()
     }
 }
 
@@ -369,8 +366,30 @@ mod tests {
         std::fs::create_dir_all(&user_home).unwrap();
         std::fs::create_dir_all(home.join(".atm/db")).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
+        let roster: atm_storage::RosterSnapshot = serde_json::from_value(serde_json::json!({
+            "team_name": "doctor-test", "members": [{
+                "team_name": "doctor-test", "agent_name": "codex", "member_kind": "permanent",
+                "harness": "codex-cli", "harness_session": {
+                    "harness": "codex_cli", "thread": "01234567-89ab-cdef-0123-456789abcdef",
+                    "registered_at": "2027-01-01T00:00:00Z"
+                }
+            }]
+        }))
+        .unwrap();
+        let runtime = super::open_sqlite_boundary(home.join(".atm/db/mail.db")).unwrap();
+        let store = runtime.shared_roster_store_arc();
+        store.save_roster(&roster).unwrap();
+        assert!(
+            store
+                .set_harness_session(
+                    &roster.team_name,
+                    &roster.members[0].agent_name,
+                    roster.members[0].harness_session.clone(),
+                )
+                .unwrap()
+        );
         let command = DoctorCommand {
-            team: None,
+            team: Some("doctor-test".to_owned()),
             all_teams: false,
             json: false,
         };

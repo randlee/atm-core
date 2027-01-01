@@ -202,14 +202,19 @@ pub fn run_doctor_with_runtime_ports(
     let (observability_health, observability_finding) = doctor_observability_status(observability);
     let mut general_findings = Vec::new();
     let mut drift_findings = Vec::new();
-    harness_session::push_codex_binary_warning(
-        &runtime_doctors.codex_binary_probe,
-        &mut general_findings,
-    );
     let mut reports = inspect_runtime_doctor_sections(runtime_doctors, &mut general_findings);
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
     push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut general_findings);
+    let roster = teams
+        .iter()
+        .flat_map(|team| runtime.load_team_roster(team))
+        .collect::<Vec<_>>();
+    harness_session::push_codex_binary_warning(
+        &runtime_doctors.codex_binary_probe,
+        &roster,
+        &mut general_findings,
+    );
     let (member_roster, team_rosters) = load_scoped_rosters(
         runtime,
         &teams,
