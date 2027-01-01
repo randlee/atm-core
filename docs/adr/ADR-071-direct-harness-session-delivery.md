@@ -97,7 +97,7 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
   daemon's uid, and the registered pid is alive. The pid is parsed from the
   socket file stem at delivery time; a non-numeric stem means no direct target.
   Any failed check takes the logged fallback.
-- Codex: `codex queue --thread <uuid> --message=<text>`, without `--resume`. The text is one `--message=` argv item, so a text starting with `-` is never read as an option.
+- Codex: `codex queue --thread <uuid> --message=<text>`, without `--resume`. At most one enqueue is outstanding per registered thread; later dispatches coalesce until the member's next observed ATM activity (read, ack, heartbeat) or re-registration, so an offline thread cannot be flooded. Messages always remain in the ATM mailbox. The text is one `--message=` argv item, so a text starting with `-` is never read as an option.
 
 For every dispatch mode (immediate, queue replay and cron lifecycle;
 REQ-P-CRON-004, ADR-069 BK-9), a direct attempt that timed out, was killed or
