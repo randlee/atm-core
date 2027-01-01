@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Phase by — wave 7</title>
+  <style type="text/css">
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; padding: 24px; color: #1f2937; background: #ffffff; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e5e7eb; } .section { background: #111827; border-color: #1f2937; } th, td { border-color: #1f2937 !important; } thead th, code { background: #1f2937; } a { color: #93c5fd; } }
+    header { border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .subtitle, .fragment-source { color: #6b7280; }
+    .status { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.8em; border: 1px solid transparent; }
+    .status-info { color: #1e40af; background: #dbeafe; border-color: #3b82f6; }
+    .status-fail { color: #991b1b; background: #fee2e2; border-color: #ef4444; }
+    .section { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .section-head { display: flex; justify-content: space-between; gap: 12px; }
+    .section-head h2 { margin: 0; font-size: 1.15rem; }
+    .section-summary { font-style: italic; }
+    .icon-button { width: 30px; height: 30px; border-radius: 999px; border: 1px solid #cbd5e1; background: transparent; color: inherit; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; display: block; overflow-x: auto; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; vertical-align: top; font-size: 0.9rem; }
+    code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    .finding { border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; min-width: 180px; color: #6b7280; font-size: 0.85rem; }
+    .big { font-size: 1.6rem; font-weight: 700; color: inherit; }
+    td.over { color: #991b1b; font-weight: 700; }
+    .bar-dev { fill: #3b82f6; background: #3b82f6; } .bar-fix { fill: #f59e0b; background: #f59e0b; } .bar-review { fill: #8b5cf6; background: #8b5cf6; }
+    .bar-qa { fill: #10b981; background: #10b981; } .bar-triage { fill: #ef4444; background: #ef4444; } .bar-land { fill: #6b7280; background: #6b7280; } .bar-decision { fill: #ec4899; background: #ec4899; }
+    .legend span { color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; margin-right: 4px; }
+  </style>
+</head>
+<body>
+<!-- atm-nav:start --><nav class="atm-nav" style="font:14px system-ui,sans-serif;line-height:1.6;padding:.45rem 1rem;margin:0 0 .5rem;background:#f3f5f7;border-bottom:1px solid #d5d9de;color:#333"><a href="../../../../">ATM</a> › <a href="../../../">Reports</a> › <span>v0.1.30</span> › <span>hexide-bd-lite</span> › <span>phase-by</span></nav><!-- atm-nav:end -->
+  <header>
+    <h1>Phase by — wave 7</h1>
+  </header>
+  <table>
+    <thead><tr><th scope="col">Panel</th><th scope="col">Findings / rulings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decision</th><th scope="col">Open</th><th scope="col">Fix beads</th><th scope="col">Net line delta</th><th scope="col">Crates over limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="#panel-001">wave-7 hexide-bd-reviewer</a></th><td>3</td><td>0</td><td>0</td><td>0</td><td>0</td><td>3</td><td></td><td>0</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-002">wave-7 quality-mgr</a></th><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td>0</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-003">wave-7 hexide-bd-architect</a></th><td>4</td><td>0</td><td>0</td><td>0</td><td>0</td><td>3</td><td>2</td><td>-15</td><td>atm, atm-core, atm-daemon-bootstrap, atm-herdr, atm-http-runtime, atm-storage, atm-storage-rusqlite</td></tr>
+    </tbody>
+  </table>
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-001">
+  <div class="section-head">
+    <h2>hexide-bd-reviewer <span class="status status-info">conservative</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-reviewer&quot;,&quot;mode&quot;:&quot;conservative&quot;,&quot;scope&quot;:[&quot;crates/atm&quot;,&quot;crates/atm-core&quot;,&quot;crates/atm-storage&quot;,&quot;crates/atm-storage-rusqlite&quot;,&quot;crates/atm-http-runtime&quot;,&quot;crates/atm-daemon-bootstrap&quot;,&quot;crates/atm-herdr&quot;,&quot;scripts/hooks&quot;],&quot;frozen_head&quot;:&quot;a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-by.34&quot;,&quot;severity&quot;:&quot;blocking&quot;,&quot;location&quot;:&quot;crates/atm/commands/internal_heartbeat.rs:72-93&quot;,&quot;summary&quot;:&quot;hook heartbeats no longer carry a harness pid or cli launch, so a heartbeat-created session is a pid-less App session&quot;,&quot;net_line_delta&quot;:0},{&quot;id&quot;:&quot;atm-phase-by.35&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;crates/atm-core/delivery_policy.rs:450-461&quot;,&quot;summary&quot;:&quot;the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller&quot;,&quot;net_line_delta&quot;:0},{&quot;id&quot;:&quot;atm-phase-by.36&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-core/doctor/mod.rs:827-828&quot;,&quot;summary&quot;:&quot;doctor writes the pid mismatch rule again instead of calling pid_confirmed&quot;,&quot;net_line_delta&quot;:0}],&quot;net_line_delta&quot;:0,&quot;summary&quot;:&quot;Wave 7 (wave 6 review fixes): 1 blocking, 1 important, 1 minor. Smallest fixes sum to 0 net lines.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb</code> · scope crates/atm, crates/atm-core, crates/atm-storage, crates/atm-storage-rusqlite, crates/atm-http-runtime, crates/atm-daemon-bootstrap, crates/atm-herdr, scripts/hooks · net line delta 0</p>
+  <p class="section-summary">Wave 7 (wave 6 review fixes): 1 blocking, 1 important, 1 minor. Smallest fixes sum to 0 net lines.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.34</th><td>blocking</td><td><code>crates/atm/commands/internal_heartbeat.rs:72-93</code></td><td>hook heartbeats no longer carry a harness pid or cli launch, so a heartbeat-created session is a pid-less App session</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.35</th><td>important</td><td><code>crates/atm-core/delivery_policy.rs:450-461</code></td><td>the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.36</th><td>minor</td><td><code>crates/atm-core/doctor/mod.rs:827-828</code></td><td>doctor writes the pid mismatch rule again instead of calling pid_confirmed</td><td>0</td><td>open</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-002">
+  <div class="section-head">
+    <h2>quality-mgr <span class="status status-info">quality</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;quality-mgr&quot;,&quot;mode&quot;:&quot;quality&quot;,&quot;scope&quot;:[&quot;Wave 7: verify carried .20-.33, changed-test determinism, independent lint and tests&quot;,&quot;sc-lint production totals: atm 10748, atm-core 24202, atm-daemon-bootstrap 6815, atm-herdr 2352, atm-http-runtime 13397, atm-storage 7813, atm-storage-rusqlite 16347; crate-wide limits not configured (1000 is per file)&quot;],&quot;frozen_head&quot;:&quot;a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[],&quot;net_line_delta&quot;:0,&quot;summary&quot;:&quot;Independent just lint 39/39 and just test 5/5 passed. Static flaky-test review: 0 findings. Twelve carried fixes verified at f158ed139 or a1ebafb5; .20 declined per Rand approval and coexistence waiver recorded in its comment, and .33 declined per architect keep ruling on w7_cleanup. ADR-061 1.19 record remains assigned to recordsjev-w2_records_req_adr. No new findings, ceremony drops, or blast triage.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb</code> · scope Wave 7: verify carried .20-.33, changed-test determinism, independent lint and tests, sc-lint production totals: atm 10748, atm-core 24202, atm-daemon-bootstrap 6815, atm-herdr 2352, atm-http-runtime 13397, atm-storage 7813, atm-storage-rusqlite 16347; crate-wide limits not configured (1000 is per file) · net line delta 0</p>
+  <p class="section-summary">Independent just lint 39/39 and just test 5/5 passed. Static flaky-test review: 0 findings. Twelve carried fixes verified at f158ed139 or a1ebafb5; .20 declined per Rand approval and coexistence waiver recorded in its comment, and .33 declined per architect keep ruling on w7_cleanup. ADR-061 1.19 record remains assigned to recordsjev-w2_records_req_adr. No new findings, ceremony drops, or blast triage.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><td colspan="6">No findings.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-003">
+  <div class="section-head">
+    <h2>hexide-bd-architect <span class="status status-info">triage</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-architect&quot;,&quot;mode&quot;:&quot;triage&quot;,&quot;scope&quot;:[&quot;atm&quot;,&quot;atm-core&quot;,&quot;atm-storage&quot;,&quot;atm-storage-rusqlite&quot;,&quot;atm-http-runtime&quot;,&quot;atm-daemon-bootstrap&quot;,&quot;atm-herdr&quot;,&quot;scripts/hooks&quot;],&quot;frozen_head&quot;:&quot;a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb&quot;,&quot;crates&quot;:[{&quot;crate&quot;:&quot;atm&quot;,&quot;lines&quot;:10748,&quot;limit&quot;:1000},{&quot;crate&quot;:&quot;atm-core&quot;,&quot;lines&quot;:24202,&quot;limit&quot;:1000},{&quot;crate&quot;:&quot;atm-daemon-bootstrap&quot;,&quot;lines&quot;:6815,&quot;limit&quot;:1000},{&quot;crate&quot;:&quot;atm-herdr&quot;,&quot;lines&quot;:2352,&quot;limit&quot;:1000},{&quot;crate&quot;:&quot;atm-http-runtime&quot;,&quot;lines&quot;:13397,&quot;limit&quot;:1000},{&quot;crate&quot;:&quot;atm-storage&quot;,&quot;lines&quot;:7813,&quot;limit&quot;:1000},{&quot;crate&quot;:&quot;atm-storage-rusqlite&quot;,&quot;lines&quot;:16347,&quot;limit&quot;:1000}],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-by.34&quot;,&quot;severity&quot;:&quot;blocking&quot;,&quot;location&quot;:&quot;crates/atm/src/commands/internal_heartbeat.rs:72&quot;,&quot;summary&quot;:&quot;A-1 blocking atm/commands/internal_heartbeat.rs:72-93: hook heartbeats no longer carry a harness pid or cli launch, so a heartbeat-created session is a pid-less App session&quot;,&quot;net_line_delta&quot;:5,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.35&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;crates/atm-core/src/delivery_policy.rs:450&quot;,&quot;summary&quot;:&quot;B-1 important atm-core/delivery_policy.rs:450-461: the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller&quot;,&quot;net_line_delta&quot;:-19,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.36&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm-core/src/doctor/mod.rs:827&quot;,&quot;summary&quot;:&quot;B-2 minor atm-core/doctor/mod.rs:827-828: doctor writes the pid mismatch rule again instead of calling pid_confirmed&quot;,&quot;net_line_delta&quot;:-1,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-15,&quot;triage&quot;:[{&quot;finding&quot;:&quot;atm-phase-by.34&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-by.waves8-wave_8.wave-w8_one_report&quot;,&quot;reason&quot;:&quot;real defect in this wave: internal_heartbeat.rs:72-93 sends the raw hook report (pid None, launch app), so a heartbeat-created CLI session becomes a permanent pid-less App primary (roster.rs:314); one enrichment fn shared with register.rs:133-143&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.35&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-by.waves8-wave_8.wave-w8_one_rule_each&quot;,&quot;reason&quot;:&quot;test probe re-implements the pid-reuse rule (delivery_policy.rs:450-461) so production process.rs:191-212 is untested; make harness_process_status a provided trait method and drive tests via with_process_probe&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.36&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-by.waves8-wave_8.wave-w8_one_rule_each&quot;,&quot;reason&quot;:&quot;doctor/mod.rs:827-828 duplicates the pid_confirmed rule (protocol.rs:574); call pid_confirmed&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.33&quot;,&quot;call&quot;:&quot;declined&quot;,&quot;fix_bead&quot;:&quot;&quot;,&quot;reason&quot;:&quot;declined: excessive blast radius: per-write O(members) clone via verify_session_owner (storage_and_nudge_router.rs:1048 at 7e89130f7), no observed latency defect; the fix needs a new storage port method (+43) larger than the defect&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage&quot;}],&quot;overages&quot;:[{&quot;crate&quot;:&quot;w7_one_rule&quot;,&quot;plan_followed&quot;:&quot;yes, all six findings delivered&quot;,&quot;over_designed&quot;:&quot;yes, about 45 lines of CLI/App launch reclassification no finding asked for&quot;,&quot;wrong_layer&quot;:&quot;no; one duplicate pid comparison in doctor&quot;,&quot;missed_in_plan&quot;:&quot;yes: ancestry walk under the launcher, observed_pid, ephemeral observation field, session-method move&quot;,&quot;action&quot;:&quot;limit change +40 to +110; new bead atm-phase-by.waves8-wave_8.wave-w8_one_rule_each for the duplicate. Explore audit measured about +99 (+158 raw, with arch-ctm&#x27;s probe work inside solar&#x27;s commit) against +106 reported and a +110 cap. Missed in plan: ancestry walk under the launcher, observed_pid wire field, ephemeral CallerPidObservation, session-method move. Over-designed: about 45 lines of CLI/App launch reclassification (process.rs executable_path, is_cli_harness, register.rs:134-142) no finding asked for; accepted because design §3.1 requires Cli to be recognised positively and w8_one_report makes it the single enrichment. Duplicate pid comparison (doctor) goes to w8_one_rule_each.&quot;},{&quot;crate&quot;:&quot;w7_cleanup&quot;,&quot;plan_followed&quot;:&quot;yes for .23-.32; .33 dropped by replan&quot;,&quot;over_designed&quot;:&quot;yes: dead process_is_alive, three probe accessors&quot;,&quot;wrong_layer&quot;:&quot;yes: host env read in http-runtime, not the bootstrap composition root&quot;,&quot;missed_in_plan&quot;:&quot;yes: the ProcessProbe port added by architect ruling&quot;,&quot;action&quot;:&quot;limit change -30 to +44; new bead atm-phase-by.waves8-wave_8.wave-w8_one_rule_each corrects the excess. Explore audit measured about +66 against +49 reported and the +44 boundary I set; the reported figure was low because the probe port sat in solar&#x27;s commit. Dead process_is_alive (~10), three probe accessors (~6), the emitter&#x27;s hard-wired OsProcessProbe and the .24 host read left in http-runtime are corrected in w8_one_rule_each (budget -30).&quot;}],&quot;limit_changes&quot;:[{&quot;crate&quot;:&quot;w7_one_rule&quot;,&quot;from&quot;:40,&quot;to&quot;:110,&quot;reason&quot;:&quot;rule (a): ancestry walk, --ancestry-from, observed_pid, ephemeral observation field added by architect rulings after the pour&quot;},{&quot;crate&quot;:&quot;w7_cleanup&quot;,&quot;from&quot;:-30,&quot;to&quot;:44,&quot;reason&quot;:&quot;rule (a): ProcessProbe port added by architect ruling; later accepted +49 without an audit, which was wrong; audit measured +66, excess corrected in wave 8&quot;}],&quot;wave&quot;:{&quot;net_production_delta_approx&quot;:165,&quot;budget_sum&quot;:154,&quot;dev_design_questions&quot;:14},&quot;removal_accounting&quot;:[{&quot;finding&quot;:&quot;atm-phase-by.35&quot;,&quot;crate&quot;:&quot;atm-core&quot;,&quot;lines_saved&quot;:19,&quot;lines_added_elsewhere&quot;:0,&quot;status&quot;:&quot;pending&quot;},{&quot;finding&quot;:&quot;atm-phase-by.36&quot;,&quot;crate&quot;:&quot;atm-core&quot;,&quot;lines_saved&quot;:1,&quot;lines_added_elsewhere&quot;:0,&quot;status&quot;:&quot;pending&quot;}],&quot;summary&quot;:&quot;finding|call|fix bead|reason\n.34|fix|w8_one_report (P1, blocking)|register and heartbeat enrich the hook report differently\n.35|fix|w8_one_rule_each (P2)|test fake re-implements the reuse rule\n.36|fix|w8_one_rule_each (P2)|doctor duplicates pid_confirmed\n.33|declined|-|excessive blast radius (was an invalid &#x27;keep&#x27; call, corrected)\nDecider for all: fenix, triage bead atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage. Wave 7: 3 new findings, 3 fix calls, 2 fix beads (1 and 2 findings per bead). Phase totals so far: 36 findings.\nCritical evaluation (architect): I triaged wave 6 and 7 findings one at a time while 17 findings (.20-.36) accumulated on one rule, the harness pid and identity. I did not review that rule against its records until Rand pointed it out. The review found launch kind decided in 7 places, the &#x27;App is not probed&#x27; test written 8 times, 3 pid comparisons and 4 liveness implementations, and records (ADR-071, daemon requirements) contradicting the code. I also accepted wave 7 budget overruns from developer-reported numbers; the explore audit measured +99/+66 against +106/+49 reported. Wave 8 targets the rule duplication directly and the records bead now carries the record corrections. Decisions this wave: atm-phase-by.37 (record edits land without judge-jev, carried in atm-190k0 pending raptor#118) and atm-phase-by.38 (identity rulings not yet in records).&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb</code> · scope atm, atm-core, atm-storage, atm-storage-rusqlite, atm-http-runtime, atm-daemon-bootstrap, atm-herdr, scripts/hooks · net line delta -15</p>
+  <p class="section-summary">finding|call|fix bead|reason
+.34|fix|w8_one_report (P1, blocking)|register and heartbeat enrich the hook report differently
+.35|fix|w8_one_rule_each (P2)|test fake re-implements the reuse rule
+.36|fix|w8_one_rule_each (P2)|doctor duplicates pid_confirmed
+.33|declined|-|excessive blast radius (was an invalid &#x27;keep&#x27; call, corrected)
+Decider for all: fenix, triage bead atm-phase-by.waves7-wave_7.wave_end-hexide_wave_triage. Wave 7: 3 new findings, 3 fix calls, 2 fix beads (1 and 2 findings per bead). Phase totals so far: 36 findings.
+Critical evaluation (architect): I triaged wave 6 and 7 findings one at a time while 17 findings (.20-.36) accumulated on one rule, the harness pid and identity. I did not review that rule against its records until Rand pointed it out. The review found launch kind decided in 7 places, the &#x27;App is not probed&#x27; test written 8 times, 3 pid comparisons and 4 liveness implementations, and records (ADR-071, daemon requirements) contradicting the code. I also accepted wave 7 budget overruns from developer-reported numbers; the explore audit measured +99/+66 against +106/+49 reported. Wave 8 targets the rule duplication directly and the records bead now carries the record corrections. Decisions this wave: atm-phase-by.37 (record edits land without judge-jev, carried in atm-190k0 pending raptor#118) and atm-phase-by.38 (identity rulings not yet in records).</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm</th><td>10748</td><td><span class="status status-fail">1000</span></td></tr>
+      <tr><th scope="row">atm-core</th><td>24202</td><td><span class="status status-fail">1000</span></td></tr>
+      <tr><th scope="row">atm-daemon-bootstrap</th><td>6815</td><td><span class="status status-fail">1000</span></td></tr>
+      <tr><th scope="row">atm-herdr</th><td>2352</td><td><span class="status status-fail">1000</span></td></tr>
+      <tr><th scope="row">atm-http-runtime</th><td>13397</td><td><span class="status status-fail">1000</span></td></tr>
+      <tr><th scope="row">atm-storage</th><td>7813</td><td><span class="status status-fail">1000</span></td></tr>
+      <tr><th scope="row">atm-storage-rusqlite</th><td>16347</td><td><span class="status status-fail">1000</span></td></tr>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.34</th><td>blocking</td><td><code>crates/atm/src/commands/internal_heartbeat.rs:72</code></td><td>A-1 blocking atm/commands/internal_heartbeat.rs:72-93: hook heartbeats no longer carry a harness pid or cli launch, so a heartbeat-created session is a pid-less App session</td><td>5</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.35</th><td>important</td><td><code>crates/atm-core/src/delivery_policy.rs:450</code></td><td>B-1 important atm-core/delivery_policy.rs:450-461: the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller</td><td>-19</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.36</th><td>minor</td><td><code>crates/atm-core/src/doctor/mod.rs:827</code></td><td>B-2 minor atm-core/doctor/mod.rs:827-828: doctor writes the pid mismatch rule again instead of calling pid_confirmed</td><td>-1</td><td>open</td></tr>
+    </tbody>
+  </table>
+  <h3>Triage</h3>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Call</th><th scope="col">Fix bead</th><th scope="col">Reason</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.34</th><td>fix</td><td>atm-phase-by.waves8-wave_8.wave-w8_one_report</td><td>real defect in this wave: internal_heartbeat.rs:72-93 sends the raw hook report (pid None, launch app), so a heartbeat-created CLI session becomes a permanent pid-less App primary (roster.rs:314); one enrichment fn shared with register.rs:133-143</td></tr>
+      <tr><th scope="row">atm-phase-by.35</th><td>fix</td><td>atm-phase-by.waves8-wave_8.wave-w8_one_rule_each</td><td>test probe re-implements the pid-reuse rule (delivery_policy.rs:450-461) so production process.rs:191-212 is untested; make harness_process_status a provided trait method and drive tests via with_process_probe</td></tr>
+      <tr><th scope="row">atm-phase-by.36</th><td>fix</td><td>atm-phase-by.waves8-wave_8.wave-w8_one_rule_each</td><td>doctor/mod.rs:827-828 duplicates the pid_confirmed rule (protocol.rs:574); call pid_confirmed</td></tr>
+      <tr><th scope="row">atm-phase-by.33</th><td>declined</td><td></td><td>declined: excessive blast radius: per-write O(members) clone via verify_session_owner (storage_and_nudge_router.rs:1048 at 7e89130f7), no observed latency defect; the fix needs a new storage port method (+43) larger than the defect</td></tr>
+    </tbody>
+  </table>
+  <article class="finding">
+    <h4>Limit overage: w7_one_rule</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes, all six findings delivered</dd>
+      <dt>Over-designed</dt><dd>yes, about 45 lines of CLI/App launch reclassification no finding asked for</dd>
+      <dt>Wrong layer</dt><dd>no; one duplicate pid comparison in doctor</dd>
+      <dt>Missed in plan</dt><dd>yes: ancestry walk under the launcher, observed_pid, ephemeral observation field, session-method move</dd>
+      <dt>Action</dt><dd>limit change +40 to +110; new bead atm-phase-by.waves8-wave_8.wave-w8_one_rule_each for the duplicate. Explore audit measured about +99 (+158 raw, with arch-ctm&#x27;s probe work inside solar&#x27;s commit) against +106 reported and a +110 cap. Missed in plan: ancestry walk under the launcher, observed_pid wire field, ephemeral CallerPidObservation, session-method move. Over-designed: about 45 lines of CLI/App launch reclassification (process.rs executable_path, is_cli_harness, register.rs:134-142) no finding asked for; accepted because design §3.1 requires Cli to be recognised positively and w8_one_report makes it the single enrichment. Duplicate pid comparison (doctor) goes to w8_one_rule_each.</dd>
+    </dl>
+  </article>
+  <article class="finding">
+    <h4>Limit overage: w7_cleanup</h4>
+    <dl>
+      <dt>Plan followed</dt><dd>yes for .23-.32; .33 dropped by replan</dd>
+      <dt>Over-designed</dt><dd>yes: dead process_is_alive, three probe accessors</dd>
+      <dt>Wrong layer</dt><dd>yes: host env read in http-runtime, not the bootstrap composition root</dd>
+      <dt>Missed in plan</dt><dd>yes: the ProcessProbe port added by architect ruling</dd>
+      <dt>Action</dt><dd>limit change -30 to +44; new bead atm-phase-by.waves8-wave_8.wave-w8_one_rule_each corrects the excess. Explore audit measured about +66 against +49 reported and the +44 boundary I set; the reported figure was low because the probe port sat in solar&#x27;s commit. Dead process_is_alive (~10), three probe accessors (~6), the emitter&#x27;s hard-wired OsProcessProbe and the .24 host read left in http-runtime are corrected in w8_one_rule_each (budget -30).</dd>
+    </dl>
+  </article>
+  <p>Limit w7_one_rule: 40 → 110 (rule (a): ancestry walk, --ancestry-from, observed_pid, ephemeral observation field added by architect rulings after the pour)</p>
+  <p>Limit w7_cleanup: -30 → 44 (rule (a): ProcessProbe port added by architect ruling; later accepted +49 without an audit, which was wrong; audit measured +66, excess corrected in wave 8)</p>
+</section>
+
+  <script>
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-copy-text]");
+      if (!button) return;
+      try { await navigator.clipboard.writeText(button.getAttribute("data-copy-text") || ""); button.setAttribute("title", "Copied"); }
+      catch (err) { button.setAttribute("title", "Copy failed"); }
+    });
+  </script>
+</body>
+</html>

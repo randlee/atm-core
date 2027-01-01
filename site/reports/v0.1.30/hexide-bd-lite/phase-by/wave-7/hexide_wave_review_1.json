@@ -1,0 +1,41 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "conservative",
+  "scope": [
+    "crates/atm",
+    "crates/atm-core",
+    "crates/atm-storage",
+    "crates/atm-storage-rusqlite",
+    "crates/atm-http-runtime",
+    "crates/atm-daemon-bootstrap",
+    "crates/atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "a1ebafb5b261e03c47b3fd52a899c1dcf7a4cfdb",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.34",
+      "severity": "blocking",
+      "location": "crates/atm/commands/internal_heartbeat.rs:72-93",
+      "summary": "hook heartbeats no longer carry a harness pid or cli launch, so a heartbeat-created session is a pid-less App session",
+      "net_line_delta": 0
+    },
+    {
+      "id": "atm-phase-by.35",
+      "severity": "important",
+      "location": "crates/atm-core/delivery_policy.rs:450-461",
+      "summary": "the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller",
+      "net_line_delta": 0
+    },
+    {
+      "id": "atm-phase-by.36",
+      "severity": "minor",
+      "location": "crates/atm-core/doctor/mod.rs:827-828",
+      "summary": "doctor writes the pid mismatch rule again instead of calling pid_confirmed",
+      "net_line_delta": 0
+    }
+  ],
+  "net_line_delta": 0,
+  "summary": "Wave 7 (wave 6 review fixes): 1 blocking, 1 important, 1 minor. Smallest fixes sum to 0 net lines."
+}
