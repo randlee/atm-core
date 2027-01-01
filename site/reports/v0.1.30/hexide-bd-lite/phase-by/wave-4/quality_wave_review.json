@@ -1,0 +1,13 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 4: doctor warning and platform executable fix; independent lint, tests and static flaky-test review",
+    "sc-lint production totals: atm 10391, atm-core 23628; crate-wide limits not configured (1000 is per file)"
+  ],
+  "frozen_head": "f230d68980268ce562d047fa90b0dd90994737e3",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Independent just lint 39/39 and just test 5/5 passed. Static fix review and flaky-test review each reported zero findings. Shared-host smoke was not run locally: isolated PR 2763 CI Test jobs were pending on the single status read, so smoke is not yet verified. No ceremony drops or blast triage."
+}
