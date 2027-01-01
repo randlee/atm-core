@@ -16,7 +16,7 @@ a herdr workspace that ATM can address, and it breaks when the pane target is
 stale. Both harnesses now expose a direct inbound path: Claude Code accepts one
 JSON user message on the unix socket named by `CLAUDE_CODE_MESSAGING_SOCKET`
 when its `crossSessionInbound` setting is `accept`, and Codex (codex-cli
-0.180.0) accepts `codex queue --thread <uuid> --message <text>`, which delivers
+0.180.0) accepts `codex queue --thread <uuid> --message=<text>`, which delivers
 at the thread's next idle point.
 
 The problem: ATM has no record of which socket or Codex thread belongs to which
@@ -90,10 +90,13 @@ The registration is one typed write through the single SQLite writer
 in the same write-through step, so a dispatch after registration sees the
 direct target without a restart. `save_roster` preserves the stored
 `harness_session_json` of the existing row and never writes a stale in-memory
-copy, and the write-through view carries each member's stored registration into
-the RAM replacement roster, so a concurrent CLI roster edit cannot clobber or
+copy. The durable save returns the registrations it read inside its writer
+transaction, and the write-through view builds the RAM replacement roster from
+those (never from RAM), under a per-team write mutex that `set_harness_session`
+also takes, so a concurrent CLI roster edit or registration cannot clobber or
 resurrect a registration in the database or in RAM. A roster restore clears the
-column and the RAM entry.
+column and the RAM entry as the last step of the restore operation (atm-core
+behaviour); a backup copies the row unchanged.
 
 ### D2. Delivery
 The ATM daemon on the member's host delivers the normal notification text, with
@@ -106,7 +109,7 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
   daemon's uid, and the registered pid is alive. The pid is parsed from the
   socket file stem at delivery time; a non-numeric stem means no direct target.
   Any failed check takes the logged fallback.
-- Codex: `codex queue --thread <uuid> --message <text>`, without `--resume`.
+- Codex: `codex queue --thread <uuid> --message=<text>`, without `--resume`. The text is one `--message=` argv item, so a text starting with `-` is never read as an option.
 
 For cron lifecycle dispatches only (REQ-P-CRON-004, ADR-069 BK-9), a direct
 attempt that timed out or was killed may already have handed off, so the
