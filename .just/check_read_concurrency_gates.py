@@ -35,9 +35,7 @@ ALLOWED_WRITE_OPS = {
     # AW.2 sprint authorizes these lower-priority diagnostic-lane mutations.
     "PruneDiagnostics",
     "RecordDiagnostics",
-    # Phase BA plan §7 / sprint BA.2 §Writer: queue move is a serialized
-    # mutation; the router arm lands in BA.4.
-    "TaskMove",
+    "TaskMove", "SetHarnessSession",  # BA queue move; BY I4 (ADR-071 / ADR-ATM-RUSQLITE-002) writer.
 }
 HANDLER_LIST = Path(__file__).with_name("allowlists") / "read_concurrency_handlers.txt"
 READ_HANDLERS = tuple(

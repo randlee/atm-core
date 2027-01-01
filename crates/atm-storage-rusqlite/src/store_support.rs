@@ -33,7 +33,28 @@ pub(crate) fn parse_optional_stamp(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<IsoTimestamp>, Error> {
-    value.map(|value| parse_stamp(key, value)).transpose()
+    parse_optional_stamp_with(value, |error| internal(key, error))
+}
+
+pub(crate) fn parse_optional_stamp_with(
+    value: Option<&str>,
+    error: impl Fn(String) -> Error,
+) -> Result<Option<IsoTimestamp>, Error> {
+    value
+        .map(str::parse::<IsoTimestamp>)
+        .transpose()
+        .map_err(|cause| error(cause.to_string()))
+}
+
+pub(crate) fn parse_mail_state_stamp(
+    value: Option<String>,
+    field: &str,
+) -> Result<Option<IsoTimestamp>, Error> {
+    parse_optional_stamp_with(value.as_deref(), |error| {
+        atm_error::atm_message_validation_failed_default(format!(
+            "failed to parse mail-store {field} timestamp: {error}"
+        ))
+    })
 }
 
 pub(crate) fn encode_custom(custom: serde_json::Map<String, serde_json::Value>) -> String {
@@ -83,4 +104,26 @@ pub(crate) fn query_rows<T>(
         .query_map(params_from_iter(values.iter()), map)
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(|error| db.error(format!("failed to read {label}"), error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_timestamp_parsing_preserves_the_callers_error_kind() {
+        let invalid = Some("not an RFC 3339 timestamp");
+        let internal_error =
+            parse_optional_stamp("stored-row", invalid).expect_err("invalid row timestamp");
+        let validation_error = parse_mail_state_stamp(invalid.map(str::to_owned), "expires_at")
+            .expect_err("invalid mailbox timestamp");
+        assert!(internal_error.is(atm_error::ATM_INTERNAL_ERROR));
+        assert!(validation_error.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
+        assert!(atm_error::render(&validation_error).contains("expires_at"));
+        assert!(
+            parse_optional_stamp_with(None, |_| panic!("NULL is not invalid"))
+                .expect("NULL timestamps remain absent")
+                .is_none()
+        );
+    }
 }

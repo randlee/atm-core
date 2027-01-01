@@ -37,6 +37,33 @@ pub use atm_storage::{
 };
 use atm_storage::{MoveTarget, QueuePosition};
 
+/// Client-provided session routing fields. The daemon stamps registration time.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "harness", rename_all = "snake_case")]
+pub enum HarnessSessionAnnouncement {
+    ClaudeCode {
+        socket_path: std::path::PathBuf,
+        cross_session_inbound: String,
+    },
+    CodexCli {
+        thread: atm_storage::contract::CodexThreadId,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionRegisterRequest {
+    pub team: TeamName,
+    pub member: AgentName,
+    /// Harness metadata for diagnostics only.
+    pub harness_session_id: String,
+    pub announcement: HarnessSessionAnnouncement,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionRegisterResponse {
+    pub stored: bool,
+}
+
 /// Body representation for the local graft receiver lookup route.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GraftReceiverLookupRequest {
@@ -60,6 +87,7 @@ pub enum RequestEnvelope {
     TaskMove(TaskMoveRequest),
     CompatibilityPreflight(CompatibilityPreflight),
     Heartbeat(TeamMemberHeartbeatRequest),
+    SessionRegister(SessionRegisterRequest),
     QueueGetNext(QueueGetNextRequest),
     GraftReceiverRegister(GraftReceiverRegistration),
     GraftReceiverRefresh(GraftReceiverRefreshRequest),
@@ -92,6 +120,7 @@ pub enum ResponseEnvelope {
     TaskMove(TaskMoveOutcome),
     CompatibilityVerdict(CompatibilityVerdict),
     Heartbeat(TeamMemberHeartbeatResponse),
+    SessionRegister(SessionRegisterResponse),
     QueueGetNext(QueueGetNextResponse),
     GraftReceiverRegister,
     GraftReceiverRefresh,
@@ -117,7 +146,7 @@ pub enum ResponseEnvelope {
 }
 
 pub const CLI_SCHEMA_VERSION: u16 = 1;
-pub const HTTP_API_VERSION: &str = "1.18.0";
+pub const HTTP_API_VERSION: &str = "1.19.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskMoveRequest {
@@ -538,6 +567,46 @@ fn is_zero_u64(value: &u64) -> bool {
 mod tests {
     use std::path::PathBuf;
 
+    #[test]
+    fn session_registration_round_trips_both_harnesses() {
+        use super::{HarnessSessionAnnouncement, SessionRegisterRequest, SessionRegisterResponse};
+
+        for announcement in [
+            HarnessSessionAnnouncement::ClaudeCode {
+                socket_path: "/tmp/cc-socks/123.sock".into(),
+                cross_session_inbound: "accept".to_owned(),
+            },
+            HarnessSessionAnnouncement::CodexCli {
+                thread: atm_storage::contract::CodexThreadId::parse(
+                    "12345678-1234-1234-1234-123456789abc",
+                )
+                .unwrap(),
+            },
+        ] {
+            let request = SessionRegisterRequest {
+                team: "team".parse().unwrap(),
+                member: "member".parse().unwrap(),
+                harness_session_id: "opaque harness metadata".to_owned(),
+                announcement,
+            };
+            let wire = serde_json::to_value(&request).unwrap();
+            assert!(wire["announcement"].get("registered_at").is_none());
+            assert_eq!(
+                serde_json::from_value::<SessionRegisterRequest>(wire).unwrap(),
+                request
+            );
+        }
+        for stored in [false, true] {
+            let response = SessionRegisterResponse { stored };
+            let wire = serde_json::to_value(&response).unwrap();
+            assert_eq!(wire, serde_json::json!({ "stored": stored }));
+            assert_eq!(
+                serde_json::from_value::<SessionRegisterResponse>(wire).unwrap(),
+                response
+            );
+        }
+    }
+
     use super::{
         CLI_SCHEMA_VERSION, CompatibilityPreflight, CompatibilityVerdict,
         GraftReceiverRefreshRequest, GraftReceiverRegistration, GraftReceiverUnregistration,
@@ -949,6 +1018,7 @@ mod tests {
             RequestEnvelope::TaskMove(_) => "TaskMove",
             RequestEnvelope::CompatibilityPreflight(_) => "CompatibilityPreflight",
             RequestEnvelope::Heartbeat(_) => "Heartbeat",
+            RequestEnvelope::SessionRegister(_) => "SessionRegister",
             RequestEnvelope::QueueGetNext(_) => "QueueGetNext",
             RequestEnvelope::GraftReceiverRegister(_) => "GraftReceiverRegister",
             RequestEnvelope::GraftReceiverRefresh(_) => "GraftReceiverRefresh",
@@ -978,6 +1048,7 @@ mod tests {
             ResponseEnvelope::TaskMove(_) => "TaskMove",
             ResponseEnvelope::CompatibilityVerdict(_) => "CompatibilityVerdict",
             ResponseEnvelope::Heartbeat(_) => "Heartbeat",
+            ResponseEnvelope::SessionRegister(_) => "SessionRegister",
             ResponseEnvelope::QueueGetNext(_) => "QueueGetNext",
             ResponseEnvelope::GraftReceiverRegister => "GraftReceiverRegister",
             ResponseEnvelope::GraftReceiverRefresh => "GraftReceiverRefresh",

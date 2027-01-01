@@ -14,6 +14,7 @@ mod task_report;
 mod task_start;
 
 use crate::DIAGNOSTIC_PRUNE_CHECK_EVERY;
+use crate::bounded_submit::{DequeueSignal, SubmitError, submit_bounded};
 use crate::observability::{
     SqliteObservability, SqliteObservabilityEvent, SqliteObservabilityOutcome,
 };
@@ -27,8 +28,9 @@ pub(crate) use ops::{WriteOp, WriteOpResult};
 use rusqlite::TransactionBehavior;
 use sc_error::Error;
 use shutdown_support::{
-    checkpoint_writer_connection, drain_submit_replies, writer_channel_closed_error,
-    writer_queue_timeout_error, writer_reply_channel_closed_error, writer_reply_timeout_error,
+    checkpoint_writer_connection, drain_submit_replies, try_receive_primary,
+    writer_channel_closed_error, writer_queue_timeout_error, writer_reply_channel_closed_error,
+    writer_reply_timeout_error,
 };
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -56,7 +58,6 @@ const WRITE_OP_DEADLINE: Duration = atm_storage::SQLITE_WRITER_REPLY_TIMEOUT;
 // Keep shutdown bounded if the writer thread stalls after a queue drain or
 // filesystem delay; callers can restart cleanly after this deadline expires.
 const WRITER_SHUTDOWN_JOIN_DEADLINE: Duration = Duration::from_secs(5);
-const SUBMIT_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The sole mutable SQLite connection. Both typed writer operations and the
 /// remaining blocking control-path boundary borrow this queue, so SQLite
@@ -236,6 +237,7 @@ pub(crate) struct QueuedWrite {
 
 pub(crate) struct SqliteWriter {
     sender: Option<tokio::sync::mpsc::Sender<WriterMessage>>,
+    dequeue: Arc<DequeueSignal>,
     diagnostic_sender: Option<tokio::sync::mpsc::Sender<DiagnosticWriterMessage>>,
     diagnostic_stats: Arc<DiagnosticTimelinePersistenceStats>,
     worker: Option<JoinHandle<()>>,
@@ -311,6 +313,8 @@ impl SqliteWriter {
         BuildRuntime: FnOnce() -> std::io::Result<tokio::runtime::Runtime>,
     {
         let (sender, receiver) = tokio::sync::mpsc::channel(channel_capacity);
+        let dequeue = Arc::new(DequeueSignal::new());
+        let worker_dequeue = Arc::clone(&dequeue);
         let (diagnostic_sender, diagnostic_receiver) =
             tokio::sync::mpsc::channel(DIAGNOSTIC_QUEUE_BATCHES);
         let diagnostic_stats = Arc::new(DiagnosticTimelinePersistenceStats::default());
@@ -335,6 +339,7 @@ impl SqliteWriter {
                     target,
                     serial_queue,
                     receiver,
+                    worker_dequeue,
                     diagnostic_receiver,
                     worker_diagnostic_stats,
                     worker_observability,
@@ -356,6 +361,7 @@ impl SqliteWriter {
             })?;
         Ok(Self {
             sender: Some(sender),
+            dequeue,
             diagnostic_sender: Some(diagnostic_sender),
             diagnostic_stats,
             worker: Some(worker),
@@ -384,36 +390,24 @@ impl SqliteWriter {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let deadline = Instant::now() + self.write_op_deadline;
         let timing = WriteTiming::new();
-        let mut message = WriterMessage::Submit {
+        let message = WriterMessage::Submit {
             timing: Arc::clone(&timing),
             op: Box::new(op),
             reply: ReplyTx::Sync(reply_tx),
         };
-        loop {
-            match sender.try_send(message) {
-                Ok(()) => break,
-                Err(tokio::sync::mpsc::error::TrySendError::Full(returned)) => {
-                    if Instant::now() >= deadline {
-                        return Err(fail_submit(
-                            self.observability.as_ref(),
-                            "writer_submit",
-                            SqliteObservabilityOutcome::Timeout,
-                            writer_queue_timeout_error(self.write_op_deadline),
-                        ));
-                    }
-                    message = returned;
-                    thread::park_timeout(SUBMIT_RETRY_INTERVAL);
-                }
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                    return Err(fail_submit(
-                        self.observability.as_ref(),
-                        "writer_submit",
-                        SqliteObservabilityOutcome::Failed,
-                        writer_channel_closed_error(),
-                    ));
-                }
-            }
-        }
+        submit_bounded(sender, &self.dequeue, message, deadline).map_err(|error| {
+            let (outcome, error) = match error {
+                SubmitError::Saturated(_) | SubmitError::DeadlineExpired(_) => (
+                    SqliteObservabilityOutcome::Timeout,
+                    writer_queue_timeout_error(self.write_op_deadline),
+                ),
+                SubmitError::Closed(_) => (
+                    SqliteObservabilityOutcome::Failed,
+                    writer_channel_closed_error(),
+                ),
+            };
+            fail_submit(self.observability.as_ref(), "writer_submit", outcome, error)
+        })?;
         reply_rx
             .recv_timeout(self.write_op_deadline)
             .map_err(|error| match error {
@@ -728,6 +722,7 @@ mod tests {
             assert!(matches!(
                 runtime.block_on(receive_next_work(
                     &mut primary_rx,
+                    &DequeueSignal::new(),
                     &mut diagnostic_rx,
                     false
                 )),
@@ -737,6 +732,7 @@ mod tests {
         assert!(matches!(
             runtime.block_on(receive_next_work(
                 &mut primary_rx,
+                &DequeueSignal::new(),
                 &mut diagnostic_rx,
                 false
             )),
@@ -757,7 +753,6 @@ mod tests {
         };
         let mut connection = open_writer_connection_for_target(&target).expect("writer connection");
         ensure_schema(&mut connection, &target).expect("schema");
-        let mut cache = stmt_cache::WriterStatementCache;
 
         let (primary_sender, mut primary_receiver) = tokio::sync::mpsc::channel(1);
         let (diagnostic_sender, mut diagnostic_receiver) =
@@ -793,12 +788,13 @@ mod tests {
 
         let Some(WriterWork::Primary(primary)) = runtime.block_on(receive_next_work(
             &mut primary_receiver,
+            &DequeueSignal::new(),
             &mut diagnostic_receiver,
             false,
         )) else {
             panic!("a saturated diagnostic lane must not prevent primary selection");
         };
-        process_batch(&target, &mut connection, &mut cache, vec![primary]);
+        process_batch(&target, &mut connection, vec![primary]);
 
         assert!(matches!(
             reply.recv().expect("primary mailbox reply"),
@@ -832,7 +828,6 @@ mod tests {
         };
         let mut connection = open_writer_connection_for_target(&target).expect("writer connection");
         ensure_schema(&mut connection, &target).expect("schema");
-        let mut cache = stmt_cache::WriterStatementCache;
 
         let (primary_sender, mut primary_receiver) = tokio::sync::mpsc::channel(1);
         let (diagnostic_sender, mut diagnostic_receiver) =
@@ -866,12 +861,13 @@ mod tests {
         let started = Instant::now();
         let Some(WriterWork::Primary(primary)) = runtime.block_on(receive_next_work(
             &mut primary_receiver,
+            &DequeueSignal::new(),
             &mut diagnostic_receiver,
             false,
         )) else {
             panic!("a full prune backlog must not prevent primary selection");
         };
-        process_batch(&target, &mut connection, &mut cache, vec![primary]);
+        process_batch(&target, &mut connection, vec![primary]);
         assert!(
             started.elapsed() <= PRIMARY_WRITE_DEADLINE,
             "primary write must complete within its hard bound while prune work is queued"
@@ -898,7 +894,6 @@ mod tests {
         };
         let mut connection = open_writer_connection_for_target(&target).expect("writer connection");
         ensure_schema(&mut connection, &target).expect("schema");
-        let mut cache = stmt_cache::WriterStatementCache;
         let diagnostic_stats = DiagnosticTimelinePersistenceStats::default();
         let mut rows_since_prune = 0;
 
@@ -932,6 +927,7 @@ mod tests {
         let Some(WriterWork::Diagnostics(DiagnosticWriterMessage::Records(batch))) = runtime
             .block_on(receive_next_work(
                 &mut primary_receiver,
+                &DequeueSignal::new(),
                 &mut diagnostic_receiver,
                 false,
             ))
@@ -941,7 +937,6 @@ mod tests {
         process_diagnostic_batch(
             &target,
             &mut connection,
-            &mut cache,
             batch,
             &mut rows_since_prune,
             &diagnostic_stats,
@@ -1052,6 +1047,98 @@ mod tests {
         }
     }
 
+    fn single_slot_submission_queue(
+        deadline: Duration,
+        observability: Arc<dyn SqliteObservability>,
+    ) -> (SqliteWriter, tokio::sync::mpsc::Receiver<WriterMessage>) {
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        sender.try_send(queued_write()).expect("fill writer queue");
+        let writer = SqliteWriter {
+            sender: Some(sender),
+            dequeue: Arc::new(DequeueSignal::new()),
+            diagnostic_sender: None,
+            diagnostic_stats: Arc::new(DiagnosticTimelinePersistenceStats::default()),
+            worker: None,
+            observability,
+            write_op_deadline: deadline,
+            shutdown_join_deadline: deadline,
+        };
+        (writer, receiver)
+    }
+
+    #[test]
+    fn saturated_blocking_writer_returns_its_queue_deadline_error() {
+        let observability = Arc::new(RecordingObservability::default());
+        let (writer, receiver) =
+            single_slot_submission_queue(Duration::ZERO, observability.clone());
+        let error = writer
+            .submit_committed(WriteOp::RecordDiagnostics(Vec::new()))
+            .expect_err("full writer queue must reject the expired submission");
+        let expected = writer_queue_timeout_error(Duration::ZERO);
+        assert_eq!(error.code(), expected.code());
+        assert_eq!(atm_error::render(&error), atm_error::render(&expected));
+        assert_eq!(receiver.len(), 1);
+        let events = observability.0.lock().expect("observability events lock");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "writer_submit");
+        assert_eq!(events[0].outcome, SqliteObservabilityOutcome::Timeout);
+    }
+
+    #[tokio::test]
+    async fn a_primary_dequeue_allows_a_blocking_writer_submission() {
+        use atm_storage::testing::HANG_GUARD;
+        use tokio::time::timeout;
+
+        let (writer, mut receiver) =
+            single_slot_submission_queue(HANG_GUARD, Arc::new(NullSqliteObservability));
+        let dequeue = Arc::clone(&writer.dequeue);
+        let generation = dequeue.generation();
+        let (starting, started) = tokio::sync::oneshot::channel();
+        let submit = tokio::task::spawn_blocking(move || {
+            starting.send(()).expect("signal blocking submission");
+            writer.submit(WriteOp::RecordDiagnostics(Vec::new()))
+        });
+        timeout(HANG_GUARD, started)
+            .await
+            .expect("submitter starts")
+            .expect("start signal");
+        let (_diagnostic_sender, mut diagnostics) = tokio::sync::mpsc::channel(1);
+        let first = timeout(
+            HANG_GUARD,
+            receive_next_work(&mut receiver, &dequeue, &mut diagnostics, false),
+        )
+        .await
+        .expect("dequeue first primary write")
+        .expect("primary queue yields the existing write");
+        assert!(matches!(first, WriterWork::Primary(_)));
+        assert_ne!(dequeue.generation(), generation);
+        let Some(WriterWork::Primary(submitted)) = timeout(
+            HANG_GUARD,
+            receive_next_work(&mut receiver, &dequeue, &mut diagnostics, false),
+        )
+        .await
+        .expect("dequeue blocking submission") else {
+            panic!("blocking submitter must enqueue a primary write");
+        };
+        let target = SharedDbTarget::InMemory {
+            uri: format!(
+                "file:writer-blocking-submit-{}?mode=memory&cache=shared",
+                atm_storage::AtmMessageId::new()
+            ),
+        };
+        let mut connection = open_writer_connection_for_target(&target).expect("writer connection");
+        ensure_schema(&mut connection, &target).expect("writer schema");
+        process_batch(&target, &mut connection, vec![submitted]);
+        assert!(matches!(
+            timeout(HANG_GUARD, submit)
+                .await
+                .expect("writer replies")
+                .expect("join submitter")
+                .expect("write succeeds"),
+            WriteOpResult::DiagnosticsRecorded
+        ));
+    }
+
     fn first_queued_write(
         receiver: &mut tokio::sync::mpsc::Receiver<WriterMessage>,
     ) -> QueuedWrite {
@@ -1075,6 +1162,7 @@ mod tests {
             let mut shutting_down = false;
             collect_batch(
                 &mut receiver,
+                &DequeueSignal::new(),
                 &mut batch,
                 &mut shutting_down,
                 BATCH_TIME_BUDGET,
@@ -1101,6 +1189,7 @@ mod tests {
             let mut shutting_down = false;
             collect_batch(
                 &mut receiver,
+                &DequeueSignal::new(),
                 &mut batch,
                 &mut shutting_down,
                 BATCH_TIME_BUDGET,
@@ -1131,6 +1220,7 @@ mod tests {
             let mut shutting_down = false;
             collect_batch(
                 &mut receiver,
+                &DequeueSignal::new(),
                 &mut batch,
                 &mut shutting_down,
                 BATCH_TIME_BUDGET,
@@ -1162,6 +1252,7 @@ mod tests {
             let mut shutting_down = false;
             collect_batch(
                 &mut receiver,
+                &DequeueSignal::new(),
                 &mut batch,
                 &mut shutting_down,
                 BATCH_TIME_BUDGET,
@@ -1194,6 +1285,7 @@ mod tests {
 
         collect_batch(
             &mut receiver,
+            &DequeueSignal::new(),
             &mut batch,
             &mut shutting_down,
             BATCH_TIME_BUDGET,
@@ -1214,6 +1306,7 @@ mod tests {
             let mut shutting_down = false;
             collect_batch(
                 &mut receiver,
+                &DequeueSignal::new(),
                 &mut batch,
                 &mut shutting_down,
                 BATCH_TIME_BUDGET,
@@ -1240,7 +1333,6 @@ mod tests {
         };
         let mut connection = open_writer_connection_for_target(&target).expect("writer connection");
         ensure_schema(&mut connection, &target).expect("schema");
-        let mut cache = stmt_cache::WriterStatementCache;
         connection
             .execute_batch(
                 "CREATE TRIGGER reject_group_member
@@ -1257,12 +1349,7 @@ mod tests {
         let (invalid, invalid_reply) = queued_upsert(message("atm:group-rejected"));
         let (last, last_reply) = queued_upsert(message("atm:group-last"));
 
-        process_batch(
-            &target,
-            &mut connection,
-            &mut cache,
-            vec![first, invalid, last],
-        );
+        process_batch(&target, &mut connection, vec![first, invalid, last]);
 
         assert!(matches!(
             first_reply.recv().expect("first reply"),

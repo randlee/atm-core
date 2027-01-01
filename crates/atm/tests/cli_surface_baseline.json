@@ -2872,6 +2872,34 @@
       "args": [
         {
           "has_default": false,
+          "id": "harness",
+          "long": "harness",
+          "num_args": {
+            "max": 1,
+            "min": 1
+          },
+          "required": true,
+          "short": null
+        },
+        {
+          "has_default": true,
+          "id": "stderr_logs",
+          "long": "stderr-logs",
+          "num_args": {
+            "max": 0,
+            "min": 0
+          },
+          "required": false,
+          "short": null
+        }
+      ],
+      "name": "register",
+      "subcommands": []
+    },
+    {
+      "args": [
+        {
+          "has_default": false,
           "id": "agent",
           "long": "agent",
           "num_args": {

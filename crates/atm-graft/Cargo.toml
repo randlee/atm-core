@@ -26,4 +26,4 @@ tokio.workspace = true
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-runtime-test-support.workspace = true
 serde_json.workspace = true
-tempfile = "3.27.0"
+tempfile.workspace = true

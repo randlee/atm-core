@@ -4,17 +4,13 @@ use super::*;
 use crate::shared_db::{ensure_schema, open_writer_connection_for_target};
 use atm_storage::{AtmMessageId, TaskCloseOutcome, TaskOp};
 
-fn fixture() -> (
-    SharedDbTarget,
-    SqliteConnection,
-    stmt_cache::WriterStatementCache,
-) {
+fn fixture() -> (SharedDbTarget, SqliteConnection) {
     let target = SharedDbTarget::InMemory {
         uri: format!("file:bd2-{}?mode=memory&cache=shared", AtmMessageId::new()),
     };
     let mut connection = open_writer_connection_for_target(&target).unwrap();
     ensure_schema(&mut connection, &target).unwrap();
-    (target, connection, stmt_cache::WriterStatementCache)
+    (target, connection)
 }
 
 fn missing_close() -> atm_storage::Message {
@@ -29,7 +25,7 @@ fn missing_close() -> atm_storage::Message {
 
 #[test]
 fn bd2_commit_failure_discards_audit_rows_and_preserves_original_error() {
-    let (target, mut connection, mut cache) = fixture();
+    let (target, mut connection) = fixture();
     // Test-only deferred constraint fails the outer COMMIT, after the real
     // Rust task-close operation and its rejection-audit append have run.
     connection
@@ -44,12 +40,7 @@ fn bd2_commit_failure_discards_audit_rows_and_preserves_original_error() {
     let (rejected, rejected_reply) = super::tests::queued_upsert(missing_close());
     let (ordinary, ordinary_reply) =
         super::tests::queued_upsert(super::tests::message("atm:bd2-ordinary"));
-    process_batch(
-        &target,
-        &mut connection,
-        &mut cache,
-        vec![rejected, ordinary],
-    );
+    process_batch(&target, &mut connection, vec![rejected, ordinary]);
     let error = rejected_reply.recv().unwrap().unwrap_err();
     assert!(error.is(atm_error::ATM_TASK_NOT_FOUND));
     assert!(ordinary_reply.recv().unwrap().is_err());
@@ -65,7 +56,7 @@ fn bd2_commit_failure_discards_audit_rows_and_preserves_original_error() {
 
 #[test]
 fn bd2_audit_failure_preserves_existing_audit_error_selection() {
-    let (target, mut connection, mut cache) = fixture();
+    let (target, mut connection) = fixture();
     connection
         .execute_batch(
             "CREATE TRIGGER bd2_fail_audit BEFORE INSERT ON task_events
@@ -73,7 +64,7 @@ fn bd2_audit_failure_preserves_existing_audit_error_selection() {
         )
         .unwrap();
     let (queued, reply) = super::tests::queued_upsert(missing_close());
-    process_batch(&target, &mut connection, &mut cache, vec![queued]);
+    process_batch(&target, &mut connection, vec![queued]);
     let error = reply.recv().unwrap().unwrap_err();
     assert_eq!(
         error.code(),
@@ -88,7 +79,7 @@ fn bd2_audit_failure_preserves_existing_audit_error_selection() {
 
 #[test]
 fn bd2_rolled_back_assignment_returns_no_rows() {
-    let (target, mut connection, mut cache) = fixture();
+    let (target, mut connection) = fixture();
     connection
         .execute_batch(
             "CREATE TRIGGER bd2_fail_assignment BEFORE INSERT ON task_events
@@ -100,7 +91,7 @@ fn bd2_rolled_back_assignment_returns_no_rows() {
     message.envelope.task_id = Some("TASK".parse().unwrap());
     message.envelope.message_id = Some(AtmMessageId::new());
     let (queued, reply) = super::tests::queued_upsert(message);
-    process_batch(&target, &mut connection, &mut cache, vec![queued]);
+    process_batch(&target, &mut connection, vec![queued]);
     let committed = reply.recv().unwrap().unwrap();
     assert!(committed.operation.is_err());
     assert!(committed.task_events.is_empty());
@@ -116,11 +107,10 @@ fn bd2_rolled_back_assignment_returns_no_rows() {
 
 #[test]
 fn bd2_rejection_reply_is_not_sent_before_outer_commit() {
-    let (target, mut connection, mut cache) = fixture();
+    let (target, mut connection) = fixture();
     let mut transaction = connection.transaction().unwrap();
     let (queued, receiver) = super::tests::queued_upsert(missing_close());
-    let (reply, result) =
-        super::batch::process_queued_write(&target, &mut transaction, &mut cache, queued);
+    let (reply, result) = super::batch::process_queued_write(&target, &mut transaction, queued);
     assert!(matches!(
         receiver.try_recv(),
         Err(mpsc::TryRecvError::Empty)
@@ -161,14 +151,13 @@ fn assignment(key: &str, task: &str) -> atm_storage::Message {
 fn replies(
     target: &SharedDbTarget,
     connection: &mut SqliteConnection,
-    cache: &mut stmt_cache::WriterStatementCache,
     messages: Vec<atm_storage::Message>,
 ) -> Vec<atm_storage::CommittedTaskWrite<WriteOpResult>> {
     let (queued, receivers): (Vec<_>, Vec<_>) = messages
         .into_iter()
         .map(super::tests::queued_upsert)
         .unzip();
-    process_batch(target, connection, cache, queued);
+    process_batch(target, connection, queued);
     receivers
         .into_iter()
         .map(|receiver| receiver.recv().unwrap().unwrap())
@@ -193,17 +182,15 @@ fn admitted_rows(committed: &atm_storage::CommittedTaskWrite<WriteOpResult>) -> 
 /// are pinned by `tests/task_identity/committed_outcomes.rs`.
 #[test]
 fn committed_rows_have_exactly_one_owner_on_every_admission_path() {
-    let (target, mut connection, mut cache) = fixture();
+    let (target, mut connection) = fixture();
     let single = replies(
         &target,
         &mut connection,
-        &mut cache,
         vec![assignment("atm:f10-single", "SINGLE")],
     );
     let group = replies(
         &target,
         &mut connection,
-        &mut cache,
         vec![
             assignment("atm:f10-group-a", "GROUP-A"),
             assignment("atm:f10-group-b", "GROUP-B"),
@@ -212,7 +199,6 @@ fn committed_rows_have_exactly_one_owner_on_every_admission_path() {
     let replayed = replies(
         &target,
         &mut connection,
-        &mut cache,
         vec![assignment("atm:f10-replayed", "REPLAYED"), missing_close()],
     );
     for committed in single.iter().chain(&group).chain(&replayed[..1]) {
@@ -252,7 +238,7 @@ fn draft_names() -> (
 
 #[test]
 fn task_event_draft_persists_typed_outcome_marker_and_detail_in_their_columns() {
-    let (target, connection, _cache) = fixture();
+    let (target, connection) = fixture();
     let (team, task_id, agent, at) = draft_names();
     let row = task_ops::append_task_event(
         &connection,
@@ -299,7 +285,7 @@ fn task_event_draft_persists_typed_outcome_marker_and_detail_in_their_columns() 
 
 #[test]
 fn task_event_draft_rejects_an_invalid_state_before_inserting() {
-    let (target, connection, _cache) = fixture();
+    let (target, connection) = fixture();
     let (team, task_id, agent, at) = draft_names();
     let error = task_ops::append_task_event(
         &connection,

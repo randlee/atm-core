@@ -198,7 +198,7 @@ def expire_idle(token: str, harness: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--event", choices=("pre-tool-use", "stop", "session-end", "idle-expired"), required=True)
+    parser.add_argument("--event", choices=("pre-tool-use", "stop", "session-start", "session-end", "idle-expired"), required=True)
     parser.add_argument("--harness", choices=("claude", "codex"), default="claude")
     parser.add_argument("--token")
     args = parser.parse_args()
@@ -208,6 +208,9 @@ def main() -> int:
     if args.event == "pre-tool-use":
         cancel_idle()
         send_heartbeat("active-tool-use", args.harness)
+        return 0
+    if args.event == "session-start":
+        run_atm(["register", "--harness", args.harness])
         return 0
     if args.event == "session-end":
         cancel_idle()

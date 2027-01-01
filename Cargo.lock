@@ -256,6 +256,7 @@ dependencies = [
  "agent-team-mail-core",
  "async-trait",
  "atm-cron",
+ "atm-daemon-bootstrap",
  "atm-error",
  "atm-herdr",
  "atm-http-runtime",

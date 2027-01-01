@@ -9,6 +9,7 @@
 //! the deprecated config keys once the environment-based identity is in place.
 
 pub mod bridge;
+pub(crate) mod direct_session;
 pub mod types;
 
 use std::fs;

@@ -431,7 +431,13 @@ impl LocalServiceRuntime {
         team: &TeamName,
         recipient: &AgentName,
         rendered_nudge: String,
-    ) -> Result<Option<crate::boundary::CronLifecycleNudgeTarget>, Error> {
+    ) -> Result<
+        Option<(
+            crate::boundary::CronLifecycleNudgeTarget,
+            Option<crate::boundary::DirectSessionTarget>,
+        )>,
+        Error,
+    > {
         use crate::boundary::{
             CronLifecycleNudgeTarget as Target, GraftNudgeTarget, HerdrNudgeTarget,
             LocalTmuxNudgeTarget,
@@ -439,40 +445,37 @@ impl LocalServiceRuntime {
 
         let snapshot = crate::delivery_policy::DeliveryPolicyCoordinator::new()
             .resolve_recipient_snapshot(self, team, recipient)?;
-        if snapshot.local_tmux_post_send {
-            let member = self
-                .load_roster_member(team, recipient)
-                .ok_or_else(|| atm_error::atm_agent_not_found(recipient, team))?;
-            let Some(pane_id) = member.recipient_pane_id.or(snapshot.recipient_pane_id) else {
-                return Ok(None);
-            };
-            return Ok(Some(Target::Tmux(LocalTmuxNudgeTarget {
-                pane_id,
-                rendered_nudge,
-            })));
-        }
-        if snapshot.local_herdr_post_send {
-            let Some(agent) = crate::delivery_channel::resolve_herdr_agent_target(
+        let fallback = if snapshot.local_tmux_post_send {
+            snapshot.recipient_pane_id.map(|pane_id| {
+                Target::Tmux(LocalTmuxNudgeTarget {
+                    pane_id,
+                    rendered_nudge,
+                })
+            })
+        } else if snapshot.local_herdr_post_send {
+            crate::delivery_channel::resolve_herdr_agent_target(
                 recipient,
-                snapshot.herdr_agent.clone(),
+                snapshot.herdr_agent,
                 "cron_lifecycle_herdr_dispatch",
-            ) else {
-                return Ok(None);
-            };
-            return Ok(Some(Target::Herdr(HerdrNudgeTarget {
-                agent,
-                session: snapshot.herdr_session,
-                rendered_nudge,
-            })));
-        }
-        if snapshot.graft_post_send {
-            return Ok(Some(Target::Graft(GraftNudgeTarget {
+            )
+            .map(|agent| {
+                Target::Herdr(HerdrNudgeTarget {
+                    agent,
+                    session: snapshot.herdr_session,
+                    rendered_nudge,
+                })
+            })
+        } else if snapshot.graft_post_send {
+            Some(Target::Graft(GraftNudgeTarget {
                 recipient: recipient.clone(),
                 recipient_team: team.clone(),
                 rendered_nudge,
-            })));
-        }
-        Ok(None)
+            }))
+        } else {
+            None
+        };
+        let target = fallback.or_else(|| snapshot.direct.as_ref().map(|_| Target::Unconfigured));
+        Ok(target.map(|target| (target, snapshot.direct)))
     }
 
     ///
@@ -1250,8 +1253,20 @@ mod tests {
             unreachable!("task-store absence test does not read rosters")
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
             unreachable!("task-store absence test does not write rosters")
+        }
+
+        fn set_harness_session(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

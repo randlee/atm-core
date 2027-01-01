@@ -93,6 +93,7 @@ mod task_commands;
 mod template_composer;
 
 pub use crate::hook::HookTarget;
+pub use atm_storage::contract::{HarnessSessionRegistration, claude_socket_pid};
 pub use atm_storage::request_budget::{
     CRON_TIMEOUT_MAX_MS, HOOK_ACTION_RESERVE_MS, HOOK_TIMEOUT_MAX_MS, SERVER_REQUEST_BUDGET,
 };
@@ -137,7 +138,8 @@ pub use mail::*;
 #[cfg(any(test, feature = "test-utils"))]
 pub use message_received_hook_emitter::NoopMessageReceivedHookSelector;
 pub use message_received_hook_emitter::{
-    AsyncMessageReceivedHookEmitter, MessageReceivedHookEmitter, MessageReceivedHookSelector,
+    AsyncMessageReceivedHookEmitter, MailboxConsumptionObserver, MessageReceivedHookEmitter,
+    MessageReceivedHookSelector,
 };
 pub use store::*;
 pub use template_composer::{
@@ -284,12 +286,24 @@ pub enum PostSendBuiltInTarget {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum DirectSessionTarget {
+    ClaudeSocket {
+        socket_path: std::path::PathBuf,
+    },
+    CodexQueue {
+        thread: atm_storage::contract::CodexThreadId,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct BuiltInPostSendDispatch {
     pub event: PostSendHookEvent,
     pub target: PostSendBuiltInTarget,
     /// Whether this dispatch is an immediate steer or a deferred queue
     /// marker. See [`NudgeKind`].
     pub kind: NudgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectSessionTarget>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -299,6 +313,8 @@ pub enum PostSendEmissionPath {
     LocalHerdr,
     GraftPort,
     QueuePull,
+    ClaudeSocket,
+    CodexQueue,
 }
 
 #[cfg(test)]

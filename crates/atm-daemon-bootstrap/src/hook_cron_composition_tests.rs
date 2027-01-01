@@ -190,6 +190,7 @@ impl World {
                 members: [TEST_SENDER, TEST_RECIPIENT]
                     .into_iter()
                     .map(|name| atm_core::boundary::RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: name.parse().unwrap(),
                         member_kind: atm_storage::RosterMemberKind::Permanent,

@@ -6,18 +6,19 @@ pub(crate) fn writer_loop(
     target: Arc<SharedDbTarget>,
     serial_queue: Arc<SerialWriterQueue>,
     mut receiver: tokio::sync::mpsc::Receiver<WriterMessage>,
+    dequeue: Arc<DequeueSignal>,
     mut diagnostic_receiver: tokio::sync::mpsc::Receiver<DiagnosticWriterMessage>,
     diagnostic_stats: Arc<DiagnosticTimelinePersistenceStats>,
     observability: Arc<dyn SqliteObservability>,
     runtime: tokio::runtime::Runtime,
     batch_time_budget: Duration,
 ) {
-    let mut cache = stmt_cache::WriterStatementCache;
     let mut shutting_down = false;
     let mut diagnostic_rows_since_prune = 0_usize;
     loop {
         let Some(work) = runtime.block_on(receive_next_work(
             &mut receiver,
+            &dequeue,
             &mut diagnostic_receiver,
             shutting_down,
         )) else {
@@ -28,6 +29,7 @@ pub(crate) fn writer_loop(
                 let mut batch = vec![first];
                 runtime.block_on(collect_batch(
                     &mut receiver,
+                    &dequeue,
                     &mut batch,
                     &mut shutting_down,
                     batch_time_budget,
@@ -36,7 +38,7 @@ pub(crate) fn writer_loop(
                     item.timing.start();
                 }
                 serial_queue.with_connection(|connection| {
-                    process_batch(&target, connection, &mut cache, batch);
+                    process_batch(&target, connection, batch);
                 });
             }
             WriterWork::Diagnostics(message) => match message {
@@ -45,7 +47,6 @@ pub(crate) fn writer_loop(
                         process_diagnostic_batch(
                             &target,
                             connection,
-                            &mut cache,
                             batch,
                             &mut diagnostic_rows_since_prune,
                             diagnostic_stats.as_ref(),
@@ -54,7 +55,7 @@ pub(crate) fn writer_loop(
                 }
                 DiagnosticWriterMessage::Prune { now_unix_ms, reply } => {
                     let result = serial_queue.with_connection(|connection| {
-                        process_diagnostic_prune(&target, connection, &mut cache, now_unix_ms)
+                        process_diagnostic_prune(&target, connection, now_unix_ms)
                     });
                     let _ = reply.send(result);
                 }
@@ -73,16 +74,17 @@ pub(crate) enum WriterWork {
 
 pub(crate) async fn receive_next_work(
     receiver: &mut tokio::sync::mpsc::Receiver<WriterMessage>,
+    dequeue: &DequeueSignal,
     diagnostic_receiver: &mut tokio::sync::mpsc::Receiver<DiagnosticWriterMessage>,
     shutting_down: bool,
 ) -> Option<WriterWork> {
     if shutting_down {
-        match receiver.try_recv() {
+        match try_receive_primary(receiver, dequeue) {
             Ok(WriterMessage::Submit { op, reply, timing }) => {
                 Some(WriterWork::Primary(QueuedWrite { op, reply, timing }))
             }
             Ok(WriterMessage::Shutdown) => {
-                drain_submit_replies(receiver);
+                drain_submit_replies(receiver, dequeue);
                 None
             }
             Err(
@@ -91,22 +93,22 @@ pub(crate) async fn receive_next_work(
             ) => None,
         }
     } else {
-        match receiver.try_recv() {
+        match try_receive_primary(receiver, dequeue) {
             Ok(WriterMessage::Submit { op, reply, timing }) => {
                 Some(WriterWork::Primary(QueuedWrite { op, reply, timing }))
             }
             Ok(WriterMessage::Shutdown) => {
-                drain_submit_replies(receiver);
+                drain_submit_replies(receiver, dequeue);
                 None
             }
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => None,
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
                 tokio::select! {
                     biased;
-                    message = receiver.recv() => match message {
+                    message = receiver.recv() => match message.inspect(|_| dequeue.notify()) {
                         Some(WriterMessage::Submit { op, reply, timing }) => Some(WriterWork::Primary(QueuedWrite { op, reply, timing })),
                         Some(WriterMessage::Shutdown) => {
-                            drain_submit_replies(receiver);
+                            drain_submit_replies(receiver, dequeue);
                             None
                         }
                         None => None,
@@ -121,7 +123,6 @@ pub(crate) async fn receive_next_work(
 pub(crate) fn process_diagnostic_batch(
     target: &SharedDbTarget,
     connection: &mut SqliteConnection,
-    cache: &mut stmt_cache::WriterStatementCache,
     batch: Vec<DiagnosticEvent>,
     diagnostic_rows_since_prune: &mut usize,
     diagnostic_stats: &DiagnosticTimelinePersistenceStats,
@@ -140,7 +141,7 @@ pub(crate) fn process_diagnostic_batch(
             )
         })
         .and_then(|transaction| {
-            let result = ops::execute(&operation, &transaction, cache, target);
+            let result = ops::execute(&operation, &transaction, target);
             match result {
                 Ok(_) => {
                     if should_prune {
@@ -149,7 +150,6 @@ pub(crate) fn process_diagnostic_batch(
                                 now_unix_ms: chrono::Utc::now().timestamp_millis(),
                             },
                             &transaction,
-                            cache,
                             target,
                         )?;
                     }
@@ -181,7 +181,6 @@ pub(crate) fn process_diagnostic_batch(
 fn process_diagnostic_prune(
     target: &SharedDbTarget,
     connection: &mut SqliteConnection,
-    cache: &mut stmt_cache::WriterStatementCache,
     now_unix_ms: i64,
 ) -> Result<u64, Error> {
     let transaction = connection
@@ -192,7 +191,6 @@ fn process_diagnostic_prune(
     let result = ops::execute(
         &WriteOp::PruneDiagnostics { now_unix_ms },
         &transaction,
-        cache,
         target,
     )?;
     transaction
@@ -208,6 +206,7 @@ fn process_diagnostic_prune(
 
 pub(crate) async fn collect_batch(
     receiver: &mut tokio::sync::mpsc::Receiver<WriterMessage>,
+    dequeue: &DequeueSignal,
     batch: &mut Vec<QueuedWrite>,
     shutting_down: &mut bool,
     budget: Duration,
@@ -218,7 +217,7 @@ pub(crate) async fn collect_batch(
     // timer: the batching contract stays platform-neutral and a one-millisecond
     // window is not expanded by host scheduler granularity.
     loop {
-        match receiver.try_recv() {
+        match try_receive_primary(receiver, dequeue) {
             Ok(WriterMessage::Submit { op, reply, timing }) => {
                 batch.push(QueuedWrite { op, reply, timing });
                 continue;
@@ -247,7 +246,6 @@ pub(crate) async fn collect_batch(
 pub(crate) fn process_batch(
     target: &SharedDbTarget,
     connection: &mut SqliteConnection,
-    cache: &mut stmt_cache::WriterStatementCache,
     batch: Vec<QueuedWrite>,
 ) {
     let batch_len = batch.len();
@@ -267,12 +265,7 @@ pub(crate) fn process_batch(
     let mut queued_writes = batch.into_iter().peekable();
     while let Some(queued) = queued_writes.next() {
         if !is_batchable_message_admission(&queued) {
-            replies.push(process_queued_write(
-                target,
-                &mut transaction,
-                cache,
-                queued,
-            ));
+            replies.push(process_queued_write(target, &mut transaction, queued));
             continue;
         }
 
@@ -291,14 +284,12 @@ pub(crate) fn process_batch(
             replies.push(process_queued_write(
                 target,
                 &mut transaction,
-                cache,
                 admissions.pop().expect("one admission is present"),
             ));
         } else {
             replies.extend(process_message_admission_group(
                 target,
                 &mut transaction,
-                cache,
                 admissions,
             ));
         }
@@ -351,7 +342,6 @@ fn is_batchable_message_admission(queued: &QueuedWrite) -> bool {
 pub(crate) fn process_message_admission_group(
     target: &SharedDbTarget,
     transaction: &mut rusqlite::Transaction<'_>,
-    cache: &mut stmt_cache::WriterStatementCache,
     admissions: Vec<QueuedWrite>,
 ) -> Vec<(
     ReplyTx,
@@ -375,7 +365,7 @@ pub(crate) fn process_message_admission_group(
     let mut results = Vec::with_capacity(admissions.len());
     for queued in &admissions {
         let result = catch_unwind(AssertUnwindSafe(|| {
-            ops::execute(&queued.op, &savepoint, cache, target)
+            ops::execute(&queued.op, &savepoint, target)
         }));
         match result {
             Ok(Ok(result)) => results.push(result),
@@ -386,7 +376,7 @@ pub(crate) fn process_message_admission_group(
                 drop(savepoint);
                 return admissions
                     .into_iter()
-                    .map(|queued| process_queued_write(target, transaction, cache, queued))
+                    .map(|queued| process_queued_write(target, transaction, queued))
                     .collect();
             }
         }
@@ -438,7 +428,6 @@ fn send_batch_transaction_open_error(
 pub(crate) fn process_queued_write(
     target: &SharedDbTarget,
     transaction: &mut rusqlite::Transaction<'_>,
-    cache: &mut stmt_cache::WriterStatementCache,
     queued: QueuedWrite,
 ) -> (
     ReplyTx,
@@ -459,7 +448,7 @@ pub(crate) fn process_queued_write(
     };
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        ops::execute(&queued.op, &savepoint, cache, target)
+        ops::execute(&queued.op, &savepoint, target)
     }));
     let reply = queued.reply;
     let result = match result {

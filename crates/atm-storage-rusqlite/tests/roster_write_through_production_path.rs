@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use atm_storage::StorageFactory;
 use atm_storage::contract::{
-    AgentType, RosterHarness, RosterMember, RosterMemberKind, RosterSnapshot,
+    AgentType, CodexThreadId, HarnessSessionRegistration, RosterHarness, RosterMember,
+    RosterMemberKind, RosterSnapshot,
 };
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage_rusqlite::{SqliteStorageBackend, SqliteStorageFactory};
@@ -21,6 +22,7 @@ const TEST_AGENT: &str = "test-agent";
 
 fn member(team: &str, agent: &str) -> RosterMember {
     RosterMember {
+        harness_session: None,
         team_name: TeamName::from_validated(team.to_string()),
         agent_name: AgentName::from_validated(agent.to_string()),
         member_kind: RosterMemberKind::Permanent,
@@ -143,5 +145,79 @@ fn production_factory_open_hydrates_ram_from_durable_state() {
         reopened.roster().mirror().load_team_roster(&team),
         vec![member(TEST_TEAM, TEST_AGENT)],
         "a fresh production open must hydrate RAM from the durable roster"
+    );
+}
+
+#[test]
+fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
+    let root = tempfile::tempdir().expect("temp storage");
+    let handles = SqliteStorageFactory::host_scoped()
+        .open(root.path())
+        .expect("open storage");
+    let roster = handles.roster();
+    let store = roster.store();
+    let entry = member(TEST_TEAM, TEST_AGENT);
+    let team = &entry.team_name;
+    let agent = &entry.agent_name;
+    let registration = HarnessSessionRegistration::CodexCli {
+        thread: CodexThreadId::parse("01234567-89ab-cdef-0123-456789ABCDEF").expect("thread"),
+        registered_at: "2026-12-31T00:00:00Z".parse().expect("registration time"),
+    };
+    assert!(
+        !store
+            .set_harness_session(team, agent, Some(registration.clone()))
+            .expect("missing member")
+    );
+    store
+        .save_roster(&snapshot(team, vec![entry.clone()]))
+        .expect("seed");
+    let mut stale = store
+        .load_roster(team)
+        .expect("snapshot before registration");
+    assert!(
+        store
+            .set_harness_session(team, agent, Some(registration.clone()))
+            .expect("register")
+    );
+    assert_eq!(
+        roster.mirror().load_team_roster(team)[0]
+            .harness_session
+            .as_ref(),
+        Some(&registration)
+    );
+
+    stale.members[0].agent_type = AgentType::Lead;
+    let saved = store.save_roster(&stale).expect("replace stale snapshot");
+    assert_eq!(saved.get(agent), Some(&registration));
+    let persisted = SqliteStorageBackend::new(root.path().join("mail.db"))
+        .expect("reopen")
+        .roster_store();
+    assert_eq!(
+        persisted.load_roster(team).unwrap().members[0]
+            .harness_session
+            .as_ref(),
+        Some(&registration)
+    );
+    let current = store.load_roster(team).expect("updated RAM snapshot");
+    assert_eq!(current.members[0].agent_type, AgentType::Lead);
+    assert_eq!(
+        current.members[0].harness_session.as_ref(),
+        Some(&registration)
+    );
+
+    assert!(
+        store
+            .set_harness_session(team, agent, None)
+            .expect("clear registration")
+    );
+    assert!(
+        roster.mirror().load_team_roster(team)[0]
+            .harness_session
+            .is_none()
+    );
+    assert!(
+        persisted.load_roster(team).unwrap().members[0]
+            .harness_session
+            .is_none()
     );
 }

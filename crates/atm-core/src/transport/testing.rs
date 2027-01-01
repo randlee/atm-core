@@ -125,6 +125,9 @@ impl LoopbackClientTransport {
                     "loopback compatibility preflight is not wired outside the daemon runtime",
                 ))
             }
+            RequestEnvelope::SessionRegister(_) => Err(atm_error::atm_daemon_unavailable_default(
+                "test transport does not implement session registration",
+            )),
             RequestEnvelope::Heartbeat(_) => Err(atm_error::atm_daemon_unavailable_default(
                 "loopback heartbeat transport is not wired outside the daemon runtime",
             )),

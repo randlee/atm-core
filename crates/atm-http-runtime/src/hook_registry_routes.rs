@@ -6,6 +6,7 @@
 //! routes pass the scheduler's own results and errors through unchanged.
 
 use sc_error::Error;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use atm_core::hook::{
     HookDisableRequest, HookListQuery, HookRegisterRequest,
 };
 use atm_core::protocol::ResponseEnvelope;
-use atm_core::types::IsoTimestamp;
+use atm_core::types::{AgentName, IsoTimestamp, TeamName};
 
 use crate::hook_filter::ActiveHookSnapshot;
 use crate::router_support::{require_local_ingress, validate_roster_member};
@@ -43,6 +44,20 @@ fn cron_scheduler_budget(deadline: RequestDeadline, operation: &str) -> Result<D
     })
 }
 
+async fn within_deadline<T>(
+    deadline: RequestDeadline,
+    operation: &str,
+    future: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    tokio::time::timeout(cron_scheduler_budget(deadline, operation)?, future)
+        .await
+        .map_err(|_| {
+            atm_error::atm_daemon_unavailable_default(format!(
+                "request deadline expired during {operation}"
+            ))
+        })?
+}
+
 /// Refreshes the snapshot after a committed write. A failure keeps the row and
 /// reports the refresh, since the next hooked call reloads from the store.
 fn refresh_after_commit(snapshot: &ActiveHookSnapshot) -> Result<(), Error> {
@@ -53,6 +68,18 @@ fn refresh_after_commit(snapshot: &ActiveHookSnapshot) -> Result<(), Error> {
 }
 
 impl StorageAndNudgeRouter {
+    fn admit(
+        &self,
+        ingress: AuthenticatedIngress,
+        team: &TeamName,
+        identity: &AgentName,
+    ) -> Result<(), Error> {
+        require_local_ingress(
+            ingress,
+            "hook registry routes require authenticated local ingress",
+        )?;
+        validate_roster_member(&self.service_runtime, team, identity)
+    }
     fn snapshot(&self) -> Result<Arc<ActiveHookSnapshot>, Error> {
         self.hooks
             .snapshot
@@ -70,7 +97,7 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
         require_local_ingress(
-            ingress,
+            ingress.clone(),
             "hook registry routes require authenticated local ingress",
         )?;
         let hook = HookName::parse_task_hook(&request.hook)?;
@@ -81,11 +108,7 @@ impl StorageAndNudgeRouter {
         )?;
 
         let custom = request.check_limits()?;
-        validate_roster_member(
-            &self.service_runtime,
-            &request.caller_team,
-            &request.caller_identity,
-        )?;
+        self.admit(ingress, &request.caller_team, &request.caller_identity)?;
         let snapshot = self.snapshot()?;
         let store = self.service_runtime.hook_registration_store()?;
         let registration = HookRegistration {
@@ -119,7 +142,7 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
         require_local_ingress(
-            ingress,
+            ingress.clone(),
             "hook registry routes require authenticated local ingress",
         )?;
         let hook = request
@@ -127,11 +150,7 @@ impl StorageAndNudgeRouter {
             .as_deref()
             .map(HookName::parse_task_hook)
             .transpose()?;
-        validate_roster_member(
-            &self.service_runtime,
-            &request.caller_team,
-            &request.caller_identity,
-        )?;
+        self.admit(ingress, &request.caller_team, &request.caller_identity)?;
         let snapshot = self.snapshot()?;
         let store = self.service_runtime.hook_registration_store()?;
         let rows = self
@@ -156,15 +175,7 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
-        require_local_ingress(
-            ingress,
-            "hook registry routes require authenticated local ingress",
-        )?;
-        validate_roster_member(
-            &self.service_runtime,
-            &request.caller_team,
-            &request.caller_identity,
-        )?;
+        self.admit(ingress, &request.caller_team, &request.caller_identity)?;
         let store = self.service_runtime.hook_registration_store()?;
         let rows = self
             .control_path_sync_bridge
@@ -182,7 +193,7 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
         require_local_ingress(
-            ingress,
+            ingress.clone(),
             "hook registry routes require authenticated local ingress",
         )?;
         check_timeout(
@@ -191,18 +202,10 @@ impl StorageAndNudgeRouter {
             "timeout_ms",
         )?;
         let spec = request.into_spec()?;
-        validate_roster_member(&self.service_runtime, &spec.team, &spec.created_by)?;
+        self.admit(ingress, &spec.team, &spec.created_by)?;
         let scheduler = self.cron_scheduler()?;
-        let schedule = tokio::time::timeout(
-            cron_scheduler_budget(deadline, "cron schedule start")?,
-            scheduler.start(spec),
-        )
-        .await
-        .map_err(|_| {
-            atm_error::atm_daemon_unavailable_default(
-                "request deadline expired during cron schedule start",
-            )
-        })??;
+        let schedule =
+            within_deadline(deadline, "cron schedule start", scheduler.start(spec)).await?;
         Ok(ApiResponse::new(ResponseEnvelope::CronStarted(schedule)))
     }
 
@@ -212,27 +215,18 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
-        require_local_ingress(
-            ingress,
-            "hook registry routes require authenticated local ingress",
+        self.admit(ingress, &request.caller_team, &request.caller_identity)?;
+        let delay = atm_core::boundary::TriggerDelay::from_secs(
+            request.delay_secs.as_u64().unwrap_or(u64::MAX),
         )?;
-        validate_roster_member(
-            &self.service_runtime,
-            &request.caller_team,
-            &request.caller_identity,
-        )?;
-        let delay = atm_core::boundary::TriggerDelay::parse(&request.delay_secs.to_string())?;
-        let rows = tokio::time::timeout(
-            cron_scheduler_budget(deadline, "cron schedule trigger")?,
+        cron_scheduler_budget(deadline, "cron schedule trigger")?;
+        let rows = within_deadline(
+            deadline,
+            "cron schedule trigger",
             self.cron_scheduler()?
                 .trigger(&request.caller_team, &request.phase, delay),
         )
-        .await
-        .map_err(|_| {
-            atm_error::atm_daemon_unavailable_default(
-                "request deadline expired during cron schedule trigger",
-            )
-        })??;
+        .await?;
         Ok(ApiResponse::new(ResponseEnvelope::CronTriggered(
             CronTriggerResponse { results: rows },
         )))
@@ -245,26 +239,18 @@ impl StorageAndNudgeRouter {
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
         require_local_ingress(
-            ingress,
+            ingress.clone(),
             "hook registry routes require authenticated local ingress",
         )?;
         let name = request.name.as_deref().map(CronName::parse).transpose()?;
-        validate_roster_member(
-            &self.service_runtime,
-            &request.caller_team,
-            &request.caller_identity,
-        )?;
+        self.admit(ingress, &request.caller_team, &request.caller_identity)?;
         let scheduler = self.cron_scheduler()?;
-        let rows = tokio::time::timeout(
-            cron_scheduler_budget(deadline, "cron schedule end")?,
+        let rows = within_deadline(
+            deadline,
+            "cron schedule end",
             scheduler.end(&request.caller_team, &request.phase, name.as_ref()),
         )
-        .await
-        .map_err(|_| {
-            atm_error::atm_daemon_unavailable_default(
-                "request deadline expired during cron schedule end",
-            )
-        })??;
+        .await?;
         Ok(ApiResponse::new(ResponseEnvelope::CronEnded(rows)))
     }
 
@@ -274,26 +260,14 @@ impl StorageAndNudgeRouter {
         ingress: AuthenticatedIngress,
         deadline: RequestDeadline,
     ) -> Result<ApiResponse, Error> {
-        require_local_ingress(
-            ingress,
-            "hook registry routes require authenticated local ingress",
-        )?;
-        validate_roster_member(
-            &self.service_runtime,
-            &request.caller_team,
-            &request.caller_identity,
-        )?;
+        self.admit(ingress, &request.caller_team, &request.caller_identity)?;
         let scheduler = self.cron_scheduler()?;
-        let rows = tokio::time::timeout(
-            cron_scheduler_budget(deadline, "cron schedule list")?,
+        let rows = within_deadline(
+            deadline,
+            "cron schedule list",
             scheduler.list(Some(&request.caller_team), request.phase.as_ref()),
         )
-        .await
-        .map_err(|_| {
-            atm_error::atm_daemon_unavailable_default(
-                "request deadline expired during cron schedule list",
-            )
-        })??;
+        .await?;
         Ok(ApiResponse::new(ResponseEnvelope::CronList(rows)))
     }
 

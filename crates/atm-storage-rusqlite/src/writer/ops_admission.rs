@@ -7,11 +7,10 @@ pub(super) fn execute_acknowledgement_with_fence(
     builder: &Arc<dyn AcknowledgementReplyBuilder>,
     provenance: MessageWriteOrigin,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     super::super::message_admission::validate_cron_generation_fence(provenance, connection)?;
-    execute_acknowledgement(source, builder, connection, cache, target)
+    execute_acknowledgement(source, builder, connection, target)
 }
 
 pub(super) struct TaskMoveDetails<'a> {
@@ -49,7 +48,6 @@ pub(super) fn execute_task_move_with_fence(
 pub(super) fn execute_admit_template_message(
     admission: &TemplateMessageAdmission,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     admission.validate()?;
@@ -57,7 +55,6 @@ pub(super) fn execute_admit_template_message(
         &admission.record,
         admission.provenance,
         connection,
-        cache,
         target,
     )? {
         WriteOpResult::UpsertMessage {

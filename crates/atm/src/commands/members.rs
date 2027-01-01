@@ -386,6 +386,7 @@ mod tests {
                 .expect("team");
             let members = vec![
                 RosterEntry {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: ROLE_TEAM_LEAD.parse().expect("lead"),
                     member_kind: RosterMemberKind::Permanent,
@@ -396,6 +397,7 @@ mod tests {
                     metadata_json: serde_json::Map::new(),
                 },
                 RosterEntry {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: TEST_SENDER.parse().expect("sender"),
                     member_kind: RosterMemberKind::Permanent,

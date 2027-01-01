@@ -32,6 +32,7 @@ struct Fixture {
 
 fn herdr_member(team: &TeamName, agent: AgentName) -> RosterEntry {
     RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent,
         member_kind: RosterMemberKind::Permanent,
@@ -91,6 +92,7 @@ fn fixture() -> Fixture {
             RuntimeHealth::default(),
             Default::default(),
             Default::default(),
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         )
         .selector,
         RuntimeHealth::default(),

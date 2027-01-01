@@ -67,10 +67,16 @@ struct PoolShared {
     state: Mutex<PoolState>,
     addresses: PeerAddressCache,
     eviction_task: Mutex<Option<JoinHandle<()>>>,
+    eviction_wake: Arc<tokio::sync::Notify>,
+    eviction_shutdown: tokio::sync::watch::Sender<bool>,
     #[cfg(test)]
     completed_drivers: Arc<AtomicUsize>,
     #[cfg(test)]
     driver_signal: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    eviction_signal: tokio::sync::Notify,
+    #[cfg(test)]
+    eviction_armed: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -144,16 +150,23 @@ impl PeerConnectionPool {
             );
             config.address_cache_ttl = defaults.address_cache_ttl;
         }
+        let (eviction_shutdown, _) = tokio::sync::watch::channel(false);
         let shared = Arc::new(PoolShared {
             config,
             adapter,
             state: Mutex::new(PoolState::default()),
             addresses: PeerAddressCache::new(config.address_cache_ttl),
             eviction_task: Mutex::new(None),
+            eviction_wake: Arc::new(tokio::sync::Notify::new()),
+            eviction_shutdown,
             #[cfg(test)]
             completed_drivers: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             driver_signal: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(test)]
+            eviction_signal: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            eviction_armed: tokio::sync::Notify::new(),
         });
         spawn_idle_eviction_task(&shared);
         Self { shared }
@@ -432,7 +445,7 @@ impl PeerConnectionPool {
         };
         let shutdown_deadline = Instant::now() + deadline;
         if let Some(task) = eviction_task {
-            task.abort();
+            self.shared.eviction_shutdown.send_replace(true);
             drain_driver(task, shutdown_deadline).await;
         }
         for connection in idle {
@@ -479,9 +492,9 @@ impl Drop for PooledPeerConnection {
             return;
         };
         if self.origin == ConnectionOrigin::Pooled && self.health == GuardHealth::Healthy {
-            pool.state
-                .lock()
-                .expect("peer pool state")
+            let mut state = pool.state.lock().expect("peer pool state");
+            let was_empty = state.idle.values().all(Vec::is_empty);
+            state
                 .idle
                 .entry(self.peer.clone())
                 .or_default()
@@ -490,6 +503,10 @@ impl Drop for PooledPeerConnection {
                     driver,
                     idle_since: Instant::now(),
                 });
+            drop(state);
+            if was_empty {
+                pool.eviction_wake.notify_one();
+            }
             return;
         }
         if self.origin == ConnectionOrigin::Pooled {
@@ -580,20 +597,48 @@ fn take_expired_idle(
     expired
 }
 
-#[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-005), reason = "Periodic idle eviction waits for the configured timeout between sweeps. See https://github.com/randlee/atm-core/issues/2507.")]
+#[sc_lint_attributes::sc_lint(allow(SCB-RUNTIME-005), reason = "Idle expiry uses an awaited Tokio timer and a shutdown signal as allowed by ADR-070.")]
 fn spawn_idle_eviction_task(shared: &Arc<PoolShared>) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
     let weak = Arc::downgrade(shared);
-    let interval = shared.config.idle_timeout;
+    let wake = Arc::clone(&shared.eviction_wake);
+    let mut shutdown = shared.eviction_shutdown.subscribe();
     let task = handle.spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
             let Some(pool) = weak.upgrade() else {
                 return;
             };
-            pool.evict_expired();
+            let expiry = {
+                let state = pool.state.lock().expect("peer pool state");
+                state
+                    .idle
+                    .values()
+                    .flatten()
+                    .map(|entry| entry.idle_since + pool.config.idle_timeout)
+                    .min()
+            };
+            #[cfg(test)]
+            if expiry.is_some() {
+                pool.eviction_armed.notify_one();
+            }
+            drop(pool);
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                _ = wake.notified() => {},
+                _ = async {
+                    match expiry {
+                        Some(expiry) => tokio::time::sleep_until(expiry).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(pool) = weak.upgrade() else { return; };
+                    pool.evict_expired();
+                    #[cfg(test)]
+                    pool.eviction_signal.notify_one();
+                }
+            }
         }
     });
     *shared
@@ -798,6 +843,108 @@ mod tests {
     }
     fn test_deadline(duration: std::time::Duration) -> atm_core::api::RequestDeadline {
         crate::peer_dial::test_after_at(tokio::time::Instant::now().into_std(), duration)
+    }
+
+    async fn insert_idle_connection(pool: &PeerConnectionPool) -> tokio::io::DuplexStream {
+        let peer: atm_core::types::HostName = "127.0.0.1".parse().expect("peer authority");
+        let (client, server) = tokio::io::duplex(1024);
+        let (sender, connection) = tokio::time::timeout(
+            Duration::from_secs(1),
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(client)),
+        )
+        .await
+        .expect("handshake deadline")
+        .expect("handshake");
+        let driver = tokio::spawn(async move { drop(connection) });
+        {
+            let mut state = pool.shared.state.lock().expect("peer pool state");
+            state.pooled_total = 1;
+            state.reservations_by_peer.insert(peer.clone(), 1);
+        }
+        drop(super::PooledPeerConnection {
+            peer,
+            authority: "127.0.0.1".into(),
+            origin: super::ConnectionOrigin::Pooled,
+            sender: Some(sender),
+            driver: Some(driver),
+            health: super::GuardHealth::Healthy,
+            pool: Arc::downgrade(&pool.shared),
+        });
+        server
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn eviction_wakes_for_new_idle_connection_at_its_expiry() {
+        let pool = PeerConnectionPool::new(
+            PeerPoolConfig {
+                idle_timeout: Duration::from_secs(10),
+                ..PeerPoolConfig::default()
+            },
+            Arc::new(CountingPassthroughAdapter::default()),
+        );
+        let _server = tokio::time::timeout(Duration::from_secs(1), insert_idle_connection(&pool))
+            .await
+            .expect("idle connection setup");
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            pool.shared.eviction_armed.notified(),
+        )
+        .await
+        .expect("eviction timer armed");
+        let mut evicted = Box::pin(pool.shared.eviction_signal.notified());
+        evicted.as_mut().enable();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio::time::advance(Duration::from_secs(9)),
+        )
+        .await
+        .expect("advance before expiry");
+        assert_eq!(pool.pooled_count(), 1);
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio::time::advance(Duration::from_secs(1)),
+        )
+        .await
+        .expect("advance to expiry");
+        tokio::time::timeout(Duration::from_secs(1), &mut evicted)
+            .await
+            .expect("idle connection evicted");
+        assert_eq!(pool.pooled_count(), 0);
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            pool.shutdown(Duration::from_secs(1)),
+        )
+        .await
+        .expect("shutdown");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_wakes_eviction_without_advancing_to_expiry() {
+        let pool = PeerConnectionPool::new(
+            PeerPoolConfig {
+                idle_timeout: Duration::from_secs(60),
+                ..PeerPoolConfig::default()
+            },
+            Arc::new(CountingPassthroughAdapter::default()),
+        );
+        let server = tokio::time::timeout(Duration::from_secs(1), insert_idle_connection(&pool))
+            .await
+            .expect("idle connection setup");
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            pool.shared.eviction_armed.notified(),
+        )
+        .await
+        .expect("eviction timer armed");
+        drop(server);
+        let before = tokio::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            pool.shutdown(Duration::from_secs(1)),
+        )
+        .await
+        .expect("shutdown");
+        assert_eq!(tokio::time::Instant::now(), before);
     }
 
     async fn complete_one_request(connection: &mut super::PooledPeerConnection) {

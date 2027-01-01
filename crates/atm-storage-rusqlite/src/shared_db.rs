@@ -1,13 +1,15 @@
 use crate::mail_messages_schema::{mail_messages_index_ddl, mail_messages_table_ddl};
+use crate::mailbox_reader::read_lane_storage_error;
 pub(crate) use crate::shared_db_reader_lanes::SharedDb;
+use crate::shared_db_support::ensure_columns;
 use crate::writer::{WriteOp, WriteOpResult, validate_upsert_message_request};
+use atm_storage::AsyncMailboxReader;
 use atm_storage::TemplateMessageAdmission;
 use atm_storage::contract::{
     AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, Message,
     MessageAdmissionOutcome,
 };
 use atm_storage::schema::ThreadMode;
-use atm_storage::{AsyncMailboxReader, ReadLaneError};
 #[cfg(test)]
 use rusqlite::OpenFlags;
 use rusqlite::{Connection, Error as RusqliteError, TransactionBehavior};
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS team_roster (
     source TEXT,
     recipient_pane_id TEXT NULL,
     updated_at TEXT NOT NULL,
+    harness_session_json TEXT,
     PRIMARY KEY (team_name, agent_name)
 );
 
@@ -493,6 +496,7 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
+            | WriteOpResult::HarnessSessionStored(_)
             | WriteOpResult::DiagnosticsPruned(_) => {
                 Err(atm_error::atm_daemon_unavailable_default(
                     "sqlite writer returned the wrong result for atomic message commit",
@@ -521,6 +525,7 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
+            | WriteOpResult::HarnessSessionStored(_)
             | WriteOpResult::DiagnosticsPruned(_) => {
                 Err(atm_error::atm_daemon_unavailable_default(
                     "sqlite writer returned the wrong result for acknowledgement admission",
@@ -554,6 +559,7 @@ impl SharedDb {
             | WriteOpResult::TemplateMessageAdmission { .. }
             | WriteOpResult::TaskMoved(_)
             | WriteOpResult::DiagnosticsRecorded
+            | WriteOpResult::HarnessSessionStored(_)
             | WriteOpResult::DiagnosticsPruned(_) => {
                 Err(atm_error::atm_daemon_unavailable_default(
                     "sqlite writer returned the wrong result for async acknowledgement admission",
@@ -574,15 +580,6 @@ impl SharedDb {
 
     pub(crate) fn error(&self, message: impl Into<String>, source: RusqliteError) -> Error {
         sqlite_error(self.target.as_ref(), message, source)
-    }
-}
-
-fn read_lane_storage_error(error: Error) -> ReadLaneError {
-    let wire = atm_error::ErrorWire::of(&error);
-    ReadLaneError::Storage {
-        code: error.code(),
-        message: wire.message,
-        cause: wire.cause,
     }
 }
 
@@ -744,116 +741,102 @@ fn ensure_mail_message_columns(
     connection: &Connection,
     target: &SharedDbTarget,
 ) -> Result<(), Error> {
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "from_agent",
-        "ALTER TABLE mail_messages ADD COLUMN from_agent TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "source_chat_id",
-        "ALTER TABLE mail_messages ADD COLUMN source_chat_id TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "destination_chat_id",
-        "ALTER TABLE mail_messages ADD COLUMN destination_chat_id TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "message_text",
-        "ALTER TABLE mail_messages ADD COLUMN message_text TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "summary",
-        "ALTER TABLE mail_messages ADD COLUMN summary TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "message_at",
-        "ALTER TABLE mail_messages ADD COLUMN message_at TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "message_id",
-        "ALTER TABLE mail_messages ADD COLUMN message_id TEXT NULL;",
-    )
+    const MAIL_MESSAGE_COLUMNS: &[(&str, &str, &str)] = &[
+        (
+            "mail_messages",
+            "from_agent",
+            "ALTER TABLE mail_messages ADD COLUMN from_agent TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "source_chat_id",
+            "ALTER TABLE mail_messages ADD COLUMN source_chat_id TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "destination_chat_id",
+            "ALTER TABLE mail_messages ADD COLUMN destination_chat_id TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "message_text",
+            "ALTER TABLE mail_messages ADD COLUMN message_text TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "summary",
+            "ALTER TABLE mail_messages ADD COLUMN summary TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "message_at",
+            "ALTER TABLE mail_messages ADD COLUMN message_at TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "message_id",
+            "ALTER TABLE mail_messages ADD COLUMN message_id TEXT NULL;",
+        ),
+    ];
+    ensure_columns(connection, target, MAIL_MESSAGE_COLUMNS)
 }
 
 fn ensure_team_roster_columns(
     connection: &Connection,
     target: &SharedDbTarget,
 ) -> Result<(), Error> {
-    ensure_column(
-        connection,
-        target,
-        "team_roster",
-        "member_kind",
-        "ALTER TABLE team_roster ADD COLUMN member_kind TEXT NOT NULL DEFAULT 'permanent';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "team_roster",
-        "harness",
-        "ALTER TABLE team_roster ADD COLUMN harness TEXT NOT NULL DEFAULT 'claude-code';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "team_roster",
-        "agent_type",
-        "ALTER TABLE team_roster ADD COLUMN agent_type TEXT NOT NULL DEFAULT '';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "team_roster",
-        "model",
-        "ALTER TABLE team_roster ADD COLUMN model TEXT NOT NULL DEFAULT '';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "team_roster",
-        "metadata_json",
-        "ALTER TABLE team_roster ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';",
-    )
+    const TEAM_ROSTER_COLUMNS: &[(&str, &str, &str)] = &[
+        (
+            "team_roster",
+            "member_kind",
+            "ALTER TABLE team_roster ADD COLUMN member_kind TEXT NOT NULL DEFAULT 'permanent';",
+        ),
+        (
+            "team_roster",
+            "harness",
+            "ALTER TABLE team_roster ADD COLUMN harness TEXT NOT NULL DEFAULT 'claude-code';",
+        ),
+        (
+            "team_roster",
+            "agent_type",
+            "ALTER TABLE team_roster ADD COLUMN agent_type TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "team_roster",
+            "model",
+            "ALTER TABLE team_roster ADD COLUMN model TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "team_roster",
+            "metadata_json",
+            "ALTER TABLE team_roster ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';",
+        ),
+        (
+            "team_roster",
+            "harness_session_json",
+            "ALTER TABLE team_roster ADD COLUMN harness_session_json TEXT;",
+        ),
+    ];
+    ensure_columns(connection, target, TEAM_ROSTER_COLUMNS)
 }
 
 fn ensure_mail_message_states_nudge_columns(
     connection: &Connection,
     target: &SharedDbTarget,
 ) -> Result<(), Error> {
-    ensure_column(
-        connection,
-        target,
-        "mail_message_states",
-        "nudge_pending_at",
-        "ALTER TABLE mail_message_states ADD COLUMN nudge_pending_at TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_message_states",
-        "nudge_attempts",
-        "ALTER TABLE mail_message_states ADD COLUMN nudge_attempts INTEGER NOT NULL DEFAULT 0;",
-    )?;
+    const NUDGE_COLUMNS: &[(&str, &str, &str)] = &[
+        (
+            "mail_message_states",
+            "nudge_pending_at",
+            "ALTER TABLE mail_message_states ADD COLUMN nudge_pending_at TEXT NULL;",
+        ),
+        (
+            "mail_message_states",
+            "nudge_attempts",
+            "ALTER TABLE mail_message_states ADD COLUMN nudge_attempts INTEGER NOT NULL DEFAULT 0;",
+        ),
+    ];
+    ensure_columns(connection, target, NUDGE_COLUMNS)?;
     // Partial index: only rows currently awaiting a deferred nudge are
     // indexed, keeping claim_next_pending's ORDER BY message_key scan cheap
     // without paying index-maintenance cost on the (much larger) steady
@@ -1676,6 +1659,49 @@ mod tests {
             )
             .expect("count rows after idempotent ensure");
         assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn frozen_3_0_roster_consumer_reads_and_writes_after_registration_upgrade() {
+        let mut connection = rusqlite::Connection::open_in_memory().expect("open legacy db");
+        let target = SharedDbTarget::InMemory {
+            uri: "frozen-3.0-roster".to_owned(),
+        };
+        connection.execute_batch(r#"CREATE TABLE team_roster (
+    team_name TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    member_kind TEXT NOT NULL CHECK(member_kind IN ('permanent', 'ephemeral')),
+    harness TEXT NOT NULL CHECK(harness IN ('claude-code', 'codex-cli', 'gemini-cli', 'opencode', 'hermes', 'python-graft')),
+    agent_type TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    source TEXT,
+    recipient_pane_id TEXT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (team_name, agent_name)
+);"#).expect("install frozen 3.0 roster DDL");
+        const OLD_INSERT: &str = "INSERT INTO team_roster
+            (team_name, agent_name, member_kind, harness, updated_at)
+            VALUES ('team', ?1, 'permanent', 'codex-cli', 'now')";
+        connection
+            .execute(OLD_INSERT, ["first"])
+            .expect("previous consumer inserts before upgrade");
+        ensure_schema(&mut connection, &target).expect("upgrade 3.0 schema");
+        connection
+            .execute(OLD_INSERT, ["second"])
+            .expect("previous consumer inserts after upgrade");
+        let count: i64 = connection.query_row(
+            "SELECT count(*) FROM team_roster WHERE team_name = 'team' AND harness_session_json IS NULL",
+            [],
+            |row| row.get(0),
+        ).expect("new column defaults to NULL for old and new rows");
+        assert_eq!(count, 2);
+        let roster: String = connection.query_row(
+            "SELECT group_concat(agent_name ORDER BY agent_name) FROM team_roster WHERE team_name = 'team'",
+            [],
+            |row| row.get(0),
+        ).expect("previous consumer can read both rows");
+        assert_eq!(roster, "first,second");
     }
 
     #[test]

@@ -1,11 +1,14 @@
 use sc_error::Error;
 mod ax6;
+mod harness_session;
 pub mod health;
 mod herdr_state;
 pub mod hooks;
 pub mod report;
 mod roster_names;
 mod team_scope;
+
+pub use harness_session::CodexBinaryProbe;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -117,6 +120,7 @@ impl DoctorQuery {
 
 #[derive(Clone)]
 pub struct RuntimeDoctorPorts {
+    pub codex_binary_probe: CodexBinaryProbe,
     pub config_doctor: Arc<dyn ConfigDoctor + Send + Sync>,
     pub mail_store_doctor: Arc<dyn MailStoreDoctor + Send + Sync>,
     pub roster_store_doctor: Arc<dyn RosterStoreDoctor + Send + Sync>,
@@ -127,6 +131,7 @@ pub struct RuntimeDoctorPorts {
 impl std::fmt::Debug for RuntimeDoctorPorts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RuntimeDoctorPorts")
+            .field("codex_binary_probe", &self.codex_binary_probe)
             .field("config_doctor", &"dyn ConfigDoctor")
             .field("mail_store_doctor", &"dyn MailStoreDoctor")
             .field("roster_store_doctor", &"dyn RosterStoreDoctor")
@@ -201,6 +206,15 @@ pub fn run_doctor_with_runtime_ports(
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
     push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut general_findings);
+    let roster = teams
+        .iter()
+        .flat_map(|team| runtime.load_team_roster(team))
+        .collect::<Vec<_>>();
+    harness_session::push_codex_binary_warning(
+        &runtime_doctors.codex_binary_probe,
+        &roster,
+        &mut general_findings,
+    );
     let (member_roster, team_rosters) = load_scoped_rosters(
         runtime,
         &teams,
@@ -922,6 +936,7 @@ pub(crate) mod testing {
 
     pub(crate) fn runtime_doctor_ports() -> RuntimeDoctorPorts {
         RuntimeDoctorPorts {
+            codex_binary_probe: super::CodexBinaryProbe::NotProbed,
             config_doctor: Arc::new(NoopRuntimeDoctor),
             mail_store_doctor: Arc::new(NoopRuntimeDoctor),
             roster_store_doctor: Arc::new(NoopRuntimeDoctor),
@@ -1387,8 +1402,20 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
             unreachable!("doctor tests do not mutate the roster store boundary")
+        }
+
+        fn set_harness_session(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -1547,6 +1574,7 @@ mod tests {
 
     fn roster_member(team: &str, member: &str) -> atm_storage::RosterMember {
         atm_storage::RosterMember {
+            harness_session: None,
             team_name: team.parse().expect("team"),
             agent_name: AgentName::from_validated(member),
             member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -2515,6 +2543,7 @@ mod tests {
             r#"{{"members":[{{"name":"{TEST_SENDER}","home_dir":"/repo/config"}}]}}"#
         ));
         let mut roster_member = atm_storage::RosterMember {
+            harness_session: None,
             team_name: TEST_TEAM.parse().expect("team"),
             agent_name: AgentName::from_validated(TEST_SENDER),
             member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -2924,6 +2953,7 @@ mod tests {
             team_name: team.clone(),
             members: vec![
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "lead-one".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2934,6 +2964,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "lead-two".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2944,6 +2975,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "atm-daemon".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2954,6 +2986,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: worker.clone(),
                     member_kind: RosterMemberKind::Permanent,
@@ -3020,6 +3053,7 @@ mod tests {
             members: ["worker-one", "worker-two"]
                 .into_iter()
                 .map(|agent| atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: agent.parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,

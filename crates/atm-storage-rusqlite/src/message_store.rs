@@ -1,4 +1,5 @@
 use super::{SharedDb, deserialize_json};
+use crate::store_support::parse_mail_state_stamp;
 use atm_storage::contract::{
     AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, AsyncMessageStore,
     MailboxBucketCounts, MailboxScope, Message, MessageKey, MessageQuery, MessageStore,
@@ -32,19 +33,6 @@ impl SqliteMessageStore {
         Self { db }
     }
 
-    fn parse_optional_timestamp(
-        raw: Option<String>,
-        field_name: &str,
-    ) -> Result<Option<IsoTimestamp>, Error> {
-        raw.map(|value| value.parse::<IsoTimestamp>())
-            .transpose()
-            .map_err(|error| {
-                atm_error::atm_message_validation_failed_default(format!(
-                    "failed to parse mail-store {field_name} timestamp: {error}"
-                ))
-            })
-    }
-
     fn load_message_state_row(
         db: &SharedDb,
         connection: &Connection,
@@ -72,15 +60,9 @@ impl SqliteMessageStore {
             .map(|(read, pending_ack_at, acknowledged_at, expires_at)| {
                 Ok(StoredMailMessageState {
                     read: read != 0,
-                    pending_ack_at: Self::parse_optional_timestamp(
-                        pending_ack_at,
-                        "pending_ack_at",
-                    )?,
-                    acknowledged_at: Self::parse_optional_timestamp(
-                        acknowledged_at,
-                        "acknowledged_at",
-                    )?,
-                    expires_at: Self::parse_optional_timestamp(expires_at, "expires_at")?,
+                    pending_ack_at: parse_mail_state_stamp(pending_ack_at, "pending_ack_at")?,
+                    acknowledged_at: parse_mail_state_stamp(acknowledged_at, "acknowledged_at")?,
+                    expires_at: parse_mail_state_stamp(expires_at, "expires_at")?,
                 })
             })
             .transpose()

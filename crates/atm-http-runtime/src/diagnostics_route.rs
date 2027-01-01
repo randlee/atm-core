@@ -21,12 +21,6 @@ use serde::Deserialize;
 /// second, potentially divergent constant (AW-READY-O7 item 2).
 pub const DEFAULT_DIAGNOSTICS_LIMIT: usize = DIAGNOSTIC_QUERY_DEFAULT_LIMIT;
 
-/// Re-exported so callers that must document or test the effective cap use
-/// the same identifier as the storage-layer clamp (`atm_storage::diagnostics
-/// ::DIAGNOSTIC_QUERY_MAX_LIMIT`) instead of a second, potentially
-/// divergent constant.
-pub const MAX_DIAGNOSTICS_LIMIT: usize = DIAGNOSTIC_QUERY_MAX_LIMIT;
-
 #[derive(Clone)]
 struct DiagnosticsState {
     store: Option<Arc<dyn DiagnosticTimelineStore>>,
@@ -126,7 +120,7 @@ async fn query_diagnostics(
     let limit = query
         .limit
         .unwrap_or(DEFAULT_DIAGNOSTICS_LIMIT)
-        .clamp(1, MAX_DIAGNOSTICS_LIMIT);
+        .clamp(1, DIAGNOSTIC_QUERY_MAX_LIMIT);
     let cursor = query
         .cursor
         .as_deref()

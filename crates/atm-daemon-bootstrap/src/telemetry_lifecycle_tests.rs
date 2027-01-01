@@ -360,6 +360,7 @@ impl Daemon {
 fn seed_roster(runtime: &LocalServiceRuntime, with_herdr: bool) {
     let team: TeamName = TEAM.parse().expect("team");
     let member = |agent: &str| RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent.parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,

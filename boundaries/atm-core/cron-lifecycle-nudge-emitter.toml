@@ -5,7 +5,7 @@ name = "CronLifecycleNudgeEmitter"
 
 [public]
 trait = "CronLifecycleNudgeEmitter"
-notes = "directly emits a rendered committed cron lifecycle prompt to a canonical typed transport target"
+notes = "directly emits a rendered committed cron lifecycle prompt to a canonical transport target with an optional registered direct session"
 
 [implementation]
 visibility = "trait_only"
@@ -29,7 +29,7 @@ scope = "outside_owner_crate"
 forbidden = ["rusqlite::Connection"]
 
 [contracts]
-request_types = ["CronLifecycleNudge", "CronLifecycleNudgeTarget"]
+request_types = ["CronLifecycleNudge", "CronLifecycleNudgeTarget", "DirectSessionTarget"]
 response_types = ["DeliveryReceipt"]
 error_types = ["AtmError"]
 

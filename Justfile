@@ -44,6 +44,7 @@ build:
 
 # Run the manifest-defined test suite or a named test selector.
 test *layer:
+    cargo build -p atm-daemon-bootstrap --bin fake-codex --features test-support
     {{seed_python_cmd}} .sc-lint/bootstrap.py test --config sc-lint.toml {{layer}}
 
 # sc-lint kit default test groups are tracked by randlee/sc-lint#832.

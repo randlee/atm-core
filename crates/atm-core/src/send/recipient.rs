@@ -89,6 +89,7 @@ mod tests {
             metadata_json.insert("alias".to_string(), serde_json::json!(alias));
         }
         RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: AgentName::from_validated(name),
             member_kind: RosterMemberKind::Permanent,

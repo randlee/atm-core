@@ -197,6 +197,7 @@ fn roster_member(
     pane_id: Option<PaneId>,
 ) -> atm_core::boundary::RosterEntry {
     atm_core::boundary::RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent.parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,
@@ -212,6 +213,7 @@ fn herdr_roster_member(team: &TeamName, agent: &str) -> atm_core::boundary::Rost
     let mut metadata = atm_core::delivery_channel::test_backend_type_metadata("herdr");
     metadata.insert("herdrSession".to_owned(), serde_json::json!("ax1-herdr"));
     atm_core::boundary::RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent.parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,

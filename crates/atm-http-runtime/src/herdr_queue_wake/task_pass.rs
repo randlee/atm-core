@@ -406,9 +406,6 @@ impl HerdrQueueWakePump {
             return;
         };
         let context = (task_store, &candidate.member);
-        if stats.prompted >= HERDR_MAX_PROMPTS_PER_TICK {
-            return;
-        }
         let runtime = self.service_runtime.clone();
         let member = candidate.member.clone();
         let row_for_dispatch = row.clone();
@@ -484,9 +481,12 @@ impl HerdrQueueWakePump {
         outcome: ReminderOutcome,
         stats: &mut HerdrQueueWakeStats,
     ) {
-        let _ = self
-            .record_task_reminder(context.0, context.1, row, now, outcome)
-            .await;
+        if let Err(error) = self
+            .write_reminder(context.0, context.1, row, now, Some(outcome))
+            .await
+        {
+            tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %atm_error::render(&error), member = %context.1, task_id = %row.task_id, "Herdr task reminder bookkeeping failed");
+        }
         match outcome {
             ReminderOutcome::Emitted => {
                 stats.prompted += 1;
@@ -496,26 +496,6 @@ impl HerdrQueueWakePump {
             // Retained for decoding durable pre-BA.3 reminder rows; this
             // runtime no longer produces a blocked reminder outcome.
             ReminderOutcome::Blocked => {}
-        }
-    }
-
-    async fn record_task_reminder(
-        &self,
-        store: &Arc<dyn atm_core::boundary::TaskStore + Send + Sync>,
-        member: &MemberKey,
-        row: &TaskRow,
-        now: IsoTimestamp,
-        outcome: ReminderOutcome,
-    ) -> Result<TaskRow, Error> {
-        match self
-            .write_reminder(store, member, row, now, Some(outcome))
-            .await
-        {
-            Ok(row) => Ok(row),
-            Err(error) => {
-                tracing::warn!(subsystem = "herdr_queue_wake", action = "task_reminder_record", outcome = "failed", error = %atm_error::render(&error), member = %member, task_id = %row.task_id, "Herdr task reminder bookkeeping failed");
-                Err(error)
-            }
         }
     }
 

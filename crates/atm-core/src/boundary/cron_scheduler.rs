@@ -12,8 +12,15 @@ pub struct TriggerDelay(u8);
 
 impl TriggerDelay {
     pub fn parse(value: &str) -> Result<Self, Error> {
-        let seconds = value
-            .parse::<u8>()
+        Self::from_secs(value.parse().unwrap_or(u64::MAX))
+    }
+
+    /// Validates a numeric trigger delay using the same bounds as [`Self::parse`].
+    ///
+    /// # Errors
+    /// Returns an error if the delay exceeds 60 seconds.
+    pub fn from_secs(seconds: u64) -> Result<Self, Error> {
+        let seconds = u8::try_from(seconds)
             .ok()
             .filter(|seconds| *seconds <= 60)
             .ok_or_else(|| {
@@ -270,6 +277,16 @@ mod tests {
             assert_eq!(
                 TriggerDelay::parse(value).unwrap_err().code(),
                 atm_error::ATM_CRON_TRIGGER_DELAY_INVALID
+            );
+        }
+        for seconds in [0, 60, 61, u64::MAX] {
+            assert_eq!(
+                TriggerDelay::from_secs(seconds)
+                    .map(TriggerDelay::seconds)
+                    .map_err(|e| e.code()),
+                TriggerDelay::parse(&seconds.to_string())
+                    .map(TriggerDelay::seconds)
+                    .map_err(|e| e.code()),
             );
         }
     }

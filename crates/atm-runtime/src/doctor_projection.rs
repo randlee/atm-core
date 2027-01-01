@@ -428,6 +428,7 @@ mod tests {
         RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name: team,
                 agent_name: member,
                 member_kind: RosterMemberKind::Permanent,
@@ -689,6 +690,7 @@ mod tests {
             calls: Arc::clone(&calls),
         });
         let ports = RuntimeDoctorPorts {
+            codex_binary_probe: atm_core::doctor::CodexBinaryProbe::NotProbed,
             config_doctor: Arc::clone(&assembly.doctor_ports.config_doctor),
             mail_store_doctor: Arc::clone(&assembly.doctor_ports.mail_store_doctor),
             roster_store_doctor: Arc::clone(&assembly.doctor_ports.roster_store_doctor),

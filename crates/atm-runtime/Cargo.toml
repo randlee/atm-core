@@ -26,3 +26,4 @@ tracing.workspace = true
 atm-runtime-test-support.workspace = true
 atm-storage = { workspace = true, features = ["test-utils"] }
 serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

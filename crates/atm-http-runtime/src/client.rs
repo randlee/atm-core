@@ -23,7 +23,6 @@ use atm_core::boundary;
 use atm_core::local_http::{LOCAL_CAPABILITY_HEADER, LocalCapability, LocalHttpEndpointRecord};
 use atm_core::protocol::{RequestEnvelope, RequestId, next_request_id};
 use atm_core::schema::AtmMessageId;
-use atm_core::send::SendRequest;
 use atm_core::types::{HostName, IsoTimestamp};
 use axum::body::Body;
 use http_body_util::BodyExt;
@@ -51,7 +50,7 @@ pub(crate) use client_tail::{
 /// Legacy fixture port, never used by production peer selection.
 #[cfg(test)]
 pub const DIRECT_PEER_TCP_PORT: u16 = 43_101;
-const REQUEST_ID_HEADER: &str = "X-ATM-Request-Id";
+use crate::message_handler::REQUEST_ID_HEADER;
 
 /// One bounded budget for the selected write connector.
 ///
@@ -277,20 +276,6 @@ where
     Arc::new(PeerWriteClient {
         client: Arc::new(HttpRuntimeClient::new(Arc::new(connector), request_timeout)),
     })
-}
-
-/// Selects the owner-authorized local daemon for every canonical write.
-///
-/// Host-qualified addressing remains part of the canonical request, but the
-/// CLI and graft never select a peer socket themselves. The selected daemon
-/// owns the one peer-wire mode and forwards the admitted write through either
-/// the unchanged plaintext connector or its bootstrap-composed opaque stream
-/// adapter.
-pub fn selected_write_transport<'client>(
-    _request: &SendRequest,
-    same_host_transport: &Arc<dyn DaemonApiClient + Send + Sync + 'client>,
-) -> Result<Arc<dyn DaemonApiClient + Send + Sync + 'client>, Error> {
-    Ok(Arc::clone(same_host_transport))
 }
 
 /// Builds the one selected same-host client for retained write call chains.
@@ -600,6 +585,48 @@ pub(crate) async fn execute_opaque_peer_request_with_sender(
     collect_opaque_peer_response(response).await
 }
 
+fn parse_header(header: &str) -> Result<(HeaderName, HeaderValue), HttpRuntimeClientFailure> {
+    let (name, value) = header.split_once(':').ok_or_else(|| {
+        HttpRuntimeClientFailure::RequestWrite(format!(
+            "shared HTTP request has a malformed header `{header}`"
+        ))
+    })?;
+    let parsed_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
+        HttpRuntimeClientFailure::RequestWrite(format!(
+            "shared HTTP request has an invalid header name `{name}`: {source}"
+        ))
+    })?;
+    let value = HeaderValue::from_str(value.trim_start()).map_err(|source| {
+        HttpRuntimeClientFailure::RequestWrite(format!(
+            "shared HTTP request has an invalid value for `{parsed_name}`: {source}"
+        ))
+    })?;
+    Ok((parsed_name, value))
+}
+
+fn cached_transport(
+    cache: &RwLock<Option<Arc<GenerationalReqwestClient>>>,
+    generation: TransportGeneration,
+    build: impl FnOnce() -> Result<reqwest::Client, HttpRuntimeClientFailure>,
+) -> Result<Arc<GenerationalReqwestClient>, HttpRuntimeClientFailure> {
+    let mut guard = cache
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(current) = guard
+        .as_ref()
+        .filter(|cached| cached.generation == generation)
+        .map(Arc::clone)
+    {
+        return Ok(current);
+    }
+    let fresh = Arc::new(GenerationalReqwestClient {
+        client: build()?,
+        generation,
+    });
+    *guard = Some(Arc::clone(&fresh));
+    Ok(fresh)
+}
+
 fn build_opaque_peer_request(
     request: HttpRequest,
 ) -> Result<axum::http::Request<Body>, HttpRuntimeClientFailure> {
@@ -613,21 +640,7 @@ fn build_opaque_peer_request(
         .method(method)
         .uri(&request.path);
     for header in request.headers {
-        let (name, value) = header.split_once(':').ok_or_else(|| {
-            HttpRuntimeClientFailure::RequestWrite(format!(
-                "shared HTTP request has a malformed header `{header}`"
-            ))
-        })?;
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
-            HttpRuntimeClientFailure::RequestWrite(format!(
-                "shared HTTP request has an invalid header name `{name}`: {source}"
-            ))
-        })?;
-        let value = HeaderValue::from_str(value.trim_start()).map_err(|source| {
-            HttpRuntimeClientFailure::RequestWrite(format!(
-                "shared HTTP request has an invalid value for `{name}`: {source}"
-            ))
-        })?;
+        let (name, value) = parse_header(&header)?;
         builder = builder.header(name, value);
     }
     builder.body(Body::from(request.body)).map_err(|source| {
@@ -728,21 +741,7 @@ impl LoopbackTcpConnector {
         &self,
         generation: TransportGeneration,
     ) -> Result<Arc<GenerationalReqwestClient>, HttpRuntimeClientFailure> {
-        let mut guard = self
-            .transport
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(current) = guard
-            .as_ref()
-            .filter(|cached| cached.generation == generation)
-            .map(Arc::clone)
-        {
-            return Ok(current);
-        }
-        let client = build_loopback_reqwest_client()?;
-        let fresh = Arc::new(GenerationalReqwestClient { client, generation });
-        *guard = Some(Arc::clone(&fresh));
-        Ok(fresh)
+        cached_transport(&self.transport, generation, build_loopback_reqwest_client)
     }
 }
 
@@ -896,7 +895,6 @@ fn load_active_loopback_endpoint_blocking(
 /// This is a connector seam, not a second ATM client boundary.
 #[cfg(test)]
 mod tests {
-    use sc_error::Error;
     use std::collections::VecDeque;
     use std::num::NonZeroU16;
     use std::path::PathBuf;
@@ -925,7 +923,7 @@ mod tests {
         DirectPeerTcpConnector, HttpRuntimeClient, HttpRuntimeClientFailure, HttpRuntimeConnector,
         LoopbackTcpConnector, TransportGeneration, direct_peer_connection_failure,
         execute_peer_write, execute_reqwest_request, load_active_loopback_endpoint_blocking,
-        local_request_timeout_failure, selected_write_transport, shared_direct_peer_client,
+        local_request_timeout_failure, shared_direct_peer_client,
     };
 
     enum ReadinessFailure {
@@ -950,19 +948,6 @@ mod tests {
                 Ok(Ok(_)) => Err(ReadinessFailure::Request("request completed before listener readiness".to_owned())),
                 Err(error) => Err(ReadinessFailure::Request(format!("request task failed before listener readiness: {error}"))),
             },
-        }
-    }
-
-    struct LocalOnlyClient;
-
-    impl atm_core::boundary::sealed::Sealed for LocalOnlyClient {}
-
-    #[async_trait]
-    impl DaemonApiClient for LocalOnlyClient {
-        async fn execute(&self, _request: ApiRequest) -> Result<atm_core::api::ApiResponse, Error> {
-            Err(atm_error::atm_daemon_unavailable_default(
-                "test local transport is not invoked",
-            ))
         }
     }
 
@@ -1152,27 +1137,6 @@ mod tests {
             .expect_err("expired budget must refuse before connector dispatch");
         assert_eq!(error.code(), atm_error::ATM_WAIT_TIMEOUT);
         assert!(connector.requests.lock().expect("requests").is_empty());
-    }
-
-    #[test]
-    fn host_qualified_write_stays_on_the_same_host_daemon_transport() {
-        let mut request = match write_request() {
-            RequestEnvelope::Write(request) => *request,
-            _ => unreachable!("fixture is a write"),
-        };
-        request.to = Some(
-            "recipient@test-team.rand-m5"
-                .parse()
-                .expect("host-qualified fixture"),
-        );
-        let same_host: Arc<dyn DaemonApiClient + Send + Sync> = Arc::new(LocalOnlyClient);
-
-        let selected = selected_write_transport(&request, &same_host)
-            .expect("host qualification must not make the CLI or graft open a socket");
-        assert!(
-            Arc::ptr_eq(&selected, &same_host),
-            "daemon composition, not the caller, selects the peer-wire transport"
-        );
     }
 
     fn sent_response() -> axum::http::Response<Vec<u8>> {

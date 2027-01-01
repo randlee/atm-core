@@ -24,7 +24,7 @@ fn every_classification_has_its_wire_class_exit_and_status() {
     assert!(atm_message_validation_failed("x").class_is(sc_error::standard::ARGUMENT));
     assert!(atm_internal_error("x").class_is(sc_error::standard::INTERNAL));
     assert_eq!(data.codes.len(), 154);
-    assert_eq!(ALL.len(), 154);
+    assert_eq!(ALL.len(), 154 + 11);
     for row in data.codes {
         let code = code_from_wire(&row.wire).unwrap();
         assert_eq!(code.class().name(), row.class, "{}", row.wire);

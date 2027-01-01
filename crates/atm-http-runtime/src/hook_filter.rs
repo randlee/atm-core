@@ -57,6 +57,7 @@ impl ActiveHookSnapshot {
         }
     }
 
+    #[cfg(test)]
     pub fn load(store: Arc<dyn HookRegistrationStore>) -> Result<Self, Error> {
         let map = build_chains(store.as_ref())?;
         Ok(Self {

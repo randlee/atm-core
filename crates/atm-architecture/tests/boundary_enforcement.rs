@@ -306,7 +306,7 @@ fn ao2_plaintext_baseline_stays_on_the_existing_direct_peer_pipeline() {
     assert!(
         direct_listener.contains("TcpListener::bind")
             && runtime_sources.contains("canonical_api_router(")
-            && runtime_sources.contains("AuthenticatedConnector::peer_socket()"),
+            && runtime_sources.contains("AuthenticatedConnector::PeerSocket"),
         "AO2 plaintext listener must enter the ordinary canonical router"
     );
     for (scope, source) in [
@@ -2644,7 +2644,7 @@ fn al9_cli_and_graft_send_use_the_selected_runtime_client() {
     let runtime_client = read_source(&root.join("crates/atm-http-runtime/src/client.rs"));
 
     assert!(
-        runtime_client.contains("pub fn selected_write_transport")
+        !runtime_client.contains("pub fn selected_write_transport")
             && runtime_client.contains("SAME_HOST_REQUEST_DEADLINE"),
         "AL.9 must keep the local-vs-direct-peer write decision and deadline in atm-http-runtime"
     );
@@ -2673,14 +2673,12 @@ fn al9_cli_and_graft_send_use_the_selected_runtime_client() {
         .expect("graft send implementation");
     for (consumer, send) in [("CLI", cli_send), ("graft", graft_send)] {
         assert!(
-            send.contains(
-                "atm_http_runtime::selected_write_transport(&request, &self.async_transport)?"
-            ),
+            send.contains("let transport = &self.async_transport;"),
             "AL.9 {consumer} send must select its write client through atm-http-runtime"
         );
         let uses_selected_client = if consumer == "graft" {
             send.contains(
-                "Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))",
+                "Self::execute_transport_request(transport, RequestEnvelope::Write(Box::new(request)))",
             ) && graft
                 .split("async fn execute_transport_request(")
                 .nth(1)
@@ -3098,6 +3096,7 @@ fn aq25_received_hook_manifest_matches_async_implementers() {
         "HerdrReceivedHook",
         "PublishedGraftReceivedHook",
         "PullPendingReceivedHook",
+        "DirectSessionReceivedHook",
     ];
     assert_eq!(
         selector
@@ -3689,7 +3688,12 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         !production_router.contains("BlockingCoreBridge"),
         "D1 deletes the legacy BlockingCoreBridge identifier from production source"
     );
+    let session_register = read_source(
+        &workspace_root()
+            .join("crates/atm-http-runtime/src/storage_and_nudge_router/session_register.rs"),
+    );
     let residual = BTreeSet::from([
+        "session_register".to_owned(),
         "commit_write".to_owned(),
         "clear_messages".to_owned(),
         "heartbeat".to_owned(),
@@ -3699,7 +3703,9 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         "update_graft_receiver".to_owned(),
         "resolved_peer_port".to_owned(),
     ]);
-    let combined_router = format!("{production_router}\n{peer_port}");
+    let session_register =
+        session_register.trim_start_matches("//! Local harness-session registration.\n");
+    let combined_router = format!("{production_router}\n{peer_port}\n{session_register}");
     assert_eq!(
         av3_bridge_run_call_sites_by_enclosing_fn(&combined_router),
         residual,

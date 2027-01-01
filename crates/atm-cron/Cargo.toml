@@ -18,7 +18,7 @@ sc-error.workspace = true
 sc-lint-attributes = { workspace = true }
 async-trait.workspace = true
 atm-core.workspace = true
-chrono = { version = "0.4.46", features = ["serde"] }
+chrono = { workspace = true, features = ["serde"] }
 cron.workspace = true
 getrandom.workspace = true
 serde_json.workspace = true
@@ -30,7 +30,7 @@ atm-core = { workspace = true, features = ["test-utils"] }
 atm-runtime-test-support.workspace = true
 atm-storage = { workspace = true, features = ["test-utils"] }
 syn.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [[test]]

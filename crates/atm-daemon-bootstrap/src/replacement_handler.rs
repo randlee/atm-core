@@ -354,6 +354,7 @@ fn compose_storage_router(
         selector,
         daemon_home,
         runtime_health,
+        shared_direct_peer_client()?,
     )
     .with_async_mailbox_runtime(Arc::new(async_mailbox_runtime))
     .with_peer_port_resolver(peer_port_resolver)
@@ -370,7 +371,6 @@ fn compose_storage_router(
         http_api_version: Some(atm_core::protocol::HttpApiVersion::current()),
         peer_wire_security: Some(peer_wire_mode.security().into()),
     })
-    .with_shared_direct_peer_client(shared_direct_peer_client()?)
     .with_task_telemetry(task_telemetry);
     let mut handler = add_peer_connection_pool(handler, peer_adapter_selection);
     let local_host =

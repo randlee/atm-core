@@ -688,6 +688,7 @@ async fn offline_member_gets_one_message_zero_nudges_per_episode() {
         Arc::new(NoEmitterSelector),
         root.path().join("home"),
         crate::RuntimeHealth::default(),
+        crate::shared_direct_peer_client().expect("shared direct peer client"),
     );
     let observed_at = *now.lock().expect("clock");
     router

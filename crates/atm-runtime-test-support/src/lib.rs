@@ -710,6 +710,7 @@ pub struct RecordingCronLifecycleNudgeEmitter {
         Vec<(
             atm_core::boundary::CronLifecycleNudge,
             atm_core::boundary::CronLifecycleNudgeTarget,
+            Option<atm_core::boundary::DirectSessionTarget>,
         )>,
     >,
 }
@@ -722,11 +723,12 @@ impl atm_core::boundary::CronLifecycleNudgeEmitter for RecordingCronLifecycleNud
         &self,
         nudge: &atm_core::boundary::CronLifecycleNudge,
         target: &atm_core::boundary::CronLifecycleNudgeTarget,
+        direct: Option<&atm_core::boundary::DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
         self.emitted
             .lock()
             .expect("cron lifecycle nudge emitter records")
-            .push((nudge.clone(), target.clone()));
+            .push((nudge.clone(), target.clone(), direct.cloned()));
         self.replies
             .lock()
             .expect("cron lifecycle nudge emitter replies")

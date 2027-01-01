@@ -215,7 +215,13 @@ pub fn rebuild_received_hook_dispatch(
         NudgeKind::Queue => NudgeMode::Deferred,
     };
 
-    build_built_in_dispatch(runtime, &delivery_snapshot, &event, nudge_mode)
+    build_built_in_dispatch(
+        runtime,
+        &delivery_snapshot,
+        &event,
+        message.envelope.destination_chat_id.is_some(),
+        nudge_mode,
+    )
 }
 
 /// Builds a deferred Task reminder for a member's `head` row, listing every
@@ -234,9 +240,11 @@ pub fn build_task_reminder_dispatch(
         member.team(),
         member.agent(),
     )?;
-    let sender_host = runtime
+    let assignment = runtime
         .message_store
-        .load_message(&MessageKey::from(head.assignment_message_id))?
+        .load_message(&MessageKey::from(head.assignment_message_id))?;
+    let sender_host = assignment
+        .as_ref()
         .map(|message| authenticated_source_host(&message.envelope))
         .transpose()?
         .flatten();
@@ -259,6 +267,7 @@ pub fn build_task_reminder_dispatch(
         runtime,
         &delivery_snapshot,
         &event,
+        assignment.is_some_and(|message| message.envelope.destination_chat_id.is_some()),
         NudgeMode::Deferred,
         open_tasks,
     )

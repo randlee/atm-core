@@ -6,7 +6,10 @@ caller context, an unavailable daemon, or an ATM CLI failure returns non-zero
 and writes the reason to stderr instead of silently allowing a harness Stop to
 pass. Set `ATM_BIN` when the `atm` executable is not on `PATH`.
 
-Supported events are `pre-tool-use`, `stop`, and `session-end`. A Stop performs
+Supported events are `session-start`, `pre-tool-use`, `stop`, and `session-end`.
+Session start forwards the harness input to `atm register --harness <harness>`;
+a registration failure does not block the session. See the
+[session delivery setup](../../docs/user-documents/harness-session-delivery.md). A Stop performs
 one synchronous `_internal-queue-get`; Claude prints the literal JSON block
 decision when messages are returned, while Codex consumes the same pull without
 printing a harness-specific decision. Stop also starts a detached, debounced
@@ -42,6 +45,9 @@ For Claude Code, add the following to `~/.claude/settings.json`:
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3 /absolute/path/to/atm-core/scripts/hooks/atm_queue_hook.py --event session-start --harness claude"}]}
+    ],
     "PreToolUse": [
       {
         "hooks": [
@@ -81,6 +87,9 @@ For Codex, add the following to `~/.codex/hooks.json`:
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3 /absolute/path/to/atm-core/scripts/hooks/atm_queue_hook.py --event session-start --harness codex"}]}
+    ],
     "PreToolUse": [
       {
         "hooks": [

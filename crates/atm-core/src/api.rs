@@ -30,6 +30,8 @@ const READ_PATH: &str = "/v1/atm/messages/read";
 const DOCTOR_PATH: &str = "/v1/atm/doctor";
 const COMPATIBILITY_PATH: &str = "/v1/atm/compatibility";
 const HEARTBEAT_PATH: &str = "/v1/atm/heartbeat";
+/// Local session registration route.
+pub const SESSION_REGISTER_PATH: &str = "/v1/atm/session/register";
 const QUEUE_GET_NEXT_PATH: &str = "/v1/atm/queue/get-next";
 const TASK_MOVE_PATH: &str = "/v1/atm/tasks/move";
 const GRAFT_RECEIVER_REGISTER_PATH: &str = "/v1/atm/graft/receiver/register";
@@ -64,6 +66,7 @@ pub enum HttpRouteKind {
     RuntimeReload,
     Compatibility,
     Heartbeat,
+    SessionRegister,
     QueueGetNext,
     TaskMove,
     GraftReceiverRegister,
@@ -250,6 +253,13 @@ const HTTP_ROUTE_SPECS: &[HttpRouteSpec] = &[
             path_template: CRON_TRIGGER_PATH,
         },
     },
+    HttpRouteSpec {
+        kind: HttpRouteKind::SessionRegister,
+        route: HttpRoute {
+            method: "POST",
+            path_template: SESSION_REGISTER_PATH,
+        },
+    },
 ];
 
 /// Registered HTTP route inventory for documentation conformance tests.
@@ -271,6 +281,7 @@ fn route_spec(kind: HttpRouteKind) -> &'static HttpRouteSpec {
         HttpRouteKind::RuntimeReload => &HTTP_ROUTE_SPECS[7],
         HttpRouteKind::Compatibility => &HTTP_ROUTE_SPECS[8],
         HttpRouteKind::Heartbeat => &HTTP_ROUTE_SPECS[9],
+        HttpRouteKind::SessionRegister => &HTTP_ROUTE_SPECS[23],
         HttpRouteKind::QueueGetNext => &HTTP_ROUTE_SPECS[10],
         HttpRouteKind::GraftReceiverRegister => &HTTP_ROUTE_SPECS[11],
         HttpRouteKind::GraftReceiverUnregister => &HTTP_ROUTE_SPECS[12],
@@ -307,6 +318,7 @@ fn route_kind_for_request(request: &RequestEnvelope) -> HttpRouteKind {
         RequestEnvelope::CronList(_) => HttpRouteKind::CronList,
         RequestEnvelope::CompatibilityPreflight(_) => HttpRouteKind::Compatibility,
         RequestEnvelope::Heartbeat(_) => HttpRouteKind::Heartbeat,
+        RequestEnvelope::SessionRegister(_) => HttpRouteKind::SessionRegister,
         RequestEnvelope::QueueGetNext(_) => HttpRouteKind::QueueGetNext,
         RequestEnvelope::GraftReceiverRegister(_) => HttpRouteKind::GraftReceiverRegister,
         RequestEnvelope::GraftReceiverRefresh(_) => HttpRouteKind::GraftReceiverRefresh,
@@ -473,6 +485,7 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, Error> {
         RequestEnvelope::TaskMove(value) => serde_json::to_vec(value),
         RequestEnvelope::CompatibilityPreflight(value) => serde_json::to_vec(value),
         RequestEnvelope::Heartbeat(value) => serde_json::to_vec(value),
+        RequestEnvelope::SessionRegister(value) => serde_json::to_vec(value),
         RequestEnvelope::QueueGetNext(value) => serde_json::to_vec(value),
         RequestEnvelope::GraftReceiverRegister(value) => serde_json::to_vec(value),
         RequestEnvelope::GraftReceiverRefresh(value) => serde_json::to_vec(value),
@@ -542,6 +555,7 @@ fn decode_success_response(
         RequestEnvelope::TaskMove(_)
         | RequestEnvelope::CompatibilityPreflight(_)
         | RequestEnvelope::Heartbeat(_)
+        | RequestEnvelope::SessionRegister(_)
         | RequestEnvelope::QueueGetNext(_)
         | RequestEnvelope::GraftReceiverRegister(_)
         | RequestEnvelope::GraftReceiverRefresh(_)
@@ -596,6 +610,9 @@ fn decode_control_success_response(
         ),
         RequestEnvelope::Heartbeat(_) => {
             decode_response_as(body, "heartbeat", ResponseEnvelope::Heartbeat)
+        }
+        RequestEnvelope::SessionRegister(_) => {
+            decode_response_as(body, "session register", ResponseEnvelope::SessionRegister)
         }
         RequestEnvelope::QueueGetNext(_) => {
             decode_response_as(body, "queue get next", ResponseEnvelope::QueueGetNext)
@@ -966,6 +983,56 @@ mod tests {
             serde_json::from_slice(&encoded.body).expect("queue get request body");
         assert_eq!(decoded.team.as_str(), "test-team");
         assert_eq!(decoded.member.as_str(), "test-agent");
+    }
+
+    #[test]
+    fn session_registration_route_and_previous_consumer_wire_are_compatible() {
+        use super::decode_http_response;
+        use crate::protocol::ResponseEnvelope;
+        // Frozen 1.18 queue request/response JSON remains readable after adding a route.
+        #[derive(serde::Deserialize)]
+        struct QueueRequest118 {
+            team: String,
+            member: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct QueueResponse118 {
+            messages: Vec<serde_json::Value>,
+        }
+        let old_request = RequestEnvelope::QueueGetNext(QueueGetNextRequest {
+            team: "test-team".parse().unwrap(),
+            member: "test-agent".parse().unwrap(),
+        });
+        let old_wire = encode_http_request(&old_request, &[]).unwrap();
+        let old_reader: QueueRequest118 = serde_json::from_slice(&old_wire.body).unwrap();
+        assert_eq!(
+            (old_reader.team.as_str(), old_reader.member.as_str()),
+            ("test-team", "test-agent")
+        );
+        let old_response: QueueResponse118 = serde_json::from_slice(br#"{"messages":[]}"#).unwrap();
+        assert!(old_response.messages.is_empty());
+        assert!(matches!(
+            decode_http_response(&old_request, 200, &[], br#"{"messages":[]}"#).unwrap(),
+            ResponseEnvelope::QueueGetNext(_)
+        ));
+
+        let request: crate::protocol::SessionRegisterRequest = serde_json::from_value(serde_json::json!({
+            "team":"test-team", "member":"test-agent", "harness_session_id":"opaque",
+            "announcement":{"harness":"codex_cli", "thread":"12345678-1234-1234-1234-123456789abc"}
+        })).unwrap();
+        let request = RequestEnvelope::SessionRegister(request);
+        let wire = encode_http_request(&request, &[]).unwrap();
+        assert_eq!(
+            (wire.method.as_str(), wire.path.as_str()),
+            ("POST", "/v1/atm/session/register")
+        );
+        assert_eq!(
+            http_route_kind(&wire.method, &wire.path),
+            Some(HttpRouteKind::SessionRegister)
+        );
+        assert!(
+            matches!(decode_http_response(&request, 200, &[], br#"{"stored":true}"#).unwrap(), ResponseEnvelope::SessionRegister(response) if response.stored)
+        );
     }
 
     #[test]

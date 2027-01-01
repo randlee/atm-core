@@ -4,29 +4,249 @@
 //! substitutes only test-owned storage, clock, jitter, and received-hook
 //! transports; it does not expose the test-only cron constructor.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::net::Ipv4Addr;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use atm_core::LocalServiceRuntime;
 use atm_core::api::{ApiRequest, AuthenticatedIngress, RequestDeadline};
 use atm_core::boundary::{CronSchedule, PendingCronDelivery};
+use atm_core::{DirectSessionConfig, LocalServiceRuntime};
 
 use atm_core::observability::NullObservability;
 use atm_core::protocol::{RequestEnvelope, ResponseEnvelope};
-use atm_core::test_support::{TEST_RECIPIENT, TEST_SENDER, TEST_TEAM};
+use atm_core::test_support::{HANG_GUARD, TEST_RECIPIENT, TEST_SENDER, TEST_TEAM};
+use atm_core::types::{AgentName, TeamName};
 use atm_cron::{AtmCron, AtmCronTestAccess, CronWorkerHandle, ManualClock};
 use atm_http_runtime::{
-    CanonicalWriteHandler, PeerPoolConfig, RuntimeHealth, StorageAndNudgeRouter,
+    CanonicalWriteHandler, HttpRuntime, HttpRuntimeBuilder, HttpRuntimeConfig, LoopbackTcpConfig,
+    NonZeroDuration, Running, RuntimeHealth, RuntimeLimits, RuntimeTimeouts, StorageAndNudgeRouter,
 };
 use atm_runtime::RuntimeAssembly;
 use atm_runtime_test_support::open_isolated_sqlite_boundary;
 
 use crate::cron_composition::{RuntimeCronComposition, compose_controlled};
+use crate::owner_gate::DaemonOwnerGuard;
 use crate::replacement_handler::{
-    ReplacementHandlerConfig, SelectedPeerAdapterSelection, build_replacement_handler,
+    ReplacementHandler, ReplacementHandlerConfig, SelectedPeerAdapterSelection,
+    build_replacement_handler,
 };
 use crate::{DaemonLaunchIdentity, queue_drain};
+use atm_herdr::testing::FakeHerdrProcessAdapter;
+use sc_error::Error;
+
+/// Locate the fake Codex executable built by Cargo for integration tests.
+pub fn fake_codex_binary() -> Result<std::path::PathBuf, String> {
+    let current = std::env::current_exe().map_err(|error| error.to_string())?;
+    // Cargo can run tests from deps/ or a nested build/.../out/ directory.
+    let executable = format!("fake-codex{}", std::env::consts::EXE_SUFFIX);
+    current.ancestors().map(|path| path.join(&executable)).find(|path| path.is_file())
+        .ok_or_else(|| format!(
+            "Cannot find {executable} above {}. Run cargo build -p atm-daemon-bootstrap --features test-support --bin fake-codex.",
+            current.display(),
+        ))
+}
+
+fn build_fixture_handler(
+    home: &Path,
+    assembly: RuntimeAssembly,
+    herdr_process: Arc<FakeHerdrProcessAdapter>,
+    direct: DirectSessionConfig,
+    env: Vec<(OsString, OsString)>,
+    controlled_hook_deadline: Option<Arc<crate::hook_runner::ControlledHookDeadline>>,
+) -> Result<ReplacementHandler, Error> {
+    build_replacement_handler(
+        assembly,
+        ReplacementHandlerConfig {
+            observability: Arc::new(NullObservability),
+            selector_factory: move |runtime, herdr, health, bare_cli| {
+                crate::received_hook_selector::fixture_received_hook_transports(
+                    runtime, herdr, health, bare_cli, direct, env,
+                )
+            },
+            daemon_launch_identity: DaemonLaunchIdentity::default(),
+            peer_wire_mode: atm_core::peer_wire::PeerWireMode::plaintext_test(),
+            peer_adapter_selection: SelectedPeerAdapterSelection {
+                adapter: None,
+                pool_config: Default::default(),
+            },
+            runtime_health: RuntimeHealth::default(),
+            diagnostic_counters: None,
+            bare_cli: Default::default(),
+            herdr_config: Default::default(),
+            herdr_process: Some(herdr_process),
+            daemon_home: home.into(),
+            controlled_hook_deadline,
+        },
+    )
+}
+
+/// Harness selection for a member of the fixture's canonical test team.
+pub enum FixtureHarness {
+    Claude,
+    Codex,
+    /// A member that uses the configured fallback with no session registration.
+    /// The fixture substitutes the recording Herdr adapter for pane delivery.
+    Tmux,
+}
+
+/// A roster entry owned by the test.
+pub struct FixtureMember {
+    pub name: AgentName,
+    pub harness: FixtureHarness,
+}
+
+/// Real local HTTP server over isolated storage and the production receiver selector.
+pub struct DirectSessionDaemonFixture {
+    server: HttpRuntime<Running>,
+    recovery_sweep: queue_drain::RecoverySweepHandle,
+    herdr: Arc<FakeHerdrProcessAdapter>,
+    endpoint: PathBuf,
+    _owner: DaemonOwnerGuard,
+    home: tempfile::TempDir,
+}
+
+impl DirectSessionDaemonFixture {
+    pub async fn start(
+        members: &[FixtureMember],
+        direct: DirectSessionConfig,
+    ) -> Result<Self, Error> {
+        Self::start_with_codex_env(members, direct, Vec::new()).await
+    }
+
+    /// Starts a daemon with additional environment entries for its Codex child only.
+    pub async fn start_with_codex_env(
+        members: &[FixtureMember],
+        direct: DirectSessionConfig,
+        env: Vec<(OsString, OsString)>,
+    ) -> Result<Self, Error> {
+        let home = tempfile::tempdir().map_err(|error| {
+            atm_error::atm_config_parse_failed("create direct session fixture home")
+                .with_source(error)
+        })?;
+        let assembly = open_isolated_sqlite_boundary(home.path())?.for_daemon();
+        seed_direct_session_roster(&assembly, members)?;
+        let herdr = Arc::new(FakeHerdrProcessAdapter::default());
+        let ReplacementHandler {
+            handler,
+            recovery_sweep,
+            ..
+        } = build_fixture_handler(home.path(), assembly, herdr.clone(), direct, env, None)?;
+        let owner = DaemonOwnerGuard::acquire_at(
+            home.path()
+                .join(atm_core::home::HOST_RUNTIME_OWNER_LOCK_FILE),
+        )?;
+        let endpoint = home
+            .path()
+            .join(atm_core::local_http::LOCAL_HTTP_RECORD_FILENAME);
+        let server = HttpRuntimeBuilder::new(
+            fixture_http_config(home.path(), endpoint.clone(), &owner)?,
+            handler,
+        )
+        .build()?;
+        let server = tokio::time::timeout(HANG_GUARD, server.start())
+            .await
+            .map_err(|error| atm_error::atm_wait_timeout(error.to_string()))??;
+        Ok(Self {
+            server,
+            recovery_sweep,
+            herdr,
+            endpoint,
+            _owner: owner,
+            home,
+        })
+    }
+
+    pub fn endpoint(&self) -> &Path {
+        &self.endpoint
+    }
+
+    pub fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    pub fn herdr_calls(&self) -> Vec<atm_herdr::testing::FakeHerdrCall> {
+        self.herdr.calls()
+    }
+
+    pub async fn shutdown(self) -> Result<(), Error> {
+        let deadline = tokio::time::Instant::now() + HANG_GUARD;
+        let server = self.server.begin_shutdown();
+        self.recovery_sweep.shutdown(deadline).await;
+        server.finish(deadline).await.map(|_| ())
+    }
+}
+
+fn seed_direct_session_roster(
+    assembly: &RuntimeAssembly,
+    members: &[FixtureMember],
+) -> Result<(), Error> {
+    let team: TeamName = TEST_TEAM.parse()?;
+    let roster = members
+        .iter()
+        .map(|member| atm_core::boundary::RosterEntry {
+            harness_session: None,
+            team_name: team.clone(),
+            agent_name: member.name.clone(),
+            member_kind: atm_storage::RosterMemberKind::Permanent,
+            harness: match member.harness {
+                FixtureHarness::Claude | FixtureHarness::Tmux => {
+                    atm_storage::RosterHarness::ClaudeCode
+                }
+                FixtureHarness::Codex => atm_storage::RosterHarness::CodexCli,
+            },
+            agent_type: Default::default(),
+            model: Default::default(),
+            recipient_pane_id: None,
+            metadata_json: atm_core::delivery_channel::test_backend_type_metadata("herdr"),
+        })
+        .collect();
+    assembly
+        .service_runtime
+        .shared_roster_store_arc()
+        .save_roster(&atm_storage::RosterSnapshot {
+            team_name: team,
+            members: roster,
+            refreshed_at: None,
+        })
+        .map(|_| ())
+}
+
+fn fixture_http_config(
+    home: &Path,
+    endpoint: PathBuf,
+    owner: &DaemonOwnerGuard,
+) -> Result<HttpRuntimeConfig, Error> {
+    #[cfg(unix)]
+    let socket = {
+        let metadata = std::fs::metadata(home).map_err(|error| {
+            atm_error::atm_daemon_unavailable_default("inspect direct-session fixture ownership")
+                .with_source(error)
+        })?;
+        crate::unix_socket_config_for_uid(home, metadata.uid())
+    };
+    #[cfg(not(unix))]
+    let _ = home;
+    Ok(HttpRuntimeConfig::new(
+        LoopbackTcpConfig::new(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            endpoint,
+            owner.instance_id(),
+        ),
+        #[cfg(unix)]
+        socket,
+        RuntimeLimits::new(
+            (crate::DEFAULT_MESSAGE_MAX_BYTES + crate::CANONICAL_WRITE_ENVELOPE_OVERHEAD_BYTES)
+                .try_into()
+                .unwrap(),
+            128.try_into().unwrap(),
+        ),
+        RuntimeTimeouts::new(NonZeroDuration::new(crate::SERVER_REQUEST_BUDGET).unwrap()),
+    ))
+}
 
 /// A deterministic, SQLite-backed composition for CLI integration tests.
 ///
@@ -68,34 +288,13 @@ impl ControlledCronComposition {
             local_host,
             lifecycle_nudge_emitter,
             ..
-        } = build_replacement_handler(
+        } = build_fixture_handler(
+            root.path(),
             assembly,
-            ReplacementHandlerConfig {
-                observability: Arc::new(NullObservability),
-                selector_factory:
-                    |runtime, herdr, health, bare_cli: crate::bare_cli_runtime::BareCliRuntime| {
-                        crate::received_hook_selector::active_received_hook_transports_with_health_and_fifo(
-                        runtime,
-                        herdr,
-                        health,
-                        bare_cli.fifo(),
-                        bare_cli.queue_full_drops(),
-                    )
-                    },
-                daemon_launch_identity: DaemonLaunchIdentity::default(),
-                peer_wire_mode: atm_core::peer_wire::PeerWireMode::plaintext_test(),
-                peer_adapter_selection: SelectedPeerAdapterSelection {
-                    adapter: None,
-                    pool_config: PeerPoolConfig::default(),
-                },
-                runtime_health: RuntimeHealth::default(),
-                diagnostic_counters: None,
-                bare_cli: Default::default(),
-                herdr_config: Default::default(),
-                herdr_process: Some(herdr_process.clone()),
-                daemon_home: root.path().into(),
-                controlled_hook_deadline: Some(controlled_hook_deadline),
-            },
+            herdr_process.clone(),
+            DirectSessionConfig::parse("")?,
+            Vec::new(),
+            Some(controlled_hook_deadline),
         )?;
         let clock = Arc::new(ManualClock::new(
             "2026-10-24T00:00:00Z"
@@ -135,6 +334,7 @@ impl ControlledCronComposition {
                 members: [TEST_SENDER, TEST_RECIPIENT]
                     .into_iter()
                     .map(|name| atm_core::boundary::RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: name.parse().expect("fixed test agent name is valid"),
                         member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -157,6 +357,7 @@ impl ControlledCronComposition {
                     .collect(),
                 refreshed_at: None,
             })
+            .map(|_| ())
     }
 
     /// Executes one decoded CLI request through the production router.

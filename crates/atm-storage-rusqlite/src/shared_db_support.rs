@@ -84,37 +84,10 @@ pub(crate) fn ensure_column(
     column: &str,
     ddl: &str,
 ) -> Result<(), Error> {
-    let mut statement = connection
-        .prepare(&format!("PRAGMA table_info({table});"))
-        .map_err(|error| {
-            sqlite_error(
-                target,
-                format!("failed to inspect sqlite table {table}"),
-                error,
-            )
-        })?;
-    let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|error| {
-            sqlite_error(
-                target,
-                format!("failed to enumerate sqlite columns for {table}"),
-                error,
-            )
-        })?;
-    let collected = columns
-        .into_iter()
-        .map(|entry| {
-            entry.map_err(|error| {
-                sqlite_error(
-                    target,
-                    format!("failed to read sqlite column metadata for {table}"),
-                    error,
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if collected.into_iter().any(|value| value == column) {
+    if crate::schema_support::table_column_names(connection, target, table)?
+        .iter()
+        .any(|name| name == column)
+    {
         return Ok(());
     }
     connection.execute_batch(ddl).map_err(|error| {
@@ -124,4 +97,15 @@ pub(crate) fn ensure_column(
             error,
         )
     })
+}
+
+pub(crate) fn ensure_columns(
+    connection: &SqliteConnection,
+    target: &SharedDbTarget,
+    columns: &[(&str, &str, &str)],
+) -> Result<(), Error> {
+    for &(table, column, ddl) in columns {
+        ensure_column(connection, target, table, column, ddl)?;
+    }
+    Ok(())
 }

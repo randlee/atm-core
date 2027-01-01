@@ -8,7 +8,6 @@ use super::ops::{
     MAX_ENVELOPE_JSON_BYTES, WriteOpResult, insert_message_canonical, load_existing_message,
 };
 use super::ops_envelope::StorageEnvelope;
-use super::stmt_cache::WriterStatementCache;
 use super::task_ops::{TaskMessageResult, apply_task_message};
 use crate::shared_db::{SharedDbTarget, SqliteConnection, serialize_json};
 use rusqlite::OptionalExtension;
@@ -30,11 +29,10 @@ pub(super) fn execute_upsert_message(
     record: &Message,
     provenance: MessageWriteOrigin,
     connection: &SqliteConnection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     validate_cron_generation_fence(provenance, connection)?;
-    let inserted = insert_message_canonical(record, connection, cache, target)?;
+    let inserted = insert_message_canonical(record, connection, target)?;
     let existing = if inserted {
         None
     } else {
@@ -47,7 +45,7 @@ pub(super) fn execute_upsert_message(
     let mut task_rejection = None;
     let mut task_events = Vec::new();
     if inserted && provenance.is_local() {
-        match apply_task_message(record, connection, cache, target)? {
+        match apply_task_message(record, connection, target)? {
             TaskMessageResult::Applied {
                 already_closed: closed,
                 task_assignee: assignee,

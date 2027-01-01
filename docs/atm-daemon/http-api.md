@@ -9,7 +9,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Current — Phase BA |
-| HTTP API SemVer | `1.18.0`; major is `/v1/atm` |
+| HTTP API SemVer | `1.19.0`; major is `/v1/atm` |
 | Authoritative ADR | ADR-033 |
 | Machine-readable publication | checked-in OpenAPI 3.1 and `atm api spec` |
 
@@ -101,6 +101,7 @@ tests.
 | `/v1/atm/runtime/reload` | `POST` | Reload the authenticated runtime view after local trust/configuration changes | runtime reload |
 | `/v1/atm/compatibility` | `POST` | Verify client/daemon release compatibility | compatibility |
 | `/v1/atm/heartbeat` | `POST` | Publish team-member runtime heartbeat | runtime health |
+| `/v1/atm/session/register` | `POST` | Register local harness session routing | roster |
 
 `GET /v1/atm/messages` accepts independent `agent` and `chat_id` query
 filters. `agent=hendrix` searches that base agent across every chat identity;
@@ -169,10 +170,11 @@ OpenAPI document against route schemas and tests every documented route. The
 embedded document is published by `atm api spec --format json|yaml`; no daemon
 network endpoint is needed merely to retrieve documentation.
 
-The v1 resource paths are durable. The current baseline is `1.18.0`.
+The v1 resource paths are durable. The current baseline is `1.19.0`.
 
 | Version | Phase / date | Additive HTTP surface |
 | --- | --- | --- |
+| `1.19.0` | Phase BY | Adds local-only `POST /v1/atm/session/register` for harness session registration. |
 | `1.18.0` | Phase BV.1 | Adds local-only `POST /v1/atm/cron/trigger` for near-term phase schedule execution. |
 | `1.17.0` | Phase BK.14, 2026-10-23 | Reserved a signed tool-sender contract; the unwired routes were removed in BW.1, while legacy write proof fields are accepted and ignored. |
 | `1.16.0` | HTTP compatibility peer-doctor enforcement, 2026-10-22 | Adds optional `DoctorQuery.peer_http_api_version` and `DoctorQuery.peer_wire_security` for authenticated peer doctor ingress. Omitted fields default to the authenticated connector mode; peer doctor rejects a major or mode mismatch before dispatch. |

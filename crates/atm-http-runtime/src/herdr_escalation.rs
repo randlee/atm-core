@@ -25,7 +25,6 @@ use crate::herdr_task_disposition::EpisodeKind;
 use crate::router_support::BoundedBlockingBridge;
 
 pub(crate) const HERDR_NOTIFY_DEADLINE: Duration = Duration::from_secs(5);
-pub(crate) const ESCALATION_RECIPIENT_CAP: usize = MAX_ESCALATION_RECIPIENTS;
 
 /// Typed daemon identity for escalation mail; the constant is a valid agent
 /// name, so it is constructed once instead of reparsed for every write.
@@ -465,17 +464,17 @@ async fn load_escalation_recipients(
         }
         None => Vec::new(),
     };
-    if recipients.len() > ESCALATION_RECIPIENT_CAP {
+    if recipients.len() > MAX_ESCALATION_RECIPIENTS {
         tracing::warn!(
             subsystem = "herdr_queue_wake",
             action = "escalation_recipient_cap",
             outcome = "capped",
             team = %team,
             configured = recipients.len(),
-            cap = ESCALATION_RECIPIENT_CAP,
+            cap = MAX_ESCALATION_RECIPIENTS,
             "Escalation recipient list capped for this tick"
         );
-        Ok(recipients[..ESCALATION_RECIPIENT_CAP].to_vec())
+        Ok(recipients[..MAX_ESCALATION_RECIPIENTS].to_vec())
     } else {
         Ok(recipients)
     }

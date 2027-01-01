@@ -272,8 +272,7 @@ impl<'a> CliComposition<'a> {
         &self,
         request: SendRequest,
     ) -> Result<HookableOutcome<SendOutcome>, sc_error::Error> {
-        let transport =
-            atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
+        let transport = &self.async_transport;
         match transport
             .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
             .await?
@@ -665,13 +664,19 @@ pub(crate) mod tests {
             let handler_observability = Arc::clone(&transport_observability);
             let doctor_assembly =
                 open_isolated_sqlite_boundary(&self.home_dir).expect("doctor runtime");
+            let doctor_home = self.home_dir.clone();
             let transport = LoopbackClientTransport::with_async_handler(
                 transport_observability,
                 move |request| {
                     let router = Arc::clone(&router);
                     let observability = Arc::clone(&handler_observability);
                     let doctor_runtime = doctor_assembly.service_runtime.clone();
-                    let doctor_ports = doctor_assembly.doctor_ports.clone();
+                    let mut doctor_ports = doctor_assembly.doctor_ports.clone();
+                    doctor_ports.codex_binary_probe = crate::commands::doctor::probe_codex_binary(
+                        &doctor_home,
+                        std::env::var_os("PATH").as_deref(),
+                    )
+                    .expect("Codex binary probe");
                     Box::pin(async move {
                         if let atm_core::api::ApiRequest::Doctor(query) = request {
                             return atm_core::doctor::run_doctor_with_runtime_ports(
@@ -713,6 +718,8 @@ pub(crate) mod tests {
                     Arc::new(atm_core::boundary::NoopMessageReceivedHookSelector),
                     self.home_dir.clone(),
                     atm_http_runtime::RuntimeHealth::default(),
+                    atm_http_runtime::shared_direct_peer_client()
+                        .expect("shared direct peer client"),
                 )
                 .with_async_mailbox_runtime(Arc::new(runtime.async_mailbox_runtime)),
             )
@@ -770,6 +777,7 @@ pub(crate) mod tests {
             let members = [TEST_SENDER, recipient, TEST_LEAD]
                 .into_iter()
                 .map(|agent| boundary::RosterEntry {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: agent.parse().expect("agent"),
                     member_kind: boundary::RosterMemberKind::Permanent,

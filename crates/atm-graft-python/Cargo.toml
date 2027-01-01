@@ -33,7 +33,7 @@ sc-error.workspace = true
 sc-error-py = "0.2.4"
 atm-graft.workspace = true
 atm-core.workspace = true
-pyo3 = "0.30.1"
+pyo3.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 
@@ -41,4 +41,4 @@ tokio.workspace = true
 sc-error-py = { version = "0.2.4", features = ["testing"] }
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-graft = { workspace = true, features = ["test-support"] }
-tempfile = "3.27.0"
+tempfile.workspace = true
