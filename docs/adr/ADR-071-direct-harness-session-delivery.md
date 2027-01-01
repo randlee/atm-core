@@ -99,10 +99,11 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
   Any failed check takes the logged fallback.
 - Codex: `codex queue --thread <uuid> --message=<text>`, without `--resume`. The text is one `--message=` argv item, so a text starting with `-` is never read as an option.
 
-For cron lifecycle dispatches only (REQ-P-CRON-004, ADR-069 BK-9), a direct
-attempt that timed out or was killed may already have handed off, so the
+For every dispatch mode (immediate, queue replay and cron lifecycle;
+REQ-P-CRON-004, ADR-069 BK-9), a direct attempt that timed out, was killed or
+failed after writing may already have handed off, so the
 receipt is `DeliveryReceipt` unknown with a typed `retry_cause` and no fallback
-runs. Fallback on a cron lifecycle dispatch happens only after a proven
+runs. Fallback happens only after a proven
 no-handoff failure: socket missing or connect refused, pid dead, binary not
 found, or Codex stale "no rollout found".
 
