@@ -29,6 +29,7 @@ use crate::send::{SendOutcome, WriteRequest};
 use crate::types::TaskId;
 use crate::types::{AgentName, IsoTimestamp, SessionId, TeamName, deserialize_optional_session_id};
 
+pub use atm_storage::contract::{DirectDelivery, HarnessIdentity, LaunchKind, SessionState};
 pub use atm_storage::{
     GraftReceiverLease, GraftReceiverRegistration, LocalCapability, OwnerGeneration,
     RosterRuntimeIdentity, RosterRuntimeMutationOutcome, RosterRuntimeObservation,
@@ -50,18 +51,29 @@ pub enum HarnessSessionAnnouncement {
     },
 }
 
+/// Explicit harness metadata captured in the lifecycle hook before it starts ATM.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HookHarnessIdentity {
+    pub pid: Option<u32>,
+    pub launch: atm_storage::contract::LaunchKind,
+    pub product: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionRegisterRequest {
     pub team: TeamName,
     pub member: AgentName,
-    /// Harness metadata for diagnostics only.
     pub harness_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<HookHarnessIdentity>,
     pub announcement: HarnessSessionAnnouncement,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionRegisterResponse {
     pub stored: bool,
+    #[serde(default)]
+    pub duplicate: bool,
 }
 
 /// Body representation for the local graft receiver lookup route.
@@ -377,6 +389,13 @@ pub enum HeartbeatActivity {
     SessionEnded,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeartbeatHarness {
+    pub harness: atm_storage::contract::RosterHarness,
+    pub launch: LaunchKind,
+    pub product: Option<String>,
+}
+
 /// One daemon heartbeat request for one team member identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TeamMemberHeartbeatRequest {
@@ -385,6 +404,8 @@ pub struct TeamMemberHeartbeatRequest {
     pub pid: u32,
     pub observed_at: IsoTimestamp,
     pub activity: HeartbeatActivity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<HeartbeatHarness>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -584,6 +605,7 @@ mod tests {
             },
         ] {
             let request = SessionRegisterRequest {
+                identity: None,
                 team: "team".parse().unwrap(),
                 member: "member".parse().unwrap(),
                 harness_session_id: "opaque harness metadata".to_owned(),
@@ -597,9 +619,15 @@ mod tests {
             );
         }
         for stored in [false, true] {
-            let response = SessionRegisterResponse { stored };
+            let response = SessionRegisterResponse {
+                stored,
+                duplicate: false,
+            };
             let wire = serde_json::to_value(&response).unwrap();
-            assert_eq!(wire, serde_json::json!({ "stored": stored }));
+            assert_eq!(
+                wire,
+                serde_json::json!({ "stored": stored, "duplicate": false })
+            );
             assert_eq!(
                 serde_json::from_value::<SessionRegisterResponse>(wire).unwrap(),
                 response
@@ -685,6 +713,7 @@ mod tests {
     fn heartbeat_request_envelope_round_trips() {
         let observed_at = IsoTimestamp::now();
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+            hook: None,
             team: TeamName::from_validated("test-team"),
             member: AgentName::from_validated("test-agent"),
             pid: 4242,
@@ -748,6 +777,7 @@ mod tests {
     fn heartbeat_session_id_is_additive_and_normalizes_legacy_blank_input() {
         let observed_at = IsoTimestamp::now();
         let request = TeamMemberHeartbeatRequest {
+            hook: None,
             team: TeamName::from_validated("test-team"),
             member: AgentName::from_validated("test-agent"),
             pid: 4242,
@@ -1236,6 +1266,7 @@ mod tests {
                 http_api_version: HttpApiVersion::parse("1.12.0").expect("1.12.0"),
             }),
             RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+                hook: None,
                 team: team.clone(),
                 member: sender.clone(),
                 pid: 4242,

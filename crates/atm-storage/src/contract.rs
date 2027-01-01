@@ -821,6 +821,8 @@ pub struct RosterMemberEphemeralState {
     /// The canonical lifecycle state used by runtime projections and
     /// scheduling decisions.
     pub runtime: RosterRuntimeObservation,
+    /// Hook-reported harness sessions are runtime-only.
+    pub harness_sessions: MemberHarnessSessions,
     /// Set/cleared by Herdr queue-wake bookkeeping when a member's steer
     /// target is pending a wake attempt.
     pub herdr_wake_pending: bool,
@@ -850,6 +852,14 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
         team: &TeamName,
         agent: &AgentName,
     ) -> Option<RosterMemberEphemeralState>;
+    /// Accepts one local hook report and returns whether an existing live session owns the identity.
+    fn report_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        report: HarnessIdentity,
+        previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
+    ) -> Option<bool>;
     /// Runs one terminal-admission operation while holding the member team's
     /// roster read guard. Runtime observations and roster replacements take
     /// the paired write guard, so they cannot change an admitted state or

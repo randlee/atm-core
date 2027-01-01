@@ -30,6 +30,7 @@ impl MessageReceivedHookSelector for RecordingObserver {
 
 fn request(member: &str, path: &str) -> SessionRegisterRequest {
     SessionRegisterRequest {
+        identity: None,
         team: "test-team".parse().expect("team"),
         member: member.parse().expect("member"),
         harness_session_id: "test-session".to_owned(),
@@ -261,6 +262,7 @@ async fn consumption_observer_sees_own_read_ack_and_not_heartbeat_or_cross_read(
     assert!(cross_read.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     dispatch(&router, ApiRequest::Receive(query(None, None))).await;
     let heartbeat = TeamMemberHeartbeatRequest {
+        hook: None,
         team: team.clone(),
         member: recipient.clone(),
         pid: 42,

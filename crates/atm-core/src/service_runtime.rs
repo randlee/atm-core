@@ -847,6 +847,21 @@ impl LocalServiceRuntime {
         self.roster_runtime.ephemeral_state(team, agent)
     }
 
+    /// Records one authenticated hook observation in the canonical runtime mirror.
+    pub fn report_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        report: atm_storage::contract::HarnessIdentity,
+    ) -> Option<bool> {
+        self.roster_runtime.report_harness_session(
+            team,
+            member,
+            report,
+            &mut crate::process::harness_process_status,
+        )
+    }
+
     /// Runs a terminal escalation admission while holding the source member's
     /// roster read guard. Accepted roster observations take the paired write
     /// guard, preventing a kind or epoch transition from racing the durable

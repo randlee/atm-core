@@ -549,6 +549,7 @@ impl StorageAndNudgeRouter {
             "heartbeats are available only through authenticated local HTTP adapters",
         )?;
         let runtime = self.service_runtime.clone();
+        let host = self.hooks.local_host.clone();
         let sink = self.member_state_transition_sink.clone();
         self.control_path_sync_bridge
             .run(deadline, move || {
@@ -563,6 +564,35 @@ impl StorageAndNudgeRouter {
                         atm_core::protocol::RuntimeMemberState::Offline
                     }
                 };
+                if let (Some(hook), Some(session_id)) = (&request.hook, &request.session_id) {
+                    use atm_core::protocol::{DirectDelivery, HarnessIdentity, SessionState};
+                    let pid = (request.pid != 0).then_some(request.pid);
+                    let process = pid.and_then(atm_core::process::process_identity);
+                    runtime.report_harness_session(
+                        &request.team,
+                        &request.member,
+                        HarnessIdentity {
+                            harness: hook.harness,
+                            pid,
+                            session_id: session_id.clone(),
+                            process_started_at: process.as_ref().map(|info| info.started_at),
+                            process_name: process.map(|info| info.name),
+                            session_state: if request.activity
+                                == atm_core::protocol::HeartbeatActivity::SessionEnded
+                            {
+                                SessionState::Ended
+                            } else {
+                                SessionState::Running
+                            },
+                            launch: hook.launch,
+                            product: hook.product.clone(),
+                            host,
+                            observed_at: request.observed_at,
+                            changed_at: request.observed_at,
+                            delivery: DirectDelivery::default(),
+                        },
+                    );
+                }
                 let update = atm_core::protocol::RosterRuntimeObservationUpdate::observed(
                     request.member.clone(),
                     next_state,
@@ -2929,6 +2959,7 @@ pub(crate) mod tests {
     async fn authenticated_heartbeat_is_retained_without_affecting_runtime_readiness() {
         let fixture = fixture(true, None, None);
         let first = TeamMemberHeartbeatRequest {
+            hook: None,
             team: "test-team".parse().expect("team"),
             member: "recipient".parse().expect("agent"),
             pid: 41,
@@ -2992,6 +3023,7 @@ pub(crate) mod tests {
             .parse()
             .expect("deterministic fixed timestamp, not wall-clock `now()`");
         let request = TeamMemberHeartbeatRequest {
+            hook: None,
             team: "test-team".parse().expect("team"),
             member: "recipient".parse().expect("agent"),
             pid: 7,
@@ -3030,6 +3062,7 @@ pub(crate) mod tests {
         );
 
         let idle_request = TeamMemberHeartbeatRequest {
+            hook: None,
             team: "test-team".parse().expect("team"),
             member: "recipient".parse().expect("agent"),
             pid: 7,

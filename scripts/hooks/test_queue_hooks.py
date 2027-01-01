@@ -126,13 +126,31 @@ class QueueHookTests(HookTestHelpers, unittest.TestCase):
                     "sys.exit(2)\n", encoding="utf-8")
                 payload = '{"session_id":"test-session"}'
                 result = subprocess.run(
-                    [sys.executable, str(HOOK), "--event", "session-start", "--harness", harness],
+                    [sys.executable, "-c",
+                     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                     "import atm_queue_hook as hook; hook.harness_ancestor = lambda *_: None; "
+                     "raise SystemExit(hook.main())",
+                     str(HOOK.parent), "--event", "session-start", "--harness", harness],
                     input=payload, capture_output=True, text=True, timeout=5,
-                    env={**os.environ, "ATM_BIN": str(fake)}, check=False,
+                    env={**os.environ, "ATM_BIN": str(fake), "ATM_IDENTITY": "test-agent",
+                         "ATM_TEAM": "test-team", "HERDR_PANE_ID": "test-pane",
+                         "CLAUDE_PID": "421", "CLAUDE_CODE_SESSION_ID": "test-session",
+                         "CLAUDE_CODE_ENTRYPOINT": "", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE": ""},
+                    check=False,
                 )
                 self.assertEqual(result.returncode, 0)
-                self.assertEqual(fake.with_suffix(".args").read_text(), f"register --harness {harness}")
+                expected = f"register --harness {harness} --session-id test-session --launch herdr"
+                if harness == "claude":
+                    expected += " --pid 421"
+                self.assertEqual(fake.with_suffix(".args").read_text(), expected)
                 self.assertEqual(fake.with_suffix(".stdin").read_text(), payload)
+
+    def test_harness_walk_uses_the_first_matching_ancestor(self):
+        from scripts.hooks.atm_queue_hook import harness_ancestor
+
+        processes = {17: (12, "/bin/zsh"), 12: (5, "/opt/bin/codex"), 5: (1, "/opt/bin/codex")}
+        self.assertEqual(harness_ancestor("codex", 17, processes.get), (12, "/opt/bin/codex"))
+        self.assertIsNone(harness_ancestor("claude", 17, processes.get))
 
     def test_stop_pull_blocks_with_literal_json_and_completes_idle_inline(self):
         with tempfile.TemporaryDirectory() as directory:

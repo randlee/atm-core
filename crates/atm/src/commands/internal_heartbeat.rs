@@ -41,6 +41,16 @@ pub struct InternalHeartbeatCommand {
     pub team: Option<String>,
     #[arg(long = "as")]
     pub actor: Option<String>,
+    #[arg(long)]
+    pub pid: Option<u32>,
+    #[arg(long)]
+    pub session_id: Option<String>,
+    #[arg(long, value_parser = ["claude", "codex"])]
+    pub harness: Option<String>,
+    #[arg(long, value_parser = ["herdr", "cli", "app"])]
+    pub launch: Option<String>,
+    #[arg(long)]
+    pub product: Option<String>,
 }
 
 impl InternalHeartbeatCommand {
@@ -67,15 +77,33 @@ impl InternalHeartbeatCommand {
             chat_id_override: None,
             team_override: self.team.as_deref().map(CallerTeamOverride),
         })?;
+        use atm_core::boundary::RosterHarness;
+        use atm_core::protocol::{HeartbeatHarness, LaunchKind};
+        let hook = self.harness.map(|harness| HeartbeatHarness {
+            harness: if harness == "claude" {
+                RosterHarness::ClaudeCode
+            } else {
+                RosterHarness::CodexCli
+            },
+            launch: match self.launch.as_deref() {
+                Some("herdr") => LaunchKind::Herdr,
+                Some("cli") => LaunchKind::Cli,
+                _ => LaunchKind::App,
+            },
+            product: self.product,
+        });
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
+            hook,
             team: caller.caller_team,
             member: caller.caller_identity,
-            pid: std::process::id(),
+            pid: self.pid.unwrap_or_default(),
             observed_at: IsoTimestamp::now(),
             activity: self.activity.into(),
-            session_id: caller
-                .activity_observation
-                .and_then(|observation| observation.session_id),
+            session_id: self
+                .session_id
+                .as_deref()
+                .map(atm_core::types::SessionId::new)
+                .transpose()?,
         });
         let endpoint = match endpoint {
             Ok(endpoint) => endpoint,
@@ -166,6 +194,11 @@ mod tests {
             activity: InternalHeartbeatActivity::Idle,
             team: Some("aq25-ac8-team".to_owned()),
             actor: None,
+            pid: None,
+            session_id: None,
+            harness: None,
+            launch: None,
+            product: None,
         };
 
         let started = std::time::Instant::now();

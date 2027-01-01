@@ -695,6 +695,7 @@ async fn offline_member_gets_one_message_zero_nudges_per_episode() {
         .dispatch(
             atm_core::api::ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(
                 atm_core::protocol::TeamMemberHeartbeatRequest {
+                    hook: None,
                     team: keys[0].team().clone(),
                     member: keys[0].agent().clone(),
                     pid: 73,

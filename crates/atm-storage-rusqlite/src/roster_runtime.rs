@@ -25,9 +25,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use atm_storage::contract::{
-    HarnessSessionRegistration, RosterMember, RosterMemberEphemeralState, RosterRuntimeMirror,
-    RosterRuntimeMutationOutcome, RosterRuntimeObservation, RosterRuntimeObservationUpdate,
-    RuntimeMemberState, StoredHarnessSessions,
+    HarnessIdentity, HarnessProcessStatus, HarnessSessionRegistration, RosterMember,
+    RosterMemberEphemeralState, RosterRuntimeMirror, RosterRuntimeMutationOutcome,
+    RosterRuntimeObservation, RosterRuntimeObservationUpdate, RuntimeMemberState,
+    StoredHarnessSessions,
 };
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{RosterSnapshot, RosterStore, WriteThroughRosterStore};
@@ -367,6 +368,26 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         record.ephemeral.get(agent).cloned()
+    }
+
+    fn report_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        report: HarnessIdentity,
+        previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
+    ) -> Option<bool> {
+        let teams = self
+            .state
+            .teams
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut roster = teams
+            .get(team)?
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let state = Arc::make_mut(&mut roster.ephemeral).get_mut(member)?;
+        Some(state.harness_sessions.apply(report, previous_process))
     }
 
     fn with_member_runtime_admission(
