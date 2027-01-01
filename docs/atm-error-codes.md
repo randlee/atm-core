@@ -218,7 +218,6 @@ message.
 | `ATM_TOOL_SIGNATURE_INVALID` | PERMISSION |
 | `ATM_TOOL_REQUEST_EXPIRED` | PERMISSION |
 | `ATM_TOOL_COMMIT_UNCERTAIN` | OUTCOME_UNKNOWN |
-| `ATM_SESSION_REGISTER_CALLER_MISMATCH` | PERMISSION |
 | `ATM_SESSION_REGISTER_LOCAL_ONLY` | ARGUMENT |
 | `ATM_SESSION_REGISTER_INVALID_ARGUMENT` | ARGUMENT |
 | `ATM_CLAUDE_SOCKET_UNAVAILABLE` | DEPENDENCY |
@@ -386,7 +385,6 @@ message.
 
 ### Direct harness sessions
 
-- `ATM_SESSION_REGISTER_CALLER_MISMATCH` — Register from the named member’s local SessionStart hook.
 - `ATM_SESSION_REGISTER_LOCAL_ONLY` — Register on the machine running the harness session.
 - `ATM_SESSION_REGISTER_INVALID_ARGUMENT` — Check the harness session ID and socket path, then retry registration.
 - `ATM_CLAUDE_SOCKET_UNAVAILABLE` — Check that the registered socket is a live local socket owned by the daemon user.
