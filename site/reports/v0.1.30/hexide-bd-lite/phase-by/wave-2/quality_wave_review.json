@@ -1,0 +1,13 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 2: assigned task completion, tests, lint, changed test determinism, CLI feature and governed-interface checks",
+    "sc-lint production totals: atm 10402, atm-core 23620, atm-daemon-bootstrap 6821, atm-http-runtime 12681, atm-storage 7647, atm-storage-rusqlite 16271; crate-wide limits not configured (1000 is a per-file limit)"
+  ],
+  "frozen_head": "efa1838aa4f124dc6f32eabafd8775726877832f",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Rust QA: 0 findings; fmt, all-features clippy, full workspace tests and 39 lint steps pass. Flaky-test QA: 0 findings, static review. Schema focused check: no unapproved breaking change identified; old-database compatibility verified only by SQL fixture, not a previous binary. Planned ADR-061 version records and other requirements updates are already tracked by open recordsjev-w2_records_req_adr, blocked on atm-phase-by.1. Req QA traced principal CLI acceptance paths but did not finish its full checklist; native Windows was not independently tested. No full requirements or schema signoff claimed."
+}

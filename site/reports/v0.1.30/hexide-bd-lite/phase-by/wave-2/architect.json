@@ -1,0 +1,181 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm",
+    "atm-core",
+    "atm-http-runtime",
+    "atm-daemon-bootstrap",
+    "atm-storage",
+    "docs"
+  ],
+  "frozen_head": "efa1838aa4f124dc6f32eabafd8775726877832f",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.11",
+      "severity": "important",
+      "location": "session",
+      "summary": "A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a ca",
+      "net_line_delta": -0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.12",
+      "severity": "important",
+      "location": "doctor",
+      "summary": "A-2 important atm/commands/doctor.rs:207-219: doctor reads [codex] binary_path from .atm.toml under ATM_HOME while the d",
+      "net_line_delta": -0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.13",
+      "severity": "minor",
+      "location": "a",
+      "summary": "A-3 minor atm-http-runtime/herdr_queue_wake.rs:16-19: a hand-kept list of possible-handoff error codes restates the OUTC",
+      "net_line_delta": -4,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.14",
+      "severity": "important",
+      "location": "the",
+      "summary": "B-1 important atm-core/delivery_policy.rs:27-32: the <pid>.sock socket naming rule is written three times in three crate",
+      "net_line_delta": -13,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.15",
+      "severity": "minor",
+      "location": "the",
+      "summary": "B-2 minor atm/commands/doctor.rs:130-141: the block that promotes a local doctor finding into the daemon report was copi",
+      "net_line_delta": -8,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.16",
+      "severity": "minor",
+      "location": "register",
+      "summary": "B-3 minor atm/commands/register.rs:44-51,134-138: register carries two parameters no production caller uses",
+      "net_line_delta": -6,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": -31,
+  "triage": [
+    {
+      "finding": "atm-phase-by.11",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr",
+      "reason": "Code matches the recorded ruling (caller check dropped: local ingress carries no caller identity; session_register.rs:39-50 narrowed to local ingress + alias-aware membership). The stale claim is in ADR-071 D1/D5, wave-2.md and openapi wording; removed by the records bead, which waits on atm-phase-by.1.",
+      "triage_bead": "atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.12",
+      "call": "fix",
+      "fix_bead": "pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)",
+      "reason": "Real defect in this phase: doctor.rs:207-219 reads .atm.toml under ATM_HOME while direct_session_config.rs reads user HOME; with ATM_HOME set doctor reports the wrong codex binary (ADR-071 D4 one source).",
+      "triage_bead": "atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.13",
+      "call": "fix",
+      "fix_bead": "pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)",
+      "reason": "Real defect risk in this phase: herdr_queue_wake.rs:16-19 hand list restates OUTCOME_UNKNOWN; a new unknown-outcome code would be released and re-sent (duplicate delivery). Classify by error class.",
+      "triage_bead": "atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.14",
+      "call": "fix",
+      "fix_bead": "pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)",
+      "reason": "Phase code copied the <pid>.sock rule three times (delivery_policy.rs:31, session_register.rs:20, direct_session_emitters.rs:149) with differing checks; one function beside HarnessSessionRegistration (roster.rs).",
+      "triage_bead": "atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.15",
+      "call": "fix",
+      "fix_bead": "pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)",
+      "reason": "Phase code copied the finding-promotion block in doctor.rs:113-141; one helper.",
+      "triage_bead": "atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.16",
+      "call": "fix",
+      "fix_bead": "pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)",
+      "reason": "register.rs:44-51 override_value has no production caller (no flag); my earlier precedence ruling over-specified it. Drop it and the unused _observability param at 134-138.",
+      "triage_bead": "atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [],
+  "limit_changes": [
+    {
+      "crate": "atm (w2_cli)",
+      "from": 210,
+      "to": 290,
+      "reason": "+40 settings reader ruling, rest from mid-sprint rulings (typed daemon-unavailable, no auto-start, doctor probe); rule (a)"
+    },
+    {
+      "crate": "atm-storage (w2_contract_storage)",
+      "from": 140,
+      "to": 185,
+      "reason": "rule (a)"
+    },
+    {
+      "crate": "atm-core (w2_contract_core)",
+      "from": 240,
+      "to": 275,
+      "reason": "rule (a)"
+    },
+    {
+      "crate": "atm-daemon-bootstrap (w2_bootstrap)",
+      "from": 450,
+      "to": 650,
+      "reason": "rule (a)"
+    },
+    {
+      "crate": "atm-http-runtime (w2_http)",
+      "from": 150,
+      "to": 170,
+      "reason": "rule (a)"
+    },
+    {
+      "crate": "atm-daemon-bootstrap (e2efix)",
+      "from": 150,
+      "to": 215,
+      "reason": "rule (a)"
+    }
+  ],
+  "wave": {
+    "net_production_delta_approx": null,
+    "budget_sum_planned": 1160,
+    "budget_sum_approved": 1848,
+    "dev_design_questions": 11
+  },
+  "summary": "Wave 2 triage (atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage), frozen head efa1838aa4f124dc6f32eabafd8775726877832f. Decider for every finding: fenix, triage bead atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-by.11 | fix | atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr | Code follows the recorded ruling (no caller identity on local ingress); the stale caller-mismatch claim in ADR-071 D1/D5, wave-2.md and openapi is removed by the records bead, blocked on atm-phase-by.1 |\n| atm-phase-by.12 | fix | wave 3 w2fix (pending Rand OK) | doctor.rs:207-219 reads .atm.toml under ATM_HOME, daemon reads user HOME; wrong codex probe with ATM_HOME set |\n| atm-phase-by.13 | fix | wave 3 w2fix (pending Rand OK) | herdr_queue_wake.rs:16-19 hand list restates OUTCOME_UNKNOWN; a new unknown-outcome code would be re-sent |\n| atm-phase-by.14 | fix | wave 3 w2fix (pending Rand OK) | <pid>.sock rule copied in three crates with differing checks; one function in atm-storage roster.rs |\n| atm-phase-by.15 | fix | wave 3 w2fix (pending Rand OK) | doctor.rs:113-141 finding-promotion block copied; one helper |\n| atm-phase-by.16 | fix | wave 3 w2fix (pending Rand OK) | register.rs override_value and _observability have no production caller |\n\nCounts: 6 findings triaged (quality-mgr filed 0), 6 fix calls, 2 distinct fix targets (records bead: 1; w2fix: 5). No 1:1 discrepancy.\n\nCritical evaluation: the conservative review found two real defects (.12 config source, .13 duplicate-delivery risk) and three copies this phase introduced (.14-.16, about -27 lines). All five share one small grouped fix. Wave 2 is the last planned wave, so the fix bead is not poured: a wave beyond the plan needs Rand's OK, asked in the close report. Budgets: every wave-2 overrun was rule (a), a planning gap; approved total 1848 against 1160 planned (plus 0 for test-only fixes), so the plan under-estimated the integration by about 60%. The net production delta was not measured exactly (inline #[cfg(test)] blocks make a numstat count wrong), so it is null, not estimated. Req QA did not finish its checklist and native Windows was not tested; both are reported by quality-mgr, not resolved here. Removal accounting: 31 lines estimated across .13-.16, all pending.",
+  "removal_accounting": [
+    {
+      "crate": "atm",
+      "estimated": 14,
+      "landed": 0,
+      "kept": 0,
+      "obsolete": 0,
+      "pending": 14
+    },
+    {
+      "crate": "atm-core",
+      "estimated": 13,
+      "landed": 0,
+      "kept": 0,
+      "obsolete": 0,
+      "pending": 13
+    },
+    {
+      "crate": "atm-http-runtime",
+      "estimated": 4,
+      "landed": 0,
+      "kept": 0,
+      "obsolete": 0,
+      "pending": 4
+    }
+  ]
+}
