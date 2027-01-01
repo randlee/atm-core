@@ -7,6 +7,10 @@
 | Scope | `atm-storage`/`atm-core` nudge dispatch contract, `atm queue` CLI verb |
 | Relates to | ADR-001, ADR-018, ADR-019, ADR-024, ADR-036, `docs/plans/phase-aq/sprint-AQ1-queue-cli.md`, `docs/plans/phase-aq/aq1-blueprint.md` |
 
+**Amended by [ADR-071](./ADR-071-direct-harness-session-delivery.md):** direct
+session emitters participate in receiver-side handoff; ADR-071 records the
+selector, fallback and daemon-owned registration changes.
+
 ## Context
 
 Prior to Sprint AQ1, "nudge" named exactly one thing: the synchronous,
