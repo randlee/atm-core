@@ -352,6 +352,26 @@
         }
       }
     },
+    "/session/register": {
+      "post": {
+        "operation_id": "registerHarnessSession",
+        "request_required": true,
+        "responses": {
+          "200": {
+            "error": false,
+            "schema": "#/components/schemas/SessionRegisterResponse"
+          },
+          "400": {
+            "error": true,
+            "schema": "#/components/responses/AtmError"
+          },
+          "default": {
+            "error": true,
+            "schema": "#/components/responses/AtmError"
+          }
+        }
+      }
+    },
     "/tasks/move": {
       "post": {
         "operation_id": "moveTask",
@@ -1120,6 +1140,28 @@
         "hits"
       ]
     },
+    "SessionRegisterRequest": {
+      "properties": [
+        "announcement",
+        "harness_session_id",
+        "member",
+        "team"
+      ],
+      "required": [
+        "announcement",
+        "harness_session_id",
+        "member",
+        "team"
+      ]
+    },
+    "SessionRegisterResponse": {
+      "properties": [
+        "stored"
+      ],
+      "required": [
+        "stored"
+      ]
+    },
     "TaskEventRow": {
       "properties": [
         "actor",
@@ -1345,5 +1387,5 @@
       ]
     }
   },
-  "version": "1.16.0"
+  "version": "1.19.0"
 }

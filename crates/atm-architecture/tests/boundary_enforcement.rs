@@ -3096,6 +3096,7 @@ fn aq25_received_hook_manifest_matches_async_implementers() {
         "HerdrReceivedHook",
         "PublishedGraftReceivedHook",
         "PullPendingReceivedHook",
+        "DirectSessionReceivedHook",
     ];
     assert_eq!(
         selector
@@ -3687,7 +3688,12 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         !production_router.contains("BlockingCoreBridge"),
         "D1 deletes the legacy BlockingCoreBridge identifier from production source"
     );
+    let session_register = read_source(
+        &workspace_root()
+            .join("crates/atm-http-runtime/src/storage_and_nudge_router/session_register.rs"),
+    );
     let residual = BTreeSet::from([
+        "session_register".to_owned(),
         "commit_write".to_owned(),
         "clear_messages".to_owned(),
         "heartbeat".to_owned(),
@@ -3697,7 +3703,9 @@ fn av3_control_path_bridge_call_sites_are_the_exact_residual_set_after_rename() 
         "update_graft_receiver".to_owned(),
         "resolved_peer_port".to_owned(),
     ]);
-    let combined_router = format!("{production_router}\n{peer_port}");
+    let session_register =
+        session_register.trim_start_matches("//! Local harness-session registration.\n");
+    let combined_router = format!("{production_router}\n{peer_port}\n{session_register}");
     assert_eq!(
         av3_bridge_run_call_sites_by_enclosing_fn(&combined_router),
         residual,

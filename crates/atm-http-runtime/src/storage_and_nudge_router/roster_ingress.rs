@@ -98,13 +98,17 @@ impl StorageAndNudgeRouter {
                 )
             },
         );
+        let observation = query.activity_observation.clone();
         let command =
             atm_core::read::async_projection::prepare_async_read(&query)?.with_write_origin(origin);
-        runtime
-            .read_command(command, deadline)
-            .await
-            .map(Box::new)
-            .map(ResponseEnvelope::Receive)
-            .map(ApiResponse::new)
+        let outcome = runtime.read_command(command, deadline).await?;
+        if observation.as_ref().is_some_and(|observation| {
+            observation.team == outcome.team && observation.member == outcome.agent
+        }) {
+            self.member_consumed(&outcome.team, &outcome.agent);
+        }
+        Ok(ApiResponse::new(ResponseEnvelope::Receive(Box::new(
+            outcome,
+        ))))
     }
 }

@@ -49,6 +49,16 @@ impl Default for HookWiring {
 }
 
 impl StorageAndNudgeRouter {
+    pub(super) fn member_consumed(
+        &self,
+        team: &atm_core::types::TeamName,
+        member: &atm_core::types::AgentName,
+    ) {
+        if let Some(observer) = self.received_hook_selector.mailbox_consumption_observer() {
+            observer.member_consumed(team, member);
+        }
+    }
+
     pub fn compose_hook_filter(
         &self,
         snapshot: Arc<ActiveHookSnapshot>,

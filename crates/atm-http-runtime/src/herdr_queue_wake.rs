@@ -13,6 +13,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+const POSSIBLE_HANDOFF_CODES: [sc_error::Code; 2] = [
+    atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED,
+    atm_error::ATM_CLAUDE_SOCKET_WRITE_FAILED,
+];
+
 use atm_core::LocalServiceRuntime;
 use atm_core::api::RequestDeadline;
 use atm_core::boundary::{
@@ -660,42 +665,67 @@ impl HerdrQueueWakePump {
                 Some(message_id)
             }
             Err(error) => {
-                if terminal_after_handoff
-                    && error.code() == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED
-                {
-                    self.restore_terminal_handoff(member, &claim).await;
-                }
-                if error.code() == atm_error::ATM_HERDR_UNAVAILABLE {
-                    stats.breaker_open += 1;
-                }
-                let outcome = if error.code() == atm_error::ATM_HERDR_PROMPT_FAILED {
-                    release.requeue().await;
-                    "dispatch_failed_requeued"
-                } else {
-                    release.release_without_input().await;
-                    match error.code() {
-                        code if code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE => {
-                            "held_target_not_present"
-                        }
-                        code if code == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED => {
-                            "blocked_before_input_released"
-                        }
-                        _ => "dispatch_failed_released",
-                    }
-                };
-                stats.released += 1;
-                tracing::info!(
-                    event = "herdr_queue_poll_outcome",
-                    member = %member.key,
-                    msg_id = %claim.msg,
-                    queue_kind = NudgeKind::Queue.as_str(),
-                    outcome,
-                    error_code = ?error.code(),
-                    "Herdr queue prompt failed"
-                );
+                self.handle_emit_error(
+                    error,
+                    member,
+                    &claim,
+                    terminal_after_handoff,
+                    release,
+                    stats,
+                )
+                .await;
                 None
             }
         }
+    }
+
+    async fn handle_emit_error(
+        &self,
+        error: Error,
+        member: &HerdrCandidate,
+        claim: &atm_core::boundary::NudgeClaim,
+        terminal_after_handoff: bool,
+        release: &mut ReleasePendingOnDrop,
+        stats: &mut HerdrQueueWakeStats,
+    ) {
+        if POSSIBLE_HANDOFF_CODES.contains(&error.code()) {
+            release.disarm();
+            self.rearm_handoff(member, claim, terminal_after_handoff)
+                .await;
+            self.reset_release_streak(&member.key);
+            tracing::warn!(member = %member.key, msg_id = %claim.msg, code = ?error.code(),
+                "queue handoff outcome unknown; next reminder deferred");
+            return;
+        }
+        if terminal_after_handoff && error.code() == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED {
+            self.restore_terminal_handoff(member, claim).await;
+        }
+        if error.code() == atm_error::ATM_HERDR_UNAVAILABLE {
+            stats.breaker_open += 1;
+        }
+        let outcome = if error.code() == atm_error::ATM_HERDR_PROMPT_FAILED {
+            release.requeue().await;
+            "dispatch_failed_requeued"
+        } else {
+            release.release_without_input().await;
+            match error.code() {
+                code if code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE => "held_target_not_present",
+                code if code == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED => {
+                    "blocked_before_input_released"
+                }
+                _ => "dispatch_failed_released",
+            }
+        };
+        stats.released += 1;
+        tracing::info!(
+            event = "herdr_queue_poll_outcome",
+            member = %member.key,
+            msg_id = %claim.msg,
+            queue_kind = NudgeKind::Queue.as_str(),
+            outcome,
+            error_code = ?error.code(),
+            "Herdr queue prompt failed"
+        );
     }
 
     async fn reserve_terminal_handoff(
@@ -784,6 +814,28 @@ impl HerdrQueueWakePump {
         // Herdr has accepted the prompt. Disarm before any cleanup await so
         // cancellation cannot re-release an already delivered claim.
         release.disarm();
+        self.rearm_handoff(member, &claim, terminal_after_handoff)
+            .await;
+        #[cfg(test)]
+        self.await_handoff_cleanup_test_gate().await;
+        self.reset_release_streak(&member.key);
+        stats.prompted += 1;
+        tracing::info!(
+            event = "herdr_queue_poll_outcome",
+            member = %member.key,
+            msg_id = %claim.msg,
+            queue_kind = NudgeKind::Queue.as_str(),
+            outcome = "prompted",
+            "Herdr queue prompt accepted"
+        );
+    }
+
+    async fn rearm_handoff(
+        &self,
+        member: &HerdrCandidate,
+        claim: &atm_core::boundary::NudgeClaim,
+        terminal_after_handoff: bool,
+    ) {
         let runtime = self.service_runtime.clone();
         let member_key = member.key.clone();
         let message_id = claim.msg;
@@ -805,18 +857,6 @@ impl HerdrQueueWakePump {
                 Ok(())
             })
             .await;
-        #[cfg(test)]
-        self.await_handoff_cleanup_test_gate().await;
-        self.reset_release_streak(&member.key);
-        stats.prompted += 1;
-        tracing::info!(
-            event = "herdr_queue_poll_outcome",
-            member = %member.key,
-            msg_id = %claim.msg,
-            queue_kind = NudgeKind::Queue.as_str(),
-            outcome = "prompted",
-            "Herdr queue prompt accepted"
-        );
     }
 
     #[must_use]

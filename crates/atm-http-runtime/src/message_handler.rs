@@ -383,6 +383,9 @@ fn decode_framework_request(
                 json("compatibility", body, ApiRequest::CompatibilityPreflight)
             }
             HttpRouteKind::Heartbeat => json("heartbeat", body, ApiRequest::Heartbeat),
+            HttpRouteKind::SessionRegister => {
+                json("session register", body, ApiRequest::SessionRegister)
+            }
             HttpRouteKind::QueueGetNext => json("queue get next", body, ApiRequest::QueueGetNext),
             HttpRouteKind::TaskMove => json("task move", body, ApiRequest::TaskMove),
             HttpRouteKind::GraftReceiverRegister => json(
@@ -538,6 +541,7 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, Error>
             json_response(StatusCode::OK, &value, None)
         }
         ResponseEnvelope::Heartbeat(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::SessionRegister(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::QueueGetNext(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::TaskMove(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::GraftReceiverRegister => json_response(StatusCode::OK, &(), None),

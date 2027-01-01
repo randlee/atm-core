@@ -272,6 +272,86 @@ impl AsyncMessageReceivedHookEmitter for FakeEmitter {
     }
 }
 
+struct UncertainEmitter {
+    code: sc_error::Code,
+    calls: AtomicUsize,
+}
+impl atm_core::boundary::sealed::Sealed for UncertainEmitter {}
+impl MessageReceivedHookSelector for UncertainEmitter {
+    fn select_emitter(
+        &self,
+        _: &BuiltInPostSendDispatch,
+    ) -> Option<&dyn AsyncMessageReceivedHookEmitter> {
+        Some(self)
+    }
+}
+impl AsyncMessageReceivedHookEmitter for UncertainEmitter {
+    fn emit_received_message(
+        &self,
+        _: BuiltInPostSendDispatch,
+        _: RequestDeadline,
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Err(atm_error::from_code_with_defaults(
+                self.code,
+                "uncertain handoff",
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn uncertain_replay_defers_each_possible_handoff_code() {
+    for code in super::POSSIBLE_HANDOFF_CODES {
+        let (root, runtime, fake, _original, health, key) = build_test_pump();
+        let store = runtime.pending_nudge_store().unwrap();
+        let claim = store.claim_next_pending(&key).unwrap().unwrap();
+        store.release_pending(&key, &claim).unwrap();
+        let emitter = Arc::new(UncertainEmitter {
+            code,
+            calls: AtomicUsize::new(0),
+        });
+        let clock = Arc::new(Mutex::new(
+            IsoTimestamp::from_str("2099-01-01T00:00:00Z").unwrap(),
+        ));
+        let pump = pump_with_selector(
+            runtime.clone(),
+            fake.clone(),
+            health,
+            clock,
+            emitter.clone(),
+        );
+        tokio::time::timeout(Duration::from_secs(10), pump.tick_once())
+            .await
+            .expect("first sweep");
+        let (pending_at, attempts) = pending_state(root.path(), &key, claim.msg);
+        let now = IsoTimestamp::from_str("2099-01-01T00:00:00Z").unwrap();
+        assert_eq!(
+            pending_at,
+            Some(atm_core::boundary::next_reminder_due(now).to_string())
+        );
+        assert_eq!(attempts, 0);
+        assert!(
+            store.list_pending_members().unwrap().contains(&key),
+            "marker remains rearmed"
+        );
+        assert!(
+            store.claim_next_pending(&key).unwrap().is_none(),
+            "marker is deferred, not immediately claimable"
+        );
+        queue_idle_result(&fake, &key);
+        tokio::time::timeout(Duration::from_secs(10), pump.tick_once())
+            .await
+            .expect("second sweep");
+        assert_eq!(
+            emitter.calls.load(Ordering::SeqCst),
+            1,
+            "no duplicate emit before due"
+        );
+    }
+}
+
 fn herdr_member_with_session(team: &TeamName, agent: &str, session: &str) -> RosterEntry {
     RosterEntry {
         harness_session: None,

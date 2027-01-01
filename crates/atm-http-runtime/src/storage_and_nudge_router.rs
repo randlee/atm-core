@@ -53,6 +53,7 @@ mod peer_port;
 mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
+mod session_register;
 
 const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
     "request deadline expired before graft receiver lease lookup";
@@ -174,6 +175,20 @@ impl StorageAndNudgeRouter {
             Ok(Vec::new())
         };
         let outcome = prepared.finish(&self.service_runtime, self.observability.as_ref())?;
+        if let WriteOutcome::Acknowledged(ack) = &outcome {
+            let caller_matches = match &canonical_request.activity_observation {
+                Some(observation) => {
+                    observation.team == ack.team && observation.member == ack.agent
+                }
+                None => {
+                    canonical_request.caller_team == ack.team
+                        && canonical_request.caller_identity == ack.agent
+                }
+            };
+            if caller_matches {
+                self.member_consumed(&ack.team, &ack.agent);
+            }
+        }
         if newly_persisted && canonical_request.nudge_mode == NudgeMode::Deferred {
             let runtime = self.service_runtime.clone();
             let health = self.runtime_health.clone();
@@ -989,6 +1004,7 @@ pub(crate) mod tests {
     use sc_error::Error;
     mod bd3_task_telemetry;
     mod self_task_assignment;
+    mod session_registration;
 
     use std::fs;
     use std::future::Future;

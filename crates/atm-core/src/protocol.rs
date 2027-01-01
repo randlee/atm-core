@@ -87,6 +87,7 @@ pub enum RequestEnvelope {
     TaskMove(TaskMoveRequest),
     CompatibilityPreflight(CompatibilityPreflight),
     Heartbeat(TeamMemberHeartbeatRequest),
+    SessionRegister(SessionRegisterRequest),
     QueueGetNext(QueueGetNextRequest),
     GraftReceiverRegister(GraftReceiverRegistration),
     GraftReceiverRefresh(GraftReceiverRefreshRequest),
@@ -119,6 +120,7 @@ pub enum ResponseEnvelope {
     TaskMove(TaskMoveOutcome),
     CompatibilityVerdict(CompatibilityVerdict),
     Heartbeat(TeamMemberHeartbeatResponse),
+    SessionRegister(SessionRegisterResponse),
     QueueGetNext(QueueGetNextResponse),
     GraftReceiverRegister,
     GraftReceiverRefresh,
@@ -144,7 +146,7 @@ pub enum ResponseEnvelope {
 }
 
 pub const CLI_SCHEMA_VERSION: u16 = 1;
-pub const HTTP_API_VERSION: &str = "1.18.0";
+pub const HTTP_API_VERSION: &str = "1.19.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskMoveRequest {
@@ -1016,6 +1018,7 @@ mod tests {
             RequestEnvelope::TaskMove(_) => "TaskMove",
             RequestEnvelope::CompatibilityPreflight(_) => "CompatibilityPreflight",
             RequestEnvelope::Heartbeat(_) => "Heartbeat",
+            RequestEnvelope::SessionRegister(_) => "SessionRegister",
             RequestEnvelope::QueueGetNext(_) => "QueueGetNext",
             RequestEnvelope::GraftReceiverRegister(_) => "GraftReceiverRegister",
             RequestEnvelope::GraftReceiverRefresh(_) => "GraftReceiverRefresh",
@@ -1045,6 +1048,7 @@ mod tests {
             ResponseEnvelope::TaskMove(_) => "TaskMove",
             ResponseEnvelope::CompatibilityVerdict(_) => "CompatibilityVerdict",
             ResponseEnvelope::Heartbeat(_) => "Heartbeat",
+            ResponseEnvelope::SessionRegister(_) => "SessionRegister",
             ResponseEnvelope::QueueGetNext(_) => "QueueGetNext",
             ResponseEnvelope::GraftReceiverRegister => "GraftReceiverRegister",
             ResponseEnvelope::GraftReceiverRefresh => "GraftReceiverRefresh",

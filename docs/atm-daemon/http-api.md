@@ -101,6 +101,7 @@ tests.
 | `/v1/atm/runtime/reload` | `POST` | Reload the authenticated runtime view after local trust/configuration changes | runtime reload |
 | `/v1/atm/compatibility` | `POST` | Verify client/daemon release compatibility | compatibility |
 | `/v1/atm/heartbeat` | `POST` | Publish team-member runtime heartbeat | runtime health |
+| `/v1/atm/session/register` | `POST` | Register local harness session routing | roster |
 
 `GET /v1/atm/messages` accepts independent `agent` and `chat_id` query
 filters. `agent=hendrix` searches that base agent across every chat identity;

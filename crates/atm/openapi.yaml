@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ATM daemon API
-  version: 1.18.0
+  version: 1.19.0
   description: HTTP contract shared by local UDS and future peer HTTPS adapters.
 servers:
   - url: /v1/atm
@@ -93,6 +93,15 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HeartbeatRequest' } } } }
       responses:
         '200': { description: Heartbeat result, content: { application/json: { schema: { $ref: '#/components/schemas/HeartbeatResponse' } } } }
+        default: { $ref: '#/components/responses/AtmError' }
+  /session/register:
+    post:
+      operationId: registerHarnessSession
+      description: Register a harness session for a roster member through local ingress.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SessionRegisterRequest' } } } }
+      responses:
+        '200': { description: Registration result, content: { application/json: { schema: { $ref: '#/components/schemas/SessionRegisterResponse' } } } }
+        '400': { $ref: '#/components/responses/AtmError' }
         default: { $ref: '#/components/responses/AtmError' }
   /queue/get-next:
     post:
@@ -471,6 +480,31 @@ components:
     HeartbeatResponse:
       type: object
       description: Team-member heartbeat result.
+    SessionRegisterRequest:
+      type: object
+      required: [team, member, harness_session_id, announcement]
+      properties:
+        team: { type: string }
+        member: { type: string }
+        harness_session_id: { type: string }
+        announcement:
+          oneOf:
+            - type: object
+              required: [harness, socket_path, cross_session_inbound]
+              properties:
+                harness: { type: string, const: claude_code }
+                socket_path: { type: string }
+                cross_session_inbound: { type: string }
+            - type: object
+              required: [harness, thread]
+              properties:
+                harness: { type: string, const: codex_cli }
+                thread: { type: string, format: uuid }
+    SessionRegisterResponse:
+      type: object
+      required: [stored]
+      properties:
+        stored: { type: boolean }
     QueueGetNextRequest:
       type: object
       required: [team, member]
