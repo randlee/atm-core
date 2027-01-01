@@ -33,15 +33,7 @@ Forces:
 - New production identifiers must not contain `nudge` (ADR-054 frozen list,
   `scripts/check-nudge-taxonomy.py`).
 
-Rand's rulings (verbatim, phase-by anchors):
-- ANC-002: "daemon would post"
-- ANC-003: "we should post http message on session start to the atm-daemon coorelating sesion-id, socket, atm-identity and atm-team."; "we should also support cli, which would make the transition easier."
-- ANC-004: "I was thinking we would just use normal nudge text"
-- ANC-005: "I think we should fall-back to herdr or tmux."; "we could also add this as a new column in the roster, then herdr would still be included."; "if the socket exists and the permission flag is enabled and the socket is registered, wouldn't we just use it always?"
-- ANC-006: "\"crossSessionInbound\": \"accept\" would be read by doctor and agents told to enable it IF they have team members that are set up for this mode."
-- ANC-007: "I feel like we need to release the feature, then work on the wheel in the next phase.  we should look at similar features on codex and neon in the next wave as well."
-- ANC-008: "we can set a global disable for the feature in atm config, just in case there is a bug and we need to turn it off.  i.e. if claude code api changes it might break until we can fix it."; "Make sure the feature can be disabled globally for Claude/codex independently"
-- ANC-009: "complete /hexide-bd-planning for phase-by for both Claude and codex including /plan-hardening and quality-mgr review"
+Rand's rulings (ANC-002 to ANC-009) are quoted verbatim in docs/plans/phase-by/anchors.md.
 
 ## Decision
 
@@ -89,14 +81,10 @@ The registration is one typed write through the single SQLite writer
 (ADR-ATM-RUSQLITE-002) for one row, and updates the daemon's RAM master roster
 in the same write-through step, so a dispatch after registration sees the
 direct target without a restart. `save_roster` preserves the stored
-`harness_session_json` of the existing row and never writes a stale in-memory
-copy. The durable save returns the registrations it read inside its writer
-transaction, and the write-through view builds the RAM replacement roster from
-those (never from RAM), under a per-team write mutex that `set_harness_session`
-also takes, so a concurrent CLI roster edit or registration cannot clobber or
-resurrect a registration in the database or in RAM. A roster restore clears the
-column and the RAM entry as the last step of the restore operation (atm-core
-behaviour); a backup copies the row unchanged.
+`harness_session_json` and never overwrites it with a stale in-memory copy, so a
+concurrent CLI roster edit cannot clobber or resurrect a registration in the
+database or in RAM. A roster restore clears the column and the RAM entry as its
+last step; a backup copies the row unchanged.
 
 ### D2. Delivery
 The ATM daemon on the member's host delivers the normal notification text, with
@@ -137,15 +125,12 @@ silent.
 
 ### D4. Two independent global switches
 `$HOME/.atm.toml` carries `[claude_socket] enabled` and `[codex_queue] enabled`
-(plus `[codex] binary_path`) as sections that are not ATM-owned `[atm]` config.
-`atm-core` owns the pure parser (`config/direct_session.rs`,
-`DirectSessionConfig::parse`, no file or env access); daemon-bootstrap reads
-`$HOME/.atm.toml` once at startup and consumes it, and the CLI doctor consumes
-it to resolve the searched codex binary. This diverges from the `[herdr]`
-precedent, whose parser lives in daemon-bootstrap only, because both the CLI
-doctor and the daemon need the same parse and a second parser would drift.
-Both default to on. An invalid value in any of the three sections is a typed daemon startup failure (REQ-DAEMON-CONFIG-001). Turning one off sends those
-members through their herdr or tmux backend and does not affect the other.
+(plus `[codex] binary_path`). The two switches are independent and default on;
+they are read at daemon start, so a change takes effect on daemon restart
+(ADR-006 reload scope unchanged). An invalid value is a typed daemon startup
+failure (REQ-DAEMON-CONFIG-001). Turning one off sends those members through
+their herdr or tmux backend and does not affect the other. The CLI doctor reads
+the same `[codex] binary_path` to resolve the searched codex binary.
 
 ### D5. Doctor checks
 `atm doctor` warns when a Claude Code registration's `crossSessionInbound` is
@@ -157,10 +142,6 @@ not found.
 A published SessionStart wheel for Claude, Codex and other harnesses, and
 Antigravity (Neon) delivery, are next phase. The legacy `atm internal-nudge`
 command stays tmux-only.
-
-### D7. Naming
-New production identifiers for this feature do not contain the word `nudge`
-(ADR-054 frozen list).
 
 ## Rejected alternatives
 
@@ -192,8 +173,7 @@ New production identifiers for this feature do not contain the word `nudge`
   named exception: the registration is durable routing data (socket path,
   `crossSessionInbound`, Codex thread), never `RuntimeMemberState`, and is not
   telemetry ingress. It adds no session id or pid to SQLite. The exception is
-  recorded in `docs/requirements.md` §22.1, with a boundary record and a
-  regression test through `.just/check_runtime_observation_boundary.py`.
+  recorded in `docs/requirements.md` §22.1.
 - **Socket naming assumption.** The `<pid>.sock` file naming (numeric stem) is
   an observed assumption, observed live on 2027-01-01 at
   `/tmp/cc-socks/<pid>.sock`. Registration rejects other names and the
@@ -213,8 +193,7 @@ New production identifiers for this feature do not contain the word `nudge`
   list, and daemon-owned harness session registration is in scope (ADR-019 said
   it was not required, not that it was forbidden).
 - **ADR-061.** D5 (HTTP 1.19.0) and D6 (storage 3.1.0) entries are recorded in
-  ADR-061 by this phase. The D5 entry lists the new error codes, and a 1.18
-  consumer maps them to `UnknownAtmErrorCode`.
+  ADR-061 by this phase.
 - **Platform scope (ADR-007, REQ-P-PLATFORM-002).** The Claude Code socket path
   is unix-only (macOS, Linux): Claude Code's verified transport is a unix
   socket. On Windows the daemon returns a typed unsupported error and uses the
@@ -231,9 +210,6 @@ New production identifiers for this feature do not contain the word `nudge`
   amended with this exception in the same phase.
 - **ADR-012.** The Codex thread id is a validated text UUID (`CodexThreadId`),
   not a message identity; no uuid crate is added.
-- **Switch reload (ADR-006).** The two switches are read at daemon start; a
-  change takes effect on daemon restart. SIGHUP reload scope is unchanged.
-
 ## Consequences
 
 Positive:

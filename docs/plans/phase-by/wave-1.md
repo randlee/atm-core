@@ -1,6 +1,6 @@
 # Phase by wave 1 design: carried phase-bx findings
 
-Base: origin/develop f32c39031. Each finding's current location, fix and estimate come from carried-findings.json (checked at that commit). Rules for every sprint: no `Handle::block_on` on a runtime-owned thread (ADR-070); every await in a test runs under an explicit `tokio::time::timeout` (ADR-008); fix and test in the same commit; no sleeps or timing in tests (CLAUDE.md flaky-test rule); floors only in manifests; no new pub items used only by tests; `cargo clippy --all-targets -- -D warnings` and `cargo test -p <crate>` for every crate touched.
+Base: origin/develop f32c39031. Each finding's current location, fix and estimate come from carried-findings.json (checked at that commit).
 
 ## w1_manifests
 
@@ -21,7 +21,7 @@ Order inside the sprint: .29 first (workspace.dependencies), then .10, then .9. 
 
 ## w1_storage_writer
 
-Crate: atm-storage-rusqlite. Owned paths: crates/atm-storage-rusqlite/src/writer/**, crates/atm-storage-rusqlite/src/shared_db.rs, crates/atm-storage-rusqlite/src/shared_db_support.rs, crates/atm-storage-rusqlite/src/schema_support.rs, crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs, crates/atm-storage-rusqlite/src/template_catalog_schema.rs, crates/atm-storage-rusqlite/src/message_store.rs, crates/atm-storage-rusqlite/src/mailbox_reader.rs, crates/atm-storage-rusqlite/src/store_support.rs. Estimated net production lines: -199 (-239 before .17 moved to w1_storage_read: the -40 claim for .17 depended on the duplicate search pool and is dropped). This sprint does not edit lib.rs, reader_pool.rs, search_reader.rs or shared_db_reader_lanes.rs. It uses the bounded-submit helper that w1_storage_read writes (edge `w1_storage_writer uses w1_storage_read:bounded-submit helper`), so it starts after w1_storage_read merges its helper; it is not parallel_safe with w1_storage_read.
+Crate: atm-storage-rusqlite. Owned paths: crates/atm-storage-rusqlite/src/writer/**, crates/atm-storage-rusqlite/src/shared_db.rs, crates/atm-storage-rusqlite/src/shared_db_support.rs, crates/atm-storage-rusqlite/src/schema_support.rs, crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs, crates/atm-storage-rusqlite/src/template_catalog_schema.rs, crates/atm-storage-rusqlite/src/message_store.rs, crates/atm-storage-rusqlite/src/mailbox_reader.rs, crates/atm-storage-rusqlite/src/store_support.rs. Estimated net production lines: -199. This sprint does not edit lib.rs, reader_pool.rs, search_reader.rs or shared_db_reader_lanes.rs. It uses the bounded-submit helper that w1_storage_read writes (edge `w1_storage_writer uses w1_storage_read:bounded-submit helper`), so it starts after w1_storage_read merges its helper; it is not parallel_safe with w1_storage_read.
 
 | finding | location | fix | est prod/test |
 |---|---|---|---|
@@ -33,13 +33,13 @@ Crate: atm-storage-rusqlite. Owned paths: crates/atm-storage-rusqlite/src/writer
 | atm-phase-bx.20 | writer/ops.rs:997 fn initial_state_timestamps (single caller :782) | Replace the constructor with an InitialStateTimestamps struct literal at the call site. | -12/0 |
 | atm-phase-bx.21 | writer/mod.rs:405 thread::park_timeout(SUBMIT_RETRY_INTERVAL); :59 const | Replace the park loop with a call to `bounded_submit::submit_bounded` (defined in w1_storage_read, see below) and delete SUBMIT_RETRY_INTERVAL; the writer loop calls `DequeueSignal::notify` after each receive. | -10/10 |
 
-Single choices: .14 routes through the existing store_support::parse_optional_stamp, passing the caller's error constructor as `impl Fn(String) -> Error`. .21 is one call to the shared bounded-submit helper (signature and semantics are defined once under w1_storage_read): the blocking submit path owns a `DequeueSignal` next to its `mpsc::Sender<WriterMessage>`, the writer loop calls `signal.notify()` after each dequeue, and a `SubmitError::DeadlineExpired` or `Saturated` maps to the typed DeadlineExpired the path returns today. The async submit path keeps its `tokio::time::timeout(write_op_deadline, sender.send(..))` await, which parks no thread. .21 adds no second helper and no `park_timeout`, `send_timeout` loop, `blocking_send` or `Handle::block_on` (ADR-070; R-READ-CONC-2). Its test is one mapping test: a full writer queue with no dequeue returns the typed DeadlineExpired through the helper; the helper's own behaviour is tested once, in w1_storage_read. This sprint makes no lib.rs edit and does not touch search_reader.rs, shared_db_reader_lanes.rs or reader_pool.rs.
+Single choices: .14 routes through the existing store_support::parse_optional_stamp, passing the caller's error constructor as `impl Fn(String) -> Error`. .21 is one call to the shared bounded-submit helper (signature and semantics are defined once under w1_storage_read): the blocking submit path owns a `DequeueSignal` next to its `mpsc::Sender<WriterMessage>`, the writer loop calls `signal.notify()` after each dequeue, and a `SubmitError::DeadlineExpired` or `Saturated` maps to the typed DeadlineExpired the path returns today. The async submit path keeps its `tokio::time::timeout(write_op_deadline, sender.send(..))` await, which parks no thread. .21 adds no second helper and no `park_timeout`, `send_timeout` loop, `blocking_send` or `Handle::block_on` (ADR-070; R-READ-CONC-2). Its test is one mapping test: a full writer queue with no dequeue returns the typed DeadlineExpired through the helper. This sprint makes no lib.rs edit and does not touch search_reader.rs, shared_db_reader_lanes.rs or reader_pool.rs.
 
 vertical_rationale: none needed (one crate).
 
 ## w1_storage_read
 
-Crate: atm-storage-rusqlite. Owned paths: crates/atm-storage-rusqlite/src/bounded_submit.rs (new), crates/atm-storage-rusqlite/src/search_store.rs, crates/atm-storage-rusqlite/src/search_reader.rs, crates/atm-storage-rusqlite/src/shared_db_reader_lanes.rs, crates/atm-storage-rusqlite/src/template_catalog_store.rs, crates/atm-storage-rusqlite/src/reader_pool.rs, crates/atm-storage-rusqlite/src/shared_db_diagnostics.rs, crates/atm-storage-rusqlite/src/lib.rs, crates/atm-storage-rusqlite/src/mailbox_metadata.rs, crates/atm-storage-rusqlite/src/mailbox_metadata_types.rs. Estimated net production lines: -41 (-86 before the helper: about +45 for bounded_submit.rs; .17 adds none). lib.rs is owned entirely by this sprint (it gains the `mod bounded_submit;` line); w1_storage_writer makes no lib.rs edit and consumes the helper through the edge `w1_storage_writer uses w1_storage_read:bounded-submit helper`, so w1_storage_writer starts after this sprint's helper lands.
+Crate: atm-storage-rusqlite. Owned paths: crates/atm-storage-rusqlite/src/bounded_submit.rs (new), crates/atm-storage-rusqlite/src/search_store.rs, crates/atm-storage-rusqlite/src/search_reader.rs, crates/atm-storage-rusqlite/src/shared_db_reader_lanes.rs, crates/atm-storage-rusqlite/src/template_catalog_store.rs, crates/atm-storage-rusqlite/src/reader_pool.rs, crates/atm-storage-rusqlite/src/shared_db_diagnostics.rs, crates/atm-storage-rusqlite/src/lib.rs, crates/atm-storage-rusqlite/src/mailbox_metadata.rs, crates/atm-storage-rusqlite/src/mailbox_metadata_types.rs. Estimated net production lines: -41. lib.rs is owned entirely by this sprint (it gains the `mod bounded_submit;` line); w1_storage_writer makes no lib.rs edit and consumes the helper through the edge `w1_storage_writer uses w1_storage_read:bounded-submit helper`, so w1_storage_writer starts after this sprint's helper lands.
 
 | finding | location | fix | est prod/test |
 |---|---|---|---|
@@ -81,17 +81,13 @@ pub(crate) fn submit_bounded<T>(
 
 Loop: read the signal generation, `try_send`; on `Full`, if `Instant::now() >= deadline` return `Saturated` (first attempt) or `DeadlineExpired` (after a wait), else `Condvar::wait_timeout(deadline - now)` until the generation changes, then retry. Reading the generation before `try_send` means a dequeue between the failed send and the wait is never lost. The item is handed back inside the error so callers keep their reply channel. Callers map the three variants onto their existing typed errors: the writer path to DeadlineExpired, reader_pool to the explicit saturation error or the typed deadline error, the search path through reader_pool.
 
-Tests live in bounded_submit.rs and are deterministic (no timing sleeps, a controlled dequeue, every wait bounded by an explicit timeout):
+Tests live in bounded_submit.rs:
 - saturation: a full queue with a deadline already elapsed returns `Saturated` and gives the item back;
-- deadline expiry: a full queue that is never dequeued returns `DeadlineExpired` at a near deadline; the outcome cannot depend on load because nothing ever dequeues;
-- wake-on-dequeue: the test fills the queue, starts `submit_bounded` with a far deadline on a scoped thread, then performs one controlled `try_recv` plus `signal.notify()`; the submit returns `Ok(())` and the item is then received. The result travels back over a std channel read with an explicit `recv_timeout` bound, so a regression fails instead of hanging;
+- deadline expiry: a full queue that is never dequeued returns `DeadlineExpired` at a near deadline;;
+- wake-on-dequeue: the test fills the queue, starts `submit_bounded` with a far deadline on a scoped thread, then performs one controlled `try_recv` plus `signal.notify()`; the submit returns `Ok(())` and the item is then received;
 - closed receiver returns `Closed`.
 
 .22's reader_pool tests map these: a saturated reader lane returns the explicit saturation error (ADR-059), and an unanswered request returns the typed deadline error (R-READ-CONC-2).
-
-### M2: `reader_lane_metrics` callers outside the crate
-
-`git grep -n "reader_lane_metrics\|ReaderLanesMetricsSnapshot"` over the worktree (crates, scripts, docs, excluding the crate itself and the historical `.triage/` records) finds no caller outside crates/atm-storage-rusqlite: the only uses are shared_db_diagnostics.rs:7, lib.rs:430 and lib.rs:630-631, all inside this sprint's owned paths. No owned path is added for .19, and the `rg` pre-check in the bead is no longer needed.
 
 ## w1_http_message
 
@@ -115,7 +111,7 @@ vertical_rationale: defect/removal fix: the named caller in the second crate cha
 
 ## w1_http_routes
 
-Crate: atm-http-runtime. Owned paths: crates/atm-http-runtime/src/hook_registry_routes.rs, crates/atm-http-runtime/src/hook_actions.rs, crates/atm-http-runtime/src/hook_filter.rs, crates/atm-core/src/boundary/cron_scheduler.rs, crates/atm-http-runtime/src/herdr_escalation.rs, crates/atm-http-runtime/src/diagnostics_route.rs, crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs, crates/atm-http-runtime/src/storage_and_nudge_router.rs, crates/atm-http-runtime/src/peer_connection_pool.rs, crates/atm-daemon-bootstrap/src/replacement_handler.rs. Estimated net production lines: -58. (Merged from the former w1_http_hooks and w1_http_router: same crate, disjoint files, about 58 net removed lines and 10 small findings.)
+Crate: atm-http-runtime. Owned paths: crates/atm-http-runtime/src/hook_registry_routes.rs, crates/atm-http-runtime/src/hook_actions.rs, crates/atm-http-runtime/src/hook_filter.rs, crates/atm-core/src/boundary/cron_scheduler.rs, crates/atm-http-runtime/src/herdr_escalation.rs, crates/atm-http-runtime/src/diagnostics_route.rs, crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs, crates/atm-http-runtime/src/storage_and_nudge_router.rs, crates/atm-http-runtime/src/peer_connection_pool.rs, crates/atm-daemon-bootstrap/src/replacement_handler.rs. Estimated net production lines: -58.
 
 vertical_rationale: defect/removal fix: the named caller in the second crate changes in the same commit (.38 adds `TriggerDelay::from_secs` in atm-core/src/boundary/cron_scheduler.rs for its atm-http-runtime caller; .46 makes a constructor input required and updates the atm-daemon-bootstrap/src/replacement_handler.rs caller).
 
@@ -135,7 +131,3 @@ vertical_rationale: defect/removal fix: the named caller in the second crate cha
 .38 adds `TriggerDelay::from_secs(u64) -> Result<TriggerDelay, Error>` beside `TriggerDelay::parse` in crates/atm-core/src/boundary/cron_scheduler.rs (the file that defines `TriggerDelay`) and applies the same bounds as parse. Wave 2 edits boundary/mod.rs and boundary/cron_lifecycle_nudge_emitter.rs only, never cron_scheduler.rs, so the two waves do not overlap on this file.
 
 .46 makes the direct-peer client a required argument of the StorageAndNudgeRouter constructor and updates atm-daemon-bootstrap/src/replacement_handler.rs and the router test fixtures in the same commit. .48's eviction loop sleeps until the earliest idle expiry and wakes on tokio::sync::Notify when the pool goes from empty to non-empty. Its test uses #[tokio::test(start_paused = true)] with time::advance and contains no real sleeps; a second paused-time test asserts that shutdown ends the loop without advancing to the next expiry (ADR-057). The test-util dev-dependency in crates/atm-http-runtime/Cargo.toml is added by w1_manifests (.9 names atm-http-runtime explicitly); this sprint does not edit that manifest.
-
-## Prototype
-
-No prototype branch: every fix above is a removal or local refactor of code that exists at f32c39031. The line budget is the estimate above, and the wave review measures it with sc-lint.
