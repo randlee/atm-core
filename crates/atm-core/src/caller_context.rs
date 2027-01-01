@@ -1,4 +1,5 @@
 use std::env;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +8,40 @@ use crate::types::{
     AgentIdentity, AgentName, ChatId, SessionId, TeamName, deserialize_optional_session_id,
 };
 use sc_error::Error;
+
+// A CLI process handles one invocation. Only its authenticated daemon lookup publishes this fallback.
+static REGISTERED_CALLER: OnceLock<crate::protocol::SessionResolveResponse> = OnceLock::new();
+
+pub fn install_registered_cli_caller(
+    caller: crate::protocol::SessionResolveResponse,
+) -> Result<(), Error> {
+    REGISTERED_CALLER
+        .set(caller)
+        .map_err(|_| atm_error::atm_identity_conflict("registered caller already resolved"))
+}
+
+fn effective_identity() -> Result<Option<AgentIdentity>, Error> {
+    Ok(read_cli_identity_from_env()?.or_else(|| {
+        REGISTERED_CALLER
+            .get()
+            .map(|caller| AgentIdentity::new(caller.member.clone(), None))
+    }))
+}
+
+fn effective_team() -> Result<Option<TeamName>, Error> {
+    Ok(read_cli_team_from_env()?
+        .or_else(|| REGISTERED_CALLER.get().map(|caller| caller.team.clone())))
+}
+
+pub fn harness_session_from_env() -> Option<SessionId> {
+    ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+        .into_iter()
+        .find_map(|name| {
+            SessionId::parse_optional(env::var(name).ok()?)
+                .ok()
+                .flatten()
+        })
+}
 
 /// Environment-attested, transient metadata about the caller's local activity.
 ///
@@ -176,7 +211,7 @@ pub fn resolve_cli_mutation_caller_context(
 pub fn resolve_cli_mutation_caller_context_with_overrides(
     overrides: CallerContextOverrides<'_>,
 ) -> Result<CallerContext, Error> {
-    let ambient = read_cli_identity_from_env()?.ok_or_else(atm_error::atm_identity_unavailable)?;
+    let ambient = effective_identity()?.ok_or_else(atm_error::atm_identity_unavailable)?;
     let caller = resolve_cli_inspection_caller_context(overrides)?;
     if overrides.identity_override.is_some() && caller.caller_identity != ambient.agent {
         return Err(atm_error::atm_caller_context_request_invalid(format!(
@@ -241,8 +276,8 @@ pub fn activity_observation_for_resolved_caller(
     member: &AgentName,
     team: &TeamName,
 ) -> Option<ActivityObservation> {
-    let env_identity = read_cli_identity_from_env().ok().flatten()?;
-    let env_team = read_cli_team_from_env().ok().flatten()?;
+    let env_identity = effective_identity().ok().flatten()?;
+    let env_team = effective_team().ok().flatten()?;
     if env_identity.agent != *member || env_team != *team {
         return None;
     }
@@ -292,7 +327,7 @@ pub fn read_cli_team_from_env_or_warn(warning_site: &'static str) -> Option<Team
 fn resolve_identity_component(explicit: Option<&str>) -> Result<AgentIdentity, Error> {
     let raw = match explicit {
         Some(value) => value.to_string(),
-        None => match read_cli_identity_from_env()? {
+        None => match effective_identity()? {
             Some(value) => return Ok(value),
             None => return Err(atm_error::atm_identity_unavailable()),
         },
@@ -303,7 +338,7 @@ fn resolve_identity_component(explicit: Option<&str>) -> Result<AgentIdentity, E
 fn resolve_team_component(explicit: Option<&str>) -> Result<TeamName, Error> {
     let raw = match explicit {
         Some(value) => value.to_string(),
-        None => match read_cli_team_from_env()? {
+        None => match effective_team()? {
             Some(value) => return Ok(value),
             None => return Err(atm_error::atm_team_unavailable()),
         },

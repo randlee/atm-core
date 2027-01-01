@@ -125,6 +125,7 @@ fn unavailable_runtime_snapshot(
         .members
         .iter()
         .map(|member| RuntimeMemberObservation {
+            harness_sessions: Vec::new(),
             team: outcome.team.clone(),
             member: member.name.clone(),
             state: RuntimeMemberState::Unknown,

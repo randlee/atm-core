@@ -289,6 +289,7 @@ pub enum PostSendBuiltInTarget {
 pub enum DirectSessionTarget {
     ClaudeSocket {
         socket_path: std::path::PathBuf,
+        pid: Option<u32>,
     },
     CodexQueue {
         thread: atm_storage::contract::CodexThreadId,

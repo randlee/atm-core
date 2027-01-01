@@ -206,13 +206,18 @@ pub fn run_doctor_with_runtime_ports(
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
     push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut general_findings);
-    let roster = teams
+    let has_registered_codex = teams
         .iter()
-        .flat_map(|team| runtime.load_team_roster(team))
-        .collect::<Vec<_>>();
+        .flat_map(|team| runtime.roster_runtime_observations(team))
+        .any(|(_, observation)| {
+            observation
+                .harness_sessions
+                .primary()
+                .is_some_and(|entry| entry.harness == crate::boundary::RosterHarness::CodexCli)
+        });
     harness_session::push_codex_binary_warning(
         &runtime_doctors.codex_binary_probe,
-        &roster,
+        has_registered_codex,
         &mut general_findings,
     );
     let (member_roster, team_rosters) = load_scoped_rosters(
@@ -3090,6 +3095,7 @@ mod tests {
             degraded_ingest: false,
             member_counts: Default::default(),
             members: vec![crate::protocol::RuntimeMemberObservation {
+                harness_sessions: Vec::new(),
                 team: "ax6-doctor".parse().expect("team"),
                 member: "blocked".parse().expect("member"),
                 state: crate::protocol::RuntimeMemberState::Blocked,

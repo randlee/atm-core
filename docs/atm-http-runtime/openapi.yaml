@@ -94,6 +94,19 @@ paths:
       responses:
         '200': { description: Heartbeat result, content: { application/json: { schema: { $ref: '#/components/schemas/HeartbeatResponse' } } } }
         default: { $ref: '#/components/responses/AtmError' }
+  /session/resolve:
+    get:
+      operationId: resolveSession
+      description: Resolve a running harness session through the local daemon.
+      parameters:
+        - name: request
+          in: query
+          required: true
+          description: Unpadded URL-safe base64 encoding of the JSON session ID string.
+          schema: { type: string, format: base64url }
+      responses:
+        '200': { description: Registered member, content: { application/json: { schema: { $ref: '#/components/schemas/SessionResolveResponse' } } } }
+        default: { $ref: '#/components/responses/AtmError' }
   /session/register:
     post:
       operationId: registerHarnessSession
@@ -351,6 +364,7 @@ components:
       type: object
       required: [team, member, state]
       properties:
+        harness_sessions: { type: array, items: { $ref: '#/components/schemas/HarnessIdentity' } }
         team: { type: string }
         member: { type: string }
         state: { type: string, enum: [unknown, identity_conflict, offline, idle, active, blocked] }
@@ -505,6 +519,27 @@ components:
       required: [stored]
       properties:
         stored: { type: boolean }
+    SessionResolveResponse:
+      type: object
+      required: [team, member]
+      properties:
+        team: { type: string }
+        member: { type: string }
+    HarnessIdentity:
+      type: object
+      required: [harness, session_id, session_state, launch, observed_at, changed_at]
+      properties:
+        harness: { type: string }
+        session_id: { type: string }
+        session_state: { type: string, enum: [running, ended] }
+        launch: { type: string, enum: [herdr, cli, app] }
+        pid: { type: integer, format: uint32, nullable: true }
+        process_started_at: { type: integer, format: uint64, nullable: true }
+        process_name: { type: string, nullable: true }
+        product: { type: string, nullable: true }
+        host: { type: string, nullable: true }
+        observed_at: { type: string, format: date-time }
+        changed_at: { type: string, format: date-time }
     QueueGetNextRequest:
       type: object
       required: [team, member]

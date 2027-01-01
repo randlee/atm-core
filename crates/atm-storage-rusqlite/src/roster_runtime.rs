@@ -387,7 +387,12 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let state = Arc::make_mut(&mut roster.ephemeral).get_mut(member)?;
-        Some(state.harness_sessions.apply(report, previous_process))
+        Some(
+            state
+                .runtime
+                .harness_sessions
+                .apply(report, previous_process),
+        )
     }
 
     fn with_member_runtime_admission(

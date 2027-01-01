@@ -76,6 +76,12 @@ pub struct SessionRegisterResponse {
     pub duplicate: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionResolveResponse {
+    pub team: TeamName,
+    pub member: AgentName,
+}
+
 /// Body representation for the local graft receiver lookup route.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GraftReceiverLookupRequest {
@@ -100,6 +106,7 @@ pub enum RequestEnvelope {
     CompatibilityPreflight(CompatibilityPreflight),
     Heartbeat(TeamMemberHeartbeatRequest),
     SessionRegister(SessionRegisterRequest),
+    SessionResolve(SessionId),
     QueueGetNext(QueueGetNextRequest),
     GraftReceiverRegister(GraftReceiverRegistration),
     GraftReceiverRefresh(GraftReceiverRefreshRequest),
@@ -133,6 +140,7 @@ pub enum ResponseEnvelope {
     CompatibilityVerdict(CompatibilityVerdict),
     Heartbeat(TeamMemberHeartbeatResponse),
     SessionRegister(SessionRegisterResponse),
+    SessionResolve(SessionResolveResponse),
     QueueGetNext(QueueGetNextResponse),
     GraftReceiverRegister,
     GraftReceiverRefresh,
@@ -477,6 +485,8 @@ pub struct GraftReceiverRefreshRequest {
 /// Wire projection of one member's canonical ephemeral master-roster state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeMemberObservation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harness_sessions: Vec<HarnessIdentity>,
     pub team: TeamName,
     pub member: AgentName,
     pub state: RuntimeMemberState,
@@ -905,6 +915,7 @@ mod tests {
             degraded_ingest: false,
             member_counts: RuntimeStatusCounts::default(),
             members: vec![RuntimeMemberObservation {
+                harness_sessions: Vec::new(),
                 team: TeamName::from_validated("test-team"),
                 member: AgentName::from_validated("test-agent"),
                 state: RuntimeMemberState::Active,
@@ -1049,6 +1060,7 @@ mod tests {
             RequestEnvelope::CompatibilityPreflight(_) => "CompatibilityPreflight",
             RequestEnvelope::Heartbeat(_) => "Heartbeat",
             RequestEnvelope::SessionRegister(_) => "SessionRegister",
+            RequestEnvelope::SessionResolve(_) => "SessionResolve",
             RequestEnvelope::QueueGetNext(_) => "QueueGetNext",
             RequestEnvelope::GraftReceiverRegister(_) => "GraftReceiverRegister",
             RequestEnvelope::GraftReceiverRefresh(_) => "GraftReceiverRefresh",
@@ -1079,6 +1091,7 @@ mod tests {
             ResponseEnvelope::CompatibilityVerdict(_) => "CompatibilityVerdict",
             ResponseEnvelope::Heartbeat(_) => "Heartbeat",
             ResponseEnvelope::SessionRegister(_) => "SessionRegister",
+            ResponseEnvelope::SessionResolve(_) => "SessionResolve",
             ResponseEnvelope::QueueGetNext(_) => "QueueGetNext",
             ResponseEnvelope::GraftReceiverRegister => "GraftReceiverRegister",
             ResponseEnvelope::GraftReceiverRefresh => "GraftReceiverRefresh",

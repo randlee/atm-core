@@ -147,7 +147,7 @@ mod tests {
     use atm_core::boundary::{CronLifecycleNudgeTarget, DirectSessionTarget, RosterHarness};
     use atm_core::test_support as atm_storage;
     use atm_runtime_test_support::RecordingCronLifecycleNudgeEmitter;
-    use atm_storage::contract::{CodexThreadId, HarnessSessionRegistration};
+    use atm_storage::contract::CodexThreadId;
 
     #[tokio::test]
     async fn bare_cron_creator_can_receive_a_notice_over_the_registered_session() {
@@ -169,17 +169,27 @@ mod tests {
         snapshot.members.push(member);
         roster.save_roster(&snapshot).unwrap();
         let thread = CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap();
-        assert!(
-            roster
-                .set_harness_session(
-                    &team,
-                    &recipient,
-                    Some(HarnessSessionRegistration::CodexCli {
-                        thread: thread.clone(),
-                        registered_at: "2027-01-01T00:00:00Z".parse().unwrap(),
-                    }),
-                )
-                .unwrap()
+        let observed_at = "2027-01-01T00:00:00Z".parse().unwrap();
+        assert_eq!(
+            fixture.router.service_runtime.report_harness_session(
+                &team,
+                &recipient,
+                atm_core::protocol::HarnessIdentity {
+                    harness: RosterHarness::CodexCli,
+                    pid: None,
+                    process_started_at: None,
+                    process_name: None,
+                    session_id: atm_core::types::SessionId::new(thread.as_str()).unwrap(),
+                    session_state: atm_core::protocol::SessionState::Running,
+                    launch: atm_core::protocol::LaunchKind::Cli,
+                    product: None,
+                    host: None,
+                    observed_at,
+                    changed_at: observed_at,
+                    delivery: Default::default(),
+                },
+            ),
+            Some(false),
         );
 
         let emitter = Arc::new(RecordingCronLifecycleNudgeEmitter::default());

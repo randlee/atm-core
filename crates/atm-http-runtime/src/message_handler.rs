@@ -20,7 +20,6 @@ use atm_core::protocol::{
     GraftReceiverLookupRequest, HttpApiVersion, RequestId, ResponseEnvelope, SendResponseEnvelope,
     next_request_id,
 };
-use atm_core::search::SearchRequest;
 use atm_core::send::WriteRequest;
 use atm_core::types::HostName;
 use axum::Router;
@@ -376,13 +375,16 @@ fn decode_framework_request(
             HttpRouteKind::Receive => json("message read", body, ApiRequest::Receive),
             HttpRouteKind::Clear => json("messages clear", body, ApiRequest::Clear),
             HttpRouteKind::Doctor => json("doctor", body, ApiRequest::Doctor),
-            HttpRouteKind::Search => decode_search_query(&request.path)
+            HttpRouteKind::Search => decode_get_query(&request.path)
                 .map(Box::new)
                 .map(ApiRequest::Search),
             HttpRouteKind::Compatibility => {
                 json("compatibility", body, ApiRequest::CompatibilityPreflight)
             }
             HttpRouteKind::Heartbeat => json("heartbeat", body, ApiRequest::Heartbeat),
+            HttpRouteKind::SessionResolve => {
+                decode_get_query(&request.path).map(ApiRequest::SessionResolve)
+            }
             HttpRouteKind::SessionRegister => {
                 json("session register", body, ApiRequest::SessionRegister)
             }
@@ -443,12 +445,12 @@ fn json<T: DeserializeOwned>(
 /// Decodes the canonical bodyless GET representation for search.  The value
 /// is URL-safe base64 JSON so a complete typed `SearchRequest` remains one
 /// stable HTTP query parameter without inventing a second filter grammar.
-fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
+fn decode_get_query<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
     let (_, query) = path.split_once('?').ok_or_else(|| {
         atm_error::atm_message_validation_failed(
-            "message search HTTP request is missing its request query parameter",
+            "GET request is missing its request query parameter",
         )
-        .with_hint("send GET /v1/atm/messages/search?request=<base64url-json> and retry")
+        .with_hint("send one request=<base64url-json> query parameter")
     })?;
     let mut request_values = query
         .split('&')
@@ -457,13 +459,13 @@ fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
         .map(|(_, value)| value);
     let encoded = request_values.next().ok_or_else(|| {
         atm_error::atm_message_validation_failed(
-            "message search HTTP request is missing its request query parameter",
+            "GET request is missing its request query parameter",
         )
-        .with_hint("send GET /v1/atm/messages/search?request=<base64url-json> and retry")
+        .with_hint("send one request=<base64url-json> query parameter")
     })?;
     if request_values.next().is_some() {
         return Err(atm_error::atm_message_validation_failed(
-            "message search HTTP request repeats its request query parameter",
+            "GET request repeats its request query parameter",
         )
         .with_hint("send exactly one request query parameter and retry"));
     }
@@ -471,18 +473,16 @@ fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
         .decode(encoded)
         .map_err(|source| {
             atm_error::atm_message_validation_failed(
-                "message search HTTP request query parameter is not valid base64url",
+                "GET request query parameter is not valid base64url",
             )
             .with_hint("encode the JSON SearchRequest as unpadded URL-safe base64 and retry")
             .with_source(source)
         })?;
     serde_json::from_slice(&bytes).map_err(|source| {
-        atm_error::atm_message_validation_failed(format!(
-            "message search HTTP request JSON is invalid: {source}"
-        ))
-        .with_hint(
-            "encode the documented SearchRequest JSON in the request query parameter and retry",
-        )
+        atm_error::atm_message_validation_failed(format!("GET request JSON is invalid: {source}"))
+            .with_hint(
+                "encode the documented SearchRequest JSON in the request query parameter and retry",
+            )
     })
 }
 
@@ -541,6 +541,7 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, Error>
             json_response(StatusCode::OK, &value, None)
         }
         ResponseEnvelope::Heartbeat(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::SessionResolve(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::SessionRegister(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::QueueGetNext(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::TaskMove(value) => json_response(StatusCode::OK, &value, None),

@@ -293,7 +293,12 @@ fn project_member(
     agent: &AgentName,
     record: &RosterRuntimeObservation,
 ) -> RuntimeMemberObservation {
+    let selected = record
+        .harness_sessions
+        .primary()
+        .or_else(|| record.harness_sessions.sessions.last());
     RuntimeMemberObservation {
+        harness_sessions: record.harness_sessions.sessions.clone(),
         team: team.clone(),
         member: agent.clone(),
         state: record.state,
@@ -303,13 +308,14 @@ fn project_member(
         last_observation_attempt_at: record.last_observation_attempt_at,
         last_observed_by: record.last_observed_by,
         last_observed_at: record.last_observed_at,
-        session_id: record.session_id.clone(),
-        pid: record.pid,
+        session_id: selected.map(|entry| entry.session_id.clone()),
+        pid: selected.and_then(|entry| entry.pid),
         last_active_at: record.last_active_at,
         state_changed_by: record.state_changed_by,
         state_changed_at: record.state_changed_at,
-        session_changed_by: record.session_changed_by,
-        session_changed_at: record.session_changed_at,
+        session_changed_by: selected
+            .map(|_| atm_core::protocol::RuntimeObservationSource::Heartbeat),
+        session_changed_at: selected.map(|entry| entry.changed_at),
     }
 }
 
@@ -361,7 +367,22 @@ mod tests {
         let changed_at = IsoTimestamp::now();
         let observation = RosterRuntimeObservation {
             state: RuntimeMemberState::Idle,
-            pid: Some(42),
+            harness_sessions: atm_core::test_support::contract::MemberHarnessSessions {
+                sessions: vec![atm_core::protocol::HarnessIdentity {
+                    harness: atm_core::boundary::RosterHarness::CodexCli,
+                    pid: Some(42),
+                    process_started_at: None,
+                    process_name: None,
+                    session_id: atm_core::types::SessionId::new("test-thread").unwrap(),
+                    session_state: atm_core::protocol::SessionState::Running,
+                    launch: atm_core::protocol::LaunchKind::Cli,
+                    product: None,
+                    host: None,
+                    observed_at: changed_at,
+                    changed_at,
+                    delivery: Default::default(),
+                }],
+            },
             state_changed_by: Some(RuntimeObservationSource::HerdrPoll),
             state_changed_at: Some(changed_at),
             ..RosterRuntimeObservation::default()

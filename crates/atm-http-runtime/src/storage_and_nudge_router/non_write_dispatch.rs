@@ -66,6 +66,16 @@ impl StorageAndNudgeRouter {
                 ResponseEnvelope::CompatibilityVerdict(compatibility_verdict(preflight)),
             )),
             ApiRequest::Heartbeat(request) => self.heartbeat(request, ingress, deadline).await,
+            ApiRequest::SessionResolve(session_id) => {
+                crate::router_support::require_local_ingress(
+                    ingress,
+                    "session resolution requires local ingress",
+                )?;
+                self.service_runtime
+                    .resolve_harness_session(&session_id)
+                    .map(ResponseEnvelope::SessionResolve)
+                    .map(ApiResponse::new)
+            }
             ApiRequest::SessionRegister(request) => {
                 self.session_register(request, ingress, deadline).await
             }

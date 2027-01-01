@@ -115,6 +115,26 @@ impl Cli {
 
     /// Run the selected ATM subcommand.
     pub async fn run(self, observability: &CliObservability) -> Result<()> {
+        if matches!(
+            self.command,
+            Command::Send(_)
+                | Command::Queue(_)
+                | Command::Read(_)
+                | Command::Peek(_)
+                | Command::List(_)
+                | Command::Search(_)
+                | Command::Ack(_)
+                | Command::Clear(_)
+                | Command::Task(_)
+                | Command::Members(_)
+                | Command::Doctor(_)
+                | Command::Cron(_)
+                | Command::Hook(_)
+                | Command::InternalHeartbeat(_)
+                | Command::InternalQueueGet(_)
+        ) {
+            crate::composition::resolve_registered_cli_caller().await?;
+        }
         self.command.run(observability).await
     }
 }

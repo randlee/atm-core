@@ -372,6 +372,22 @@
         }
       }
     },
+    "/session/resolve": {
+      "get": {
+        "operation_id": "resolveSession",
+        "request_required": true,
+        "responses": {
+          "200": {
+            "error": false,
+            "schema": "#/components/schemas/SessionResolveResponse"
+          },
+          "default": {
+            "error": true,
+            "schema": "#/components/responses/AtmError"
+          }
+        }
+      }
+    },
     "/tasks/move": {
       "post": {
         "operation_id": "moveTask",
@@ -732,6 +748,29 @@
         "team"
       ]
     },
+    "HarnessIdentity": {
+      "properties": [
+        "changed_at",
+        "harness",
+        "host",
+        "launch",
+        "observed_at",
+        "pid",
+        "process_name",
+        "process_started_at",
+        "product",
+        "session_id",
+        "session_state"
+      ],
+      "required": [
+        "changed_at",
+        "harness",
+        "launch",
+        "observed_at",
+        "session_id",
+        "session_state"
+      ]
+    },
     "HeartbeatRequest": {
       "properties": [],
       "required": []
@@ -1034,6 +1073,7 @@
     "RuntimeMemberObservation": {
       "properties": [
         "availability",
+        "harness_sessions",
         "last_active_at",
         "last_observation_attempt_at",
         "last_observation_attempt_by",
@@ -1160,6 +1200,16 @@
       ],
       "required": [
         "stored"
+      ]
+    },
+    "SessionResolveResponse": {
+      "properties": [
+        "member",
+        "team"
+      ],
+      "required": [
+        "member",
+        "team"
       ]
     },
     "TaskEventRow": {

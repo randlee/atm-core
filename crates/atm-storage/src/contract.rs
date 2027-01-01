@@ -702,6 +702,7 @@ pub struct RosterRuntimeIdentity {
 /// source precedence over another.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RosterRuntimeObservation {
+    pub harness_sessions: MemberHarnessSessions,
     pub revision: RosterStateRevision,
     pub state: RuntimeMemberState,
     pub availability: RuntimeObservationAvailability,
@@ -821,8 +822,6 @@ pub struct RosterMemberEphemeralState {
     /// The canonical lifecycle state used by runtime projections and
     /// scheduling decisions.
     pub runtime: RosterRuntimeObservation,
-    /// Hook-reported harness sessions are runtime-only.
-    pub harness_sessions: MemberHarnessSessions,
     /// Set/cleared by Herdr queue-wake bookkeeping when a member's steer
     /// target is pending a wake attempt.
     pub herdr_wake_pending: bool,

@@ -174,6 +174,7 @@ pub fn build_picker_members_projection_from_runtime_status(
 
 fn unavailable_runtime_observation(team: TeamName, member: AgentName) -> RuntimeMemberObservation {
     RuntimeMemberObservation {
+        harness_sessions: Vec::new(),
         team,
         member,
         state: RuntimeMemberState::Unknown,
@@ -225,6 +226,7 @@ mod tests {
 
     fn observation(state: RuntimeMemberState) -> RuntimeMemberObservation {
         RuntimeMemberObservation {
+            harness_sessions: Vec::new(),
             team: team(),
             member: "sender-a".parse().expect("agent"),
             state,

@@ -32,6 +32,7 @@ const COMPATIBILITY_PATH: &str = "/v1/atm/compatibility";
 const HEARTBEAT_PATH: &str = "/v1/atm/heartbeat";
 /// Local session registration route.
 pub const SESSION_REGISTER_PATH: &str = "/v1/atm/session/register";
+const SESSION_RESOLVE_PATH: &str = "/v1/atm/session/resolve";
 const QUEUE_GET_NEXT_PATH: &str = "/v1/atm/queue/get-next";
 const TASK_MOVE_PATH: &str = "/v1/atm/tasks/move";
 const GRAFT_RECEIVER_REGISTER_PATH: &str = "/v1/atm/graft/receiver/register";
@@ -67,6 +68,7 @@ pub enum HttpRouteKind {
     Compatibility,
     Heartbeat,
     SessionRegister,
+    SessionResolve,
     QueueGetNext,
     TaskMove,
     GraftReceiverRegister,
@@ -260,6 +262,13 @@ const HTTP_ROUTE_SPECS: &[HttpRouteSpec] = &[
             path_template: SESSION_REGISTER_PATH,
         },
     },
+    HttpRouteSpec {
+        kind: HttpRouteKind::SessionResolve,
+        route: HttpRoute {
+            method: "GET",
+            path_template: SESSION_RESOLVE_PATH,
+        },
+    },
 ];
 
 /// Registered HTTP route inventory for documentation conformance tests.
@@ -282,6 +291,7 @@ fn route_spec(kind: HttpRouteKind) -> &'static HttpRouteSpec {
         HttpRouteKind::Compatibility => &HTTP_ROUTE_SPECS[8],
         HttpRouteKind::Heartbeat => &HTTP_ROUTE_SPECS[9],
         HttpRouteKind::SessionRegister => &HTTP_ROUTE_SPECS[23],
+        HttpRouteKind::SessionResolve => &HTTP_ROUTE_SPECS[24],
         HttpRouteKind::QueueGetNext => &HTTP_ROUTE_SPECS[10],
         HttpRouteKind::GraftReceiverRegister => &HTTP_ROUTE_SPECS[11],
         HttpRouteKind::GraftReceiverUnregister => &HTTP_ROUTE_SPECS[12],
@@ -319,6 +329,7 @@ fn route_kind_for_request(request: &RequestEnvelope) -> HttpRouteKind {
         RequestEnvelope::CompatibilityPreflight(_) => HttpRouteKind::Compatibility,
         RequestEnvelope::Heartbeat(_) => HttpRouteKind::Heartbeat,
         RequestEnvelope::SessionRegister(_) => HttpRouteKind::SessionRegister,
+        RequestEnvelope::SessionResolve(_) => HttpRouteKind::SessionResolve,
         RequestEnvelope::QueueGetNext(_) => HttpRouteKind::QueueGetNext,
         RequestEnvelope::GraftReceiverRegister(_) => HttpRouteKind::GraftReceiverRegister,
         RequestEnvelope::GraftReceiverRefresh(_) => HttpRouteKind::GraftReceiverRefresh,
@@ -370,11 +381,17 @@ pub fn encode_http_request(
 ) -> Result<HttpRequest, Error> {
     let body = encode_request_body(request)?;
     let (method, mut path) = endpoint_for(request);
-    if let RequestEnvelope::Search(value) = request {
-        let encoded = serde_json::to_vec(value).map_err(atm_error::json_error)?;
-        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(encoded);
+    let query = match request {
+        RequestEnvelope::Search(value) => Some(serde_json::to_vec(value)),
+        RequestEnvelope::SessionResolve(value) => Some(serde_json::to_vec(value)),
+        _ => None,
+    };
+    if let Some(query) = query {
         path.push_str("?request=");
-        path.push_str(&encoded);
+        path.push_str(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(query.map_err(atm_error::json_error)?),
+        );
     }
     let mut headers = Vec::with_capacity(adapter_headers.len() + 1);
     headers.push("Content-Type: application/json".to_string());
@@ -503,7 +520,7 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, Error> {
         RequestEnvelope::Doctor(value) => serde_json::to_vec(value),
         // Search is a bodyless GET. Its typed request is encoded as the
         // URL-safe `request` query value in `encode_http_request`.
-        RequestEnvelope::Search(_) => Ok(Vec::new()),
+        RequestEnvelope::Search(_) | RequestEnvelope::SessionResolve(_) => Ok(Vec::new()),
         RequestEnvelope::ReloadRuntimeView => serde_json::to_vec(&()),
         RequestEnvelope::HookRegister(value) => serde_json::to_vec(value),
         RequestEnvelope::HookDisable(value) => serde_json::to_vec(value),
@@ -556,6 +573,7 @@ fn decode_success_response(
         | RequestEnvelope::CompatibilityPreflight(_)
         | RequestEnvelope::Heartbeat(_)
         | RequestEnvelope::SessionRegister(_)
+        | RequestEnvelope::SessionResolve(_)
         | RequestEnvelope::QueueGetNext(_)
         | RequestEnvelope::GraftReceiverRegister(_)
         | RequestEnvelope::GraftReceiverRefresh(_)
@@ -610,6 +628,9 @@ fn decode_control_success_response(
         ),
         RequestEnvelope::Heartbeat(_) => {
             decode_response_as(body, "heartbeat", ResponseEnvelope::Heartbeat)
+        }
+        RequestEnvelope::SessionResolve(_) => {
+            decode_response_as(body, "session resolve", ResponseEnvelope::SessionResolve)
         }
         RequestEnvelope::SessionRegister(_) => {
             decode_response_as(body, "session register", ResponseEnvelope::SessionRegister)

@@ -252,6 +252,7 @@ pub struct HarnessIdentity {
     pub host: Option<HostName>,
     pub observed_at: IsoTimestamp,
     pub changed_at: IsoTimestamp,
+    #[serde(skip)]
     pub delivery: DirectDelivery,
 }
 

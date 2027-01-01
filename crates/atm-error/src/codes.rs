@@ -9,7 +9,7 @@ sc_error::error_codes! {
     ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS(detail) => CONFIG, Error, "{detail}", "Repair the active ATM configuration and retry.";
     ATM_CONFIG_TEAM_PARSE_FAILED(detail) => CONFIG, Error, "{detail}", "Repair the active ATM configuration and retry.";
     ATM_CONFIG_TEAM_MISSING(detail) => CONFIG, Error, "{detail}", "Repair the active ATM configuration and retry.";
-    ATM_IDENTITY_UNAVAILABLE() => ARGUMENT, Error, "identity is not configured", "Set a valid ATM identity before retrying.";
+    ATM_IDENTITY_UNAVAILABLE() => ARGUMENT, Error, "identity is not configured", "Set ATM_IDENTITY and ATM_TEAM, or register this session: ATM_IDENTITY=<name> ATM_TEAM=<team> atm register";
     ATM_IDENTITY_INVALID(detail) => ARGUMENT, Error, "caller identity is invalid: {detail}", "Set a valid ATM identity before retrying.";
     ATM_IDENTITY_CONFLICT(detail) => CONFLICT, Error, "{detail}", "Set a valid ATM identity before retrying.";
     ATM_MEMBER_ALREADY_EXISTS(member, team) => CONFLICT, Error, "member '{member}' already exists in team '{team}'", "Confirm the target team and member before retrying.";

@@ -284,6 +284,13 @@ impl GraftReceiverLeaseCache {
 }
 
 pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
+    fn harness_identity(
+        &self,
+        _team: &TeamName,
+        _agent: &AgentName,
+    ) -> Option<atm_storage::contract::HarnessIdentity> {
+        None
+    }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error>;
     fn load_nudge_template_override(
         &self,
@@ -847,6 +854,40 @@ impl LocalServiceRuntime {
         self.roster_runtime.ephemeral_state(team, agent)
     }
 
+    /// Resolves a hook-confirmed session without inspecting caller ancestry.
+    pub fn resolve_harness_session(
+        &self,
+        session_id: &crate::types::SessionId,
+    ) -> Result<crate::protocol::SessionResolveResponse, Error> {
+        let mut found = None;
+        for team in self.roster_runtime.list_teams() {
+            for row in self.roster_runtime.load_team_roster(&team) {
+                if self
+                    .roster_ephemeral_state(&team, &row.agent_name)
+                    .is_some_and(|state| {
+                        state.runtime.harness_sessions.sessions.iter().any(|entry| {
+                            &entry.session_id == session_id
+                                && entry.session_state == crate::protocol::SessionState::Running
+                        })
+                    })
+                {
+                    if let Some(previous) = found {
+                        let previous: crate::protocol::SessionResolveResponse = previous;
+                        return Err(atm_error::atm_identity_conflict(format!(
+                            "session is registered to {}@{} and {}@{}",
+                            previous.member, previous.team, row.agent_name, team
+                        )));
+                    }
+                    found = Some(crate::protocol::SessionResolveResponse {
+                        team: team.clone(),
+                        member: row.agent_name,
+                    });
+                }
+            }
+        }
+        found.ok_or_else(atm_error::atm_identity_unavailable)
+    }
+
     /// Records one authenticated hook observation in the canonical runtime mirror.
     pub fn report_harness_session(
         &self,
@@ -1073,6 +1114,17 @@ pub(crate) fn append_notification_log_at_path(
 }
 
 impl RetainedServiceRuntime for LocalServiceRuntime {
+    fn harness_identity(
+        &self,
+        team: &TeamName,
+        agent: &AgentName,
+    ) -> Option<atm_storage::contract::HarnessIdentity> {
+        self.roster_ephemeral_state(team, agent)?
+            .runtime
+            .harness_sessions
+            .primary()
+            .cloned()
+    }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
         load_workspace_config(self.workspace_config_access, current_dir)
     }
