@@ -5,14 +5,14 @@
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
 
 # The judge-jev ontology (ADR-JEV-0006): quality trees, their questions and
-# rules, and the runs and answers recorded against them, and the definitions
+# rules, and the definitions
 # (ADR-JEV-0008) attached to records. Prefix jj: <urn:judge-jev:ontology#>.
 # Shapes for trees are in assets/shapes/quality-tree.shacl.ttl, for definitions
 # files in assets/shapes/definitions.shacl.ttl.
 
 <urn:judge-jev:ontology> a owl:Ontology ;
     rdfs:label "judge-jev ontology" ;
-    rdfs:comment "Quality trees (waves, questions, options, rules) and the runs, answers and verdicts recorded against them." .
+    rdfs:comment "Quality trees (waves, questions, options, rules) and definitions attached to records." .
 
 # ---- Tree ------------------------------------------------------------------
 
@@ -41,8 +41,8 @@ jj:start a owl:ObjectProperty ;
 
 jj:node a owl:ObjectProperty ;
     rdfs:label "node" ;
-    rdfs:comment "A node of a tree. A tree's node ids (jj:id) are unique. Also relates a wave run to the node it ran." ;
-    rdfs:domain [ a owl:Class ; owl:unionOf ( jj:Tree jj:WaveRun ) ] ;
+    rdfs:comment "A node of a tree. A tree's node ids (jj:id) are unique." ;
+    rdfs:domain jj:Tree ;
     rdfs:range jj:Node .
 
 jj:kind a owl:DatatypeProperty ;
@@ -127,8 +127,8 @@ jj:routing a owl:DatatypeProperty ;
 
 jj:option a owl:ObjectProperty ;
     rdfs:label "option" ;
-    rdfs:comment "An option of a question (2 to 255), or the option an OptionProbability is for." ;
-    rdfs:domain [ a owl:Class ; owl:unionOf ( jj:Question jj:OptionProbability ) ] ; rdfs:range jj:Option .
+    rdfs:comment "An option of a question (2 to 255)." ;
+    rdfs:domain jj:Question ; rdfs:range jj:Option .
 
 jj:rank a owl:DatatypeProperty ;
     rdfs:label "rank" ;
@@ -190,86 +190,6 @@ jj:choice a owl:ObjectProperty ;
     rdfs:comment "An option of the condition's jj:question that satisfies it." ;
     rdfs:domain jj:Condition ; rdfs:range jj:Option .
 
-# ---- Run -------------------------------------------------------------------
-
-jj:Run a owl:Class ;
-    rdfs:label "Run" ;
-    rdfs:comment "One judgment of one record by one tree." .
-
-jj:WaveRun a owl:Class ;
-    rdfs:label "WaveRun" ;
-    rdfs:comment "One wave of a run: its request, its statement (per-statement waves) and the rule that fired." .
-
-jj:Answer a owl:Class ;
-    rdfs:label "Answer" ;
-    rdfs:comment "Jev's answer to one question in one wave run." .
-
-jj:OptionProbability a owl:Class ;
-    rdfs:label "OptionProbability" ;
-    rdfs:comment "The probability Jev gave one option of an answer." .
-
-jj:tree a owl:ObjectProperty ;
-    rdfs:label "tree" ;
-    rdfs:comment "The tree a run walked." ;
-    rdfs:domain jj:Run ; rdfs:range jj:Tree .
-
-jj:treeDigest a owl:DatatypeProperty ;
-    rdfs:label "treeDigest" ;
-    rdfs:comment "SHA-256 of the tree's RDFC-1.0 canonical form (lower-case hex)." ;
-    rdfs:domain jj:Run ; rdfs:range xsd:string .
-
-jj:record a owl:ObjectProperty ;
-    rdfs:label "record" ;
-    rdfs:comment "The IRI of a Raptor record: the record a run judged, or the record an attachment names (<repository URN>#<record id>)." ;
-    rdfs:domain [ a owl:Class ; owl:unionOf ( jj:Run jj:Attachment ) ] .
-
-jj:inRun a owl:ObjectProperty ;
-    rdfs:label "inRun" ;
-    rdfs:domain jj:WaveRun ; rdfs:range jj:Run .
-
-jj:requestId a owl:DatatypeProperty ;
-    rdfs:label "requestId" ;
-    rdfs:domain jj:WaveRun ; rdfs:range xsd:string .
-
-jj:statement a owl:DatatypeProperty ;
-    rdfs:label "statement" ;
-    rdfs:comment "The statement a per-statement wave run judged." ;
-    rdfs:domain jj:WaveRun ; rdfs:range xsd:string .
-
-jj:fired a owl:ObjectProperty ;
-    rdfs:label "fired" ;
-    rdfs:comment "The rule that matched in this wave run." ;
-    rdfs:domain jj:WaveRun ; rdfs:range jj:Rule .
-
-jj:ofWaveRun a owl:ObjectProperty ;
-    rdfs:label "ofWaveRun" ;
-    rdfs:domain jj:Answer ; rdfs:range jj:WaveRun .
-
-jj:toQuestion a owl:ObjectProperty ;
-    rdfs:label "toQuestion" ;
-    rdfs:domain jj:Answer ; rdfs:range jj:Question .
-
-jj:chose a owl:ObjectProperty ;
-    rdfs:label "chose" ;
-    rdfs:domain jj:Answer ; rdfs:range jj:Option .
-
-jj:confidence a owl:DatatypeProperty ;
-    rdfs:label "confidence" ;
-    rdfs:domain jj:Answer ; rdfs:range xsd:decimal .
-
-jj:probability a owl:ObjectProperty ;
-    rdfs:label "probability" ;
-    rdfs:domain jj:Answer ; rdfs:range jj:OptionProbability .
-
-jj:p a owl:DatatypeProperty ;
-    rdfs:label "p" ;
-    rdfs:domain jj:OptionProbability ; rdfs:range xsd:decimal .
-
-jj:verdictValue a owl:DatatypeProperty ;
-    rdfs:label "verdictValue" ;
-    rdfs:comment "The verdict a run ended with." ;
-    rdfs:domain jj:Run ; rdfs:range xsd:string .
-
 # ---- Definition (ADR-JEV-0008) ----------------------------------------------
 
 jj:Definition a owl:Class ;
@@ -279,6 +199,11 @@ jj:Definition a owl:Class ;
 jj:Attachment a owl:Class ;
     rdfs:label "Attachment" ;
     rdfs:comment "Where a definition applies: one Raptor record (jj:record) and optionally one location (jj:location). Record only: every request about the record carries the definition. Record and location: only the request about that record at that location does. An attachment is a node because an RDF edge links only two things; it may be a blank node." .
+
+jj:record a owl:ObjectProperty ;
+    rdfs:label "record" ;
+    rdfs:comment "The IRI of the Raptor record an attachment names (<repository URN>#<record id>)." ;
+    rdfs:domain jj:Attachment .
 
 jj:term a owl:DatatypeProperty ;
     rdfs:label "term" ;
@@ -309,8 +234,3 @@ jj:location a owl:DatatypeProperty ;
     rdfs:label "location" ;
     rdfs:comment "The location under evaluation as the location string of judge-jev check (docs/cli.md, Locations): path, path#Heading or path::Symbol, relative to the repository. Absent: the attachment is record only." ;
     rdfs:domain jj:Attachment ; rdfs:range xsd:string .
-
-jj:carriedDefinition a owl:ObjectProperty ;
-    rdfs:label "carriedDefinition" ;
-    rdfs:comment "A definition that the requests of the run carried." ;
-    rdfs:domain jj:Run ; rdfs:range jj:Definition .

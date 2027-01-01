@@ -1,6 +1,6 @@
 ---
 name: planning-gate
-version: 0.16.1
+version: 0.18.1
 description: Running the planning gate end to end - what to pass, what Jev sees, the command and exit codes, and how to read results for one sprint item and a whole phase.
 ---
 
@@ -36,19 +36,21 @@ independent question tuning. The gate agent runs once per item:
 
 ```bash
 python3 "$S" judge --anchors "$A" --gate plan --all --item-id <sprint-id> --item-title "<title>" \
-  --item-file "$W/item.txt" [--overrides-file "$W/overrides.json"] --run-dir "$P/anchor-runs"
+  --item-file "$W/item.txt" [--overrides-file "$W/overrides.json"]
 ```
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The run completed with an answer for every anchor; read `data.summary.pass`: true when every anchor is `satisfied`, `not_applicable`, `deterministic_only` or `excluded`, false on at least one `contradicted`, `not_addressed`, `asserted_only` or `underspecified` verdict; the run file was written. A dry run (`data.dry_run`) judges nothing and is never a pass: `data.summary.pass` is false |
-| 2 | The tool could not do its job: credentials, `allow_remote_judge` not `true`, malformed record or override, unknown anchor, or any anchor Jev gave no answer for after retries (`DECIDR.*`, `JEV.*`, `FIXTURE.MISSING`); the partial run is still written and `data.run_path` names it |
+| 0 | The run completed with an answer for every anchor; read `data.summary.pass`: true when every anchor is `satisfied`, `not_applicable`, `deterministic_only` or `excluded`, false on at least one `contradicted`, `not_addressed`, `asserted_only` or `underspecified` verdict; the run was recorded. A dry run (`data.dry_run`) judges nothing and is never a pass: `data.summary.pass` is false |
+| 2 | The tool could not do its job: credentials, `allow_remote_judge` not `true`, malformed record or override, unknown anchor, or any anchor Jev gave no answer for after retries (`DECIDR.*`, `JEV.*`, `FIXTURE.MISSING`); the run is still recorded and `data.run_id` names it |
 
 Then, across all sprint items:
 
 ```bash
-python3 "$S" coverage --runs "$P/anchor-runs" --gate plan --anchors "$A" --format md
+python3 "$S" coverage --project <phase> --gate plan --anchors "$A" --format md
 ```
+
+`<phase>` is the `plan` value of `anchors.json`.
 
 ## Reading results
 

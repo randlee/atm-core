@@ -1,6 +1,6 @@
 ---
 name: installation-and-troubleshooting
-version: 0.16.1
+version: 0.18.1
 description: Installing plan-anchor into a repository or a parent folder with the plan-anchor-installer skill (install.py), per-repository overrides and per-folder upgrades, the anchor tracker this install is rendered for and how to switch it, the CLIs and credentials plan-anchoring depends on (python3, PyYAML, bd, sc-compose, jq, TypeSafe API key), minimum versions, PATH issues in Claude Code, Codex and Cursor environment policy, validation, and known issues.
 ---
 
@@ -34,7 +34,7 @@ uv run "<installer plugin>/install.py" --dest <folder> --tracker br|bd --allow-r
 
 **Destination.** `<folder>` is a repository, or a parent folder that holds several repositories (it need not be a git repository). Global locations are refused with `INSTALL.DEST_GLOBAL` (exit 2): the home directory itself, `~/.claude`, `~/.codex`, `~/.cursor`, `~/.agents`, `/etc/codex`, and any plugin cache under them. A parent folder that is not a repository and has no `.beads/` needs `--tracker` (`TRACKER.REQUIRED` otherwise); `--init-br` is ignored there, so run `br init` in each repository. A subfolder of a repository is not a parent folder: without `--tracker` the installer takes the tracker from the nearest `.sc/plan-anchor/settings.yaml` above it, or from the enclosing repository's `.beads/`, and `--init-br` runs at the repository root.
 
-**Parent-folder installs and overrides.** The gates trust the `jev_judge.py` in the nearest `<dir>/.claude|.codex|.cursor/skills/plan-anchoring/scripts/`, walking up from the working directory and stopping before the home directory, and only when `<dir>/.sc/plan-anchor/install-lock.json` lists that script: a copy the installer did not write (hand-copied, or with the lock removed), a copy under `.agents/`, or a copy in a global location fails with `VALIDATION.PATH`; rerun the installer to fix it. Settings follow the same walk, starting at the working directory even inside a repository: the nearest `.sc/plan-anchor/settings.yaml` wins whole (files are not merged), so a repository under a parent install can override the tracker or `allow_remote_judge` with its own file. The tracker check still runs in each repository: a `br` setting over a Dolt-backed `.beads/` is `TRACKER.MISMATCH`. `.beads/`, `anchors.json`, plans and run files stay in each repository. Whether a harness discovers a skill installed above the repository it was started in is the harness's own rule; Claude Code and Codex document skill discovery up to the repository root, so start the session in the folder that holds the install, or install into the repository.
+**Parent-folder installs and overrides.** The gates trust the `jev_judge.py` in the nearest `<dir>/.claude|.codex|.cursor/skills/plan-anchoring/scripts/`, walking up from the working directory and stopping before the home directory, and only when `<dir>/.sc/plan-anchor/install-lock.json` lists that script: a copy the installer did not write (hand-copied, or with the lock removed), a copy under `.agents/`, or a copy in a global location fails with `VALIDATION.PATH`; rerun the installer to fix it. Settings follow the same walk, starting at the working directory even inside a repository: the nearest `.sc/plan-anchor/settings.yaml` wins whole (files are not merged), so a repository under a parent install can override the tracker or `allow_remote_judge` with its own file. The tracker check still runs in each repository: a `br` setting over a Dolt-backed `.beads/` is `TRACKER.MISMATCH`. `.beads/`, `anchors.json` and plans stay in each repository. Whether a harness discovers a skill installed above the repository it was started in is the harness's own rule; Claude Code and Codex document skill discovery up to the repository root, so start the session in the folder that holds the install, or install into the repository.
 
 **Upgrade.** An upgrade is a rerun of the same command for that folder; each install folder is upgraded on its own. `install.py --dest <folder> --status` reports, read-only, the installed and installer versions (for example `installed 0.7.3, installer 0.8.0`). A rerun replaces only files that are unchanged since the installer wrote them, removes files this version no longer ships (agents, scripts, references, tests left inside the skill directory) when unchanged, and refuses, naming the file, when one was modified; `--overwrite` moves such a file to `<folder>/.backup/<UTC time>/<path>` and installs over it. It never writes over a file it does not own. A folder vendored by hand before the lock file existed is migrated once: a file is owned when its bytes match what some earlier plan-anchor version shipped. Every check runs before anything is written; `--dry-run` prints the plan (writes, replacements, removals, settings) and writes nothing. Output is the JSON envelope `{success, data, error}`; exit 0 when the command ran, 2 on any error. The installer plugin's SessionStart hook prints one line when the nearest install is older than the plugin, and stays silent otherwise.
 
@@ -61,7 +61,7 @@ Exit codes follow the plugin convention shared by every script: 0 the command ra
 # Repository settings for the sc-plan-anchor plugin; commit this file, never put secrets in it.
 schema_version: 1
 anchor_tracker: bd
-# plan_dir: the current phase's plan folder (anchors.json, intent.md, anchor-runs/). Set it again when the phase changes.
+# plan_dir: the current phase's plan folder (anchors.json, intent.md). Set it again when the phase changes.
 plan_dir: "docs/plans/phase-b"
 ```
 
@@ -83,7 +83,7 @@ Settings are your choice: keep `<folder>/.sc/plan-anchor/settings.yaml` to retai
 
 ## Install the CLIs
 
-**python3** (3.11 or newer; PyYAML supports tracker/settings lookup, and live Jev calls also need the sc-decidr wheel in this interpreter; offline commands do not import that wheel)
+**python3** (3.11 or newer; PyYAML supports tracker/settings lookup, and `jev_judge.py` needs the sc-decidr wheel in this interpreter)
 
 - macOS: `brew install python` or the Xcode command line tools' `/usr/bin/python3`
 - Linux: `apt install python3` / `dnf install python3`
@@ -93,9 +93,9 @@ Settings are your choice: keep `<folder>/.sc/plan-anchor/settings.yaml` to retai
 
 - `python3 -m pip install pyyaml` (into the interpreter the skill runs). Without it `anchor_tracker.py` returns `DEPENDENCY.PYYAML` and exits 2; it never falls back to defaults.
 
-**sc-decidr** (only for live Jev calls; use the version recorded as `SC_DECIDR_VERSION` in the installed `scripts/decidr_client.py`, rendered from the wheel itself. Install that version's wheel for this platform and interpreter from [PyPI](https://pypi.org/project/sc-decidr/) (`python3 -m pip install "sc-decidr==<SC_DECIDR_VERSION>"`).)
+**sc-decidr wheel.** Install `sc-decidr>=0.6.4,<0.7` from [PyPI](https://pypi.org/project/sc-decidr/). The installer renders `scripts/decidr_client.py` from the wheel it finds, so rerun it after changing the wheel.
 
-- Check with `python3 -c 'import sc_agent'`. Without the wheel, live calls return `DEPENDENCY.SC_DECIDR`; dry runs and fixture-answer commands remain available.
+- Check with `python3 -c 'import sc_agent'`. Without the wheel the installer stops with `DEPENDENCY.SC_DECIDR`, and every `jev_judge.py` command returns that error too, dry runs and `--answers-file` included. Only `--help` works without the wheel.
 
 **bd (beads)**, only for an existing Dolt-backed workspace
 
@@ -116,9 +116,9 @@ RAPTOR="$(pwd)/raptor"     # pass --raptor "$RAPTOR" to trace
 
 Each repository whose records are traced needs a `.raptor/` inventory (Raptor's README). Without Raptor, `trace --source` returns `DEPENDENCY.RAPTOR`; a repository with no inventory returns `RAPTOR.NO_INVENTORY`. A saved Raptor index (`extract.py --output`) can be passed with `--index` instead of `--source`.
 
-**sc-compose** (1.8.0 or newer)
+**sc-compose** (1.10.1 or newer)
 
-The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (CI uses release 1.8.0). On macOS or Linux, run this in a directory where you want to keep the extracted CLI; choose your release target below:
+The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (CI uses release 1.10.1). On macOS or Linux, run this in a directory where you want to keep the extracted CLI; choose your release target below:
 
 | Machine | target |
 | --- | --- |
@@ -129,14 +129,14 @@ The Python wheel supplies bindings, not the CLI. Use the GitHub release binary (
 
 ```bash
 target=aarch64-apple-darwin
-bundle="sc-compose_1.8.0_${target}"
-curl --fail --location "https://github.com/randlee/sc-compose/releases/download/v1.8.0/${bundle}.tar.gz" --output "${bundle}.tar.gz"
+bundle="sc-compose_1.10.1_${target}"
+curl --fail --location "https://github.com/randlee/sc-compose/releases/download/v1.10.1/${bundle}.tar.gz" --output "${bundle}.tar.gz"
 tar -xzf "${bundle}.tar.gz"
 export PATH="$(pwd)/${bundle}/bin:$PATH"
 sc-compose --version
 ```
 
-Keep that `bin` directory on PATH in future shells. On Windows, install the CLI with `winget install --id randlee.sc-compose --exact`, then run `sc-compose --version` in a new shell. The version must be at least 1.8.0.
+Keep that `bin` directory on PATH in future shells. On Windows, install the CLI with `winget install --id randlee.sc-compose --exact`, then run `sc-compose --version` in a new shell. The version must be at least 1.10.1.
 - The skill uses strict checked-in Jinja2 templates for every anchor-tuning
   request/result. Do not continue with hand-built JSON when this CLI is absent.
 
@@ -147,6 +147,7 @@ The live judge uses sc-decidr's shared credential lookup: repository `.env`, the
 - macOS: Keychain generic-password item with service `TYPESAFE_API_KEY` and the current account.
 - Windows: Credential Manager generic credential with target `TYPESAFE_API_KEY` and the current account.
 - Linux: Secret Service item returned by `secret-tool lookup service TYPESAFE_API_KEY account "$USER"`.
+- The keyring account comes from `USER`, or `USERNAME` on Windows. Interactive shells set it, but launchd agents, cron jobs, `env -i` and some containers may not. Without either variable the platform credential store is skipped, with no error. In those environments, set `USER` in the job's environment or supply the key through `.env` or `TYPESAFE_API_KEY`.
 
 - Create a key at typesafe.ai. Read it silently so it does not appear in the command line, shell history, or terminal output, then export it in the shell that launches Claude Code or Codex:
   ```bash
@@ -183,7 +184,7 @@ Use the full path, or `export PATH="/opt/homebrew/bin:$PATH"` for the session.
 | python3 | 3.11 | tested floor; standard library only, except `anchor_tracker.py` |
 | PyYAML | 5.1 | `SafeLoader`-based strict reading of `.sc/plan-anchor/settings.yaml`; CI tests 5.1 and the latest release |
 | bd | 1.x, Dolt-backed `.beads/` only | `--parent`, `--labels`, `--silent`, `--body-file`, `show --json`, `children --json`, `comment --file`, `ready --exclude-label` |
-| sc-compose | 1.8.0 | strict render, declared-variable validation, and `--check-render` |
+| sc-compose | 1.10.1 | strict render, declared-variable validation, and `--check-render` |
 | jq | any current release | gate agents read question-override beads |
 | Raptor | revision `8ce2be83` | `jev_judge.py trace` only: the import index (`metadata.repository`, `requirements`, `decisions`, `diagnostics.issues`) |
 | Jev | `jev-latest` | pin a version once thresholds are tuned |
@@ -191,7 +192,7 @@ Use the full path, or `export PATH="/opt/homebrew/bin:$PATH"` for the session.
 ## PATH troubleshooting
 
 - A tool works in your terminal but not in the skill: Claude Code's bash did not source the shell init that added it to PATH. Export the directory in the session or use the full path.
-- `sc-compose` is missing: install 1.8.0 or newer and rerun the dependency
+- `sc-compose` is missing: install 1.10.1 or newer and rerun the dependency
   gate; do not hand-assemble the fenced tuning payload.
 - `bd show --json` errors with "no database": run from the repo root that has `.beads/`, or pass `--db <path>` or `-C <repo root>`.
 - The key works in your terminal but the skill says it is missing: it was exported after Claude Code started, or only in an interactive rc file. Put it in `~/.zshenv`; restart Claude Code.
@@ -203,8 +204,7 @@ S="<skill dir>/scripts/jev_judge.py"; X="<skill dir>/assets/examples"
 python3 "$S" --help
 python3 "$S" validate --anchors "$X/anchors.example.json"
 python3 "$S" judge --anchors "$X/anchors.example.json" --gate plan --all --item-id smoke --item-file "<skill dir>/SKILL.md" \
-  --answers-file "$X/answers.fixture.json" --out /tmp/anchor-smoke.json | jq '{exit_ok: .success, pass: .data.summary.pass, failing: .data.summary.failing}'
-python3 "$S" report --run /tmp/anchor-smoke.json --format md
+  --answers-file "$X/answers.fixture.json" | jq '{exit_ok: .success, pass: .data.summary.pass, failing: .data.summary.failing}'
 # Maintainer source checkout only; the marketplace plugin excludes this suite.
 python3 -m unittest discover -s "<repository root>/tests/sc-plan-anchor"
 ```

@@ -1,12 +1,12 @@
 ---
 name: report-format
-version: 0.16.1
+version: 0.18.1
 description: The provenance-quoting report format for gate results, what the planning agent or quality manager should do with each verdict, and where reports are posted.
 ---
 
 # Report format
 
-Every failing verdict names the anchor and quotes the user's words behind it. `python3 "$S" report --run <file> --format md` renders it; nothing is written by hand.
+Every failing verdict names the anchor and quotes the user's words behind it. `python3 "$S" report --run <run_id> --format md` renders it; nothing is written by hand.
 
 ## Shape
 
@@ -44,10 +44,10 @@ Before acting on a failing verdict, re-read the sent text (the composed item fil
 
 - Planning gate: comment on the judged planning bead:
   ```bash
-  python3 "$S" report --run <run.json> --format md > "$W/report.md" && bd comment <bead> --file "$W/report.md"
+  python3 "$S" report --run <run_id> --format md > "$W/report.md" && bd comment <bead> --file "$W/report.md"
   ```
 - Development gate: comment on the sprint bead and, when there is a PR, on the PR, with the deterministic check outcomes beneath.
-- Both: the run JSON stays in `docs/plans/phase-<current>/anchor-runs/` (`$P/anchor-runs/`) and is committed with the plan.
+- Both: the run stays in the common result tables for plan-anchor in the sc-agent session database; quote its `run_id`.
 
 The skill posts in the main session; the gate agents return JSON and never write to beads or PRs.
 

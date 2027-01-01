@@ -1,6 +1,6 @@
 ---
 name: installation-and-troubleshooting
-version: 0.12.12
+version: 0.14.4
 description: Installing judge-jev into a repository or a parent folder with the judge-jev-installer skill (install.py), per-repository overrides and per-folder upgrades, the CLIs and credentials judge-jev depends on (python3, PyYAML, TypeSafe API key), minimum versions, PATH issues in Claude Code, Codex and Cursor environment policy, and known issues.
 ---
 
@@ -30,9 +30,9 @@ A missing or empty flag is passed as `None`: sc-agent resolves the project from
 `SC_PROJECT` or its own configuration. judge-jev supplies no default and does not
 read sc-agent's configuration.
 
-When sc-agent returns `config.missing_project`, the command stops at that first
-refusal, exits 2 with `DECIDR.CONFIG`, and names `--project` and `SC_PROJECT` in
-the message and suggested action. sc-agent refuses before sending to Jev.
+When sc-agent returns `config.missing_project`, the command stops before its
+first request, exits 2 with `DECIDR.CONFIG`, and names `--project` and `SC_PROJECT` in
+the message and suggested action.
 Offline `--dry-run` and `--answers-file` do not require a project.
 
 ## Install judge-jev into a folder
@@ -67,7 +67,7 @@ allow_remote_judge: true
 
 ## Install the CLIs
 
-**python3** (3.11 or newer; `jev_judge.py` also needs `pydantic` and `sc-observability`, and `judge_jev_settings.py` needs PyYAML)
+**python3** (3.11 or newer; `jev_judge.py` also needs `pydantic` and `sc-decidr`, and `judge_jev_settings.py` needs PyYAML)
 
 - macOS: `brew install python` or the Xcode command line tools' `/usr/bin/python3`
 - Linux: `apt install python3` / `dnf install python3`
@@ -81,9 +81,9 @@ allow_remote_judge: true
 
 - `uv run --script jev_judge.py ...` installs it from the script's inline metadata, or `python3 -m pip install 'pydantic>=2.7,<3'`. Without it `jev_judge.py` returns `DEPENDENCY.PYDANTIC` and exits 2.
 
-**sc-observability** (1.5.0; the run log of `jev_judge.py`)
+**sc-decidr** (0.6.5, the release the scripts were installed from; sends to Jev and holds the session database)
 
-- `uv run --script jev_judge.py ...` installs it from the script's inline metadata, or `python3 -m pip install 'sc-observability==1.5.0'`. Without it `jev_judge.py` returns `DEPENDENCY.SC_OBSERVABILITY` and exits 2.
+- `uv run --script jev_judge.py ...` installs it from the script's inline metadata, or `python3 -m pip install 'sc-decidr==0.6.5'`. Without it `jev_judge.py`, `jev_gate.py` and `crosscheck_report.py` return `DEPENDENCY.SC_DECIDR` and exit 2, for everything but `--help`.
 
 **TypeSafe API key**
 
@@ -125,7 +125,7 @@ Use the full path, or `export PATH="/opt/homebrew/bin:$PATH"` for the session.
 | --- | --- | --- |
 | python3 | 3.11 | tested floor; standard library only, except `judge_jev_settings.py` |
 | pydantic | 2.7 (below 3) | the strict model of every JSON input of `jev_judge.py` (ADR-JEV-0005) |
-| sc-observability | 1.5.0 | the run log of `jev_judge.py` |
+| sc-decidr | 0.6.5 | requests, answers and the common result tables; the installer needs `sc-decidr>=0.6.4,<0.7` and refuses to run without it |
 | PyYAML | 5.1 | `SafeLoader`-based strict reading of `.sc/judge-jev/settings.yaml`; CI tests 5.1 and the latest release |
 | Jev | `jev-latest` | never pinned: a retired version fails every call |
 

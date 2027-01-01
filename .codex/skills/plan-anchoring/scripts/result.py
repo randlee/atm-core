@@ -13,6 +13,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, Mapping, Optional, TypeVar, Union
 
@@ -33,6 +34,39 @@ class Err(Generic[E]):
 
 
 Result = Union[Ok[T], Err[E]]
+
+
+class UsageError(Exception):
+    """An argparse usage error that a CLI converts into its typed JSON envelope."""
+
+
+class JsonArgumentParser(argparse.ArgumentParser):
+    """Send usage failures through the caller's JSON error boundary."""
+
+    def error(self, message: str) -> None:
+        raise UsageError(f"{self.prog}: {message}")
+
+
+def record_statements(record: Mapping[str, Any], modals: Optional[Mapping[str, str]] = None) -> list[str]:
+    """Read a Raptor record's obligation text, optionally rendering its modal or ADR decision."""
+    obligations = record.get("obligations") or {}
+    listed = obligations.get("statements") or []
+    if listed:
+        out = []
+        for statement in listed:
+            if isinstance(statement, dict):
+                text = str(statement.get("text") or "")
+                modal = ((modals or {}).get(statement.get("modal"), str(statement.get("modal") or ""))
+                         if modals is not None else "")
+            else:
+                text, modal = str(statement), ""
+            out.append(text if not modal or modal in text else f"{modal} {text}")
+        return out
+    if modals is None:
+        decision = (record.get("raptor") or {}).get("decision")
+        text = decision.get("text") if isinstance(decision, dict) else decision
+        return [text] if text else []
+    return []
 
 
 @dataclass(frozen=True)
@@ -78,6 +112,16 @@ def utf8_stdio() -> None:
                 pass
 
 
+CANCELED_EXIT = 130
+
+
+def canceled_envelope() -> dict:
+    """What every plan-anchor CLI prints when it is interrupted, with or without the sc-decidr wheel."""
+    error = dict(ToolError("CANCELED", "interrupted before the command finished",
+                           "Rerun the command; nothing partial was reported as complete.").to_json(), recoverable=True)
+    return {"success": False, "data": None, "error": error, "canceled": True, "aborted_by": "user"}
+
+
 def run_main(main: Any) -> int:
     """A CLI entry point: UTF-8 streams, then ``main()``; an interrupt anywhere becomes the CANCELED envelope and 130.
 
@@ -91,8 +135,6 @@ def run_main(main: Any) -> int:
         utf8_stdio()
         return main()
     except KeyboardInterrupt:
-        from decidr_client import CANCELED_EXIT, canceled_envelope
-
         try:
             print(json.dumps(canceled_envelope(), indent=2, sort_keys=True, ensure_ascii=False))
             sys.stdout.flush()

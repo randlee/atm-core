@@ -1,5 +1,5 @@
 ---
-version: 0.16.1
+version: 0.18.1
 ---
 
 # Capture and maintenance workflow
@@ -22,8 +22,7 @@ All three ID'd kinds become Jev questions and are judged the same way. Details: 
 docs/plans/phase-<current>/   # $P: plan_dir in .sc/plan-anchor/settings.yaml, e.g. docs/plans/phase-b
 ├── intent.md            # the overview
 ├── anchors.json         # record of truth: every anchor with provenance, status, beads, fixtures
-├── anchors.md           # rendered from anchors.json; never hand-edited
-└── anchor-runs/         # one JSON per gate run, dry runs included; versioned with the plan for diffs
+└── anchors.md           # rendered from anchors.json; never hand-edited
 ```
 
 Beads hold the questions: one anchor bead per fact, with a plan-questions child and a dev-questions child (`references/bead-layout.md`).

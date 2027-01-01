@@ -2,7 +2,7 @@
 name: plan-anchoring
 description: Capture the facts a user states while planning as numbered anchors (ANC-001...), one clear, testable requirement each, with the user's verbatim words kept as provenance, alongside existing requirements (REQ) and ADRs. Turn them into Jev-judged questions, tune and test the questions per anchor, and enforce them at two gates with a triage-apply-rerun loop. The planning gate checks each plan bead still says what the user said; the development gate checks the delivered sprint work followed it. Use when planning a phase or sprint with beads, when the user says "anchor this", "lock this", "don't let this drift", or "remember I said", when re-opening a plan after context compression, when reviewing a sprint against its plan, or to trace REQ/ADR/NFR records against anchors, find duplicate records, and clean up records in waves. Not for general code review, and not a replacement for plan hardening.
 metadata:
-  version: "0.16.1"
+  version: "0.18.1"
 ---
 
 # Plan Anchoring
@@ -23,8 +23,8 @@ T="<this skill's directory>/scripts/anchor_tracker.py"
 python3 "$T" resolve > /tmp/anchor-tracker.json; jq '{success, error: .error.code}' /tmp/anchor-tracker.json
 ANCHOR_TRACKER="$(jq -r '.data.tracker // empty' /tmp/anchor-tracker.json)"
 which "$ANCHOR_TRACKER" && "$ANCHOR_TRACKER" --version
-which sc-compose && sc-compose --version    # 1.9.0 or newer
-python3 -c 'import sc_agent'               # sc-decidr wheel; version in scripts/decidr_client.py; live Jev calls only
+which sc-compose && sc-compose --version    # 1.10.1 or newer
+python3 -c 'import sc_agent'               # sc-decidr wheel; every jev_judge.py command needs it
 test -n "$TYPESAFE_API_KEY" && echo "TYPESAFE_API_KEY set (preferred)" || echo "TYPESAFE_API_KEY absent; live Jev may use the documented platform credential store"
 python3 "<this skill's directory>/scripts/plan_anchor_settings.py" show | jq '.data.allow_remote_judge'   # true, false, or null (never asked)
 ```
@@ -67,7 +67,7 @@ A="$P/anchors.json"
 python3 "$S" --help
 ```
 
-`P` is the current phase's plan folder, `docs/plans/phase-<current>`, where `<current>` is the phase id (`docs/plans/phase-b`); it holds `intent.md`, `anchors.json`, `anchors.md` and `anchor-runs/`. It is `plan_dir` in the committed `.sc/plan-anchor/settings.yaml`. Empty (never set): ask the user which phase is current, record it with `python3 "<this skill's directory>/scripts/plan_anchor_settings.py" set plan_dir docs/plans/phase-<id>`, commit the file, then continue. When the phase changes, set it again. Never write anchors to a folder the user has not named.
+`P` is the current phase's plan folder, `docs/plans/phase-<current>`, where `<current>` is the phase id (`docs/plans/phase-b`); it holds `intent.md`, `anchors.json` and `anchors.md`. It is `plan_dir` in the committed `.sc/plan-anchor/settings.yaml`. Empty (never set): ask the user which phase is current, record it with `python3 "<this skill's directory>/scripts/plan_anchor_settings.py" set plan_dir docs/plans/phase-<id>`, commit the file, then continue. When the phase changes, set it again. Never write anchors to a folder the user has not named.
 
 Every command below uses `$S`, `$P` and `$A`; every agent invocation passes `$S` as `script` and `$A` as `anchors_path`.
 
@@ -91,7 +91,7 @@ contracts only when that operation needs them.
 
 **Ask Jev first, edit once, then drift-review** (tuning and both gates; `references/triage-and-iteration.md`). Jev is a reviewer you can question, not a function to debug: when a cell fails, read its triage answers and ask Jev why with `--extra-questions` before changing anything. A few thousand queries a run is fine; they cost about a hundredth of a cent each. Once the cause is located, apply the fix yourself (plan text, anchor wording, scope, fixtures, exclusions, tuner authority recommendations), batch every located fix, and re-run; never wait for user approval before testing a clarity change, and do not report issues one by one. Get the anchors and gates passing first. Then review every changed anchor and plan passage against the approved intent and the verbatim quotes, revert or escalate only material drift, and record the review as JSON (`assets/schemas/drift-review.schema.json`). Then generate the change report (`scripts/change_report.py`, `references/change-report.md`) and send it to the user.
 
-Why did an anchor fail? Run `judge` on the item; every failing cell carries triage answers and a route (`exclude`, `plan`, `question`, `human`); `report --run <run>` shows them.
+Why did an anchor fail? Run `judge` on the item; every failing cell carries triage answers and a route (`exclude`, `plan`, `question`, `human`); `report --run <run_id>` shows them.
 
 Do not preload the other workflow references. Open only additional references
 named by the selected workflow when their detail is needed.

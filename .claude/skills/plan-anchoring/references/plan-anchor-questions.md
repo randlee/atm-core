@@ -1,6 +1,6 @@
 ---
 name: plan-anchor-questions
-version: 0.16.1
+version: 0.18.1
 description: The planning-gate Jev question set, what each question isolates, why the set is orthogonal, and how to word overrides.
 ---
 
@@ -66,4 +66,4 @@ python3 "$S" judge --anchors "$A" --gate plan --anchor ANC-012 \
   --item-id ex-42 --item-title "Sprint 2 runtime" --item-file "$W/item.txt" --dry-run
 ```
 
-The run file's `requests[0]` is the exact body that would be sent and `totals.bytes` its size. Review it the first time an anchor is judged; run `check-fixtures --gate plan --id ANC-012` after changing wording.
+With `--dry-run`, `data.requests[0]` is the exact body that would be sent and `data.totals.bytes` its size. Review it the first time an anchor is judged; run `check-fixtures --gate plan --id ANC-012` after changing wording.

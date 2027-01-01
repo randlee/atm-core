@@ -1,5 +1,5 @@
 ---
-version: 0.16.1
+version: 0.18.1
 ---
 
 # Planning-review workflow
@@ -25,11 +25,11 @@ and state what remains plainly. Add text only where Jev found something missing.
 4. **Re-run** only the affected beads, `diff` each against its previous run, and recompute coverage in code, never by asking Jev. `diff.item_size` must be reviewed: a failing-to-passing edit that grew is not accepted unless every added passage cites a pre-existing locked ANC/REQ/ADR; otherwise cut or replace instead.
 
 ```bash
-python3 "$S" coverage --runs "$P/anchor-runs" --gate plan --anchors "$A" --format md
+python3 "$S" coverage --project <phase> --gate plan --anchors "$A" --format md
 ```
 
 5. **Stop** when every bead's latest run passes and every locked anchor is `satisfied` by at least one bead. Report any allowed growth with its pre-existing authority when planning is complete. Then run the drift review, which returns JSON (`assets/schemas/drift-review.schema.json`; `references/triage-and-iteration.md`), fix what it found and update each finding's `status` and `fix_note`. After the drift review, generate the change report and send it to the user (`references/change-report.md`). A hard stop also ends the loop: three identical failing runs of one bead, or an anchor reworded three times while still failing. Question design: `references/plan-anchor-questions.md`. Verdict logic: `references/verdict-gating.md`.
 
 ### E. Report
 
-Reports quote the user's own words back (`references/report-format.md`). Post the markdown from `report --run <run> --format md` as a comment on the judged bead (using the selected tracker adapter) or on the PR. Posting happens in the main session; the gate agents never write to beads.
+Reports quote the user's own words back (`references/report-format.md`). Post the markdown from `report --run <run_id> --format md` as a comment on the judged bead (using the selected tracker adapter) or on the PR. Posting happens in the main session; the gate agents never write to beads.

@@ -1,8 +1,15 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pyyaml>=5.1",
+#   "sc-decidr==0.6.5",
+# ]
+# ///
 """The confidence gate over repeated ``quality`` runs of identical record text.
 
-``jev_gate.py [--threshold 0.6] RUN.json [RUN.json ...]`` reads the result files of
-one or more ``jev_judge.py quality`` runs of the same records and prints one JSON
-envelope. For every gate answer it takes the middle (median) confidence across the
+``jev_gate.py [--threshold 0.6] RUN_ID [RUN_ID ...]`` reads one or more
+``jev_judge.py quality --no-cache`` runs of the same records from judge-jev's tables (``run_id`` is in each run's
+output) and prints one JSON envelope. For every gate answer it takes the middle (median) confidence across the
 runs. A record passes when its verdict is ``yes`` in more than half of the runs and
 no gating answer's median is below the borderline band (threshold - 0.05; see Borderline below). Answers whose id starts
 with ``d_`` are diagnostic and never gate. Answers marked ``routing: true`` (a routing-only question, declared by the
@@ -25,35 +32,31 @@ and does not pass. A gate answer that only some runs asked (a later wave that ru
 only for some answers, such as ``joined_by`` after ``obligations`` 2+) is scored over
 the runs that asked it, carries ``asked`` (how many did), and gates only when more
 than half of the runs asked it; otherwise it is listed with ``gating: false``. Exit 0 whenever the gate was computed (failing records
-included); exit 2 with the typed error envelope when a run file cannot be used.
+included); exit 2 with the typed error envelope when a run cannot be used, or when two of the runs share an answer (``quality``
+without ``--no-cache`` may answer from the cache; the same run_id twice): that is one measurement, not two.
 
-Standard library only. Calls no Jev and needs no key.
+Calls no Jev and needs no key.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
-import math
 import statistics
 import sys
 from collections import Counter
 from decimal import Decimal
 
-from result import ROUTING_KEY, run_main
+from result import DEFAULT_THRESHOLD, ROUTING_KEY, Err, Parser, Usage, dependency_exit, run_main
+_no_client = None
+try:
+    import jev_store
+except ImportError as _exc:
+    if __name__ != "__main__":
+        raise
+    _no_client = _exc  # reported after the arguments are read, so --help works without the wheel
 
 SCRIPT = "jev_gate.py"
-DEFAULT_THRESHOLD = 0.6
 BORDERLINE_BAND = Decimal("0.05")  # half-width of the borderline band around the threshold (REQ-JEV-0226)
-
-
-class Usage(Exception):
-    pass
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        raise Usage(message)
 
 
 def failure(code: str, message: str, action: str) -> int:
@@ -170,61 +173,9 @@ def gate(runs: list, threshold: float) -> dict:
             "records": records}
 
 
-def bad_confidence(result) -> str | None:
-    """Why a run result's gating answers cannot be gated, or None. A gating answer needs a choice and a confidence that
-    is a finite number from 0 to 1 (NaN is refused), so the band comparison never sees a non-number. ``d_*`` answers
-    are skipped. Routing answers (``routing: true``) never gate, so only their confidence must parse as a number: the
-    report lists it as evidence. A non-object answer is refused."""
-    if not isinstance(result, dict):
-        return "a result is not an object"
-    for wave in result.get("waves") or []:
-        for reason in (wave.get("reason") or []) if isinstance(wave, dict) else [wave]:
-            if not isinstance(reason, dict):
-                return "a reason entry is not an object"
-            for answer in reason["answers"] if "answers" in reason else ([reason] if "id" in reason else []):
-                if not isinstance(answer, dict):
-                    return f"an answer is not an object: {answer!r}"
-                if str(answer.get("id")).startswith("d_"):
-                    continue
-                try:
-                    value = float(answer["confidence"])
-                except (KeyError, TypeError, ValueError):
-                    value = None
-                if value is None or "choice" not in answer:
-                    return f"answer {answer.get('id')!r} has no numeric choice confidence"
-                if answer.get(ROUTING_KEY) is True:
-                    continue
-                if not math.isfinite(value) or not 0.0 <= value <= 1.0:
-                    return f"answer {answer.get('id')!r} confidence {answer['confidence']!r} is not a finite number from 0 to 1"
-    return None
-
-
-def load(path: str):
-    """``{record id: result}`` of one run file, or an error tuple ``(code, message)``."""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            envelope = json.load(handle)
-    except OSError as exc:
-        return ("INPUT.RUN_UNREADABLE", f"{path}: {exc.strerror or exc}")
-    except json.JSONDecodeError as exc:
-        return ("INPUT.RUN_NOT_JSON", f"{path}: not JSON ({exc.msg} at line {exc.lineno})")
-    if not isinstance(envelope, dict) or not envelope.get("success"):
-        code = ((envelope.get("error") or {}).get("code") if isinstance(envelope, dict) else None) or "unknown"
-        return ("INPUT.RUN_FAILED", f"{path}: the run did not succeed ({code}); a failed call is not a verdict")
-    results = (envelope.get("data") or {}).get("results")
-    if not isinstance(results, list) or not results:
-        return ("INPUT.RUN_EMPTY", f"{path}: no results in data.results")
-    for result in results:
-        bad = bad_confidence(result)
-        if bad is not None:
-            record_id = (result.get("record") or {}).get("id") if isinstance(result, dict) else None
-            return ("INPUT.RUN_MALFORMED", f"{path}: record {record_id}: {bad}")
-    return {(result.get("record") or {}).get("id"): result for result in results}
-
-
 def main() -> int:
     parser = Parser(prog=SCRIPT, description="Median confidence gate over repeated quality runs of identical text.")
-    parser.add_argument("runs", nargs="+", metavar="RUN.json", help="result files of quality runs of the same records")
+    parser.add_argument("runs", nargs="+", metavar="RUN_ID", help="the run_id of each quality run of the same records")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
                         help=f"confidence threshold t (default {DEFAULT_THRESHOLD}); medians from t-0.05 up to t+0.05 "
                              "pass flagged borderline, below t-0.05 fail")
@@ -234,12 +185,19 @@ def main() -> int:
         return failure("VALIDATION.INPUT", f"{SCRIPT}: {exc}", f"Run '{SCRIPT} --help'.")
     if not 0.0 <= args.threshold <= 1.0:
         return failure("VALIDATION.INPUT", f"{SCRIPT}: --threshold must be between 0 and 1", f"Run '{SCRIPT} --help'.")
-    runs = []
-    for path in args.runs:
-        loaded = load(path)
-        if isinstance(loaded, tuple):
-            return failure(loaded[0], loaded[1], "Rerun that quality call once, then pass its result file again.")
-        runs.append(loaded)
+    if _no_client is not None:
+        dependency_exit("DEPENDENCY.SC_DECIDR", _no_client, "sc-decidr==0.6.5")
+    runs, asked = [], set()
+    for run_id in args.runs:
+        loaded = jev_store.quality_results(run_id)
+        if isinstance(loaded, Err):
+            return failure(loaded.error.code, loaded.error.message, loaded.error.action)
+        results, sessions = loaded.value
+        if asked & sessions:
+            return failure("INPUT.RUN_REPEATED", f"run {run_id} holds answers of an earlier run given here, so its scores are not a new measurement",
+                           "Repeat each run with quality --no-cache, so that Jev is asked again, and pass each run_id once.")
+        asked |= sessions
+        runs.append(results)
     print(json.dumps({"success": True, "data": gate(runs, args.threshold), "error": None},
                      indent=2, sort_keys=True, ensure_ascii=False))
     return 0

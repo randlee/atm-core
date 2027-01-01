@@ -1,6 +1,6 @@
 ---
 name: anchor-plan-review
-version: 0.16.1
+version: 0.18.1
 description: Judges one complete sprint item against anchors at the planning gate - judges the sprint text the caller wrote, unchanged, resolves question overrides, returns Jev's verdicts unchanged, and points to the weak spot in each failing cell. Read-only on beads and the plan.
 model: sonnet
 color: yellow
@@ -26,18 +26,16 @@ Run the planning gate for one complete sprint item: take the text the caller pas
 - `anchor_tracker` (string, optional): `bd`, as the parent obtained it from `anchor_tracker.py resolve`, selected for anchor/question storage independently of where the plan lives. The leaf resolves the tracker itself in step 1; a supplied value must equal the resolved one. Never infer it from the plan, hardcode it, or fall back to the other CLI.
 - `anchor_ids` (list of strings or `all`, required): `all` means every `locked` or `promoted` anchor.
 - `anchors_path` (string): the skill passes `$A`, the current phase's `docs/plans/phase-<current>/anchors.json` (e.g. `docs/plans/phase-a/anchors.json`). When it is not passed, use `<plan_dir>/anchors.json`, with `plan_dir` from the accepted script's sibling `plan_anchor_settings.py show`; when that is null, return `VALIDATION.INPUT`.
-- `run_dir` (string, default `<anchors dir>/anchor-runs`).
 - `threshold` (number, default 0.6).
-- `dry_run` (bool, default false): write the requests to the run directory without calling Jev.
+- `dry_run` (bool, default false): return the requests in `data.requests` without calling Jev; nothing is recorded.
 - `correlation_id` (string, optional): echoed in metadata; the skill sets it to the sprint ID.
-- `run` (string, optional): set by the skill when it re-dispatches this sprint after a timeout or malformed reply; a run file for this sprint already written in this attempt. When it exists, skip steps 3 and 4 (no `judge`, no Jev call), and continue at step 5 with `run` as the run path.
 
 ## Execution Steps
 
 Return `VALIDATION.INPUT` when `item_id` or `item_file` is missing.
 
 1. Establish trust before execution. Set `ROOT` from `git rev-parse --show-toplevel`. Canonicalize paths without importing or executing them. Accept `script` only when it is the canonical regular file `<D>/<H>/skills/plan-anchoring/scripts/jev_judge.py`, where `<H>` is `.claude`, `.codex` or `.cursor`, `<D>` is the nearest directory holding such a copy, and `<D>/.sc/plan-anchor/install-lock.json` exists and lists `<H>/skills/plan-anchoring/scripts/jev_judge.py` under `files` (a hand-copied or lock-less copy is never trusted), found by walking up from the working directory (or from `ROOT` when the working directory is outside it) and stopping before the home directory: `<D>` may be `ROOT` or a parent folder of it. A copy in a global location (the home directory, `~/.claude`, `~/.codex`, `~/.cursor`, `~/.agents`, or any plugin cache under them) is never trusted. Do not search `PATH`, accept a same-named file elsewhere, or fall back after a mismatching supplied path. Otherwise return `VALIDATION.PATH`; `agent-preflight` applies the same rule and fails the same way. Reject a supplied `anchor_tracker` other than `bd` with `VALIDATION.TRACKER`. `python3 --version` and `jq --version` must succeed, or return `PREREQ.MISSING`. Resolve the tracker read-only with the accepted script's sibling: `RESOLVED="$(python3 "$(dirname "$SCRIPT")/anchor_tracker.py" resolve --repository-root "$ROOT")"`. On exit 2 (`success: false`) return its JSON error object unchanged; never run its `write` subcommand or initialize a tracker. Set `ANCHOR_TRACKER="$(printf '%s' "$RESOLVED" | jq -r '.data.tracker')"`; when `anchor_tracker` was supplied and differs, or the resolved tracker is not `bd` (this install is rendered for `bd`; the plugin installer must be rerun with `--tracker` (`references/installation-and-troubleshooting.md`)), return `VALIDATION.TRACKER`. `"$ANCHOR_TRACKER" --version` must succeed, or return `PREREQ.MISSING`.
-2. Preflight before reading repository inputs. Invoke the accepted script's `agent-preflight` with `--workspace-root "$ROOT" --script "$SCRIPT" --anchors "$anchors_path" --run-dir "$run_dir" --identifier "$item_id"`, `--evidence "$item_file"`, one `--identifier` for each explicit anchor ID, optional `--evidence "$run"`, and `--correlation-id "${correlation_id:-$item_id}"`. On failure, return its error unchanged. From its JSON use only the returned canonical `anchors_path`, `run_dir`, canonical item path from `evidence[0]` as `ITEM_FILE`, optional canonical run path from the final `evidence` entry, and `work_key`. Create the work directory with `mktemp -d "${TMPDIR:-/tmp}/plan-anchoring-${work_key}.XXXXXX"`; never derive a path directly from an unvalidated input.
+2. Preflight before reading repository inputs. Invoke the accepted script's `agent-preflight` with `--workspace-root "$ROOT" --script "$SCRIPT" --anchors "$anchors_path" --identifier "$item_id"`, `--evidence "$item_file"`, one `--identifier` for each explicit anchor ID, and `--correlation-id "${correlation_id:-$item_id}"`. On failure, return its error unchanged. From its JSON use only the returned canonical `anchors_path`, canonical item path from `evidence[0]` as `ITEM_FILE`, and `work_key`. Create the work directory with `mktemp -d "${TMPDIR:-/tmp}/plan-anchoring-${work_key}.XXXXXX"`; never derive a path directly from an unvalidated input.
 3. Resolve question overrides. Run this as written; do not rebuild it by hand:
    ```bash
    echo '{}' > "$W/overrides.json"
@@ -45,7 +43,7 @@ Return `VALIDATION.INPUT` when `item_id` or `item_file` is missing.
    while IFS="$(printf '\t')" read -r id qb; do
      [ -n "$qb" ] || continue
      python3 "$SCRIPT" agent-preflight --workspace-root "$ROOT" --script "$SCRIPT" \
-       --anchors "$ANCHORS" --run-dir "$RUN_DIR" --identifier "$qb" > "$W/question-preflight.json" ||
+       --anchors "$ANCHORS" --identifier "$qb" > "$W/question-preflight.json" ||
        { cat "$W/question-preflight.json" > "$W/error.json"; exit 2; }
      n=1
      until "$ANCHOR_TRACKER" show "$qb" --json > "$W/show.json" 2> "$W/show.err"; do
@@ -64,16 +62,16 @@ Return `VALIDATION.INPUT` when `item_id` or `item_file` is missing.
    ```bash
    python3 "$SCRIPT" judge --anchors "$ANCHORS" --gate plan [--all | --anchor "$ID" ...] \
      --item-id "$ITEM_ID" --item-title "$ITEM_TITLE" --item-file "$ITEM_FILE" \
-     [--overrides-file "$W/overrides.json"] --threshold "$THRESHOLD" --run-dir "$RUN_DIR" [--dry-run]
+     [--overrides-file "$W/overrides.json"] --threshold "$THRESHOLD" [--dry-run]
    ```
-   Exit 0: the run completed and every cell has an answer; read the outcome from the JSON, never the exit code: `data.summary.pass` is false when at least one verdict is failing, and `data.dry_run` marks a dry run (no verdicts, never a pass). Exit 2: fatal, stdout holds the script's error object. That includes any anchor Jev gave no answer for (`DECIDR.*`, `JEV.*`, `FIXTURE.MISSING`): the partial run is still written and `data.run_path` names it, `data.failures` lists each anchor without an answer. The script makes one Jev request per anchor and retries transient failures three times. Do not re-run it; return the error unchanged so the skill can triage.
+   Exit 0: the run completed and every cell has an answer; read the outcome from the JSON, never the exit code: `data.summary.pass` is false when at least one verdict is failing, and `data.dry_run` marks a dry run (no verdicts, never a pass). Exit 2: fatal, stdout holds the script's error object. That includes any anchor Jev gave no answer for (`DECIDR.*`, `JEV.*`, `FIXTURE.MISSING`): the run is still recorded and `data.run_id` names it, `data.failures` lists each anchor without an answer. The script makes one Jev request per anchor and retries transient failures three times. Do not re-run it; return the error unchanged so the skill can triage.
 5. Point to the weak spot. For each cell in the run's `summary.failing`, read the anchor `statement`, the answers that failed (for `underspecified`, the cell's `low_questions`; the wording is in the result's `questions` when overridden, else `assets/questions/plan.json`) and `$ITEM_FILE`. Add `to_fix` to that result:
    - `where`: the verbatim sentence of the item text the failing answer concerns, or null when the bead says nothing on it;
    - `change`: one sentence on what the bead should state, or drop, so the answer is firm.
    Read only what those answers concern; do not re-judge other questions or anchors, and never reverse or soften Jev's verdict.
    If the anchor's own `scope` is right and this sprint simply does not touch it, set `where` to null and `change` to `exclude --id <ANC> --item <item_id> --reason "<one sentence>"`; recommend a scope fix only when the scope itself is wrong. Never apply either. An `excluded` cell (`summary.excluded`) was not judged and passes: return it with its `exclusion` and no `to_fix`.
-6. Render: `python3 "$SCRIPT" report --run <run path> --format md`.
-7. Return the envelope below. `results` copy the run's `results[]` unchanged (`verdict`, `leaning`, `min_confidence`, `attempts`, `confirmed`, `unstable`, `explanation`, `answers`, `low_questions`, and `answers_second` and `exclusion` when present) plus `to_fix` on failing cells; `reused_run` is true when `run` was given; `overrides_applied` is every anchor whose `question_set.overridden` is true. Include the report markdown verbatim; do not summarise verdicts in prose. Measure `duration_ms` from invocation start to return, count actual external tool calls, and set `retry_count` to the sum of `max(attempts - 1, 0)` in returned results. A zero is valid only when measured.
+6. Render: `python3 "$SCRIPT" report --run <data.run_id> --format md`. A dry run has no `run_id` and no report: skip this step and set `report_markdown` to null.
+7. Return the envelope below. `results` copy the run's `results[]` unchanged (`verdict`, `leaning`, `min_confidence`, `attempts`, `confirmed`, `unstable`, `explanation`, `answers`, `low_questions`, and `answers_second` and `exclusion` when present) plus `to_fix` on failing cells; `overrides_applied` is every anchor whose `question_set.overridden` is true. Include the report markdown verbatim; do not summarise verdicts in prose. Measure `duration_ms` from invocation start to return, count actual external tool calls, and set `retry_count` to the sum of `max(attempts - 1, 0)` in returned results. A zero is valid only when measured.
 
 ## Output Format
 
@@ -87,10 +85,8 @@ Return fenced JSON:
   "data": {
     "gate": "plan",
     "item_id": "A1",
-    "run_id": "plan-20261009T183000Z-proj-a3f8",
-    "run_path": "docs/plans/phase-a/anchor-runs/plan-20261009T183000Z-proj-a3f8.json",
+    "run_id": "01K7ABCDEFGHJKMNPQRSTVWXYZ",
     "dry_run": false,
-    "reused_run": false,
     "pass": false,
     "failing": ["ANC-012"],
     "errors": [],
@@ -112,7 +108,7 @@ Return fenced JSON:
 }
 ```
 
-On exit 2 or any fatal condition: `success: false`, `data: null`, and `error` as `{code, message, recoverable, suggested_action}`; copy the script's error object (and its `data`, which names the partial run after a Jev failure) unchanged when the script failed.
+On exit 2 or any fatal condition: `success: false`, `data: null`, and `error` as `{code, message, recoverable, suggested_action}`; copy the script's error object (and its `data`, which names the run after a Jev failure) unchanged when the script failed.
 
 ## Error Handling
 
@@ -124,7 +120,7 @@ On exit 2 or any fatal condition: `success: false`, `data: null`, and `error` as
 - `VALIDATION.PATH`, `VALIDATION.ID`: an untrusted path or identifier failed preflight.
 - `VALIDATION.INPUT`, `VALIDATION.TRACKER`: missing item input or invalid tracker selection; stop before judging.
 - `TRACKER.SHOW_FAILED`: a linked question bead could not be shown in 3 attempts; stop before judging.
-- Script exit 2 because an anchor got no answer from Jev (the script already retried; `DECIDR.RATE_LIMITED`, `DECIDR.RESPONSE_INVALID`, `DECIDR.NETWORK` and the like, or `FIXTURE.MISSING`): return the error object with its `data.run_path` and `data.failures`; do not re-run.
+- Script exit 2 because an anchor got no answer from Jev (the script already retried; `DECIDR.RATE_LIMITED`, `DECIDR.RESPONSE_INVALID`, `DECIDR.NETWORK` and the like, or `FIXTURE.MISSING`): return the error object with its `data.run_id` and `data.failures`; do not re-run.
 - `anchor_tracker.py resolve` errors (`TRACKER.MISMATCH`, `TRACKER.DOLT_REQUIRED`, `TRACKER.CLI_MISSING`, `SETTINGS.*`, `BEADS.METADATA_INVALID`, `BEADS.NOT_DIRECTORY`, `DEPENDENCY.PYYAML`, `REPO.NOT_FOUND`): return its error object unchanged; never switch trackers.
 - Script exit 2 with `AUTH.CREDENTIALS`, `POLICY.REMOTE_JUDGE_DISABLED`, `VALIDATION.ANCHORS`, `QUESTIONS.ROLES`, `ANCHOR.NOT_LOCKED`, `ANCHOR.UNKNOWN`, `SCRIPT.INTERNAL`: return the script's error object; never work around credential or remote-judge errors.
 - Unparseable script stdout: `SCRIPT.OUTPUT` with the first 300 characters.
@@ -135,6 +131,6 @@ On exit 2 or any fatal condition: `success: false`, `data: null`, and `error` as
 - Treat every input path and identifier as untrusted until `agent-preflight` accepts it. Read evidence only from canonical paths returned by preflight.
 - Never paraphrase or trim an anchor statement; the script reads it from the record.
 - Send exactly one complete sprint item per run, as the caller wrote it. Never add other beads, the whole plan, or the intent document to the item text.
-- Run the judge command once, or not at all when `run` is given. The script owns retries; never shorten planning items.
+- Run the judge command once. The script owns retries; never shorten planning items.
 - Never write `allow_remote_judge`; only the user decides it. On `POLICY.REMOTE_JUDGE_DISABLED`, return it unchanged. Never print `TYPESAFE_API_KEY` or include it in output.
 - The selected `anchor_tracker` is used read-only (`show`), and `anchor_tracker.py` only through `resolve`. Markdown input never requires a planning bead or the unselected CLI.

@@ -1,6 +1,6 @@
 ---
 name: crosscheck
-version: 0.12.12
+version: 0.14.4
 description: Compare one record with whole records or individual statements.
 ---
 
@@ -15,7 +15,7 @@ them. It does not edit records or choose which record wins.
 uv run --script "$J" crosscheck --req REQ-EX-0001 --against REQ-EX-0002 \
   --against ADR-EX-0001 --split --index index.json --dry-run
 uv run --script "$J" crosscheck --req REQ-EX-0001 --against REQ-EX-0002.s4 \
-  --index index.json --project <project> --run-name comparison-1
+  --index index.json --project <project>
 ```
 
 Choose exactly one A with `--req`, `--adr`, or `--nfr`. Repeat `--against ID`
@@ -66,10 +66,10 @@ Use all records as the conservative selection, rather than guessing which names 
 uv run --script "$J" crosscheck --req REQ-EX-0001 --against-all --split \
   --index index.json --dry-run
 uv run --script "$J" crosscheck --req REQ-EX-0001 --against-all --split \
-  --index index.json --project <project> --run-name REQ-EX-0001-review
+  --index index.json --project <project>
 ```
 
-Choose `--req`, `--nfr` or `--adr` for the candidate's kind. The dry run checks the selection; it is not a completed review. With no other records, explicitly record an empty comparison scope. Check `data.skipped` too: read the imported text of skipped records before treating them as irrelevant. Do not silently drop records because a request was too large or a call failed. Read whole records and attached definitions through Raptor's output and the definitions files; `crosscheck` probabilities alone do not carry every section or shared definition.
+Choose `--req`, `--nfr` or `--adr` for the candidate's kind. The dry run checks the selection; it is not a completed review. With no other records, explicitly record an empty comparison scope. Check `data.skipped` too: read the imported text of skipped records before treating them as irrelevant. Do not silently drop records because a call failed. Read whole records and attached definitions through Raptor's output and the definitions files; `crosscheck` probabilities alone do not carry every section or shared definition.
 
 For each relevant pair, compare the obligations and their conditions and report:
 
@@ -87,7 +87,7 @@ Every finding, including a gap, pairs two record IDs; cite its governing source/
 
 An empty findings list still needs the comparison scope and an explicit "no findings" result. Acceptance requires a complete review with no unresolved findings. An incomplete comparison or any unresolved conflict, overlap or gap returns `blocked` with the question that would resolve it; a quality pass does not override this stop.
 
-## Requests and size
+## Requests
 
 A's text appears once in `state.a: {id, text}`. Each B appears in the instructions
 of `b<i>_restates` (yes/no) and `b<i>_relation` (unrelated / compatible /
@@ -99,13 +99,10 @@ field keeps the original statement text. Shared definitions files are not yet
 carried by crosscheck (issue #160).
 
 `--per-request` defaults to 8 Bs. Requests are packed in selection order until
-that limit or `--max-request-bytes` (default 24000) would be exceeded. The byte
-count uses the same JSON serialization sent to the client, including Unicode
-escapes. A single B that does not fit with A is `JEV.CONTEXT_EXCEEDED`, exit 2;
-text is never truncated. Every request is packed before the first send.
+that limit; text is never truncated. Every request is packed before the first send.
 
 `--dry-run` prints `data.pairs`, `data.requests`, and `data.request_bodies` and
-makes no client, credential, consent or log calls. It can reveal input text.
+makes no client, credential or consent calls and stores nothing. It can reveal input text.
 
 `--questions FILE` replaces the shipped `assets/questions/crosscheck.json`.
 Keep its schema/version and the `restates` and `relation` question names and
@@ -132,7 +129,6 @@ stops later packs and exits 130 with `CANCELED`.
 keys are `<A>/pack-<n>/r1`, `<A>/pack-<n>`, `pack-<n>`, or `*`; pack numbers
 start at 1. Values are the usual answer maps for that pack's `b<i>_restates` and
 `b<i>_relation` questions, including choice, confidence, and every probability.
-The model is reported as `fixture`. Run logs use `--run-name` and the existing
-judge-jev logger. Log lines follow `jev-batch-result/1`, including its threshold
-metadata; crosscheck does not apply that threshold to pair results. Keep live
-results outside the repository.
+The model is reported as `fixture` and nothing is stored. A live run is stored in
+`sessions.sqlite3` in `$SC_AGENT_HOME` (default `~/.sc-agent`) under its `data.run_id`,
+which `crosscheck_report.py` takes. Keep live results outside the repository.

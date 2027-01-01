@@ -1,6 +1,6 @@
 ---
 name: implements
-version: 0.12.12
+version: 0.14.4
 description: Check that the code a record points to meets each statement and implements each Mermaid edge.
 ---
 
@@ -14,7 +14,7 @@ It is a review-time check, not documentation generation.
 uv run --script "$J" implements --adr ADR-EX-0003 --req REQ-EX-0009 \
   --index index.json --checkout urn:raptor:repo:example=../example --dry-run
 uv run --script "$J" implements --adr ADR-EX-0003 --index index.json \
-  --checkout urn:raptor:repo:example=../example --project <project> --run-name review-1
+  --checkout urn:raptor:repo:example=../example --project <project>
 ```
 
 **Code pointers come only from Raptor.** judge-jev reads the

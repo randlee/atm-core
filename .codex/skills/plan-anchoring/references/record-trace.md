@@ -1,7 +1,7 @@
 ---
 name: record-trace
-version: 0.16.1
-description: Judge REQ, ADR and NFR records against the locked anchors with Jev to find over-specification and conflicts; jev_judge.py trace writes the matrix, change_report.py --trace renders it.
+version: 0.18.1
+description: Judge REQ, ADR and NFR records against the locked anchors with Jev to find over-specification and conflicts; jev_judge.py trace records the matrix, change_report.py --trace renders it.
 ---
 
 # Record trace
@@ -15,8 +15,8 @@ After anchors are locked, to check REQ, ADR and NFR records against what the own
 ## Command
 
 ```
-python3 scripts/jev_judge.py trace --anchors <plan>/anchors.json --source <repo> [--source <repo> ...] [--raptor <checkout>] [--index <raptor-index.json> ...] [--ids ids.txt] [--no-provenance] [--history <checkout>] [--out-dir DIR] [--no-overlap] [--dry-run | --answers-file F] [--workers N]
-python3 scripts/change_report.py --trace DIR/trace-<UTC>.json [--annotations notes.json] [--out <folder>] [--guidance-url URL]
+python3 scripts/jev_judge.py trace --anchors <plan>/anchors.json --source <repo> [--source <repo> ...] [--raptor <checkout>] [--index <raptor-index.json> ...] [--ids ids.txt] [--no-provenance] [--history <checkout>] [--no-overlap] [--dry-run | --answers-file F] [--workers N]
+python3 scripts/change_report.py --trace <run_id> [--annotations notes.json] [--out <folder>] [--guidance-url URL]
 ```
 
 The report's folder, name, saved sources, index entry and wording follow `references/html-reporting-guidelines.md`.
@@ -69,7 +69,7 @@ Verify: re-run `trace` with overlap; the corrected pair must show no duplicate; 
 
 ## Outputs
 
-`<out-dir>/trace-<UTC>.json` (schema `plan-anchoring/trace/2`; default out-dir `<plan>/anchor-runs`): model, session ids, question digests, thresholds; per cell the answers, P(yes) and class; the Raptor revision and indexes, `not_served`; per record what Raptor serves; per anchor the whole anchor; `anchors_path` and `index` paths relative to `--repository-root` when inside it; `summary.per_anchor` counts, `records_with_no_relation`, `conflicts`; with overlap on, `overlap`, `summary.per_record` and `summary.fully_restated` (`overlap: null` when off).
+The run is stored in the session database; `data.run_id` names it. The report saves it as `<name>/sources/trace.json` (schema `plan-anchoring/trace/2`): model, session ids, question digests, thresholds; per cell the answers, P(yes) and class; the Raptor revision and indexes, `not_served`; per record what Raptor serves; per anchor the whole anchor; `anchors_path` and `index` paths relative to `--repository-root` when inside it; `summary.per_anchor` counts, `records_with_no_relation`, `conflicts`; with overlap on, `overlap`, `summary.per_record` and `summary.fully_restated` (`overlap: null` when off).
 
 **Provenance.** For every record in a red or yellow cell or duplicate (item and partner), `records[].provenance` is one `{statement_index, statement, provenance: {commit, date, summary}}` per statement: the oldest commit whose diff adds the statement's first 60 characters (`git log -S`, argument lists, no shell), in the `--source` repository, or for `--index` the `--history` checkout (default: `--repository-root`'s checkout). No repository or match: `provenance` null, `reason` says why. `--no-provenance` skips it. Mechanical (when text arrived, not who decided it); which side is stale is the reviewer's call.
 
@@ -81,13 +81,13 @@ The page is a records x anchors grid; every panel uses one layout (templates/tra
 
 Panel fields are declarative lists in `change_report.py`: `RECORD_FIELDS` and `ANCHOR_PANEL_FIELDS`, each `(label, dotted path)` in reading order. `field_blocks(obj, fields, keep)` renders one as headed blocks; `--fields path,...` keeps only some paths. This sole Raptor-to-HTML seam belongs in Raptor long term (a per-kind render method taking a field filter). When Raptor offers that, delete `field_blocks`, the field lists and `_texts`, and call Raptor.
 
-Errors (exit 2): `ANCHOR.NONE_LOCKED`, `DEPENDENCY.RAPTOR`, `RAPTOR.NO_INVENTORY`, `RAPTOR.IMPORT_FAILED`, `INPUT.MALFORMED` / `INPUT.EMPTY` / `VALIDATION.INPUT` for a bad Raptor index or duplicate ids, `FIXTURE.MISSING`, `POLICY.REMOTE_JUDGE_DISABLED`; `change_report.py --trace` reports a non-trace file as `TRACE.INVALID`.
+Errors (exit 2): `ANCHOR.NONE_LOCKED`, `DEPENDENCY.RAPTOR`, `RAPTOR.NO_INVENTORY`, `RAPTOR.IMPORT_FAILED`, `INPUT.MALFORMED` / `INPUT.EMPTY` / `VALIDATION.INPUT` for a bad Raptor index or duplicate ids, `FIXTURE.MISSING`, `POLICY.REMOTE_JUDGE_DISABLED`; `change_report.py --trace` reports a run_id without a finished trace as `RUNS.NONE`. `--dry-run` and `--answers-file` record no run, so they have no report.
 
 ## Interpretation
 
-The cleanup level (`aggressive`, `standard`, `conservative`; `references/record-cleanup.md`, Levels) sets how yellow cells and unanchored records are treated. Deletion is always the default; rewording is rare, with a stated justification.
+The cleanup level (`aggressive`, `standard`, `conservative`; `references/record-cleanup.md`, Levels) sets how yellow cells are treated. Deletion is always the default; rewording is rare, with a stated justification.
 
-- Red (conflicts): contradicts the owner. Resolve every conflict at every level, never by automatic cut, stating resolution and source of truth: cut the conflicting text (the anchor is the owner's word), reconcile the wording (justified), or, when the anchor is wrong, ask the owner to change it (a proposed anchor). Then re-trace.
+- Red (conflicts): contradicts the owner. Resolve every conflict at every level, stating resolution and source of truth: cut the conflicting text (the anchor is the owner's word), reconcile the wording (justified), or, when the anchor is wrong, ask the owner to change it (a proposed anchor). Then re-trace.
 - Yellow (exceeds): exceeds the anchor; highly suspect. Remedy per level (`references/record-cleanup.md` Levels). At `aggressive`, excess believed necessary goes to the owner as a one-line proposed anchor (record id, statement, why needed), deleted until anchored. A record left empty is deleted.
-- "Not covered by any anchor": treat per level (same Levels). A missing anchor is not a reason to delete, and existing is not a reason to keep.
-- Annotations are the anchor-cleanup-proposer's reading, with the git history it found; `jev_disputed: true` means it disagrees with Jev's class: read the record before acting.
+- "Not covered by any anchor": not a finding by itself; it needs no anchor and no code citation, and is proposed for deletion only when duplicated, conflicting with an anchor, or wrong.
+- Annotations are the anchor-cleanup-proposer's reading, with the git history it found; `jev_disputed: true` means it disagrees with Jev's class: read the record before acting. In record cleanup a dispute is not an outcome: the proposal is still the default deletion, marked `disputed` (`references/record-cleanup.md`).

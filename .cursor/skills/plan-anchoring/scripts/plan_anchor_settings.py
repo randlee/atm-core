@@ -29,8 +29,8 @@ Keys (all optional except ``schema_version``)
                       user decides it; record the answer with ``set``.
   plan_dir            the current phase's plan folder, relative to the folder
                       holding ``.sc/``, by convention ``docs/plans/phase-<id>``
-                      (for example ``docs/plans/phase-b``). ``anchors.json``,
-                      ``intent.md`` and ``anchor-runs/`` live there. Absent
+                      (for example ``docs/plans/phase-b``). ``anchors.json`` and
+                      ``intent.md`` live there. Absent
                       means nobody has named the current phase yet; ask the
                       user and record it with ``set``. Set it again when the
                       phase changes.
@@ -79,7 +79,7 @@ from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
 SCHEMA_VERSION = 1
 GIT_TIMEOUT_SECONDS = 30
 SETTINGS_RELPATH = ".sc/plan-anchor/settings.yaml"
-TRACKERS = ("bd",)
+TRACKERS = tuple("bd".split(","))
 ALLOWED_KEYS = ("schema_version", "anchor_tracker", "allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
 SETTABLE_KEYS = ("allow_remote_judge", "plan_dir", "reports_dir", "issue_url_template")
 REPORTS_DIR_DEFAULT = "site/reports/plan-anchor"
@@ -98,7 +98,7 @@ REMOTE_JUDGE_LINES = """\
 allow_remote_judge: {value}
 """
 PLAN_DIR_LINES = """\
-# plan_dir: the current phase's plan folder (anchors.json, intent.md, anchor-runs/). Set it again when the phase changes.
+# plan_dir: the current phase's plan folder (anchors.json, intent.md). Set it again when the phase changes.
 plan_dir: {value}
 """
 REPORTS_DIR_LINES = """\

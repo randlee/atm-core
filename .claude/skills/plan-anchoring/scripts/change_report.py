@@ -7,20 +7,22 @@ local files, git and the tracker; it never calls Jev.
 Inputs
   --anchors A          anchors.json now; the baseline is ``git show <baseline-rev>:<A>``
   --baseline-rev REV   the commit holding anchors.json before the round
-  --plan-dir P         the plan folder (default: the folder holding A); runs are read from P/anchor-runs
+  --plan-dir P         the plan folder (default: the folder holding A); its runs are read from the session database
+  --repo R             the repository of the runs, needed when several repositories have runs in the phase
   --gate plan|dev      which runs to read (default plan): ``<gate>-*.json``; dry and fixture runs are skipped
   --item ID            limit to these items (repeatable; default every item with a run)
   --fixture-checks F   ``check-fixtures`` outputs, oldest first (repeatable): first and last per anchor
   --tuning-result F    tournament ``result_vars.json`` files, oldest first (repeatable)
   --drift-file F       the drift review JSON (assets/schemas/drift-review.schema.json)
-  --trace T            instead of the above: render a `jev_judge.py trace` file T as DIR/<name>.html (default name:
-                       T's stem) with one panel per record, anchor and coloured cell in DIR/<name>/ (templates/trace-panel.xhtml.j2,
+  --trace RUN_ID       instead of the above: render a `jev_judge.py trace` run from the session database as
+                       DIR/<name>.html with one panel per record, anchor and coloured cell in DIR/<name>/ (templates/trace-panel.xhtml.j2,
                        page templates/trace-report.html.j2); --anchors and --baseline-rev are then not used
   --fields P,...       with --trace: show only these record/anchor field paths (RECORD_FIELDS, ANCHOR_PANEL_FIELDS)
   --proposals P        with --trace: record-cleanup proposals (references/record-cleanup.md) as numbered panels on a
                        third tab, "Proposed fixes", with the totals if all are approved, the cross-reference and
                        disagreements between proposals, the owner's decisions, dropped proposals, and the items with no
-                       proposal (data.uncovered)
+                       proposal (data.uncovered); a conflict cell or duplicate counts as covered only by a change that
+                       deletes text; the tab header shows conflicts and duplicate pairs -> deletions (data.deletions)
   --guidance-url U     with --trace: the Correcting duplicates link (default: the installed references/record-trace.md)
                        Every --trace report lists the red and yellow cells and duplicates with no annotation carrying git
                        history (data.unannotated_cells)
@@ -37,7 +39,8 @@ render of templates/change-report.html.j2, which receives only top-level arrays 
 the word-diff fragments are built here (escaped text inside <del>/<ins>).
 
 Output: one JSON envelope ``{success, data, error}`` on stdout. Exit 0 when the report was written, 2 with a
-typed error (VALIDATION.INPUT, SCRIPT.IO, GIT.BASELINE, DRIFT.INVALID, TRACE.INVALID, PROPOSALS.INVALID, DEPENDENCY.SC_COMPOSE, RENDER.FAILED,
+typed error (VALIDATION.INPUT, SCRIPT.IO, GIT.BASELINE, DRIFT.INVALID, RUNS.NONE, PROPOSALS.INVALID, PROPOSALS.NOT_READY,
+PROPOSALS.DROPPED_UNABSORBED, DEPENDENCY.SC_COMPOSE, RENDER.FAILED,
 SETTINGS.*, SCRIPT.INTERNAL), 130 on interrupt.
 """
 
@@ -58,18 +61,21 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
+from result import Err, JsonArgumentParser, Ok, Result, ToolError, UsageError, err, record_statements, run_main  # noqa: E402
 
 TRACKER = "bd"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES = SKILL_DIR / "templates"
 DRIFT_SCHEMA = "plan-anchoring/drift-review/1"
 REPORT_SCHEMA = "plan-anchoring/change-report/1"
-TRACE_SCHEMA = "plan-anchoring/trace/2"
 TRACE_QUESTION_ORDER = ("relates", "serves", "exceeds", "conflicts")
 TRACE_DETAIL = ("exceeds", "conflicts")
-SEVERITIES = ("material", "minor")
-FINDING_STATUSES = ("open", "fixed", "reverted", "owner_decision")
+DRIFT_REVIEW_SCHEMA = json.loads((SKILL_DIR / "assets" / "schemas" / "drift-review.schema.json").read_text(encoding="utf-8"))
+DRIFT_PROPERTIES = DRIFT_REVIEW_SCHEMA["properties"]
+DRIFT_ROW_PROPERTIES = {key: value["items"]["properties"] for key, value in DRIFT_PROPERTIES.items()
+                        if isinstance(value, dict) and value.get("type") == "array"}
+SEVERITIES = tuple(DRIFT_ROW_PROPERTIES["findings"]["severity"]["enum"])
+FINDING_STATUSES = tuple(DRIFT_ROW_PROPERTIES["findings"]["status"]["enum"])
 ANCHOR_FIELDS = ("statement", "scope", "status", "kind", "quote", "deterministic_check")
 ITEM_FIELDS = ("title", "description", "acceptance_criteria", "design")
 ERROR_EXIT = 2
@@ -181,18 +187,14 @@ def drift_problems(doc: Any) -> List[str]:
     if not isinstance(doc, dict):
         return ["the drift review must be a JSON object"]
     problems = []
-    known = {"schema", "reviewed_at", "compared", "findings", "acceptable_choices", "confirmations", "not_reviewed"}
+    known = set(DRIFT_PROPERTIES)
     problems += [f"unknown top-level key {k!r}" for k in sorted(set(doc) - known)]
     if doc.get("schema") != DRIFT_SCHEMA:
         problems.append(f"schema must be {DRIFT_SCHEMA!r}")
     for key in ("reviewed_at", "compared", "not_reviewed"):
         if key in doc and not isinstance(doc[key], str):
             problems.append(f"{key} must be a string")
-    shapes = {
-        "findings": ("id", "severity", "location", "what_changed", "authority", "suggested_fix", "status", "fix_note"),
-        "acceptable_choices": ("location", "note"),
-        "confirmations": ("area", "note"),
-    }
+    shapes = {key: tuple(properties) for key, properties in DRIFT_ROW_PROPERTIES.items()}
     for key, fields in shapes.items():
         rows = doc.get(key)
         if not isinstance(rows, list):
@@ -403,25 +405,27 @@ def score(run: dict) -> dict:
     }
 
 
-def load_runs(runs_dir: Path, gate: str, items: Sequence[str]) -> Result[Dict[str, List[dict]], ToolError]:
-    """Real runs of ``gate`` per item id, oldest first (dry and fixture runs skipped)."""
-    if not runs_dir.is_dir():
-        return err("SCRIPT.IO", f"{runs_dir} is not a folder", "Pass --plan-dir holding anchor-runs/.")
+def load_runs(repo: str, project: str, gate: str, items: Sequence[str], *, guessed: bool) -> Result[Dict[str, List[dict]], ToolError]:
+    """Finished `judge` runs of ``gate`` in one phase per item id, oldest first; ``repo`` is needed when several
+    repositories have runs in a phase of that name. A ``guessed`` phase without any run is an error."""
+    import anchor_store  # needs the sc-decidr wheel; --verify-repair does not
+
+    store = anchor_store.open_tables()
+    found = store if isinstance(store, Err) else anchor_store.load_runs(
+        store.value, command="judge", repos=(repo,) if repo else (), projects=(project,))
+    if isinstance(found, Err):
+        return err(found.error.code, found.error.message, found.error.action)
+    if guessed and not found.value:
+        return err("RUNS.NONE", f"no finished judge run found for phase {project!r}, a name guessed from the folder because anchors.json has no `plan`",
+                   "Add `plan`, the phase the runs were recorded under, to anchors.json.")
+    repos = sorted({r["repo"] for r in found.value})
+    if len(repos) > 1:
+        return err("VALIDATION.INPUT", f"phase {project!r} has runs in several repositories: {', '.join(repos)}", "Pass --repo with one of them.")
     grouped: Dict[str, List[dict]] = {}
-    for path in sorted(runs_dir.glob(f"{gate}-*.json")):
-        doc = read_json(path, "run")
-        if isinstance(doc, Err):
-            return doc
-        run = doc.value
-        if not isinstance(run, dict) or run.get("gate") != gate or run.get("dry_run") or run.get("fixture"):
-            continue
-        item = str((run.get("item") or {}).get("id") or "")
-        if item and (not items or item in items):
-            run["_path"] = path.as_posix()
+    for run in (anchor_store.judged_run(r) for r in found.value if "item" in r["summary"]):
+        item = run["item"]["id"]
+        if run["gate"] == gate and (not items or item in items):
             grouped.setdefault(item, []).append(run)
-    for runs in grouped.values():
-        runs.sort(key=lambda r: (when(r.get("created_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc),
-                                 r["_path"]))
     return Ok(grouped)
 
 
@@ -444,6 +448,13 @@ def _show(item: str, root: Path, run: Runner) -> Optional[dict]:
         return None
     doc = doc[0] if isinstance(doc, list) and doc else doc
     return doc if isinstance(doc, dict) and doc.get("id") == item else None
+
+
+def show_current_items(items: Sequence[str], root: Path, run: Runner) -> Dict[str, dict]:
+    """Current items are empty; item_text then reads each item alone."""
+    if not items:
+        return {}
+    return {}
 
 def tracker_before(item: str, at: Optional[datetime.datetime], root: Path, run: Runner) -> Optional[dict]:
     """The item as ``bd history`` recorded it at or before ``at``."""
@@ -474,10 +485,10 @@ def file_before(path: Path, at: Optional[datetime.datetime], root: Path, run: Ru
     return out if code == 0 else None
 
 
-def item_text(item: str, first: dict, root: Path, run: Runner) -> dict:
+def item_text(item: str, first: dict, root: Path, run: Runner, current_items: Optional[Dict[str, dict]] = None) -> dict:
     """Before and now for each changed item field, and where the text came from."""
     at = when(first.get("created_at"))
-    now = _show(item, root, run)
+    now = (current_items or {}).get(item) or _show(item, root, run)
     if now is not None:
         before = tracker_before(item, at, root, run)
         if before is None:
@@ -507,9 +518,23 @@ def item_text(item: str, first: dict, root: Path, run: Runner) -> dict:
     return {"source": source, "fields": fields, "note": ""}
 
 
-def item_unit(item: str, runs: List[dict], root: Path, run: Runner, template: Optional[str]) -> dict:
+def cached_tracker_history(run: Runner) -> Runner:
+    """Read each command at most once during a report."""
+    cached = {}
+
+    def read(argv: List[str], cwd: Path) -> Tuple[int, str, str]:
+        key = (str(cwd), tuple(argv))
+        if key not in cached:
+            cached[key] = run(argv, cwd)
+        return cached[key]
+
+    return read
+
+
+def item_unit(item: str, runs: List[dict], root: Path, run: Runner, template: Optional[str],
+              current_items: Optional[Dict[str, dict]] = None) -> dict:
     first, last = score(runs[0]), score(runs[-1])
-    text = item_text(item, runs[0], root, run)
+    text = item_text(item, runs[0], root, run, current_items)
     title = text.get("title") or str((runs[-1].get("item") or {}).get("title") or "") or item
     before_excluded = {x["anchor_id"] for x in first["excluded"]}
     return {
@@ -608,7 +633,7 @@ def find_sc_compose() -> Result[str, ToolError]:
     binary = shutil.which("sc-compose")
     if binary is None:
         return err("DEPENDENCY.SC_COMPOSE", "sc-compose is not on PATH; the report is rendered with it",
-                   "Install sc-compose 1.8.0 or newer and put it on PATH (references/installation-and-troubleshooting.md).")
+                   "Install sc-compose 1.10.1 or newer and put it on PATH (references/installation-and-troubleshooting.md).")
     return Ok(binary)
 
 
@@ -639,25 +664,16 @@ def overall_status(items: List[dict], drift: Optional[dict]) -> str:
 # ---------------------------------------------------------------- trace report
 
 
-def trace_problems(doc: Any) -> List[str]:
-    if not isinstance(doc, dict) or doc.get("schema") != TRACE_SCHEMA:
-        return [f"schema is not {TRACE_SCHEMA}"]
-    out = []
-    for key in ("anchors", "records", "cells"):
-        if not isinstance(doc.get(key), list):
-            out.append(f"{key} must be an array")
-    if out:
-        return out
-    anchors = {a.get("id") for a in doc["anchors"] if isinstance(a, dict)}
-    records = {r.get("id") for r in doc["records"] if isinstance(r, dict)}
-    for n, c in enumerate(doc["cells"], start=1):
-        if not isinstance(c, dict) or c.get("record") not in records or c.get("anchor") not in anchors or not isinstance(c.get("class"), str):
-            out.append(f"cell {n} must name a listed record and anchor and carry a class")
-        elif c["class"] not in ("none", "error") and not isinstance(c.get("p_yes"), dict):
-            out.append(f"cell {n} has no p_yes")
-    if doc.get("overlap") is not None and not isinstance(doc["overlap"], list):
-        out.append("overlap must be an array or null")
-    return out
+def load_trace(run_id: str) -> Result[dict, ToolError]:
+    """The trace document of one finished `trace` run, from the session database."""
+    import anchor_store
+
+    found = anchor_store.read_finished(run_id, "trace", answers=True, check=lambda run:
+        anchor_store.ClientError("RUNS.NONE", f"trace run {run_id!r} failed before it had a result",
+                                 action="Rerun `jev_judge.py trace`.") if "schema" not in run["summary"] else None)
+    if isinstance(found, Err):
+        return err(found.error.code, found.error.message, found.error.action)
+    return Ok(anchor_store.traced_run(found.value))
 
 
 # Which fields a panel shows, with human labels, in reading order: (label, dotted path[, style]). A client passes its own
@@ -697,15 +713,6 @@ def field_blocks(obj: dict, fields: Sequence[tuple], keep: Optional[set] = None)
     return out
 
 
-def statements(record: dict) -> List[str]:
-    """The record's obligation statements as Raptor serves them, the modal written as in the text (MUST, MUST NOT)."""
-    out = []
-    for x in (record.get("obligations") or {}).get("statements") or []:
-        modal, text = (MODALS.get(x.get("modal"), str(x.get("modal") or "")), str(x.get("text") or "")) if isinstance(x, dict) else ("", str(x))
-        out.append(text if not modal or modal in text else f"{modal} {text}")
-    return out
-
-
 def short_repo(record: dict) -> str:
     return str(record.get("repository", "")).replace("urn:raptor:repo:", "")
 
@@ -716,7 +723,7 @@ def _dump(value: Any) -> str:
 
 def trace_record_vars(record: dict, keep: Optional[set] = None) -> dict:
     raptor = record.get("raptor") or {}
-    blocks = field_blocks(dict(raptor, statements=statements(record)), RECORD_FIELDS, keep)
+    blocks = field_blocks(dict(raptor, statements=record_statements(record, MODALS)), RECORD_FIELDS, keep)
     blocks += [{"heading": "Raptor import problems", "items": [f"line {d.get('line', '')}: {d.get('message', '')}" for d in record["diagnostics"]],
                 "list": True}] if record.get("diagnostics") else []
     meta = [record.get("kind"), short_repo(record), raptor.get("status"), raptor.get("version") and f"version {raptor['version']}"]
@@ -803,7 +810,7 @@ def numbers(ns: Sequence[int]) -> str:
 
 
 def trace_cell_vars(c: dict, anchor: dict, record: dict, props: Sequence[int] = ()) -> dict:
-    note, cls, stm = c.get("annotation") or {}, c["class"], statements(record)
+    note, cls, stm = c.get("annotation") or {}, c["class"], record_statements(record, MODALS)
     blocks = [{"items": [f"Proposals: {numbers(props)}"]}] if props else []
     if cls in TRACE_DETAIL:
         what = ("Reviewer disputes Jev: " if note.get("jev_disputed") else "") + note.get("what", "")
@@ -865,6 +872,9 @@ PROPOSAL_KINDS = {"delete": "delete", "consolidate": "consolidate", "cut_excess"
                   "keep_with_reason": "keep with reason"}
 LEVELS = ("aggressive", "standard", "conservative")
 RESOLUTIONS = ("cut", "reconcile", "propose_anchor")
+# The only reasons an item may end without a proposal: its proposer failed or timed out (rerun before sending), or
+# the item is outside the statements Raptor served, so there is no text to cut.
+NOT_PROPOSED_CAUSES = ("failed", "not_served")
 DECISIONS = ("approved", "rejected", "changed")
 CODE_RE = re.compile(r"\S+:\S+(?: \S+:\S+)*")
 REPLY_HINT = "Reply e.g.: approve 1-5, reject 6, change 7 to: <text>"
@@ -875,20 +885,12 @@ def _norm(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def counted_statements(record: dict) -> List[str]:
-    """What a record's statement count counts, as the overlap step does: its statements, else an ADR's decision as one."""
-    listed = [x.get("text", "") if isinstance(x, dict) else str(x) for x in (record.get("obligations") or {}).get("statements") or []]
-    if listed:
-        return listed
-    decision = (record.get("raptor") or {}).get("decision")
-    text = decision.get("text") if isinstance(decision, dict) else decision
-    return [text] if text else []
-
-
 def statement_index(record: dict, text: str) -> Optional[int]:
     """Index of the record statement ``text`` quotes: the raw text or as the report shows it (modal written out)."""
     want = _norm(text)
-    for i, (raw, shown) in enumerate(zip(counted_statements(record), statements(record) or counted_statements(record))):
+    raw_statements = record_statements(record)
+    shown_statements = record_statements(record, MODALS)
+    for i, (raw, shown) in enumerate(zip(raw_statements, shown_statements or raw_statements)):
         if want in (_norm(raw), _norm(shown)):
             return i
     return None
@@ -900,7 +902,14 @@ def is_cut(before: str, after: str, ids: set) -> bool:
     return all(w in ids or w.lower() in words for w in WORD_RE.findall(after))
 
 
-def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owner_quotes: Sequence[str] = ()) -> List[str]:
+def deletes(c: dict, ids: set) -> bool:
+    """True when change ``c`` deletes text: a record delete, a statement delete, or a cut (``after`` is ``before`` minus words)."""
+    before, after = c.get("before"), c.get("after")
+    return before is None or after is None or (_norm(before) != _norm(after) and is_cut(before, after, ids))
+
+
+def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owner_quotes: Sequence[str] = (),
+                      anchor_texts: Sequence[str] = ()) -> List[str]:
     """Every way a proposals file breaks the small schema in references/record-cleanup.md (all listed, not the first)."""
     if not isinstance(doc, dict) or doc.get("schema") != PROPOSALS_SCHEMA or not isinstance(doc.get("proposals"), list):
         return [f"schema must be {PROPOSALS_SCHEMA} with a proposals array"]
@@ -910,13 +919,17 @@ def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owne
         out.append(f"level must be one of {', '.join(LEVELS)}: the level the owner passed or answered (references/record-cleanup.md, Levels)")
     skipped = doc.get("not_proposed", [])
     if not isinstance(skipped, list) or not all(isinstance(x, dict) and isinstance(x.get("slice"), str) and isinstance(x.get("reason"), str)
-                                                and _str_list(x.get("items", [])) for x in skipped):
-        out.append("not_proposed must be a list of {slice, reason, items (the keys of the slice)}")
+                                                and _str_list(x.get("items", [])) and x.get("cause") in NOT_PROPOSED_CAUSES
+                                                for x in skipped):
+        out.append("not_proposed must be a list of {slice, cause, reason, items (the keys of the slice)}, cause one of "
+                   f"{', '.join(NOT_PROPOSED_CAUSES)}: a disputed class is a disputed proposal, not a not_proposed entry")
+    count = len(doc["proposals"])
     dropped = doc.get("dropped", [])
     if not isinstance(dropped, list) or not all(isinstance(x, dict) and all(isinstance(x.get(k), str) for k in ("title", "correlation_id", "reason"))
-                                                for x in dropped):
-        out.append("dropped must be a list of {title, correlation_id, reason}")
-    count = len(doc["proposals"])
+                                                and _str_list(x.get("cells", [])) and _str_list(x.get("duplicates", []))
+                                                and ("into" not in x or _panel(x["into"], count)) for x in dropped):
+        out.append("dropped must be a list of {title, correlation_id, reason, cells, duplicates, into (optional proposal number)}")
+    statement_texts = [_norm(x) for r in records.values() for x in record_statements(r) + record_statements(r, MODALS)] + [_norm(x) for x in anchor_texts]
     approvals = doc.get("approvals")
     if approvals is not None:
         decisions = approvals.get("decisions") if isinstance(approvals, dict) else None
@@ -965,16 +978,28 @@ def proposal_problems(doc: Any, records: Dict[str, dict], no_relation: set, owne
         if not isinstance(changes, list):
             out.append(f"proposal {n}: changes must be an array")
             continue
+        disputed = p.get("disputed")
+        if disputed is not None:
+            quotes = disputed.get("quotes") if isinstance(disputed, dict) else None
+            if not isinstance(disputed, dict) or not isinstance(disputed.get("reason"), str) or not disputed["reason"].strip() \
+                    or not _str_list(quotes) or len(quotes) < 2 or not all(q.strip() for q in quotes):
+                out.append(f"proposal {n}: disputed must be " + "{reason, quotes}: why the proposer disputes Jev's class and "
+                           "both statements quoted exactly")
+            else:
+                for q in quotes:
+                    if not any(_norm(q) in x for x in statement_texts):
+                        out.append(f"proposal {n}: disputed quote “{_norm(q)}” is not a record statement or anchor text, quoted exactly")
+            ids = set(records)
+            if not changes or not all(isinstance(c, dict) and deletes(c, ids) for c in changes) \
+                    or not (p.get("cells") or p.get("duplicates")):
+                out.append(f"proposal {n}: a disputed proposal is the default deletion for the cells or duplicates it names "
+                           "(duplicate: delete one copy, keeps = the other; conflict: cut the conflicting clause)")
         has_anchor = isinstance(p.get("proposed_anchor"), str) and bool(p["proposed_anchor"].strip())
         resolution = p.get("resolution")
         if kind == "keep_with_reason":
             if changes:
                 out.append(f"proposal {n}: keep_with_reason changes nothing; move the changes to another proposal")
             covered = [r for r in recs if r in records and r not in no_relation]
-            evidence = CODE_RE.fullmatch(str(p.get("code") or "")) or str(src.get("quote") or "").strip()
-            if level == "aggressive" and not covered and not evidence:
-                out.append(f"proposal {n}: keep_with_reason at aggressive needs evidence that is not the proposer's prose: "
-                           "code (\"file:symbol\") or the owner's words in source.quote; otherwise the record is deleted")
             if covered and level == "aggressive":
                 out.append(f"proposal {n}: keep_with_reason is refused at aggressive for a record an anchor covers ({', '.join(covered)})")
             elif covered and not CODE_RE.fullmatch(str(p.get("code") or "")):
@@ -1054,17 +1079,58 @@ def proposal_cross(proposals: List[Tuple[int, dict]], records: Dict[str, dict]) 
     return xref, clashes
 
 
-def coverage(t: dict, proposals: List[Tuple[int, dict]], not_proposed: List[dict]) -> List[str]:
-    """Red and yellow cells, duplicates and unanchored records that end in neither a proposal nor a not_proposed entry."""
+def deletion_cover(t: dict, proposals: List[Tuple[int, dict]]) -> Tuple[Dict[str, bool], set]:
+    """Conflict cells and duplicates cleared by deletion: {key: by a disputed proposal}, and the wholly deleted records.
+    A key counts when a proposal names it and deletes text from its record (a cell's record; a duplicate's item or partner)."""
+    ids = {r["id"] for r in t["records"]}
+    deleted = {c["record"] for _, p in proposals for c in p.get("changes", []) if c.get("before") is None}
+    cover: Dict[str, bool] = {}
+    for _, p in proposals:
+        cut = {c["record"] for c in p.get("changes", []) if deletes(c, ids)}
+        for k in p.get("cells", []) + p.get("duplicates", []):
+            parts = k.split("/")
+            if set(parts[:1] if k in p.get("cells", []) else parts[:2]) & cut:
+                cover[k] = cover.get(k, False) or bool(p.get("disputed"))
+    return cover, deleted
+
+
+def coverage(t: dict, proposals: List[Tuple[int, dict]], not_proposed: List[dict]) -> Tuple[List[str], dict]:
+    """Items not covered, and the deletion counts for the tab header. A conflict cell or duplicate is covered only by a
+    change deleting text (references/record-cleanup.md); yellow cells by a proposal or a not_proposed entry. A record no
+    anchor covers is not a finding by itself."""
     listed = {k for _, p in proposals for k in p.get("cells", []) + p.get("duplicates", [])}
     listed |= {k for x in not_proposed for k in x.get("items", [])}
-    named = {r for _, p in proposals for r in p.get("records", [])}
-    deleted = {c["record"] for _, p in proposals for c in p.get("changes", []) if c.get("before") is None}
-    out = [f"{c['record']}/{c['anchor']}" for c in t["cells"]
-           if c["class"] in TRACE_DETAIL and f"{c['record']}/{c['anchor']}" not in listed and c["record"] not in deleted]
-    out += [dup_key(o) for o in t.get("overlap") or [] if o.get("class") == "duplicate" and dup_key(o) not in listed
-            and not {o["item"], o["partner"]} & deleted]
-    out += [r for r in (t.get("summary") or {}).get("records_with_no_relation") or [] if r not in named and r not in listed]
+    cover, deleted = deletion_cover(t, proposals)
+    conflicts = [f"{c['record']}/{c['anchor']}" for c in t["cells"] if c["class"] == "conflicts"]
+    dups = [dup_key(o) for o in t.get("overlap") or [] if o.get("class") == "duplicate"]
+    by_key = {dup_key(o): o for o in t.get("overlap") or []}
+    gone = {k for k in conflicts if k.split("/")[0] in deleted} | {k for k in dups if {by_key[k]["item"], by_key[k]["partner"]} & deleted}
+    out = [k for k in conflicts if k not in cover and k not in gone]
+    out += [f"{c['record']}/{c['anchor']}" for c in t["cells"]
+            if c["class"] == "exceeds" and f"{c['record']}/{c['anchor']}" not in listed and c["record"] not in deleted]
+    out += [k for k in dups if k not in cover and k not in gone]
+    stats = {}
+    for name, keys in (("conflicts", conflicts), ("duplicates", dups)):
+        stats[name] = len(keys)
+        stats[f"{name}_deleted"] = sum(1 for k in keys if k in cover or k in gone)
+        stats[f"{name}_disputed"] = sum(1 for k in keys if cover.get(k))
+    return out, stats
+
+
+def unabsorbed(dropped: List[dict], proposals: List[Tuple[int, dict]]) -> List[str]:
+    """Each dropped proposal whose cells or duplicates the proposal that absorbed it (``into``, else the first number in
+    ``reason``) does not name: '<title> (<correlation_id>) into <n>: missing <keys>'."""
+    out = []
+    for x in dropped:
+        keys = x.get("cells", []) + x.get("duplicates", [])
+        if not keys:
+            continue
+        found = re.search(r"\d+", x["reason"])
+        n = x.get("into", int(found.group()) if found else None)
+        held = set(proposals[n - 1][1].get("cells", []) + proposals[n - 1][1].get("duplicates", [])) if n and 1 <= n <= len(proposals) else set()
+        missing = [k for k in keys if k not in held]
+        if missing:
+            out.append(f"{x['title']} ({x['correlation_id']}) into {n or 'no proposal named'}: missing {', '.join(missing)}")
     return out
 
 
@@ -1085,7 +1151,7 @@ def proposal_effect(proposals: List[dict], t: dict, records: Dict[str, dict]) ->
                 cut.setdefault(rid, set()).add(i)
         cells_keys |= set(p.get("cells", []))
         dup_keys |= set(p.get("duplicates", []))
-    counts = {rid: len(counted_statements(r)) for rid, r in records.items()}
+    counts = {rid: len(record_statements(r)) for rid, r in records.items()}
     deleted |= {rid for rid, gone in cut.items() if counts[rid] and len(gone) >= counts[rid]}  # a record left empty is deleted
     after = sum(n - len(cut.get(rid, ())) for rid, n in counts.items() if rid not in deleted)
     dups = [o for o in t.get("overlap") or [] if o.get("class") == "duplicate"]
@@ -1138,7 +1204,7 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
     for c in p.get("changes", []):
         rid, before, after = c["record"], c.get("before"), c.get("after")
         if before is None:
-            changes.append(f"Delete record {rid} ({len(counted_statements(records[rid]))} statements).")
+            changes.append(f"Delete record {rid} ({len(record_statements(records[rid]))} statements).")
         elif after is None:
             changes.append(f"Delete from {rid}: “{_norm(before)}”")
         elif is_cut(before, after, set(records)):
@@ -1169,6 +1235,9 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
         blocks.insert(2, {"heading": "Clears", "items": [x["text"] for x in clears], "links": clears})
     if reworded:
         blocks.insert(2, {"heading": "Rewording (rare; justified)", "items": reworded, "list": len(reworded) > 1})
+    if p.get("disputed"):
+        blocks.insert(0, {"heading": "Disputed by proposer", "list": True,
+                          "items": [p["disputed"]["reason"], *(f"“{_norm(q)}”" for q in p["disputed"]["quotes"])]})
     if decision:
         blocks.insert(0, {"heading": "Owner decision", "items": [decision["status"] + (f": {decision['text']}" if decision.get("text") else "")]})
     if xref:
@@ -1178,7 +1247,7 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
     warnings = list(warnings) + list(clashes)
     if warnings:
         blocks.append({"heading": "Check before approving", "items": warnings, "list": True})
-    title, subtitle = f"{n}. {p['title']}", f"Wave {p['wave']} · {PROPOSAL_KINDS[p['kind']]}"
+    title, subtitle = f"{n}. {p['title']}", f"Wave {p['wave']} · {PROPOSAL_KINDS[p['kind']]}" + (" · disputed by proposer" if p.get("disputed") else "")
     context = [title, subtitle, *[b["items"][0] if not b.get("heading") and len(b["items"]) == 1
                                   else f"{b['heading']}: {b['items'][0]}" if len(b["items"]) == 1
                                   else "\n".join([f"{b['heading']}:", *(f"- {x}" for x in b["items"])]) for b in blocks]]
@@ -1187,15 +1256,12 @@ def proposal_vars(n: int, p: dict, t: dict, records: Dict[str, dict], xref: Sequ
 
 
 def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError]:
-    """Render a trace file: a records x anchors grid page and one panel per coloured cell."""
-    doc = read_json(Path(args.trace), "trace file")
-    if isinstance(doc, Err):
-        return doc
-    problems = trace_problems(doc.value)
-    if problems:
-        return err("TRACE.INVALID", f"{args.trace} is not a usable trace file: " + "; ".join(problems[:5]),
-                   "Pass a file written by `jev_judge.py trace`.")
-    t = doc.value
+    """Render a trace run: a records x anchors grid page and one panel per coloured cell."""
+    loaded = load_trace(args.trace)
+    if isinstance(loaded, Err):
+        return loaded
+    t = loaded.value
+    snapshot = json.loads(json.dumps(t))  # before the annotations are merged into t
     subject = Path(str(t.get("anchors_path") or "")).parent.name or "records"
     where = report_location(args, "cleanup" if args.proposals else "trace", subject, place_warnings := [])
     if isinstance(where, Err):
@@ -1220,7 +1286,8 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
         if isinstance(loaded, Err):
             return loaded
         no_relation = set((t.get("summary") or {}).get("records_with_no_relation") or [])
-        problems = proposal_problems(loaded.value, records, no_relation, [str(a.get("quote") or "") for a in t["anchors"]])
+        problems = proposal_problems(loaded.value, records, no_relation, [str(a.get("quote") or "") for a in t["anchors"]],
+                                     [str(a.get(k) or "") for a in t["anchors"] for k in ("statement", "quote")])
         if problems:
             return err("PROPOSALS.INVALID", f"{args.proposals} breaks the proposals schema: " + "; ".join(problems[:5]),
                        "Fix every problem in data.problems (references/record-cleanup.md, Proposals file) and rerun.",
@@ -1301,11 +1368,12 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
                 return text
             prop_sections.append(text.value)
             prop_panels.append(target.as_posix())
-        uncovered = None
+        uncovered, deletions, lost = None, None, []
         if proposals is not None:
             totals, warnings = proposal_effect(proposals, t, records)
             warnings += [x for _, _, x in clashes]
-            uncovered = coverage(t, proposals, not_proposed)
+            uncovered, deletions = coverage(t, proposals, not_proposed)
+            lost = unabsorbed(dropped, proposals)
         warnings = place_warnings + note_warnings + warnings
         gaps = [(f"{c['record']}/{c['anchor']}", f"{c['record']} × {c['anchor']} ({c['class']})", dom_id("cell", f"{c['record']}-{c['anchor']}"))
                 for c in t["cells"] if c["class"] in TRACE_DETAIL and not annotated(c.get("annotation"))]
@@ -1316,8 +1384,9 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
         if proposals is not None:
             disagree = [x for _, _, x in clashes]
             for n_, what in ((len(gaps), "red cells, yellow cells or duplicates have no annotation with git history"),
-                             (len(uncovered or []), "items end in neither a proposal nor a not_proposed entry"),
-                             (len(disagree), "pairs of proposals disagree")):
+                             (len(uncovered or []), "items are not covered (conflicts and duplicates need a deleting proposal)"),
+                             (len(disagree), "pairs of proposals disagree"),
+                             (len(lost), "dropped proposals left cells or duplicates out of the proposal that absorbed them")):
                 if n_:
                     not_ready.append(f"{n_} {what}")
         per_anchor = (t.get("summary") or {}).get("per_anchor") or {}
@@ -1357,13 +1426,19 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
                  "uncovered": uncovered or [], "dropped": [f"{x['title']} ({x['correlation_id']}): {x['reason']}" for x in dropped],
                  "owner_reply": (approvals or {}).get("reply", ""),
                  "not_ready": not_ready, "draft": "yes" if args.draft else "",
-                 "not_proposed": [f"{x['slice']}: {x['reason']}" for x in not_proposed]}
+                 "not_proposed": [f"{x['slice']} ({x['cause']}): {x['reason']}" for x in not_proposed],
+                 "dropped_unabsorbed": lost,
+                 "deletion_lines": [] if deletions is None else [
+                     f"Conflicts {deletions['conflicts']} → deletions {deletions['conflicts_deleted']}"
+                     f" (disputed by proposer {deletions['conflicts_disputed']})",
+                     f"Duplicate pairs {deletions['duplicates']} → deletions {deletions['duplicates_deleted']}"
+                     f" (disputed by proposer {deletions['duplicates_disputed']})"]}
         page = out / f"{name}.html"
         rendered = render(binary.value, "trace-report.html.j2", shell, page, scratch, run)
         if isinstance(rendered, Err):
             return rendered
     # The trace holds every record as Raptor served it (the record snapshot) and each statement's git provenance.
-    sources = save_sources(panels_dir, [("trace.json", Path(args.trace))]
+    sources = save_sources(panels_dir, [("trace.json", snapshot)]
                            + ([("proposals.json", Path(args.proposals))] if args.proposals else [])
                            + ([("annotations.json", Path(args.annotations))] if args.annotations else []))
     if isinstance(sources, Err):
@@ -1373,7 +1448,11 @@ def build_trace(args: argparse.Namespace, run: Runner) -> Result[dict, ToolError
                "records": len(t["records"]), "anchors": len(t["anchors"]),
                "proposals": None if proposals is None else len(proposals), "proposal_panels": prop_panels, "totals": totals,
                "warnings": warnings, "level": level or None, "not_proposed": not_proposed, "unannotated_cells": unannotated,
-               "uncovered": uncovered, "dropped": dropped, "approvals": approvals}
+               "uncovered": uncovered, "dropped": dropped, "approvals": approvals, "deletions": deletions, "dropped_unabsorbed": lost}
+    if lost and not args.draft:
+        return err("PROPOSALS.DROPPED_UNABSORBED", "dropped proposals whose cells or duplicates the absorbing proposal does not name: "
+                   + "; ".join(lost), "Add each missing key to the proposal the dropped one's reason names (references/record-cleanup.md, "
+                   "Diagnose step 5) and rerun.", data=data)
     if not_ready and not args.draft:
         return err("PROPOSALS.NOT_READY", "the record-cleanup report is not ready for the owner: " + "; ".join(not_ready),
                    "Fill every gap the page's banner lists (references/record-cleanup.md, Diagnose) and rerun; --draft renders "
@@ -1462,7 +1541,7 @@ def index_statements(doc: Any) -> Dict[str, List[Tuple[str, str]]]:
     out = {}
     for r in (doc.get("requirements") or []) if isinstance(doc, dict) else []:
         listed = (r.get("requirement_statement") or {}).get("statements") or []
-        out[r["id"]] = [(_norm(x.get("text")), _norm(statements({"obligations": {"statements": [x]}})[0])) for x in listed if isinstance(x, dict)]
+        out[r["id"]] = [(_norm(x.get("text")), _norm(record_statements({"obligations": {"statements": [x]}}, MODALS)[0])) for x in listed if isinstance(x, dict)]
     for r in (doc.get("decisions") or []) if isinstance(doc, dict) else []:
         d = r.get("decision")
         text = _norm(d.get("text") if isinstance(d, dict) else d)
@@ -1567,10 +1646,10 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
     if args.trace:
         return build_trace(args, run)
     if args.proposals or args.annotations or args.draft:
-        return err("VALIDATION.INPUT", "--proposals, --annotations and --draft need --trace", "Pass --trace <trace.json> with them.")
+        return err("VALIDATION.INPUT", "--proposals, --annotations and --draft need --trace", "Pass --trace <run_id> with them.")
     if not args.anchors or not args.baseline_rev:
         return err("VALIDATION.INPUT", "--anchors and --baseline-rev are required (or pass --trace)",
-                   "Pass --anchors <anchors.json> --baseline-rev <rev>, or --trace <trace.json>.")
+                   "Pass --anchors <anchors.json> --baseline-rev <rev>, or --trace <run_id>.")
     anchors = Path(args.anchors)
     if not anchors.is_file():
         return err("SCRIPT.IO", f"anchors file {anchors} does not exist", "Pass --anchors naming anchors.json.")
@@ -1610,7 +1689,9 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
         if isinstance(loaded, Err):
             return loaded
         drift = loaded.value
-    runs = load_runs(plan_dir / "anchor-runs", args.gate, args.item)
+    named = (now_doc.value or {}).get("plan")
+    plan = str(named or plan_dir.name)
+    runs = load_runs(args.repo, plan, args.gate, args.item, guessed=not named)
     if isinstance(runs, Err):
         return runs
     warnings = place_warnings + [f"no {args.gate} run found for item {i}" for i in args.item if i not in runs.value]
@@ -1618,7 +1699,10 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
     old, new = by_id(old_doc.value), by_id(now_doc.value)
     anchor_units = [anchor_unit(a, old.get(a, {}), new.get(a, {}), checks.value, tuning.value, template.value)
                     for a in select_anchors(old, new)]
-    items = [item_unit(i, runs.value[i], root.value, run, template.value) for i in sorted(runs.value, key=natural)]
+    history = cached_tracker_history(run)
+    item_ids = sorted(runs.value, key=natural)
+    current = show_current_items(item_ids, root.value, history)
+    items = [item_unit(i, runs.value[i], root.value, history, template.value, current) for i in item_ids]
     warnings += [f"{u['id']}: {u['text_note']}" for u in items if u["text_note"]]
 
     panels_dir = out / args.name
@@ -1626,7 +1710,6 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
         panels_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return err("SCRIPT.IO", f"could not create {panels_dir}: {exc}", "Pass a writable --out folder.")
-    plan = str((now_doc.value or {}).get("plan") or plan_dir.name)
     code, head, _ = run(["git", "rev-parse", "--short", "HEAD"], root.value)
     commit = head.strip() if code == 0 else "unknown"
     generated = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -1707,7 +1790,7 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
     files += [(f"drift-review.json", Path(args.drift_file))] if args.drift_file else []
     files += [(f"fixture-checks-{n}.json", Path(x)) for n, x in enumerate(args.fixture_checks, start=1)]
     files += [(f"tuning-result-{n}.json", Path(x)) for n, x in enumerate(args.tuning_result, start=1)]
-    files += [(Path(r["_path"]).name, Path(r["_path"])) for rs in runs.value.values() for r in rs]
+    files += [(f"{r['run_id']}.json", r) for rs in runs.value.values() for r in rs]
     sources = save_sources(panels_dir, files)
     if isinstance(sources, Err):
         return sources
@@ -1722,21 +1805,12 @@ def build(args: argparse.Namespace, run: Runner = run_command) -> Result[dict, T
 # ---------------------------------------------------------------- CLI
 
 
-class _UsageError(Exception):
-    pass
-
-
-class _JsonArgumentParser(argparse.ArgumentParser):
-    def error(self, message):  # argparse hook; never returns
-        raise _UsageError(f"{self.prog}: {message}")
-
-
 def _parser() -> argparse.ArgumentParser:
-    p = _JsonArgumentParser(prog="change_report.py", description=__doc__,
+    p = JsonArgumentParser(prog="change_report.py", description=__doc__,
                             formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--anchors", default="", help="anchors.json now (required unless --trace)")
     p.add_argument("--baseline-rev", default="", help="git revision holding anchors.json before the round (required unless --trace)")
-    p.add_argument("--trace", default="", help="render this `jev_judge.py trace` file instead of a change report")
+    p.add_argument("--trace", default="", help="the run_id `jev_judge.py trace` printed: render that trace instead of a change report")
     p.add_argument("--proposals", default="", help="with --trace: record-cleanup proposals JSON shown on the Proposed fixes tab")
     p.add_argument("--verify-repair", action="store_true", help="check a wave's repair against the owner's approvals: "
                    "--proposals P --before <Raptor index> --after <Raptor index> [--quality-edits Q]")
@@ -1751,8 +1825,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--guidance-url", default="", help="with --trace: where the Duplicates rows link for Correcting duplicates "
                    "(default: the installed references/record-trace.md)")
     p.add_argument("--fields", default="", help="with --trace: comma-separated field paths record and anchor panels show (default all listed)")
-    p.add_argument("--plan-dir", default="", help="plan folder holding anchor-runs/ (default: the folder holding --anchors)")
+    p.add_argument("--plan-dir", default="", help="plan folder that names the report (default: the folder holding --anchors)")
     p.add_argument("--gate", choices=("plan", "dev"), default="plan")
+    p.add_argument("--repo", default="", help="the repository of the runs, as the runs name it; needed when several have runs in this phase")
     p.add_argument("--item", action="append", default=[], help="plan item id; repeatable (default: every item with a run)")
     p.add_argument("--fixture-checks", action="append", default=[], metavar="FILE",
                    help="check-fixtures JSON output, oldest first; repeatable")
@@ -1775,7 +1850,7 @@ def _print(envelope: dict) -> None:
 def main(argv: Optional[list] = None, run: Runner = run_command) -> int:
     try:
         args = _parser().parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         _print({"success": False, "data": None, "error": ToolError(
             "VALIDATION.INPUT", str(exc), "Run 'change_report.py --help' for the accepted arguments.").to_json()})
         return ERROR_EXIT

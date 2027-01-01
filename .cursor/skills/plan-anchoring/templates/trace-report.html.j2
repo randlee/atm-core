@@ -29,6 +29,8 @@ defaults:
   proposal_warnings: []
   level: ""
   not_proposed: []
+  deletion_lines: []
+  dropped_unabsorbed: []
   unannotated_cells: []
   possible_rows: []
   uncovered: []
@@ -194,6 +196,9 @@ defaults:
     <div class="tab-body" id="tab-prop" hidden>
 {% if proposals_run %}
       <p class="statement">Cleanup level: {{ level | e }}</p>
+{% for line in deletion_lines %}
+      <p class="statement">{{ line | e }}</p>
+{% endfor %}
       <p class="statement">{{ reply_hint | e }}</p>
       <h3>If all are approved</h3>
       <table>
@@ -227,9 +232,17 @@ defaults:
 {% endif %}
 {% if uncovered %}
       <h3>Not covered by a proposal ({{ uncovered | length }})</h3>
-      <p class="small">Each must end in a proposal or a not_proposed entry; nothing is kept by omission.</p>
+      <p class="small">Each conflict cell and duplicate must end in a proposal that deletes text (disputed or not); other items in a proposal or a not_proposed entry. Nothing is kept by omission.</p>
       <ul>
 {% for x in uncovered %}
+        <li>{{ x | e }}</li>
+{% endfor %}
+      </ul>
+{% endif %}
+{% if dropped_unabsorbed %}
+      <h3>Dropped proposals whose items the absorbing proposal does not name ({{ dropped_unabsorbed | length }})</h3>
+      <ul>
+{% for x in dropped_unabsorbed %}
         <li>{{ x | e }}</li>
 {% endfor %}
       </ul>
@@ -244,7 +257,7 @@ defaults:
 {% endif %}
 {% if not_proposed %}
       <h3>Not proposed</h3>
-      <p class="small">Nothing was proposed for these items; each line gives the reason (a proposer failed or timed out, or the proposer disputes Jev's class).</p>
+      <p class="small">Nothing was proposed for these items; each line gives the reason (failed: the proposer failed or timed out, rerun it; not_served: the item is outside the statements Raptor served, so no text can be cut).</p>
       <ul>
 {% for x in not_proposed %}
         <li>{{ x | e }}</li>

@@ -172,7 +172,7 @@ class EcosystemPinTests(unittest.TestCase):
                     return_value=subprocess.CompletedProcess(
                         args=["/usr/bin/tool", "--version"],
                         returncode=0,
-                        stdout="sc-compose 1.9.0\n",
+                        stdout="sc-compose 1.10.1\n",
                         stderr="",
                     ),
                 ),
@@ -273,7 +273,7 @@ class EcosystemPinTests(unittest.TestCase):
                     return_value=subprocess.CompletedProcess(
                         args=["/usr/bin/tool", "--version"],
                         returncode=0,
-                        stdout="sc-compose 1.9.0\n",
+                        stdout="sc-compose 1.10.1\n",
                         stderr="",
                     ),
                 ),
@@ -307,7 +307,7 @@ class EcosystemPinTests(unittest.TestCase):
         self.assertFalse(accepted)
         self.assertEqual(len(findings), 1)
         self.assertIn("below the bootstrap minimum", findings[0].summary)
-        self.assertIn("required >= 1.9.0", findings[0].detail)
+        self.assertIn("required >= 1.10.1", findings[0].detail)
 
     def test_release_preflight_accepts_sc_compose_above_the_minimum(self) -> None:
         findings: list[VALIDATE_RELEASE.Finding] = []
@@ -336,7 +336,7 @@ class EcosystemPinTests(unittest.TestCase):
             return_value=subprocess.CompletedProcess(
                 args=["sc-compose", "--version"],
                 returncode=0,
-                stdout="sc-compose 1.9.0rc1\n",
+                stdout="sc-compose 1.10.1rc1\n",
                 stderr="",
             ),
         ):
@@ -346,7 +346,7 @@ class EcosystemPinTests(unittest.TestCase):
 
         self.assertFalse(accepted)
         self.assertEqual(len(findings), 1)
-        self.assertIn("required >= 1.9.0", findings[0].detail)
+        self.assertIn("required >= 1.10.1", findings[0].detail)
 
     def test_pin_rewriters_reject_ambiguous_two_match_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
