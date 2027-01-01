@@ -11,6 +11,8 @@ use atm_runtime_test_support::open_sqlite_boundary;
 use clap::Args;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::composition::{
@@ -125,6 +127,18 @@ impl DoctorCommand {
                 }
             }
         }
+        for finding in &local_report.findings {
+            if finding.code == atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND
+                && !report.findings.iter().any(|item| item.code == finding.code)
+            {
+                report.findings.push(finding.clone());
+                report.summary.warning_count += 1;
+                if report.summary.status == doctor::DoctorStatus::Healthy {
+                    report.summary.status = doctor::DoctorStatus::Warning;
+                    report.summary.message = "ATM doctor completed with warnings".to_owned();
+                }
+            }
+        }
         append_pane_alias_mismatches(&mut report, &query);
         Ok(report)
     }
@@ -135,6 +149,21 @@ impl DoctorCommand {
         home_dir: std::path::PathBuf,
         current_dir: std::path::PathBuf,
     ) -> Result<atm_core::doctor::DoctorReport> {
+        self.execute_direct_local_with_path(
+            observability,
+            home_dir,
+            current_dir,
+            std::env::var_os("PATH").as_deref(),
+        )
+    }
+
+    fn execute_direct_local_with_path(
+        &self,
+        observability: &CliObservability,
+        home_dir: PathBuf,
+        current_dir: PathBuf,
+        search_path: Option<&std::ffi::OsStr>,
+    ) -> Result<atm_core::doctor::DoctorReport> {
         let query = self.build_query(home_dir.clone(), current_dir)?;
         #[cfg(not(test))]
         let runtime = assemble_default_runtime()?;
@@ -142,11 +171,13 @@ impl DoctorCommand {
         let runtime = open_sqlite_boundary(home_dir.join(".atm").join("db").join("mail.db"))?;
         let (peer_config, peer_findings) =
             doctor::peer_config_doctor_report(runtime.peer_config_store().as_ref());
+        let mut ports = runtime.doctor_ports.clone();
+        ports.codex_binary_probe = probe_codex_binary(&home_dir, search_path)?;
         doctor::run_doctor_with_runtime_ports(
             query,
             observability,
             &runtime.service_runtime,
-            &runtime.doctor_ports,
+            &ports,
             Some(DaemonRuntimeDoctorReport {
                 findings: peer_findings,
                 peer_config: Some(peer_config),
@@ -154,6 +185,52 @@ impl DoctorCommand {
         )
         .map_err(anyhow::Error::from)
     }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub(crate) fn probe_codex_binary(
+    home: &Path,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Result<doctor::CodexBinaryProbe> {
+    let config_path = home.join(".atm.toml");
+    let document = match std::fs::read_to_string(config_path) {
+        Ok(document) => document,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let config = atm_core::DirectSessionConfig::parse(&document)?;
+    let (found, searched) = if let Some(binary) = config.codex_binary {
+        (is_executable_file(&binary), binary.display().to_string())
+    } else {
+        let binary = if cfg!(windows) { "codex.exe" } else { "codex" };
+        (
+            search_path.is_some_and(|path| {
+                std::env::split_paths(path).any(|dir| is_executable_file(&dir.join(binary)))
+            }),
+            "PATH".to_owned(),
+        )
+    };
+    Ok(if found {
+        doctor::CodexBinaryProbe::Found
+    } else {
+        doctor::CodexBinaryProbe::NotFound { searched }
+    })
 }
 
 /// The only Rust reader of rmux pane aliases. The values remain rmux/spawner
@@ -267,6 +344,8 @@ fn pane_alias_mismatches(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     use atm_core::test_support::EnvGuard;
     use clap::{Parser, error::ErrorKind};
@@ -280,6 +359,65 @@ mod tests {
     struct DoctorCli {
         #[command(flatten)]
         doctor: DoctorCommand,
+    }
+
+    #[test]
+    fn doctor_reports_codex_binary_probe_sources() {
+        let (_root, home, cwd) = test_paths();
+        std::fs::create_dir_all(home.join(".atm/db")).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let command = DoctorCommand {
+            team: None,
+            all_teams: false,
+            json: false,
+        };
+        let observability = CliObservability::fallback();
+        let empty_path = home.join("empty-path");
+        std::fs::create_dir_all(&empty_path).unwrap();
+        let report = || {
+            command
+                .execute_direct_local_with_path(
+                    &observability,
+                    home.clone(),
+                    cwd.clone(),
+                    Some(empty_path.as_os_str()),
+                )
+                .unwrap()
+        };
+        let missing = home.join("missing-codex");
+        std::fs::write(
+            home.join(".atm.toml"),
+            format!(
+                "[codex]\nbinary_path = {}\n",
+                serde_json::to_string(missing.to_str().unwrap()).unwrap()
+            ),
+        )
+        .unwrap();
+        let warning = report()
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND)
+            .unwrap();
+        assert!(warning.message.contains(missing.to_str().unwrap()));
+        std::fs::remove_file(home.join(".atm.toml")).unwrap();
+        let warning = report()
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND)
+            .unwrap();
+        assert!(warning.message.contains("PATH"));
+        let binary = empty_path.join(if cfg!(windows) { "codex.exe" } else { "codex" });
+        std::fs::write(&binary, "fixture").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(
+            !report()
+                .findings
+                .iter()
+                .any(|finding| finding.code == atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND)
+        );
     }
 
     #[test]

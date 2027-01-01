@@ -24,6 +24,7 @@ pub mod peek;
 pub mod peer;
 pub mod queue;
 pub mod read;
+pub mod register;
 pub(crate) mod retained_roster;
 pub mod search;
 pub mod send;
@@ -52,6 +53,7 @@ pub use peek::PeekCommand;
 pub use peer::PeerCommand;
 pub use queue::QueueCommand;
 pub use read::ReadCommand;
+pub use register::RegisterCommand;
 pub use search::SearchCommand;
 pub use send::SendCommand;
 pub use task::TaskCommand;
@@ -129,6 +131,7 @@ enum Command {
     Peek(PeekCommand),
     Peer(PeerCommand),
     Read(ReadCommand),
+    Register(RegisterCommand),
     Search(Box<SearchCommand>),
     Ack(AckCommand),
     Clear(ClearCommand),
@@ -167,6 +170,7 @@ impl Command {
             Self::Peek(command) => command.run(observability).await,
             Self::Peer(command) => command.run(observability).await,
             Self::Read(command) => command.run(observability).await,
+            Self::Register(command) => command.run(observability).await,
             Self::Search(command) => command.run(observability).await,
             Self::Ack(command) => command.run(observability).await,
             Self::Clear(command) => command.run(observability).await,

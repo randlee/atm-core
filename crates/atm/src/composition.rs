@@ -664,13 +664,19 @@ pub(crate) mod tests {
             let handler_observability = Arc::clone(&transport_observability);
             let doctor_assembly =
                 open_isolated_sqlite_boundary(&self.home_dir).expect("doctor runtime");
+            let doctor_home = self.home_dir.clone();
             let transport = LoopbackClientTransport::with_async_handler(
                 transport_observability,
                 move |request| {
                     let router = Arc::clone(&router);
                     let observability = Arc::clone(&handler_observability);
                     let doctor_runtime = doctor_assembly.service_runtime.clone();
-                    let doctor_ports = doctor_assembly.doctor_ports.clone();
+                    let mut doctor_ports = doctor_assembly.doctor_ports.clone();
+                    doctor_ports.codex_binary_probe = crate::commands::doctor::probe_codex_binary(
+                        &doctor_home,
+                        std::env::var_os("PATH").as_deref(),
+                    )
+                    .expect("Codex binary probe");
                     Box::pin(async move {
                         if let atm_core::api::ApiRequest::Doctor(query) = request {
                             return atm_core::doctor::run_doctor_with_runtime_ports(

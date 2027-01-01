@@ -114,6 +114,26 @@ class QueueHookTests(HookTestHelpers, unittest.TestCase):
     """Shared, harness-neutral hook contract. Runs on all three CI matrix
     OSes, including Windows (Claude Code runs on Windows)."""
 
+    def test_session_start_passes_stdin_and_ignores_registration_failure(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fake = root / "fake-atm.py"
+                fake.write_text(
+                    "import pathlib, sys\n"
+                    "pathlib.Path(__file__).with_suffix('.args').write_text(' '.join(sys.argv[1:]))\n"
+                    "pathlib.Path(__file__).with_suffix('.stdin').write_text(sys.stdin.read())\n"
+                    "sys.exit(2)\n", encoding="utf-8")
+                payload = '{"session_id":"test-session"}'
+                result = subprocess.run(
+                    [sys.executable, str(HOOK), "--event", "session-start", "--harness", harness],
+                    input=payload, capture_output=True, text=True, timeout=5,
+                    env={**os.environ, "ATM_BIN": str(fake)}, check=False,
+                )
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(fake.with_suffix(".args").read_text(), f"register --harness {harness}")
+                self.assertEqual(fake.with_suffix(".stdin").read_text(), payload)
+
     def test_stop_pull_blocks_with_literal_json_and_completes_idle_inline(self):
         with tempfile.TemporaryDirectory() as directory:
             root, state = Path(directory), Path(directory) / "state"
