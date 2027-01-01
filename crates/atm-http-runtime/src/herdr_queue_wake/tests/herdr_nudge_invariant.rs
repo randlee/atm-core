@@ -465,7 +465,6 @@ async fn active_member_is_never_prompted() {
                 RuntimeMemberState::Active,
                 atm_core::protocol::RuntimeObservationSource::Heartbeat,
                 IsoTimestamp::from_str("2030-01-01T00:00:00Z").expect("timestamp"),
-                None,
             ),
         ],
     );
@@ -587,7 +586,6 @@ async fn member_turning_active_between_dispose_and_emit_is_not_prompted() {
                             RuntimeMemberState::Active,
                             atm_core::protocol::RuntimeObservationSource::Heartbeat,
                             IsoTimestamp::from_str("2030-01-01T00:00:01Z").expect("timestamp"),
-                            None,
                         ),
                     ],
                 );
@@ -695,13 +693,12 @@ async fn offline_member_gets_one_message_zero_nudges_per_episode() {
         .dispatch(
             atm_core::api::ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(
                 atm_core::protocol::TeamMemberHeartbeatRequest {
-                    hook: None,
-                    team: keys[0].team().clone(),
-                    member: keys[0].agent().clone(),
-                    pid: 73,
+                    report: None,
+                    team: Some(keys[0].team().clone()),
+                    member: Some(keys[0].agent().clone()),
+
                     observed_at,
                     activity: atm_core::protocol::HeartbeatActivity::SessionEnded,
-                    session_id: None,
                 },
             )),
             atm_core::AuthenticatedIngress::Local,
@@ -1129,7 +1126,6 @@ async fn terminal_admission_delivers_only_to_recipient_missing_current_epoch_mai
                 RuntimeMemberState::Offline,
                 atm_core::protocol::RuntimeObservationSource::Heartbeat,
                 episode_started,
-                None,
             ),
         ],
     );
@@ -2680,7 +2676,6 @@ async fn non_herdr_idle_member_with_task_is_nudged_through_its_backend() {
                 RuntimeMemberState::Idle,
                 atm_core::protocol::RuntimeObservationSource::Heartbeat,
                 *now.lock().expect("clock"),
-                None,
             ),
         ],
     );
@@ -2729,7 +2724,6 @@ async fn non_herdr_idle_member_with_task_is_nudged_through_its_backend() {
                 RuntimeMemberState::Idle,
                 atm_core::protocol::RuntimeObservationSource::Heartbeat,
                 *now.lock().expect("clock"),
-                None,
             ),
         ],
     );
@@ -2812,7 +2806,6 @@ async fn member_without_dispatchable_backend_holds_and_logs_once() {
                 RuntimeMemberState::Idle,
                 atm_core::protocol::RuntimeObservationSource::Heartbeat,
                 assigned_at,
-                None,
             ),
         ],
     );

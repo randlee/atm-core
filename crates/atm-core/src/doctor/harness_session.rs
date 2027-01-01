@@ -1,6 +1,8 @@
 use super::{DoctorFinding, DoctorSeverity};
 use crate::types::{AgentName, TeamName};
-use atm_storage::contract::{RosterHarness, RosterRuntimeObservation, SessionState};
+use atm_storage::contract::{
+    HarnessProcessStatus, RosterHarness, RosterRuntimeObservation, SessionState,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexBinaryProbe {
@@ -21,7 +23,10 @@ pub(super) fn push_harness_session_warnings(
             .iter()
             .filter(|entry| entry.session_state == SessionState::Running)
             .collect::<Vec<_>>();
-        if running.len() > 1 {
+        if let [original, _, ..] = running.as_slice()
+            && original.launch != crate::protocol::LaunchKind::App
+            && crate::process::harness_process_status(original) == HarnessProcessStatus::Alive
+        {
             findings.push(DoctorFinding {
                 severity: DoctorSeverity::Warning,
                 code: atm_error::ATM_IDENTITY_CONFLICT,
@@ -47,6 +52,21 @@ pub(super) fn push_harness_session_warnings(
             });
         }
     }
+}
+
+pub(super) fn has_registered_codex(
+    runtime: &crate::LocalServiceRuntime,
+    teams: &[crate::types::TeamName],
+) -> bool {
+    teams
+        .iter()
+        .flat_map(|team| runtime.roster_runtime_observations(team))
+        .any(|(_, observation)| {
+            observation
+                .harness_sessions
+                .primary()
+                .is_some_and(|entry| entry.harness == RosterHarness::CodexCli)
+        })
 }
 
 pub(super) fn push_codex_binary_warning(

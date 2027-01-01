@@ -1,17 +1,6 @@
 #[cfg(unix)]
 pub fn process_is_alive(pid: u32) -> bool {
-    let pid: libc::pid_t = match pid.try_into() {
-        Ok(pid) => pid,
-        Err(_) => return false,
-    };
-    // SAFETY: libc::kill with signal 0 performs an existence/permission check
-    // only and does not deliver a signal.
-    let result = unsafe { libc::kill(pid, 0) };
-    if result == 0 {
-        return true;
-    }
-
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    process_presence(pid) == atm_storage::contract::HarnessProcessStatus::Alive
 }
 
 #[cfg(windows)]
@@ -113,24 +102,31 @@ pub fn harness_process_status(
             }
         }
         Some(_) => Gone,
-        None if process_is_gone(pid) => Gone,
+        None if process_presence(pid) == Gone => Gone,
         None => Unknown,
     }
 }
 
 #[cfg(unix)]
-fn process_is_gone(pid: u32) -> bool {
+fn process_presence(pid: u32) -> atm_storage::contract::HarnessProcessStatus {
+    use atm_storage::contract::HarnessProcessStatus::{Alive, Gone, Unknown};
     let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
-        return false;
+        return Unknown;
     };
     // SAFETY: signal zero checks for the process without signalling it.
-    let result = unsafe { libc::kill(pid, 0) };
-    result != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return Alive;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::EPERM) => Alive,
+        Some(libc::ESRCH) => Gone,
+        _ => Unknown,
+    }
 }
 
 #[cfg(not(unix))]
-fn process_is_gone(_pid: u32) -> bool {
-    false
+fn process_presence(_pid: u32) -> atm_storage::contract::HarnessProcessStatus {
+    atm_storage::contract::HarnessProcessStatus::Unknown
 }
 
 #[cfg(test)]

@@ -57,8 +57,6 @@ pub struct ActivityObservation {
         deserialize_with = "deserialize_optional_session_id"
     )]
     pub session_id: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,33 +242,6 @@ pub fn read_cli_team_from_env() -> Result<Option<TeamName>, Error> {
     read_env_raw("ATM_TEAM")?.map(parse_team).transpose()
 }
 
-/// Reads optional, environment-attested session telemetry for the CLI caller.
-pub fn read_cli_session_id_from_env() -> Option<SessionId> {
-    let value = env::var_os("ATM_SESSION_ID")?.into_string().ok()?;
-    match SessionId::parse_optional(value) {
-        Ok(session_id) => session_id,
-        Err(error) => {
-            tracing::info!(
-                %error,
-                env_var = "ATM_SESSION_ID",
-                "suppressing invalid optional caller session telemetry"
-            );
-            None
-        }
-    }
-}
-
-/// Reads optional, environment-attested process telemetry for the CLI caller.
-pub fn read_cli_pid_from_env() -> Option<u32> {
-    env::var_os("ATM_PID")?
-        .into_string()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-        .filter(|pid| *pid != 0)
-}
-
 /// Build transient telemetry only when the environment attests to this caller.
 pub fn activity_observation_for_resolved_caller(
     member: &AgentName,
@@ -285,8 +256,7 @@ pub fn activity_observation_for_resolved_caller(
     Some(ActivityObservation {
         team: team.clone(),
         member: member.clone(),
-        session_id: read_cli_session_id_from_env(),
-        pid: read_cli_pid_from_env(),
+        session_id: harness_session_from_env(),
     })
 }
 
@@ -402,10 +372,9 @@ mod tests {
 
     use super::{
         CallerChatIdOverride, CallerContextOverrides, CallerIdentityOverride, CallerTeamOverride,
-        read_cli_agent_name_from_env, read_cli_identity_from_env_or_warn, read_cli_pid_from_env,
-        read_cli_session_id_from_env, read_cli_team_from_env, read_cli_team_from_env_or_warn,
-        resolve_caller_chat_id, resolve_cli_inspection_caller_context,
-        resolve_cli_mutation_caller_context,
+        harness_session_from_env, read_cli_agent_name_from_env, read_cli_identity_from_env_or_warn,
+        read_cli_team_from_env, read_cli_team_from_env_or_warn, resolve_caller_chat_id,
+        resolve_cli_inspection_caller_context, resolve_cli_mutation_caller_context,
     };
 
     #[test]
@@ -435,6 +404,8 @@ mod tests {
         let _env = EnvGuard::set_many([
             ("ATM_IDENTITY", Some(TEST_SENDER)),
             ("ATM_TEAM", Some(TEST_TEAM)),
+            ("CLAUDE_CODE_SESSION_ID", None),
+            ("CODEX_THREAD_ID", None),
         ]);
 
         let context = resolve_cli_inspection_caller_context(CallerContextOverrides::default())
@@ -448,7 +419,6 @@ mod tests {
                 team: TEST_TEAM.parse().expect("team"),
                 member: TEST_SENDER.parse().expect("member"),
                 session_id: None,
-                pid: None,
             })
         );
     }
@@ -525,33 +495,33 @@ mod tests {
         let _env = EnvGuard::set_many([
             ("ATM_IDENTITY", None),
             ("ATM_TEAM", None),
-            ("ATM_SESSION_ID", None),
-            ("ATM_PID", None),
+            ("CLAUDE_CODE_SESSION_ID", None),
+            ("CODEX_THREAD_ID", None),
         ]);
 
         assert_eq!(read_cli_agent_name_from_env().expect("identity"), None);
         assert_eq!(read_cli_team_from_env().expect("team"), None);
-        assert_eq!(read_cli_session_id_from_env(), None);
-        assert_eq!(read_cli_pid_from_env(), None);
+        assert_eq!(harness_session_from_env(), None);
     }
 
     #[test]
     #[serial_test::serial(env)]
     fn optional_activity_metadata_readers_normalize_invalid_values() {
         let oversized = "s".repeat(SESSION_ID_MAX_BYTES + 1);
-        let _env = EnvGuard::set_many([("ATM_SESSION_ID", Some("  ")), ("ATM_PID", Some("0"))]);
+        let _env = EnvGuard::set_many([
+            ("CLAUDE_CODE_SESSION_ID", Some("  ")),
+            ("CODEX_THREAD_ID", Some("  ")),
+        ]);
 
-        assert_eq!(read_cli_session_id_from_env(), None);
-        assert_eq!(read_cli_pid_from_env(), None);
+        assert_eq!(harness_session_from_env(), None);
 
         drop(_env);
         let _env = EnvGuard::set_many([
-            ("ATM_SESSION_ID", Some(oversized.as_str())),
-            ("ATM_PID", Some("not-a-pid")),
+            ("CLAUDE_CODE_SESSION_ID", Some(oversized.as_str())),
+            ("CODEX_THREAD_ID", Some(oversized.as_str())),
         ]);
 
-        assert_eq!(read_cli_session_id_from_env(), None);
-        assert_eq!(read_cli_pid_from_env(), None);
+        assert_eq!(harness_session_from_env(), None);
     }
 
     #[test]
@@ -560,8 +530,7 @@ mod tests {
         let _env = EnvGuard::set_many([
             ("ATM_IDENTITY", Some(TEST_SENDER)),
             ("ATM_TEAM", Some(TEST_TEAM)),
-            ("ATM_SESSION_ID", Some("session-17")),
-            ("ATM_PID", Some("17")),
+            ("CLAUDE_CODE_SESSION_ID", Some("session-17")),
         ]);
 
         let context = resolve_cli_inspection_caller_context(CallerContextOverrides::default())
@@ -574,7 +543,6 @@ mod tests {
             observation.session_id.as_ref().map(AsRef::as_ref),
             Some("session-17")
         );
-        assert_eq!(observation.pid, Some(17));
     }
 
     #[test]
@@ -583,8 +551,7 @@ mod tests {
         let _env = EnvGuard::set_many([
             ("ATM_IDENTITY", Some("   ")),
             ("ATM_TEAM", Some(TEST_TEAM)),
-            ("ATM_SESSION_ID", Some("session-17")),
-            ("ATM_PID", Some("17")),
+            ("CLAUDE_CODE_SESSION_ID", Some("session-17")),
         ]);
 
         let context = resolve_cli_inspection_caller_context(CallerContextOverrides {
@@ -611,11 +578,10 @@ mod tests {
         let _env = EnvGuard::set_many([
             ("ATM_IDENTITY", Some(TEST_SENDER)),
             ("ATM_TEAM", Some(TEST_TEAM)),
-            ("ATM_SESSION_ID", None),
-            ("ATM_PID", None),
+            ("CLAUDE_CODE_SESSION_ID", None),
+            ("CODEX_THREAD_ID", None),
         ]);
-        set_env_var("ATM_SESSION_ID", OsString::from_vec(vec![0xff]));
-        set_env_var("ATM_PID", OsString::from_vec(vec![0xff]));
+        set_env_var("CLAUDE_CODE_SESSION_ID", OsString::from_vec(vec![0xff]));
 
         let member = TEST_SENDER.parse().expect("member");
         let team = TEST_TEAM.parse().expect("team");
@@ -623,7 +589,6 @@ mod tests {
             .expect("identity and team attest");
 
         assert_eq!(observation.session_id, None);
-        assert_eq!(observation.pid, None);
     }
 
     #[test]

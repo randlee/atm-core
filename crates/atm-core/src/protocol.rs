@@ -29,33 +29,24 @@ use crate::send::{SendOutcome, WriteRequest};
 use crate::types::TaskId;
 use crate::types::{AgentName, IsoTimestamp, SessionId, TeamName, deserialize_optional_session_id};
 
-pub use atm_storage::contract::{DirectDelivery, HarnessIdentity, LaunchKind, SessionState};
+pub use atm_storage::contract::{
+    CodexThreadId, DirectDelivery, HarnessIdentity, LaunchKind, SessionState,
+};
 pub use atm_storage::{
     GraftReceiverLease, GraftReceiverRegistration, LocalCapability, OwnerGeneration,
-    RosterRuntimeIdentity, RosterRuntimeMutationOutcome, RosterRuntimeObservation,
-    RosterRuntimeObservationUpdate, RosterStateRevision, RuntimeMemberState,
-    RuntimeObservationAvailability, RuntimeObservationSource,
+    RosterRuntimeMutationOutcome, RosterRuntimeObservation, RosterRuntimeObservationUpdate,
+    RosterStateRevision, RuntimeMemberState, RuntimeObservationAvailability,
+    RuntimeObservationSource,
 };
 use atm_storage::{MoveTarget, QueuePosition};
 
-/// Client-provided session routing fields. The daemon stamps registration time.
+/// Native activity captured by the harness hook before it starts ATM.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "harness", rename_all = "snake_case")]
-pub enum HarnessSessionAnnouncement {
-    ClaudeCode {
-        socket_path: std::path::PathBuf,
-        cross_session_inbound: String,
-    },
-    CodexCli {
-        thread: atm_storage::contract::CodexThreadId,
-    },
-}
-
-/// Explicit harness metadata captured in the lifecycle hook before it starts ATM.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HookHarnessIdentity {
+pub struct HarnessHookReport {
+    pub session_id: SessionId,
+    pub harness: atm_storage::contract::RosterHarness,
+    pub launch: LaunchKind,
     pub pid: Option<u32>,
-    pub launch: atm_storage::contract::LaunchKind,
     pub product: Option<String>,
 }
 
@@ -63,10 +54,11 @@ pub struct HookHarnessIdentity {
 pub struct SessionRegisterRequest {
     pub team: TeamName,
     pub member: AgentName,
-    pub harness_session_id: String,
+    pub report: HarnessHookReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<HookHarnessIdentity>,
-    pub announcement: HarnessSessionAnnouncement,
+    pub claude_socket: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_session_inbound: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,29 +389,17 @@ pub enum HeartbeatActivity {
     SessionEnded,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HeartbeatHarness {
-    pub harness: atm_storage::contract::RosterHarness,
-    pub launch: LaunchKind,
-    pub product: Option<String>,
-}
-
 /// One daemon heartbeat request for one team member identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TeamMemberHeartbeatRequest {
-    pub team: TeamName,
-    pub member: AgentName,
-    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<AgentName>,
     pub observed_at: IsoTimestamp,
     pub activity: HeartbeatActivity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook: Option<HeartbeatHarness>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_optional_session_id"
-    )]
-    pub session_id: Option<SessionId>,
+    pub report: Option<HarnessHookReport>,
 }
 
 /// One daemon heartbeat response after canonical roster-state application.
@@ -428,9 +408,9 @@ pub struct TeamMemberHeartbeatResponse {
     pub team: TeamName,
     pub member: AgentName,
     pub pid: u32,
+    pub state: RuntimeMemberState,
     #[serde(default)]
     pub pid_changed: bool,
-    pub state: RuntimeMemberState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_active_at: Option<IsoTimestamp>,
     #[serde(
@@ -600,29 +580,28 @@ mod tests {
 
     #[test]
     fn session_registration_round_trips_both_harnesses() {
-        use super::{HarnessSessionAnnouncement, SessionRegisterRequest, SessionRegisterResponse};
+        use super::{
+            HarnessHookReport, LaunchKind, SessionRegisterRequest, SessionRegisterResponse,
+        };
+        use atm_storage::contract::RosterHarness;
 
-        for announcement in [
-            HarnessSessionAnnouncement::ClaudeCode {
-                socket_path: "/tmp/cc-socks/123.sock".into(),
-                cross_session_inbound: "accept".to_owned(),
-            },
-            HarnessSessionAnnouncement::CodexCli {
-                thread: atm_storage::contract::CodexThreadId::parse(
-                    "12345678-1234-1234-1234-123456789abc",
-                )
-                .unwrap(),
-            },
-        ] {
+        for harness in [RosterHarness::ClaudeCode, RosterHarness::CodexCli] {
+            let claude = harness == RosterHarness::ClaudeCode;
             let request = SessionRegisterRequest {
-                identity: None,
                 team: "team".parse().unwrap(),
                 member: "member".parse().unwrap(),
-                harness_session_id: "opaque harness metadata".to_owned(),
-                announcement,
+                report: HarnessHookReport {
+                    harness,
+                    launch: LaunchKind::Cli,
+                    product: None,
+                    pid: claude.then_some(123),
+                    session_id: SessionId::new("12345678-1234-1234-1234-123456789abc").unwrap(),
+                },
+                claude_socket: claude.then(|| "/tmp/cc-socks/123.sock".into()),
+                cross_session_inbound: claude.then(|| "accept".to_owned()),
             };
             let wire = serde_json::to_value(&request).unwrap();
-            assert!(wire["announcement"].get("registered_at").is_none());
+            assert!(wire["report"].get("observed_at").is_none());
             assert_eq!(
                 serde_json::from_value::<SessionRegisterRequest>(wire).unwrap(),
                 request
@@ -723,13 +702,17 @@ mod tests {
     fn heartbeat_request_envelope_round_trips() {
         let observed_at = IsoTimestamp::now();
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
-            hook: None,
-            team: TeamName::from_validated("test-team"),
-            member: AgentName::from_validated("test-agent"),
-            pid: 4242,
+            report: Some(super::HarnessHookReport {
+                session_id: SessionId::new("session-1").unwrap(),
+                harness: atm_storage::contract::RosterHarness::ClaudeCode,
+                launch: super::LaunchKind::Cli,
+                pid: Some(4242),
+                product: None,
+            }),
+            team: Some(TeamName::from_validated("test-team")),
+            member: Some(AgentName::from_validated("test-agent")),
             observed_at,
             activity: HeartbeatActivity::ActiveToolUse,
-            session_id: Some(SessionId::new("session-1").expect("valid session id")),
         });
 
         let encoded = serde_json::to_vec(&request).expect("encode heartbeat request");
@@ -738,15 +721,16 @@ mod tests {
 
         match decoded {
             RequestEnvelope::Heartbeat(decoded) => {
-                assert_eq!(decoded.team, TeamName::from_validated("test-team"));
-                assert_eq!(decoded.member, AgentName::from_validated("test-agent"));
-                assert_eq!(decoded.pid, 4242);
+                assert_eq!(decoded.team, Some(TeamName::from_validated("test-team")));
+                assert_eq!(
+                    decoded.member,
+                    Some(AgentName::from_validated("test-agent"))
+                );
+                let report = decoded.report.unwrap();
+                assert_eq!(report.pid, Some(4242));
                 assert_eq!(decoded.observed_at, observed_at);
                 assert_eq!(decoded.activity, HeartbeatActivity::ActiveToolUse);
-                assert_eq!(
-                    decoded.session_id.as_ref().map(AsRef::as_ref),
-                    Some("session-1")
-                );
+                assert_eq!(report.session_id.as_ref(), "session-1");
             }
             other => panic!("expected heartbeat request, got {other:?}"),
         }
@@ -759,10 +743,10 @@ mod tests {
             team: TeamName::from_validated("test-team"),
             member: AgentName::from_validated("test-agent"),
             pid: 4242,
-            pid_changed: true,
             state: RuntimeMemberState::Active,
+            pid_changed: true,
             last_active_at: Some(last_active_at),
-            session_id: None,
+            session_id: Some(SessionId::new("fixture-session").unwrap()),
         });
 
         let encoded = serde_json::to_vec(&response).expect("encode heartbeat response");
@@ -775,29 +759,28 @@ mod tests {
                 assert_eq!(decoded.member, AgentName::from_validated("test-agent"));
                 assert_eq!(decoded.pid, 4242);
                 assert!(decoded.pid_changed);
-                assert_eq!(decoded.state, RuntimeMemberState::Active);
                 assert_eq!(decoded.last_active_at, Some(last_active_at));
-                assert_eq!(decoded.session_id, None);
+                assert_eq!(decoded.session_id.unwrap().as_ref(), "fixture-session");
+                assert_eq!(decoded.state, RuntimeMemberState::Active);
             }
             other => panic!("expected heartbeat response, got {other:?}"),
         }
     }
 
     #[test]
-    fn heartbeat_session_id_is_additive_and_normalizes_legacy_blank_input() {
+    fn heartbeat_accepts_legacy_payloads_without_a_hook_report() {
         let observed_at = IsoTimestamp::now();
         let request = TeamMemberHeartbeatRequest {
-            hook: None,
-            team: TeamName::from_validated("test-team"),
-            member: AgentName::from_validated("test-agent"),
-            pid: 4242,
+            report: None,
+            team: Some(TeamName::from_validated("test-team")),
+            member: Some(AgentName::from_validated("test-agent")),
+
             observed_at,
             activity: HeartbeatActivity::Idle,
-            session_id: None,
         };
 
         let encoded = serde_json::to_value(&request).expect("encode heartbeat request");
-        assert!(encoded.get("session_id").is_none());
+        assert!(encoded.get("report").is_none());
 
         let legacy_without_session = serde_json::json!({
             "team": "test-team",
@@ -808,7 +791,7 @@ mod tests {
         });
         let decoded: TeamMemberHeartbeatRequest =
             serde_json::from_value(legacy_without_session).expect("decode old heartbeat");
-        assert_eq!(decoded.session_id, None);
+        assert_eq!(decoded.report, None);
 
         let legacy_blank_session = serde_json::json!({
             "team": "test-team",
@@ -820,7 +803,7 @@ mod tests {
         });
         let decoded: TeamMemberHeartbeatRequest =
             serde_json::from_value(legacy_blank_session).expect("decode blank session");
-        assert_eq!(decoded.session_id, None);
+        assert_eq!(decoded.report, None);
     }
 
     #[test]
@@ -1279,13 +1262,12 @@ mod tests {
                 http_api_version: HttpApiVersion::parse("1.12.0").expect("1.12.0"),
             }),
             RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
-                hook: None,
-                team: team.clone(),
-                member: sender.clone(),
-                pid: 4242,
+                report: None,
+                team: Some(team.clone()),
+                member: Some(sender.clone()),
+
                 observed_at: "2026-10-19T00:00:00Z".parse().expect("timestamp"),
                 activity: HeartbeatActivity::Idle,
-                session_id: None,
             }),
             RequestEnvelope::QueueGetNext(QueueGetNextRequest {
                 team: team.clone(),
@@ -1383,8 +1365,8 @@ mod tests {
                 team: team.clone(),
                 member: sender.clone(),
                 pid: 4242,
-                pid_changed: false,
                 state: RuntimeMemberState::Idle,
+                pid_changed: false,
                 last_active_at: None,
                 session_id: None,
             }),

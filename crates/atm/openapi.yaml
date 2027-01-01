@@ -490,35 +490,51 @@ components:
       description: Compatibility result.
     HeartbeatRequest:
       type: object
-      description: Team-member heartbeat request.
-    HeartbeatResponse:
-      type: object
-      description: Team-member heartbeat result.
-    SessionRegisterRequest:
-      type: object
-      required: [team, member, harness_session_id, announcement]
+      description: Local hook report. A known App binding can confirm the member when team and member are absent.
+      required: [observed_at, activity]
       properties:
         team: { type: string }
         member: { type: string }
-        harness_session_id: { type: string }
-        announcement:
-          oneOf:
-            - type: object
-              required: [harness, socket_path, cross_session_inbound]
-              properties:
-                harness: { type: string, const: claude_code }
-                socket_path: { type: string }
-                cross_session_inbound: { type: string }
-            - type: object
-              required: [harness, thread]
-              properties:
-                harness: { type: string, const: codex_cli }
-                thread: { type: string, format: uuid }
+        observed_at: { type: string, format: date-time }
+        activity: { type: string, enum: [active_tool_use, idle, session_ended] }
+        report: { $ref: '#/components/schemas/HarnessHookReport' }
+        pid: { type: integer, format: uint32, description: PID provided for older daemon decoders. }
+    HeartbeatResponse:
+      type: object
+      description: Team-member heartbeat result.
+      required: [team, member, pid, state]
+      properties:
+        team: { type: string }
+        member: { type: string }
+        pid: { type: integer, format: uint32 }
+        state: { type: string, enum: [unknown, identity_conflict, offline, idle, active, blocked] }
+        pid_changed: { type: boolean, default: false }
+        last_active_at: { type: string, format: date-time }
+        session_id: { type: string }
+    HarnessHookReport:
+      type: object
+      required: [session_id, harness, launch]
+      properties:
+        session_id: { type: string }
+        harness: { type: string, enum: [claude-code, codex-cli] }
+        launch: { type: string, enum: [herdr, cli, app] }
+        pid: { type: integer, format: uint32, nullable: true }
+        product: { type: string, nullable: true }
+    SessionRegisterRequest:
+      type: object
+      required: [team, member, report]
+      properties:
+        team: { type: string }
+        member: { type: string }
+        report: { $ref: '#/components/schemas/HarnessHookReport' }
+        claude_socket: { type: string }
+        cross_session_inbound: { type: string }
     SessionRegisterResponse:
       type: object
       required: [stored]
       properties:
         stored: { type: boolean }
+        duplicate: { type: boolean, default: false }
     SessionResolveResponse:
       type: object
       required: [team, member]

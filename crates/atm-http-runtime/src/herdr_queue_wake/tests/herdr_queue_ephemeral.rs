@@ -864,7 +864,6 @@ async fn recovered_member_is_not_escalated_from_a_stale_episode_observation() {
                 atm_core::protocol::RuntimeMemberState::Idle,
                 atm_core::protocol::RuntimeObservationSource::HerdrPoll,
                 since,
-                None,
             ),
         ],
     );

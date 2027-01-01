@@ -430,7 +430,6 @@ impl HerdrQueueWakePump {
                     state,
                     RuntimeObservationSource::HerdrPoll,
                     observed_at,
-                    None,
                 ),
             ))
         });

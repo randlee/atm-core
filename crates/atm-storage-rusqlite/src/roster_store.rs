@@ -16,8 +16,8 @@ impl atm_storage::contract::sealed::Sealed for SqliteRosterStore {}
 
 use crate::writer::{WriteOp, WriteOpResult};
 use atm_storage::contract::{
-    AgentType, HarnessSessionRegistration, RosterHarness, RosterMember, RosterMemberKind,
-    RosterSnapshot, RosterStore, RosterUniqueName, StoredHarnessSessions,
+    AgentType, AppSessionBinding, RosterHarness, RosterMember, RosterMemberKind, RosterSnapshot,
+    RosterStore, RosterUniqueName, StoredAppSessionBindings,
 };
 use atm_storage::roster_write_delta;
 use atm_storage::types::{AgentName, ModelName, PaneId, TeamName};
@@ -91,7 +91,7 @@ impl RosterStore for SqliteRosterStore {
         })
     }
 
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error> {
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredAppSessionBindings, Error> {
         let team = &roster.team_name;
         if roster.members.len() > MAX_CANONICAL_ROSTER_MEMBERS {
             return Err(atm_error::atm_message_validation_failed_default(format!(
@@ -115,7 +115,7 @@ impl RosterStore for SqliteRosterStore {
                     .collect::<rusqlite::Result<BTreeMap<_, _>>>()
             })()
             .map_err(|error| self.db.error("failed to read stored roster sessions", error))?;
-            let mut preserved = StoredHarnessSessions::new();
+            let mut preserved = StoredAppSessionBindings::new();
             transaction
                 .execute(
                     "DELETE FROM team_roster WHERE team_name = ?1;",
@@ -131,12 +131,12 @@ impl RosterStore for SqliteRosterStore {
                     );
                 }
                 let metadata_json = serialize_json(&member.metadata_json, "team-roster metadata")?;
-                let session_json = prior_sessions.get(member.agent_name.as_str());
-                if let Some(json) = session_json {
-                    preserved.insert(
-                        member.agent_name.clone(),
-                        deserialize_json(json, "roster session registration")?,
-                    );
+                let binding = prior_sessions.get(member.agent_name.as_str())
+                    .map(|json| decode_app_binding(json)).transpose()?.flatten();
+                let session_json = binding.as_ref()
+                    .map(|binding| serialize_json(binding, "App session binding")).transpose()?;
+                if let Some(binding) = binding {
+                    preserved.insert(member.agent_name.clone(), binding);
                 }
                 transaction
                     .execute(
@@ -172,11 +172,11 @@ impl RosterStore for SqliteRosterStore {
         })
     }
 
-    fn set_harness_session(
+    fn set_app_session_binding(
         &self,
         team: &TeamName,
         member: &AgentName,
-        registration: Option<HarnessSessionRegistration>,
+        registration: Option<AppSessionBinding>,
     ) -> Result<bool, Error> {
         match self.db.submit_writer_op(WriteOp::SetHarnessSession {
             team: team.clone(),
@@ -429,10 +429,20 @@ fn build_roster_member(
         harness_session: row
             .harness_session_json
             .as_deref()
-            .map(|json| deserialize_json(json, "roster session registration"))
+            .map(decode_app_binding)
             .transpose()
-            .map_err(|error| ("harness_session_json", error.to_string()))?,
+            .map_err(|error| ("harness_session_json", error.to_string()))?
+            .flatten(),
     })
+}
+
+fn decode_app_binding(json: &str) -> Result<Option<AppSessionBinding>, Error> {
+    let value: Value = deserialize_json(json, "App session binding")?;
+    // Pre-release rows stored delivery details without an App session ID.
+    if value.get("session_id").is_none() && value.get("registered_at").is_some() {
+        return Ok(None);
+    }
+    deserialize_json(json, "App session binding").map(Some)
 }
 
 #[cfg(test)]

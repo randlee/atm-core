@@ -130,7 +130,6 @@ impl Cli {
                 | Command::Doctor(_)
                 | Command::Cron(_)
                 | Command::Hook(_)
-                | Command::InternalHeartbeat(_)
                 | Command::InternalQueueGet(_)
         ) {
             crate::composition::resolve_registered_cli_caller().await?;

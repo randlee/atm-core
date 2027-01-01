@@ -41,16 +41,6 @@ pub struct InternalHeartbeatCommand {
     pub team: Option<String>,
     #[arg(long = "as")]
     pub actor: Option<String>,
-    #[arg(long)]
-    pub pid: Option<u32>,
-    #[arg(long)]
-    pub session_id: Option<String>,
-    #[arg(long, value_parser = ["claude", "codex"])]
-    pub harness: Option<String>,
-    #[arg(long, value_parser = ["herdr", "cli", "app"])]
-    pub launch: Option<String>,
-    #[arg(long)]
-    pub product: Option<String>,
 }
 
 impl InternalHeartbeatCommand {
@@ -76,34 +66,28 @@ impl InternalHeartbeatCommand {
             identity_override: self.actor.as_deref().map(CallerIdentityOverride),
             chat_id_override: None,
             team_override: self.team.as_deref().map(CallerTeamOverride),
-        })?;
-        use atm_core::boundary::RosterHarness;
-        use atm_core::protocol::{HeartbeatHarness, LaunchKind};
-        let hook = self.harness.map(|harness| HeartbeatHarness {
-            harness: if harness == "claude" {
-                RosterHarness::ClaudeCode
-            } else {
-                RosterHarness::CodexCli
-            },
-            launch: match self.launch.as_deref() {
-                Some("herdr") => LaunchKind::Herdr,
-                Some("cli") => LaunchKind::Cli,
-                _ => LaunchKind::App,
-            },
-            product: self.product,
         });
+        let report = super::register::hook_invocation()?;
+        let (team, member) = match caller {
+            Ok(caller) => (Some(caller.caller_team), Some(caller.caller_identity)),
+            Err(error)
+                if error.is(atm_error::ATM_IDENTITY_UNAVAILABLE)
+                    && self.actor.is_none()
+                    && self.team.is_none()
+                    && atm_core::caller_context::read_cli_team_from_env()?.is_none()
+                    && atm_core::caller_context::read_cli_identity_from_env()?.is_none()
+                    && report.is_some() =>
+            {
+                (None, None)
+            }
+            Err(error) => return Err(error.into()),
+        };
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
-            hook,
-            team: caller.caller_team,
-            member: caller.caller_identity,
-            pid: self.pid.unwrap_or_default(),
+            team,
+            member,
             observed_at: IsoTimestamp::now(),
             activity: self.activity.into(),
-            session_id: self
-                .session_id
-                .as_deref()
-                .map(atm_core::types::SessionId::new)
-                .transpose()?,
+            report,
         });
         let endpoint = match endpoint {
             Ok(endpoint) => endpoint,
@@ -194,11 +178,6 @@ mod tests {
             activity: InternalHeartbeatActivity::Idle,
             team: Some("aq25-ac8-team".to_owned()),
             actor: None,
-            pid: None,
-            session_id: None,
-            harness: None,
-            launch: None,
-            product: None,
         };
 
         let started = std::time::Instant::now();

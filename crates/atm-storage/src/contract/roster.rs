@@ -184,32 +184,10 @@ impl<'de> Deserialize<'de> for CodexThreadId {
     }
 }
 
-/// Parse the process ID from a Claude socket named `<pid>.sock`.
-#[must_use]
-pub fn claude_socket_pid(path: &std::path::Path) -> Option<u32> {
-    if path.extension()? != "sock" {
-        return None;
-    }
-    let stem = path.file_stem()?.to_str()?;
-    if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    stem.parse().ok()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "harness", rename_all = "snake_case")]
-pub enum HarnessSessionRegistration {
-    ClaudeCode {
-        socket_path: std::path::PathBuf,
-        /// Verbatim crossSessionInbound value, empty when unset.
-        cross_session_inbound: String,
-        registered_at: IsoTimestamp,
-    },
-    CodexCli {
-        thread: CodexThreadId,
-        registered_at: IsoTimestamp,
-    },
+pub struct AppSessionBinding {
+    pub harness: RosterHarness,
+    pub session_id: SessionId,
 }
 
 /// Hook-owned session data. Vector order preserves the original routing target.
@@ -276,58 +254,61 @@ impl MemberHarnessSessions {
         mut report: HarnessIdentity,
         previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
     ) -> bool {
-        let slot = self.sessions.iter().position(|entry| {
+        let existing = self.sessions.iter().position(|entry| {
+            let same_id = entry.session_id == report.session_id;
+            let same_process = entry.pid.is_some()
+                && entry.pid == report.pid
+                && entry
+                    .process_started_at
+                    .zip(report.process_started_at)
+                    .is_none_or(|(a, b)| a == b);
             entry.host == report.host
                 && entry.harness == report.harness
-                && (entry.pid.is_some()
-                    && entry.pid == report.pid
-                    && (entry.process_started_at.is_none()
-                        || report.process_started_at.is_none()
-                        || entry.process_started_at == report.process_started_at)
-                    || entry.session_id == report.session_id
+                && (same_process
+                    || same_id
                         && (entry.launch == LaunchKind::App
                             || entry.pid.is_none()
                             || report.pid.is_none()))
         });
-        if let Some(index) = slot {
-            let entry = &mut self.sessions[index];
-            if report.observed_at >= entry.observed_at
-                && (report.session_state != SessionState::Ended
-                    || report.session_id == entry.session_id && report.pid == entry.pid)
+        if let Some(index) = existing {
+            let (predecessors, slot) = self.sessions.split_at_mut(index);
+            let entry = &mut slot[0];
+            report.pid = report.pid.or(entry.pid);
+            if report.observed_at < entry.observed_at
+                || report.session_state == SessionState::Ended
+                    && (report.session_id != entry.session_id || report.pid != entry.pid)
             {
-                let identity_changed = report.pid.is_some() && report.pid != entry.pid
-                    || report.session_id != entry.session_id
-                    || report.session_state != entry.session_state;
-                report.pid = report.pid.or(entry.pid);
-                if report.pid == entry.pid {
-                    report.process_started_at =
-                        report.process_started_at.or(entry.process_started_at);
-                    report.process_name =
-                        report.process_name.or_else(|| entry.process_name.clone());
-                }
-                if report.delivery == DirectDelivery::default()
-                    && (report.session_id == entry.session_id || report.pid == entry.pid)
-                {
-                    report.delivery = entry.delivery.clone();
-                }
-                report.changed_at = if identity_changed {
-                    report.observed_at
-                } else {
-                    entry.changed_at
-                };
-                *entry = report;
+                return false;
             }
+            if report.pid == entry.pid {
+                report.process_started_at = report.process_started_at.or(entry.process_started_at);
+                report.process_name = report.process_name.or_else(|| entry.process_name.take());
+                if report.delivery == DirectDelivery::default() {
+                    report.delivery = std::mem::take(&mut entry.delivery);
+                }
+                if report.session_id == entry.session_id
+                    && report.session_state == entry.session_state
+                {
+                    report.changed_at = entry.changed_at;
+                }
+            }
+            *entry = report;
+            return entry.session_state == SessionState::Running
+                && predecessors.iter().any(|other| {
+                    other.session_state == SessionState::Running
+                        && other.launch != LaunchKind::App
+                        && previous_process(other) == HarnessProcessStatus::Alive
+                });
         } else if report.session_state == SessionState::Running {
             let mut duplicate = false;
             self.sessions.retain(|entry| {
                 if entry.session_state == SessionState::Ended {
                     return false;
                 }
-                let status = if entry.launch == LaunchKind::App {
-                    HarnessProcessStatus::Alive
-                } else {
-                    previous_process(entry)
-                };
+                if entry.launch == LaunchKind::App {
+                    return true;
+                }
+                let status = previous_process(entry);
                 duplicate |= status == HarnessProcessStatus::Alive;
                 status != HarnessProcessStatus::Gone
             });
@@ -338,7 +319,7 @@ impl MemberHarnessSessions {
     }
 }
 
-pub type StoredHarnessSessions = BTreeMap<AgentName, HarnessSessionRegistration>;
+pub type StoredAppSessionBindings = BTreeMap<AgentName, AppSessionBinding>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RosterMember {
@@ -355,7 +336,7 @@ pub struct RosterMember {
     #[serde(default)]
     pub metadata_json: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness_session: Option<HarnessSessionRegistration>,
+    pub harness_session: Option<AppSessionBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -584,29 +565,6 @@ mod codex_thread_id_tests {
 }
 
 #[cfg(test)]
-mod claude_socket_pid_tests {
-    use super::claude_socket_pid;
-    use std::path::Path;
-
-    #[test]
-    fn parses_only_numeric_socket_names_with_representable_pids() {
-        for (name, expected) in [
-            ("1.sock", Some(1)),
-            ("00042.sock", Some(42)),
-            ("4294967295.sock", Some(u32::MAX)),
-            ("4294967296.sock", None),
-            ("123.txt", None),
-            (".sock", None),
-            ("-1.sock", None),
-            ("１２.sock", None),
-            ("1.sock.extra", None),
-        ] {
-            assert_eq!(claude_socket_pid(Path::new(name)), expected, "{name}");
-        }
-    }
-}
-
-#[cfg(test)]
 mod harness_identity_tests {
     use super::*;
 
@@ -638,6 +596,7 @@ mod harness_identity_tests {
         let mut gone = |_: &HarnessIdentity| HarnessProcessStatus::Gone;
         assert!(!state.apply(report(41, "initial", SessionState::Running, t0), &mut alive));
         assert!(state.apply(report(42, "fork", SessionState::Running, t1), &mut alive));
+        assert!(state.apply(report(42, "fork", SessionState::Running, t2), &mut alive));
         assert_eq!(state.primary().unwrap().pid, Some(41));
         assert!(!state.apply(report(41, "cleared", SessionState::Running, t2), &mut alive));
         assert_eq!(state.sessions.len(), 2);

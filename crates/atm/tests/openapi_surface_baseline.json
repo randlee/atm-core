@@ -748,6 +748,20 @@
         "team"
       ]
     },
+    "HarnessHookReport": {
+      "properties": [
+        "harness",
+        "launch",
+        "pid",
+        "product",
+        "session_id"
+      ],
+      "required": [
+        "harness",
+        "launch",
+        "session_id"
+      ]
+    },
     "HarnessIdentity": {
       "properties": [
         "changed_at",
@@ -772,12 +786,35 @@
       ]
     },
     "HeartbeatRequest": {
-      "properties": [],
-      "required": []
+      "properties": [
+        "activity",
+        "member",
+        "observed_at",
+        "pid",
+        "report",
+        "team"
+      ],
+      "required": [
+        "activity",
+        "observed_at"
+      ]
     },
     "HeartbeatResponse": {
-      "properties": [],
-      "required": []
+      "properties": [
+        "last_active_at",
+        "member",
+        "pid",
+        "pid_changed",
+        "session_id",
+        "state",
+        "team"
+      ],
+      "required": [
+        "member",
+        "pid",
+        "state",
+        "team"
+      ]
     },
     "HerdrBreakerDoctorReport": {
       "properties": [
@@ -1182,20 +1219,21 @@
     },
     "SessionRegisterRequest": {
       "properties": [
-        "announcement",
-        "harness_session_id",
+        "claude_socket",
+        "cross_session_inbound",
         "member",
+        "report",
         "team"
       ],
       "required": [
-        "announcement",
-        "harness_session_id",
         "member",
+        "report",
         "team"
       ]
     },
     "SessionRegisterResponse": {
       "properties": [
+        "duplicate",
         "stored"
       ],
       "required": [

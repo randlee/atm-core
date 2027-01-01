@@ -72,7 +72,7 @@ impl StorageAndNudgeRouter {
                     "session resolution requires local ingress",
                 )?;
                 self.service_runtime
-                    .resolve_harness_session(&session_id)
+                    .session_owner(&session_id, false)
                     .map(ResponseEnvelope::SessionResolve)
                     .map(ApiResponse::new)
             }

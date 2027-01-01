@@ -29,13 +29,17 @@ async fn seeded_member_answers_a_heartbeat_at_the_real_endpoint() {
         atm_http_runtime::loopback_tcp_client(fixture.endpoint(), HANG_GUARD).unwrap(),
     ];
     let heartbeat = TeamMemberHeartbeatRequest {
-        hook: None,
-        team: TEST_TEAM.parse().unwrap(),
-        member: "claude-member".parse().unwrap(),
-        pid: std::process::id(),
+        report: Some(atm_core::protocol::HarnessHookReport {
+            pid: Some(std::process::id()),
+            session_id: atm_core::types::SessionId::new("fixture-session").unwrap(),
+            harness: atm_core::boundary::RosterHarness::ClaudeCode,
+            launch: atm_core::protocol::LaunchKind::App,
+            product: None,
+        }),
+        team: Some(TEST_TEAM.parse().unwrap()),
+        member: Some("claude-member".parse().unwrap()),
         observed_at: "2026-10-24T00:00:00Z".parse().unwrap(),
         activity: HeartbeatActivity::Idle,
-        session_id: None,
     };
     for client in clients {
         let response = timeout(
@@ -49,7 +53,7 @@ async fn seeded_member_answers_a_heartbeat_at_the_real_endpoint() {
         .unwrap()
         .into_inner();
         assert!(matches!(response, ResponseEnvelope::Heartbeat(reply)
-            if reply.team == heartbeat.team && reply.member == heartbeat.member && reply.pid == heartbeat.pid));
+            if Some(&reply.team) == heartbeat.team.as_ref() && Some(&reply.member) == heartbeat.member.as_ref() && reply.pid == std::process::id()));
     }
     let endpoint = fixture.endpoint().to_path_buf();
     timeout(HANG_GUARD, fixture.shutdown())

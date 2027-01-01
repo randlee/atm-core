@@ -419,15 +419,15 @@ impl atm_storage::RosterStore for SingleMemberRoster {
     fn save_roster(
         &self,
         _roster: &atm_storage::RosterSnapshot,
-    ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
+    ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
         unreachable!("admission entry tests never mutate the roster")
     }
 
-    fn set_harness_session(
+    fn set_app_session_binding(
         &self,
         _team: &atm_storage::TeamName,
         _member: &atm_storage::AgentName,
-        _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        _registration: Option<atm_storage::contract::AppSessionBinding>,
     ) -> Result<bool, Error> {
         Ok(false)
     }

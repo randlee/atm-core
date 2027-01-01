@@ -38,9 +38,17 @@ mod tests {
             caller_chat_id: None,
             activity_observation: None,
         };
-        let input = serde_json::json!({"session_id": THREAD, "cwd": fixture.home()}).to_string();
-        let request =
-            prepare_registration(harness, caller, socket, &input, fixture.home()).unwrap();
+        let request = build_registration(
+            caller,
+            socket,
+            SessionStart {
+                session_id: THREAD.to_owned(),
+                cwd: Some(fixture.home().to_owned()),
+            },
+            None,
+            harness,
+        )
+        .unwrap();
         let endpoint = DaemonLocalIpcEndpoint::new(fixture.endpoint().to_owned()).unwrap();
         RegisterCommand::run_with_endpoint(Ok(endpoint), request)
             .await

@@ -3,7 +3,7 @@ use atm_core::boundary::{
     AsyncMessageReceivedHookEmitter, BuiltInPostSendDispatch, MailboxConsumptionObserver,
     MessageReceivedHookSelector,
 };
-use atm_core::protocol::{HarnessSessionAnnouncement, SessionRegisterRequest};
+use atm_core::protocol::{HarnessHookReport, LaunchKind, SessionRegisterRequest};
 
 #[derive(Default)]
 struct RecordingObserver(Mutex<Vec<(TeamName, AgentName)>>);
@@ -30,14 +30,17 @@ impl MessageReceivedHookSelector for RecordingObserver {
 
 fn request(member: &str, path: &str) -> SessionRegisterRequest {
     SessionRegisterRequest {
-        identity: None,
-        team: "test-team".parse().expect("team"),
-        member: member.parse().expect("member"),
-        harness_session_id: "test-session".to_owned(),
-        announcement: HarnessSessionAnnouncement::ClaudeCode {
-            socket_path: path.into(),
-            cross_session_inbound: "accept".into(),
+        team: "test-team".parse().unwrap(),
+        member: member.parse().unwrap(),
+        report: HarnessHookReport {
+            harness: atm_core::boundary::RosterHarness::ClaudeCode,
+            session_id: atm_core::types::SessionId::new("test-session").unwrap(),
+            launch: LaunchKind::Cli,
+            pid: None,
+            product: None,
         },
+        claude_socket: Some(path.into()),
+        cross_session_inbound: Some("accept".into()),
     }
 }
 
@@ -114,22 +117,16 @@ async fn registration_is_local_validated_and_updates_the_canonical_roster() {
         matches!(register(&fixture.router, request("alias-recipient", valid_path.to_str().unwrap()), AuthenticatedIngress::Local).await.unwrap(), ResponseEnvelope::SessionRegister(response) if response.stored)
     );
     let member: AgentName = "recipient".parse().unwrap();
-    let entry = fixture
+    let record = fixture
         .router
         .service_runtime
-        .load_roster_member(&team, &member)
-        .unwrap();
-    let Some(atm_core::boundary::HarnessSessionRegistration::ClaudeCode {
-        socket_path,
-        registered_at,
-        ..
-    }) = entry.harness_session
-    else {
-        panic!("registered Claude session")
-    };
-    assert_eq!(socket_path, valid_path);
+        .roster_ephemeral_state(&team, &member)
+        .unwrap()
+        .runtime;
+    let session = record.harness_sessions.primary().unwrap();
+    assert_eq!(session.delivery.claude_socket.as_ref(), Some(&valid_path));
     assert!(
-        serde_json::to_value(registered_at)
+        serde_json::to_value(session.observed_at)
             .unwrap()
             .as_str()
             .unwrap()
@@ -139,11 +136,11 @@ async fn registration_is_local_validated_and_updates_the_canonical_roster() {
 }
 
 #[tokio::test]
-async fn codex_registration_persists_the_thread() {
+async fn codex_app_persists_the_thread_and_resolves_only_while_running() {
     let fixture = fixture(true, None, None);
     let request: SessionRegisterRequest = serde_json::from_value(serde_json::json!({
-        "team": "test-team", "member": "recipient", "harness_session_id": "session",
-        "announcement": {"harness": "codex_cli", "thread": "12345678-1234-1234-1234-123456789abc"}
+        "team": "test-team", "member": "recipient",
+        "report": {"harness": "codex-cli", "launch": "app", "session_id": "12345678-1234-1234-1234-123456789abc"}
     }))
     .unwrap();
     assert!(
@@ -155,20 +152,82 @@ async fn codex_registration_persists_the_thread() {
         .service_runtime
         .load_roster_member(&"test-team".parse().unwrap(), &"recipient".parse().unwrap())
         .unwrap();
-    let Some(atm_core::boundary::HarnessSessionRegistration::CodexCli {
-        thread,
-        registered_at,
-    }) = entry.harness_session
-    else {
-        panic!("registered Codex session")
+    let conflict = SessionRegisterRequest {
+        team: "test-team".parse().unwrap(),
+        member: "sender".parse().unwrap(),
+        report: HarnessHookReport {
+            harness: atm_core::boundary::RosterHarness::CodexCli,
+            session_id: atm_core::types::SessionId::new("12345678-1234-1234-1234-123456789abc")
+                .unwrap(),
+            launch: LaunchKind::App,
+            pid: None,
+            product: None,
+        },
+        claude_socket: None,
+        cross_session_inbound: None,
     };
-    assert_eq!(thread.as_str(), "12345678-1234-1234-1234-123456789abc");
-    assert!(
-        serde_json::to_value(registered_at)
+    let error = register(&fixture.router, conflict, AuthenticatedIngress::Local)
+        .await
+        .unwrap_err();
+    assert!(error.is(atm_error::ATM_IDENTITY_CONFLICT));
+    let message = atm_error::render(&error);
+    assert!(message.contains("sender@test-team") && message.contains("recipient@test-team"));
+    let binding = entry.harness_session.unwrap();
+    assert_eq!(binding.harness, atm_core::boundary::RosterHarness::CodexCli);
+    assert_eq!(
+        binding.session_id.as_ref(),
+        "12345678-1234-1234-1234-123456789abc"
+    );
+
+    let resolve = ApiRequest::SessionResolve(binding.session_id.clone());
+    let peer = fixture
+        .router
+        .dispatch(
+            resolve.clone(),
+            AuthenticatedIngress::Peer,
+            RequestDeadline::after(Duration::from_secs(10)),
+        )
+        .await;
+    assert!(peer.is_err(), "session resolution is local only");
+    assert!(matches!(dispatch(&fixture.router, resolve).await,
+        ResponseEnvelope::SessionResolve(response) if response.member.as_str() == "recipient"));
+
+    let reopened = open_sqlite_boundary(&fixture.database_path)
+        .unwrap()
+        .service_runtime;
+    let error = reopened
+        .session_owner(&binding.session_id, false)
+        .unwrap_err();
+    assert!(error.is(atm_error::ATM_IDENTITY_UNAVAILABLE));
+    assert_eq!(
+        reopened
+            .session_owner(&binding.session_id, true)
             .unwrap()
-            .as_str()
+            .member
+            .as_str(),
+        "recipient"
+    );
+    let request = TeamMemberHeartbeatRequest {
+        team: None,
+        member: None,
+        observed_at: "2030-01-01T00:00:00Z".parse().unwrap(),
+        activity: HeartbeatActivity::ActiveToolUse,
+        report: Some(HarnessHookReport {
+            pid: None,
+            session_id: binding.session_id.clone(),
+            harness: binding.harness,
+            launch: atm_core::protocol::LaunchKind::App,
+            product: None,
+        }),
+    };
+    super::super::apply_heartbeat(&reopened, None, request).unwrap();
+    assert_eq!(
+        reopened
+            .session_owner(&binding.session_id, false)
             .unwrap()
-            .ends_with('Z')
+            .member
+            .as_str(),
+        "recipient"
     );
 }
 
@@ -214,7 +273,6 @@ async fn consumption_observer_sees_own_read_ack_and_not_heartbeat_or_cross_read(
         team: team.clone(),
         member: recipient.clone(),
         session_id: None,
-        pid: None,
     };
     let query =
         |target: Option<&str>,
@@ -262,13 +320,12 @@ async fn consumption_observer_sees_own_read_ack_and_not_heartbeat_or_cross_read(
     assert!(cross_read.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     dispatch(&router, ApiRequest::Receive(query(None, None))).await;
     let heartbeat = TeamMemberHeartbeatRequest {
-        hook: None,
-        team: team.clone(),
-        member: recipient.clone(),
-        pid: 42,
+        report: None,
+        team: Some(team.clone()),
+        member: Some(recipient.clone()),
+
         observed_at: atm_core::types::IsoTimestamp::now(),
         activity: HeartbeatActivity::ActiveToolUse,
-        session_id: None,
     };
     dispatch(&router, ApiRequest::Heartbeat(heartbeat)).await;
     assert!(observer.0.lock().unwrap().is_empty());

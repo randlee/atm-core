@@ -206,18 +206,9 @@ pub fn run_doctor_with_runtime_ports(
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
     push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut general_findings);
-    let has_registered_codex = teams
-        .iter()
-        .flat_map(|team| runtime.roster_runtime_observations(team))
-        .any(|(_, observation)| {
-            observation
-                .harness_sessions
-                .primary()
-                .is_some_and(|entry| entry.harness == crate::boundary::RosterHarness::CodexCli)
-        });
     harness_session::push_codex_binary_warning(
         &runtime_doctors.codex_binary_probe,
-        has_registered_codex,
+        harness_session::has_registered_codex(runtime, &teams),
         &mut general_findings,
     );
     let (member_roster, team_rosters) = load_scoped_rosters(
@@ -1410,15 +1401,15 @@ mod tests {
         fn save_roster(
             &self,
             _roster: &atm_storage::RosterSnapshot,
-        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             unreachable!("doctor tests do not mutate the roster store boundary")
         }
 
-        fn set_harness_session(
+        fn set_app_session_binding(
             &self,
             _team: &atm_storage::TeamName,
             _member: &atm_storage::AgentName,
-            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+            _registration: Option<atm_storage::contract::AppSessionBinding>,
         ) -> Result<bool, Error> {
             Ok(false)
         }

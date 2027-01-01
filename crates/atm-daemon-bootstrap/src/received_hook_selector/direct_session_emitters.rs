@@ -93,7 +93,7 @@ impl DirectSessionError {
 }
 
 #[cfg(unix)]
-use claude_socket::{SocketWrite, daemon_uid, pid_alive, post_claude_socket};
+use claude_socket::{SocketWrite, daemon_uid, pid_gone, post_claude_socket};
 
 #[cfg(unix)]
 mod claude_socket {
@@ -101,17 +101,14 @@ mod claude_socket {
     use atm_core::RequestDeadline;
     use std::{io, path::Path};
 
-    pub(super) fn pid_alive(pid: u32) -> bool {
+    pub(super) fn pid_gone(pid: u32) -> bool {
         let Some(pid) = i32::try_from(pid)
             .ok()
             .and_then(rustix::process::Pid::from_raw)
         else {
             return false;
         };
-        matches!(
-            rustix::process::test_kill_process(pid),
-            Ok(()) | Err(rustix::io::Errno::PERM)
-        )
+        rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
     }
 
     pub(super) fn daemon_uid() -> u32 {
@@ -125,7 +122,7 @@ mod claude_socket {
         pid: Option<u32>,
         text: &str,
         deadline: RequestDeadline,
-        pid_alive: fn(u32) -> bool,
+        pid_gone: fn(u32) -> bool,
         daemon_uid: fn() -> u32,
         write_socket: SocketWrite,
     ) -> Result<(), DirectSessionError> {
@@ -144,7 +141,7 @@ mod claude_socket {
                     "expected a socket owned by the daemon user".to_owned(),
                 ));
             }
-            if pid.is_some_and(|pid| !pid_alive(pid)) {
+            if pid.is_some_and(pid_gone) {
                 return Err(DirectSessionError::SessionProcessDead);
             }
             let stream = tokio::net::UnixStream::connect(socket_path)
@@ -218,7 +215,7 @@ pub(crate) struct DirectSessionReceivedHook {
     pub(super) graft: PublishedGraftReceivedHook,
     pub(super) queue_pull: PullPendingReceivedHook,
     #[cfg(unix)]
-    pid_alive: fn(u32) -> bool,
+    pid_gone: fn(u32) -> bool,
     #[cfg(unix)]
     daemon_uid: fn() -> u32,
     #[cfg(unix)]
@@ -280,7 +277,7 @@ impl DirectSessionReceivedHook {
             graft,
             queue_pull,
             #[cfg(unix)]
-            pid_alive,
+            pid_gone,
             #[cfg(unix)]
             daemon_uid,
             #[cfg(unix)]
@@ -396,7 +393,7 @@ impl DirectSessionReceivedHook {
                     *pid,
                     text,
                     deadline,
-                    self.pid_alive,
+                    self.pid_gone,
                     self.daemon_uid,
                     self.write_socket,
                 )
@@ -668,7 +665,7 @@ mod tests {
             let socket_path = root.path().join("123.sock");
             #[cfg(unix)]
             let _listener = if mode == "dead-session" {
-                selector.direct.pid_alive = |_| false;
+                selector.direct.pid_gone = |_| true;
                 Some(tokio::net::UnixListener::bind(&socket_path).unwrap())
             } else {
                 None
@@ -980,7 +977,7 @@ mod tests {
                 PostSendEmissionPath::LocalHerdr
             );
         }
-        selector.direct.pid_alive = |_| false;
+        selector.direct.pid_gone = |_| true;
         let live_dispatch = dispatch(
             NudgeKind::Queue,
             DirectSessionTarget::ClaudeSocket {
@@ -992,7 +989,7 @@ mod tests {
             send(&selector, live_dispatch.clone()).await.unwrap(),
             PostSendEmissionPath::LocalHerdr
         );
-        selector.direct.pid_alive = pid_alive;
+        selector.direct.pid_gone = pid_gone;
         selector.direct.daemon_uid = || daemon_uid().wrapping_add(1);
         assert_eq!(
             send(&selector, live_dispatch.clone()).await.unwrap(),
