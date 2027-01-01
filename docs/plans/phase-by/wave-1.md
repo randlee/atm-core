@@ -79,11 +79,13 @@ pub(crate) fn submit_bounded<T>(
 ) -> Result<(), SubmitError<T>>;
 ```
 
+`submit_bounded` is a one-line call to a private `submit_bounded_with(sender, signal, item, deadline, now: impl Fn() -> Instant, wait: impl FnMut(&DequeueSignal, u64, Instant))` passing `Instant::now` and the real Condvar wait; production pays nothing for the seam and it stays private to the module (tests are in the same file).
+
 Loop: read the signal generation, `try_send`; on `Full`, if `Instant::now() >= deadline` return `Saturated` (first attempt) or `DeadlineExpired` (after a wait), else `Condvar::wait_timeout(deadline - now)` until the generation changes, then retry. Reading the generation before `try_send` means a dequeue between the failed send and the wait is never lost. The item is handed back inside the error so callers keep their reply channel. Callers map the three variants onto their existing typed errors: the writer path to DeadlineExpired, reader_pool to the explicit saturation error or the typed deadline error, the search path through reader_pool.
 
 Tests live in bounded_submit.rs:
-- saturation: a full queue with a deadline already elapsed returns `Saturated` and gives the item back;
-- deadline expiry: a full queue that is never dequeued returns `DeadlineExpired` at a near deadline;;
+- saturation: through `submit_bounded_with`, a scripted clock already at the deadline on the first attempt returns `Saturated` and gives the item back, and the injected `wait` is never called;
+- deadline expiry: through `submit_bounded_with` with a scripted clock: the first `now()` returns a time before the deadline, the injected `wait` advances the scripted clock past the deadline and returns without a dequeue, and the call returns `DeadlineExpired` with the item; no real time is read, so scheduler load cannot turn it into `Saturated`;
 - wake-on-dequeue: the test fills the queue, starts `submit_bounded` with a far deadline on a scoped thread, then performs one controlled `try_recv` plus `signal.notify()`; the submit returns `Ok(())` and the item is then received;
 - closed receiver returns `Closed`.
 
