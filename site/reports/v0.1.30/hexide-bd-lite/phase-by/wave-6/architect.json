@@ -1,0 +1,326 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm",
+    "atm-core",
+    "atm-storage",
+    "atm-storage-rusqlite",
+    "atm-http-runtime",
+    "atm-daemon-bootstrap",
+    "atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "7e89130f777cadf96514511a2c97b29666d9de51",
+  "crates": [],
+  "net_line_delta": 0,
+  "overages": [],
+  "limit_changes": [
+    {
+      "bead": "atm-phase-by.waves6-wave_6.wave-w6_identity",
+      "from": 150,
+      "to": 800,
+      "crate": "w6_identity",
+      "reason": "rule (a) plan gaps: 150->350->700->800"
+    },
+    {
+      "bead": "atm-phase-by.waves6-wave_6.wave-w6_conflicts",
+      "from": 160,
+      "to": 540,
+      "crate": "w6_conflicts",
+      "reason": "rule (a) plan gaps: 160->400->470->540"
+    },
+    {
+      "bead": "atm-phase-by.waves6-wave_6.unreg-w6_unregistered",
+      "from": 80,
+      "to": 280,
+      "crate": "w6_unregistered",
+      "reason": "rule (a) plan gaps: 80->200->240->260->280"
+    }
+  ],
+  "wave": {
+    "net_production_delta_approx": 1624,
+    "budget_sum": 1620,
+    "dev_design_questions": 20
+  },
+  "removal_accounting": [
+    {
+      "finding": "atm-phase-by.22",
+      "crate": "atm-core",
+      "lines_saved": 30,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.23",
+      "crate": "atm",
+      "lines_saved": 1,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.24",
+      "crate": "atm-http-runtime",
+      "lines_saved": 12,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.26",
+      "crate": "atm",
+      "lines_saved": 8,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.27",
+      "crate": "atm",
+      "lines_saved": 12,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.28",
+      "crate": "atm-daemon-bootstrap",
+      "lines_saved": 10,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.29",
+      "crate": "atm-http-runtime",
+      "lines_saved": 15,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.30",
+      "crate": "atm-storage-rusqlite",
+      "lines_saved": 10,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.31",
+      "crate": "atm-storage",
+      "lines_saved": 6,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    }
+  ],
+  "findings": [
+    {
+      "id": "atm-phase-by.20",
+      "severity": "blocking",
+      "location": "crates/atm-core/src/protocol.rs:394",
+      "summary": "BY-W6-QA-001: released 1.18 heartbeat pid and session_id are silently ignored by the new handler; blast fix-smaller.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.21",
+      "severity": "important",
+      "location": "see bead atm-phase-by.21",
+      "summary": "A-1 blocking atm-core/doctor/mod.rs:803: Herdr status moved to herdr_status but doctor, health counts, picker, task list and RosterOnly wake still read the hook-only state",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.22",
+      "severity": "important",
+      "location": "see bead atm-phase-by.22",
+      "summary": "A-2 important atm-core/protocol.rs:565-572: the launch kind of a member with no running session is decided four different ways",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.23",
+      "severity": "important",
+      "location": "see bead atm-phase-by.23",
+      "summary": "A-3 important atm/openapi.yaml:515: HeartbeatRequest documents a pid \"for older daemon decoders\" that no code sends or reads",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.24",
+      "severity": "important",
+      "location": "see bead atm-phase-by.24",
+      "summary": "A-4 minor atm-http-runtime/storage_and_nudge_router.rs:139-143: the request path reads HOSTNAME and COMPUTERNAME from the environment",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.25",
+      "severity": "important",
+      "location": "see bead atm-phase-by.25",
+      "summary": "A-5 minor atm-core/service_runtime.rs:875-882: OS process probes are called directly from core logic",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.26",
+      "severity": "important",
+      "location": "see bead atm-phase-by.26",
+      "summary": "B-1 important atm/commands/members.rs:336: the duplicate-identity rule is written twice, once inside the CLI",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.27",
+      "severity": "important",
+      "location": "see bead atm-phase-by.27",
+      "summary": "B-2 important atm/commands/register.rs:124-139: the harness PID rule is implemented twice with opposite precedence for Claude",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.28",
+      "severity": "important",
+      "location": "see bead atm-phase-by.28",
+      "summary": "B-3 minor atm-daemon-bootstrap/received_hook_selector/direct_session_emitters.rs:104-112: pid_gone repeats atm_core::process presence probing",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.29",
+      "severity": "important",
+      "location": "see bead atm-phase-by.29",
+      "summary": "B-4 minor atm-http-runtime/storage_and_nudge_router/session_register.rs:147-164: heartbeat acceptance is re-derived from timestamp equality instead of returned by apply",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.30",
+      "severity": "important",
+      "location": "see bead atm-phase-by.30",
+      "summary": "B-5 minor atm-storage-rusqlite/roster_store.rs:439-446: a decoder for a row format that never reached develop",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.31",
+      "severity": "important",
+      "location": "see bead atm-phase-by.31",
+      "summary": "B-6 minor atm-storage/contract.rs:612-617: set_app_session_binding still accepts None although no production caller clears a binding",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.32",
+      "severity": "important",
+      "location": "see bead atm-phase-by.32",
+      "summary": "B-7 minor atm/commands/send.rs:759: the built-in sender name \"unregistered\" is a literal repeated across CLI and daemon",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.33",
+      "severity": "important",
+      "location": "see bead atm-phase-by.33",
+      "summary": "B-8 minor atm-core/service_runtime.rs:861-895: session ownership clones every team roster on each write that carries a session id",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "triage": [
+    {
+      "finding": "atm-phase-by.20",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_one_rule",
+      "reason": "fixed in wave 7 one-rule bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.21",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_one_rule",
+      "reason": "fixed in wave 7 one-rule bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.22",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_one_rule",
+      "reason": "fixed in wave 7 one-rule bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.23",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.24",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.25",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.26",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_one_rule",
+      "reason": "fixed in wave 7 one-rule bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.27",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_one_rule",
+      "reason": "fixed in wave 7 one-rule bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.28",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.29",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_one_rule",
+      "reason": "fixed in wave 7 one-rule bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.30",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.31",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.32",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.33",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves7-wave_7.wave-w7_cleanup",
+      "reason": "fixed in wave 7 cleanup bead",
+      "triage_bead": "atm-phase-by.waves6-wave_6.wave_end-hexide_wave_triage"
+    }
+  ],
+  "summary": "14 findings (.20-.33), all fix: 6 to w7_one_rule, 8 to w7_cleanup. Wave 7 poured with Rand's approval; create_pr depends on the wave 7 report."
+}
