@@ -1541,6 +1541,7 @@ async fn task_linked_prompt_without_task_id_logs_storage_failure_and_records_not
         recipient_pane_id: None,
     };
     let dispatch = BuiltInPostSendDispatch {
+        direct: None,
         event,
         target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
             recipient: "worker".parse().expect("recipient"),

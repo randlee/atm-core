@@ -91,6 +91,7 @@ fn fixture() -> Fixture {
             RuntimeHealth::default(),
             Default::default(),
             Default::default(),
+            Default::default(),
         )
         .selector,
         RuntimeHealth::default(),

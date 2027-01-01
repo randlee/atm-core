@@ -25,6 +25,11 @@ name = "atm-daemon-benchmark"
 path = "src/bin/atm-daemon-benchmark.rs"
 required-features = ["benchmark-harness"]
 
+[[bin]]
+name = "fake-codex"
+path = "src/bin/fake-codex.rs"
+required-features = ["test-support"]
+
 [dependencies]
 atm-error.workspace = true
 sc-error.workspace = true
@@ -57,6 +62,8 @@ tempfile = { version = "3.27.0", optional = true }
 rustix.workspace = true
 
 [dev-dependencies]
+# Self edge so `cargo test -p` enables the feature that builds `fake-codex`.
+atm-daemon-bootstrap = { path = ".", features = ["test-support"] }
 atm-cron = { workspace = true, features = ["test-utils"] }
 atm-core = { workspace = true, features = ["test-utils"] }
 atm-herdr = { workspace = true, features = ["test-utils"] }

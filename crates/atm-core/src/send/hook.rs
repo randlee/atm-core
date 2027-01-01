@@ -53,6 +53,7 @@ where
             return Ok(None);
         };
         return Ok(Some(BuiltInPostSendDispatch {
+            direct: None,
             event: event.clone(),
             target: PostSendBuiltInTarget::LocalSteer(LocalSteerTarget::Tmux(
                 LocalTmuxNudgeTarget {
@@ -73,6 +74,7 @@ where
             return Ok(None);
         };
         return Ok(Some(BuiltInPostSendDispatch {
+            direct: None,
             event: event.clone(),
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: event.recipient.clone(),
@@ -89,6 +91,7 @@ where
             return Ok(None);
         };
         return Ok(Some(BuiltInPostSendDispatch {
+            direct: None,
             event: event.clone(),
             target: PostSendBuiltInTarget::QueuePull(QueuePullTarget {
                 team: event.recipient_team.clone(),
@@ -126,6 +129,7 @@ where
         return Ok(None);
     };
     Ok(Some(BuiltInPostSendDispatch {
+        direct: None,
         event: event.clone(),
         target: PostSendBuiltInTarget::LocalSteer(LocalSteerTarget::Herdr(HerdrNudgeTarget {
             agent,

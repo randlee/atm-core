@@ -5,11 +5,14 @@
 //! running receiver reached through its already-published endpoint; no daemon
 //! crate imports `atm-graft`.
 
+mod direct_session_emitters;
+
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::direct_session_config::DirectSessionConfig;
 #[cfg(feature = "benchmark-harness")]
 use atm_core::HerdrSession;
 use atm_core::LocalServiceRuntime;
@@ -97,6 +100,7 @@ pub(crate) fn active_received_hook_transports_with_health_and_fifo(
     runtime_health: RuntimeHealth,
     bare_cli_fifo: BareCliFifo,
     bare_cli_queue_full_drops: BareCliQueueFullDrops,
+    direct_session_config: DirectSessionConfig,
 ) -> ReceivedHookTransports {
     ReceivedHookTransports::from_replacement(Arc::new(
         ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
@@ -105,7 +109,8 @@ pub(crate) fn active_received_hook_transports_with_health_and_fifo(
             runtime_health,
             bare_cli_fifo,
             bare_cli_queue_full_drops,
-        ),
+        )
+        .with_direct_session_config(direct_session_config),
     ))
 }
 
@@ -237,9 +242,17 @@ struct ReplacementReceivedHookSelector {
     herdr: HerdrReceivedHook,
     graft: PublishedGraftReceivedHook,
     queue_pull: PullPendingReceivedHook,
+    direct: direct_session_emitters::DirectSessionReceivedHook,
 }
 
 impl ReplacementReceivedHookSelector {
+    /// Replaces the direct-session switches read at bootstrap.
+    #[must_use]
+    fn with_direct_session_config(mut self, config: DirectSessionConfig) -> Self {
+        self.direct.set_config(config);
+        self
+    }
+
     #[cfg(test)]
     #[must_use]
     fn new(service_runtime: LocalServiceRuntime) -> Self {
@@ -265,24 +278,35 @@ impl ReplacementReceivedHookSelector {
                 .expect("receiver-hook blocking capacity is non-zero"),
             runtime_health.clone(),
         );
+        let tmux = TokioTmuxReceivedHook;
+        let herdr = HerdrReceivedHook {
+            process: herdr_process,
+        };
+        let graft = PublishedGraftReceivedHook {
+            service_runtime: service_runtime.clone(),
+            runtime_health: runtime_health.clone(),
+            blocking_bridge: blocking_bridge.clone(),
+            delivery: atm_core::graft::deliver_published_receiver_hook_from_local_runtime,
+        };
+        let queue_pull = PullPendingReceivedHook {
+            service_runtime,
+            runtime_health,
+            blocking_bridge,
+            bare_cli_fifo,
+            bare_cli_queue_full_drops,
+        };
         Self {
-            tmux: TokioTmuxReceivedHook,
-            herdr: HerdrReceivedHook {
-                process: herdr_process,
-            },
-            graft: PublishedGraftReceivedHook {
-                service_runtime: service_runtime.clone(),
-                runtime_health: runtime_health.clone(),
-                blocking_bridge: blocking_bridge.clone(),
-                delivery: atm_core::graft::deliver_published_receiver_hook_from_local_runtime,
-            },
-            queue_pull: PullPendingReceivedHook {
-                service_runtime,
-                runtime_health,
-                blocking_bridge,
-                bare_cli_fifo,
-                bare_cli_queue_full_drops,
-            },
+            direct: direct_session_emitters::DirectSessionReceivedHook::new(
+                DirectSessionConfig::default(),
+                tmux,
+                herdr.clone(),
+                graft.clone(),
+                queue_pull.clone(),
+            ),
+            tmux,
+            herdr,
+            graft,
+            queue_pull,
         }
     }
 }
@@ -294,28 +318,32 @@ impl MessageReceivedHookSelector for ReplacementReceivedHookSelector {
         &self,
         dispatch: &BuiltInPostSendDispatch,
     ) -> Option<&dyn AsyncMessageReceivedHookEmitter> {
-        match (dispatch.kind, &dispatch.target) {
-            (
-                NudgeKind::Steer,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(_)),
-            ) => Some(&self.tmux),
-            (
-                NudgeKind::Steer,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(_)),
-            ) => Some(&self.herdr),
-            (NudgeKind::Steer, PostSendBuiltInTarget::Graft(_)) => Some(&self.graft),
-            (NudgeKind::Queue, PostSendBuiltInTarget::Graft(_)) => Some(&self.graft),
-            (NudgeKind::Queue, PostSendBuiltInTarget::QueuePull(_)) => Some(&self.queue_pull),
-            (NudgeKind::Steer, PostSendBuiltInTarget::QueuePull(_)) => Some(&self.queue_pull),
-            (
-                NudgeKind::Queue,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(_)),
-            ) => Some(&self.tmux),
-            (
-                NudgeKind::Queue,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(_)),
-            ) => Some(&self.herdr),
+        if self.direct.applies_to(dispatch) {
+            return Some(&self.direct);
         }
+        Some(existing_emitter(
+            dispatch,
+            &self.tmux,
+            &self.herdr,
+            &self.graft,
+            &self.queue_pull,
+        ))
+    }
+}
+
+/// The emitter for the member's configured tmux, herdr, graft or queue path.
+fn existing_emitter<'a>(
+    dispatch: &BuiltInPostSendDispatch,
+    tmux: &'a TokioTmuxReceivedHook,
+    herdr: &'a HerdrReceivedHook,
+    graft: &'a PublishedGraftReceivedHook,
+    queue_pull: &'a PullPendingReceivedHook,
+) -> &'a dyn AsyncMessageReceivedHookEmitter {
+    match (dispatch.kind, &dispatch.target) {
+        (_, PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(_))) => tmux,
+        (_, PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(_))) => herdr,
+        (_, PostSendBuiltInTarget::Graft(_)) => graft,
+        (_, PostSendBuiltInTarget::QueuePull(_)) => queue_pull,
     }
 }
 
@@ -555,41 +583,96 @@ async fn run_tmux<const N: usize>(
     arguments: [&str; N],
     deadline: RequestDeadline,
 ) -> Result<(), sc_error::Error> {
-    let remaining = deadline
-        .remaining()
-        .ok_or_else(|| hook_deadline_error("before tmux command start"))?;
-    let mut child = tokio::process::Command::new("tmux")
-        .args(arguments)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|source| {
-            atm_error::from_code_with_defaults(
+    let arguments: Vec<&std::ffi::OsStr> = arguments.iter().map(std::ffi::OsStr::new).collect();
+    let exit = run_bounded_process(std::ffi::OsStr::new("tmux"), &arguments, deadline)
+        .await
+        .map_err(|error| match error {
+            ProcessRunError::DeadlineBeforeStart => {
+                hook_deadline_error("before tmux command start")
+            }
+            ProcessRunError::DeadlineExpired => hook_deadline_error("while executing tmux"),
+            ProcessRunError::Spawn(source) => atm_error::from_code_with_defaults(
                 atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
                 "failed to start tmux received-message hook command",
             )
-            .with_source(source)
-        })?;
-    let status = match tokio::time::timeout(remaining, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(source)) => {
-            return Err(atm_error::from_code_with_defaults(
+            .with_source(source),
+            ProcessRunError::Wait(source) => atm_error::from_code_with_defaults(
                 atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
                 "tmux received-message hook command failed",
             )
-            .with_source(source));
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(hook_deadline_error("while executing tmux"));
-        }
-    };
-    status.success().then_some(()).ok_or_else(|| {
+            .with_source(source),
+        })?;
+    exit.success.then_some(()).ok_or_else(|| {
         atm_error::from_code_with_defaults(
             atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
             "tmux received-message hook command failed",
         )
     })
+}
+
+/// How a bounded child process ended.
+struct ProcessExit {
+    success: bool,
+    code: Option<i32>,
+    stderr: Vec<u8>,
+}
+
+/// Why a bounded child process produced no exit status.
+enum ProcessRunError {
+    DeadlineBeforeStart,
+    DeadlineExpired,
+    Spawn(std::io::Error),
+    Wait(std::io::Error),
+}
+
+/// Runs `program` without a shell and waits for it within `deadline`.
+///
+/// stdin stays open (never written) until the child ends, stdout is discarded and stderr is captured. On
+/// deadline expiry the child is killed and reaped before this returns.
+async fn run_bounded_process(
+    program: &std::ffi::OsStr,
+    args: &[&std::ffi::OsStr],
+    deadline: RequestDeadline,
+) -> Result<ProcessExit, ProcessRunError> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let remaining = deadline
+        .remaining()
+        .ok_or(ProcessRunError::DeadlineBeforeStart)?;
+    let mut child = tokio::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(ProcessRunError::Spawn)?;
+    // `Child::wait` closes stdin; keep it open so the child sees no EOF.
+    let _stdin = child.stdin.take();
+    let mut stderr_pipe = child.stderr.take();
+    let mut stderr = Vec::new();
+    let outcome = tokio::time::timeout(remaining, async {
+        let (status, _) = tokio::join!(child.wait(), async {
+            if let Some(pipe) = stderr_pipe.as_mut() {
+                let _ = pipe.read_to_end(&mut stderr).await;
+            }
+        });
+        status
+    })
+    .await;
+    match outcome {
+        Ok(Ok(status)) => Ok(ProcessExit {
+            success: status.success(),
+            code: status.code(),
+            stderr,
+        }),
+        Ok(Err(source)) => Err(ProcessRunError::Wait(source)),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(ProcessRunError::DeadlineExpired)
+        }
+    }
 }
 
 fn hook_deadline_error(stage: &'static str) -> sc_error::Error {
@@ -847,8 +930,9 @@ mod tests {
         PublishedGraftReceivedHook, ReplacementReceivedHookSelector, TokioTmuxReceivedHook,
     };
 
-    fn tmux_dispatch() -> BuiltInPostSendDispatch {
+    pub(super) fn tmux_dispatch() -> BuiltInPostSendDispatch {
         BuiltInPostSendDispatch {
+            direct: None,
             event: PostSendHookEvent {
                 sender: "sender".parse::<AgentName>().expect("agent"),
                 sender_chat_id: None,
@@ -880,7 +964,7 @@ mod tests {
         dispatch
     }
 
-    fn herdr_dispatch(kind: NudgeKind) -> BuiltInPostSendDispatch {
+    pub(super) fn herdr_dispatch(kind: NudgeKind) -> BuiltInPostSendDispatch {
         let mut dispatch = tmux_dispatch();
         dispatch.kind = kind;
         dispatch.target =

@@ -42,6 +42,7 @@ mod bare_cli_runtime;
 mod cron_composition;
 mod daemon_observability;
 mod diagnostic_timeline;
+mod direct_session_config;
 mod herdr_config;
 #[cfg(test)]
 mod hook_cron_composition_tests;
@@ -232,15 +233,17 @@ pub async fn run_replacement_daemon() -> Result<(), sc_error::Error> {
     let observability = DaemonObservability::bootstrap().await?;
     observability.install_tracing_bridge()?;
     observability.report_export_config();
+    let direct_session_config = direct_session_config::direct_session_config(&ProcessEnvSource)?;
     run_replacement_daemon_with_selector(
         Some(observability),
-        |service_runtime, herdr_process, runtime_health, bare_cli| {
+        move |service_runtime, herdr_process, runtime_health, bare_cli| {
             received_hook_selector::active_received_hook_transports_with_health_and_fifo(
                 service_runtime,
                 herdr_process,
                 runtime_health,
                 bare_cli.fifo(),
                 bare_cli.queue_full_drops(),
+                direct_session_config,
             )
         },
         None,
@@ -1493,6 +1496,7 @@ mod replacement_runtime_tests {
                             runtime,
                             herdr_process,
                             health,
+                            Default::default(),
                             Default::default(),
                             Default::default(),
                         )

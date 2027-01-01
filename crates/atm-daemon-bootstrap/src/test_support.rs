@@ -80,6 +80,7 @@ impl ControlledCronComposition {
                         health,
                         bare_cli.fifo(),
                         bare_cli.queue_full_drops(),
+                        Default::default(),
                     )
                     },
                 daemon_launch_identity: DaemonLaunchIdentity::default(),

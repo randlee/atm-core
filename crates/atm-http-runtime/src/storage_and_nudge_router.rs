@@ -2729,6 +2729,7 @@ pub(crate) mod tests {
         event.task_id = task_id.map(|value| value.parse().expect("task id"));
         event.task_transition = Some(atm_core::boundary::TaskTransition::Ready);
         BuiltInPostSendDispatch {
+            direct: None,
             event,
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: "recipient".parse().expect("recipient"),
@@ -2817,6 +2818,7 @@ pub(crate) mod tests {
             graft: Arc::clone(&graft),
         };
         let tmux_dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event: hook_event(),
             target: PostSendBuiltInTarget::LocalSteer(LocalSteerTarget::Tmux(
                 LocalTmuxNudgeTarget {
@@ -2827,6 +2829,7 @@ pub(crate) mod tests {
             kind: NudgeKind::Steer,
         };
         let graft_dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event: hook_event(),
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: "recipient".parse().expect("recipient"),
@@ -7003,6 +7006,7 @@ pub(crate) mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let fixture = fixture(true, None, Some(Arc::clone(&cancelled)));
         let dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event: hook_event(),
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: "recipient".parse().expect("recipient"),

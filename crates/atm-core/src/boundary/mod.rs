@@ -290,6 +290,65 @@ pub struct BuiltInPostSendDispatch {
     /// Whether this dispatch is an immediate steer or a deferred queue
     /// marker. See [`NudgeKind`].
     pub kind: NudgeKind,
+    /// A registered direct harness session for the recipient, tried before
+    /// [`Self::target`], which stays the fallback. See ADR-071.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectSessionTarget>,
+}
+
+/// A recipient's registered direct harness session (ADR-071).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum DirectSessionTarget {
+    /// Claude Code messaging socket and the session's process id.
+    ClaudeSocket {
+        socket_path: std::path::PathBuf,
+        pid: u32,
+    },
+    /// Codex session thread for `codex queue`.
+    CodexQueue { thread: CodexThreadId },
+}
+
+/// A Codex session thread id: a canonical 8-4-4-4-12 hexadecimal UUID string.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct CodexThreadId(String);
+
+impl CodexThreadId {
+    /// Validates `value` as a canonical hexadecimal UUID.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error when `value` is not `8-4-4-4-12` hex digits.
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
+        let value = value.into();
+        let groups: Vec<&str> = value.split('-').collect();
+        let valid = groups.len() == 5
+            && groups
+                .iter()
+                .zip([8usize, 4, 4, 4, 12])
+                .all(|(group, len)| {
+                    group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+        if valid {
+            Ok(Self(value))
+        } else {
+            Err(atm_error::atm_message_validation_failed_default(
+                "codex thread id must be a canonical UUID",
+            ))
+        }
+    }
+
+    /// The validated thread id text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CodexThreadId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -299,6 +358,45 @@ pub enum PostSendEmissionPath {
     LocalHerdr,
     GraftPort,
     QueuePull,
+    ClaudeSocket,
+    CodexQueue,
+}
+
+#[cfg(test)]
+mod direct_session_tests {
+    use super::{CodexThreadId, DirectSessionTarget};
+
+    const THREAD: &str = "0199a2b3-1c2d-7e4f-8a9b-0c1d2e3f4a5b";
+
+    #[test]
+    fn thread_id_accepts_only_canonical_uuids() {
+        assert!(CodexThreadId::new(THREAD).is_ok());
+        for bad in [
+            "",
+            "0199a2b31c2d7e4f8a9b0c1d2e3f4a5b",
+            "0199a2b3-1c2d-7e4f-8a9b-0c1d2e3f4a5",
+            "0199a2b3-1c2d-7e4f-8a9b-0c1d2e3f4a5g",
+            " 0199a2b3-1c2d-7e4f-8a9b-0c1d2e3f4a5b",
+        ] {
+            assert!(CodexThreadId::new(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn direct_target_round_trips_and_rejects_an_invalid_thread() {
+        let target = DirectSessionTarget::CodexQueue {
+            thread: CodexThreadId::new(THREAD).expect("thread"),
+        };
+        let json = serde_json::to_string(&target).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<DirectSessionTarget>(&json).expect("decode"),
+            target
+        );
+        assert!(
+            serde_json::from_str::<DirectSessionTarget>(r#"{"CodexQueue":{"thread":"x"}}"#)
+                .is_err()
+        );
+    }
 }
 
 #[cfg(test)]
