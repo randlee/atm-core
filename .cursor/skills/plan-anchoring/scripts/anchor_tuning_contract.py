@@ -20,7 +20,8 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
+from result import Err, JsonArgumentParser, Ok, Result, ToolError, UsageError, err, run_main  # noqa: E402
+from anchor_runner_contract import AGENT_MODELS  # noqa: E402
 
 
 FORBIDDEN_FIELDS = {"desired_verdict", "requested_disposition", "proposed_question_text"}
@@ -92,7 +93,7 @@ def validate_request(request: dict) -> Check:
     if isinstance(checked, Err):
         return checked
     runtime = request["runtime"]
-    expected_model = {"claude": "opus", "codex": "sol", "cursor": "grok[effort=high]"}.get(runtime["harness"])
+    expected_model = AGENT_MODELS["anchor-tuning"].get(runtime["harness"])
     if runtime["model"] != expected_model:
         return err("VALIDATION.MODEL", f"{runtime['harness']} anchor-tuning requires {expected_model}")
     operation = request.get("operation")
@@ -400,24 +401,13 @@ def _check_text(kind: str, text: str) -> Result[dict, ToolError]:
     return Ok({"valid": True, "sha256": sha256(value)})
 
 
-class _UsageError(Exception):
-    pass
-
-
-class _JsonArgumentParser(argparse.ArgumentParser):
-    """Usage errors become a VALIDATION.INPUT envelope (exit 2) instead of argparse's text on stderr."""
-
-    def error(self, message):  # argparse hook; never returns
-        raise _UsageError(f"{self.prog}: {message}")
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser = _JsonArgumentParser(prog="anchor_tuning_contract.py")
+    parser = JsonArgumentParser(prog="anchor_tuning_contract.py")
     parser.add_argument("kind", choices=("request", "result"))
     parser.add_argument("path", type=pathlib.Path)
     try:
         args = parser.parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         _emit({"success": False, "data": None, "error": ToolError(
             "VALIDATION.INPUT", str(exc), "Run 'anchor_tuning_contract.py --help' for the accepted arguments.").to_json()})
         return 2

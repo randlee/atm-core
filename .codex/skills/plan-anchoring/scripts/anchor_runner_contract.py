@@ -39,7 +39,7 @@ import tempfile
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
+from result import Err, JsonArgumentParser, Ok, Result, ToolError, UsageError, err, run_main  # noqa: E402
 
 
 SCHEMA_VERSION = "1.0.0"
@@ -221,27 +221,6 @@ def resolve_agent(plugin_root: str | Path, harness: str, agent: str) -> Result[d
     })
 
 
-def verify_resolved_agent(plugin_root: str | Path, runtime: Any) -> Result[dict[str, str], ToolError]:
-    """Detect definition changes between resolution and invocation."""
-
-    checked = validate_runtime(runtime)
-    if isinstance(checked, Err):
-        return checked
-    resolved = resolve_agent(plugin_root, runtime["harness"], runtime["agent"])
-    if isinstance(resolved, Err):
-        return resolved
-    current = resolved.value
-    if current["path"] != runtime["path"]:
-        return err("RUNTIME.PATH", "registered agent path changed after resolution")
-    if current["version"] != runtime["version"]:
-        return err("RUNTIME.VERSION", "registered agent version changed after resolution")
-    if current["model"] != runtime["model"]:
-        return err("RUNTIME.MODEL", "registered agent model changed after resolution")
-    if current["sha256"] != runtime["sha256"]:
-        return err("RUNTIME.HASH", "registered agent content changed after resolution")
-    return Ok(current)
-
-
 def validate_runtime(runtime: Any) -> Result[None, ToolError]:
     if not isinstance(runtime, dict) or set(runtime) != {
         "agent", "harness", "path", "version", "model", "sha256"
@@ -412,20 +391,9 @@ def _emit(value: dict[str, Any]) -> None:
     print(json.dumps(value, sort_keys=True, separators=(",", ":")))
 
 
-class _UsageError(Exception):
-    pass
-
-
-class _JsonArgumentParser(argparse.ArgumentParser):
-    """Usage errors become a VALIDATION.INPUT envelope (exit 2) instead of argparse's text on stderr."""
-
-    def error(self, message):  # argparse hook; never returns
-        raise _UsageError(f"{self.prog}: {message}")
-
-
 def _parser() -> argparse.ArgumentParser:
-    parser = _JsonArgumentParser(prog="anchor_runner_contract.py", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True, parser_class=_JsonArgumentParser)
+    parser = JsonArgumentParser(prog="anchor_runner_contract.py", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
     resolve = sub.add_parser("resolve")
     resolve.add_argument("--install-root", "--plugin-root", dest="install_root", required=True,
                          help="the folder plan-anchor was installed into (holds .<harness>/skills/plan-anchoring/)")
@@ -453,7 +421,7 @@ def _run(args: argparse.Namespace) -> Result[dict[str, Any], ToolError]:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         _emit({"success": False, "data": None, "error": ToolError(
             "VALIDATION.INPUT", str(exc), "Run 'anchor_runner_contract.py <command> --help' for the accepted arguments.").to_json()})
         return 2

@@ -1,6 +1,6 @@
 ---
 name: html-reporting-guidelines
-version: 0.16.1
+version: 0.18.1
 description: The one shared text for every HTML report plan-anchor produces - where it is saved, the sources saved beside it, its stamped name, the reports index, and the wording every report uses.
 ---
 
@@ -9,8 +9,8 @@ description: The one shared text for every HTML report plan-anchor produces - wh
 Plan-anchor HTML reports follow this page; `scripts/change_report.py` renders:
 
 - `change` (`references/change-report.md`): `change_report.py --anchors --baseline-rev ...`
-- `trace` (`references/record-trace.md`): `change_report.py --trace <trace.json>`
-- `cleanup` (`references/record-cleanup.md`): `change_report.py --trace <trace.json> --proposals <proposals.json>`
+- `trace` (`references/record-trace.md`): `change_report.py --trace <run_id>`
+- `cleanup` (`references/record-cleanup.md`): `change_report.py --trace <run_id> --proposals <proposals.json>`
 
 ## Where a report goes
 
@@ -20,7 +20,7 @@ Plan-anchor HTML reports follow this page; `scripts/change_report.py` renders:
 
 `change_report.py` copies rebuild sources (`data.sources`) to `<reports_dir>/<name>/sources/`:
 
-- change: `anchors.json` (now and baseline), run files read, drift review, fixture checks, tuning results;
+- change: `anchors.json` (now and baseline), runs read, drift review, fixture checks, tuning results;
 - trace, cleanup: trace JSON (Raptor-served records, merged annotations), proposals (owner approvals).
 
 Commit page, `<name>/` and sidecar together.

@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterator, List, Optional, Tuple
 
 SKILL_NAME = "judge-jev"
@@ -65,6 +65,8 @@ def reports_dir_problem(value) -> Optional[str]:
         return "must be a non-empty relative folder path without surrounding whitespace"
     if any(ord(char) < 32 for char in value) or PureWindowsPath(value).drive or value.startswith(("/", "\\")):
         return "must be a relative folder path without control characters"
+    if ".." in PurePosixPath(value).parts or ".." in PureWindowsPath(value).parts:
+        return "must not contain '..' path segments"
     return None
 
 

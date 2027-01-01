@@ -1,6 +1,6 @@
 ---
 name: jev-api
-version: 0.16.1
+version: 0.18.1
 description: How jev_judge.py talks to TypeSafe's Jev - endpoint, auth, request and response shape, validation, limits, the retry and context-shortening policy, every error code and flag, model pinning, and the committed allow_remote_judge setting that gates every call.
 ---
 
@@ -15,7 +15,7 @@ A gate run sends the anchor statement and scope and the item text (a plan bead o
 - `TYPESAFE_API_KEY`, when present, must be well-formed (non-empty, ASCII, no control characters); when it is absent the script tries the documented platform credential store, and
 - the repository's committed `.sc/plan-anchor/settings.yaml` must set `allow_remote_judge: true`. `false` is the user's no; an absent resolved credential means the live call is refused. Both are refused.
 
-Without both, `judge`, `check-fixtures`, `rubric`, `add --rubric` and `dedupe --jev` return `AUTH.CREDENTIALS` or `POLICY.REMOTE_JUDGE_DISABLED` and send nothing. The answer is recorded once per repository, never per session: ask the user, then `python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false` (or the installer's `--allow-remote-judge` / `--no-remote-judge`), and commit the file. Only the user decides it: agents never write it and never infer it from existing run files or past runs. The setting is found from `--repository-root` (default `.`) by the same lookup as `anchor_tracker.py`; reading a present settings file needs PyYAML (`DEPENDENCY.PYYAML`, exit 2, otherwise), and nothing else in `jev_judge.py` does. `--dry-run` writes request previews after normal presentation redaction and `totals {requests, bytes}` to the run directory. Previews may differ from canonical request bodies when text is redacted. `--answers-file` runs the gating with fixture answers, offline. The key is never printed, logged, written to a run file, or included in an error.
+Without both, `judge`, `check-fixtures`, `rubric`, `add --rubric` and `dedupe --jev` return `AUTH.CREDENTIALS` or `POLICY.REMOTE_JUDGE_DISABLED` and send nothing. The answer is recorded once per repository, never per session: ask the user, then `python3 scripts/plan_anchor_settings.py set allow_remote_judge true|false` (or the installer's `--allow-remote-judge` / `--no-remote-judge`), and commit the file. Only the user decides it: agents never write it and never infer it from existing run files or past runs. The setting is found from `--repository-root` (default `.`) by the same lookup as `anchor_tracker.py`; reading a present settings file needs PyYAML (`DEPENDENCY.PYYAML`, exit 2, otherwise), and nothing else in `jev_judge.py` does. `--dry-run` prints request previews after normal presentation redaction (`data.requests`) and `data.totals {requests, bytes}`, and records nothing. Previews may differ from canonical request bodies when text is redacted. `--answers-file` runs the gating with fixture answers, offline, and records nothing. The key is never printed, logged, recorded with a run, or included in an error.
 
 The repository guidelines file (`anchor-document.md`) is never sent to Jev whole and widens none of the above. At most a relevant excerpt may be sent, and only inside text this consent already covers, such as an approved-intent file.
 
@@ -61,7 +61,7 @@ The repository guidelines file (`anchor-document.md`) is never sent to Jev whole
 }
 ```
 
-`probabilities` says which option; `confidence` says whether to trust the call. Near-threshold cells are re-asked because of run-to-run noise (measured-behaviour.md). sc-decidr parses provider responses into typed answers and returns its typed error for malformed responses. The response read is bounded at 8 MiB. The run file stores the full answers so thresholds can be re-tuned without re-judging. An `underspecified` result also lists `low_questions`: each gating answer that was `unclear` or under the threshold, as `{ask, role, question_id, choice, confidence}`; the report prints one `Low:` line per entry.
+`probabilities` says which option; `confidence` says whether to trust the call. Near-threshold cells are re-asked because of run-to-run noise (measured-behaviour.md). sc-decidr parses provider responses into typed answers and returns its typed error for malformed responses. The response read is bounded at 8 MiB. The session rows keep the full answers, so thresholds can be re-tuned without re-judging. An `underspecified` result also lists `low_questions`: each gating answer that was `unclear` or under the threshold, as `{ask, role, question_id, choice, confidence}`; the report prints one `Low:` line per entry.
 
 ## Size and context window
 
@@ -80,7 +80,7 @@ Agents and plan-anchor never add provider retry loops around the client. Typed f
 
 ## Models
 
-`jev` moves with releases. Once thresholds are tuned, pin the version the response reported (`model_answered` in the run file) with `--model jev-1.14.0`.
+`jev` moves with releases. Once thresholds are tuned, pin the version the response reported (`data.model_answered`) with `--model jev-1.14.0`.
 
 ## Error codes
 
@@ -106,17 +106,17 @@ Agents and plan-anchor never add provider retry loops around the client. Typed f
 | `FIXTURES.MISSING` | tuner | No pass or fail fixture sentence; draft them with the user (`update --fixture-pass/--fixture-fail`) |
 | `INPUT.MISSING`, `INPUT.MALFORMED`, `INPUT.EMPTY` | files | A path is not a file, not JSON, or the item text is empty |
 | `FIXTURE.MISSING`, `FIXTURE.NONE` | `--answers-file`, `check-fixtures` | No fixture answer for an anchor; no anchor has fixtures |
-| `RUNS.NONE`, `RUNS.MISMATCH` | `coverage`, `diff` | No run files; runs for different gates or items |
+| `RUNS.NONE`, `RUNS.MISMATCH` | `report`, `coverage`, `diff`, `tournament --results` | No finished run recorded for the given run_id, phase or repository; runs for different gates or items |
 | `TRACKER.READ` | `bead-batch` | `bd show` or the children listing failed or printed no JSON; check the bead id |
 | `QUESTIONS.BEAD_UNRESOLVED`, `QUESTIONS.BEAD_MALFORMED` | `bead-batch` | The anchor records no question bead for the gate (`set-beads`); a question or candidate bead lacks exactly one fenced json object |
 | `TOURNAMENT.REQUEST_INVALID`, `TOURNAMENT.GATE_UNSUPPORTED`, `TOURNAMENT.AUTHORITY_DIGEST` | `tournament` | The tune request fails `anchor_tuning_contract.py` (`data.violation` names the rule); the gate is `testability` (not run by the runner); an authority digest does not match its content |
 | `TOURNAMENT.ORACLE_INVALID`, `TOURNAMENT.ORACLE_INCONSISTENT`, `TOURNAMENT.ORACLE_COVERAGE`, `TOURNAMENT.ORACLE_CHANGED` | `tournament` | The oracle breaks `tune-oracle.schema.json`; an expected verdict does not follow from its expected roles; a required probe is missing; the oracle differs from the one frozen in `--out` or in the tuning history (tampering is refused, never re-frozen) |
 | `TOURNAMENT.CANDIDATES_INVALID`, `TOURNAMENT.QUESTION_META`, `TOURNAMENT.BUNDLES`, `TOURNAMENT.BASELINE` | `tournament` | The candidates break `tune-candidates.schema.json`; a question mentions confidence, thresholds or the oracle; a bundle names an unknown candidate or there are too many; the baseline set is unusable |
 | `TOURNAMENT.CHOICE_INVALID` | `tournament --choose` | The chosen bundle is not a leader of the stream (the unchosen run lists them in `evidence.tie.co_leaders`) |
-| `TOURNAMENT.EVIDENCE_MISMATCH`, `TOURNAMENT.OUT_EXISTS`, `TOURNAMENT.RESULT_INVALID`, `EXECUTION.JEV` | `tournament` | A stream line answers another request or its answers differ from its raw response; `--out` already holds a stream (pass a new one or `--results`); the assembled result fails the contract; no call of the chosen bundle has an answer |
+| `TOURNAMENT.EVIDENCE_MISMATCH`, `TOURNAMENT.RESULT_INVALID`, `EXECUTION.JEV` | `tournament` | The recorded run answers other requests; the assembled result fails the contract; no call of the chosen bundle has an answer |
 | `SCRIPT.INTERNAL` | anywhere | Unexpected exception, reported as JSON with exit 2 |
 
-Fatal codes abort with exit 2 and `success: false`. A Jev failure is never a negative result: when any cell, pair or candidate still has no answer after retries, `judge`, `check-fixtures`, `dedupe --jev`, `rubric` and `add --rubric` exit 2 with the first failure's code. The partial run is still written: `data.run_path` names it (`judge`, `check-fixtures`) and `data.failures` lists `{id, code, message}` for each item without an answer. `add --rubric` records nothing, with or without `--allow-untestable`.
+Fatal codes abort with exit 2 and `success: false`. A Jev failure is never a negative result: when any cell, pair or candidate still has no answer after retries, `judge`, `check-fixtures`, `dedupe --jev`, `rubric` and `add --rubric` exit 2 with the first failure's code. The run is still recorded: `data.run_id` names it (`judge`, `check-fixtures`) and `data.failures` lists `{id, code, message}` for each item without an answer. `add --rubric` records nothing, with or without `--allow-untestable`.
 
 ## Exit codes
 
@@ -124,7 +124,7 @@ A tool failure is the only nonzero exit. Exit 0 means the command ran (`success:
 
 | Subcommand | Outcome field (exit 0) |
 | --- | --- |
-| `judge` | `data.summary.pass` (false on a failing verdict or a dry run; the run file is written), `data.dry_run` |
+| `judge` | `data.summary.pass` (false on a failing verdict or a dry run; a finished live run is recorded), `data.dry_run` |
 | `check-fixtures` | `data.pass`, `data.mismatches`, `data.judged` (`pass` is false when nothing was judged, e.g. every check is `deterministic_only`; `data.note` says so) |
 | `validate` | `data.valid`, `data.problems`, `data.warnings` |
 | `lint` | `data.clean`, `data.warning_count` |
@@ -135,7 +135,7 @@ A tool failure is the only nonzero exit. Exit 0 means the command ran (`success:
 | `retire`, `exclude --remove` | `data.changed` (false when the anchor is already retired, or there was no exclusion to remove) |
 | `exclude --from` | `data.applied` (one entry per line), `data.count`, `data.changed` (lines that changed the record) |
 | `report`, `coverage`, `diff` | `data.pass`; `data.uncovered_anchors`; `data.pass_after`, `data.regressions` |
-| `batch`, `bead-batch` | No envelope: stdout is the result lines (or, with `bead-batch --emit`, the request lines). Exit 0 when every line has an answer; exit 2 with the error envelope on stderr when any line has `ok: false` |
+| `batch`, `bead-batch` | No envelope: stdout is the result lines (or, with `bead-batch --emit`, the request lines). Exit 0 when every line has an answer; exit 2 with the error envelope on stderr when any line has `ok: false`. A live run shows `n of N done` on stderr only when stderr is a terminal |
 | `tournament` | `data.accepted`, `data.selected_bundle`, `data.decision`, `data.result_vars` (the `anchor-tuning-result.md.j2` variables); on a tie `data.tie_needs_choice` true, `data.co_leaders` the tied bundles, `accepted` false and nothing sealed until a `--results ... --choose <bundle_id>` run |
 
 Exit 2 covers bad arguments, missing or unreadable files, invalid settings, `POLICY.REMOTE_JUDGE_DISABLED`, credential failure, any Jev call left without an answer, a missing dependency, and `SCRIPT.INTERNAL`. Exit 130 (`CANCELED`, `recoverable: true`) is an interrupt.
@@ -150,15 +150,17 @@ Exit 2 covers bad arguments, missing or unreadable files, invalid settings, `POL
 
 ## Batch runner and tournament
 
-Two layers and a logged stream. Nothing in them writes to the tracker: reading the results, choosing a candidate and sealing it stay with the anchor-tuning agent.
+Two layers; every live run is recorded in the common result tables for plan-anchor. Nothing in them writes to the tracker: reading the results, choosing a candidate and sealing it stay with the anchor-tuning agent.
 
 | Subcommand | Input | Output |
 | --- | --- | --- |
-| `batch` (low layer, tracker-neutral) | JSONL request lines on stdin or `--input <file>` (one parser for both), each `{"item": {id, title, text}, "anchor": {id, statement, scope, kind}, "questions": [{candidate_id, questions, roles?}, ...]}` (`assets/schemas/jev-batch-request.schema.json`) | One JSONL result line per (item, candidate, repeat) on stdout and in the log; live results are written as calls complete, so their order is completion order; deterministic fixture results follow request order. Consumers correlate results by `request_id` and item, anchor, candidate and repeat. Each carries `run_id`, `request_sha256`, `answers` with probabilities, `verdict` at `--threshold`, `leaning` at 0, `retry_count` and `attempts` (`assets/schemas/jev-batch-result.schema.json`) |
+| `batch` (low layer, tracker-neutral) | JSONL request lines on stdin or `--input <file>` (one parser for both), each `{"item": {id, title, text}, "anchor": {id, statement, scope, kind}, "questions": [{candidate_id, questions, roles?}, ...]}` (`assets/schemas/jev-batch-request.schema.json`) | One JSONL result line per (item, candidate, repeat) on stdout, in request order, printed when every call has finished. Consumers correlate results by `request_id`: `<prefix>/<item>/<anchor>/<candidate>/r<n>`. Each line carries `schema`, `tool`, `tool_version`, `agent_role`, `request_id`, `project`, `run_id` and `session_id` (both null on dry-run and fixture lines), `threshold`, `verdict` at it, `leaning` at 0, `min_confidence`, `ok` and `error`. Only a `--dry-run` line has `request`, the request a live run would send, with credentials redacted. Answers are not on the line: the session row holds them, under `session_id`. Schema: `jev-batch-result/2`, inside the sc-decidr wheel as `sc_agent/templates/jev-batch-result.schema.json` |
 | `bead-batch` (high layer, bead adapter) | `--anchors`, `--gate`, `--anchor`, `--item <bead>` (repeatable); the question bead is the anchor's `beads.<gate>_questions`, and `--candidates` adds each open child bead as a candidate (closed children are skipped) | The same request lines (`--emit` prints them and calls nothing), else piped in-process through `batch`; it only reads beads |
-| `tournament` | `--request` (the tune request), `--oracle` (`tune-oracle.schema.json`), `--candidates` (`tune-candidates.schema.json`), `--out` | Builds oracle case x bundle request lines, runs them through `batch` into `<out>/results.jsonl`, scores the stream and writes `<out>/result_vars.json` for `anchor-tuning-result.md.j2`. `--results` rescores an existing stream; `--dry-run` writes `requests.dry-run.jsonl` |
+| `tournament` | `--request` (the tune request), `--oracle` (`tune-oracle.schema.json`), `--candidates` (`tune-candidates.schema.json`), `--out` | Builds oracle case x bundle request lines, sends them, records the run, scores it and writes `<out>/result_vars.json` for `anchor-tuning-result.md.j2`. `--results <run_id>` rescores a recorded run; `--dry-run` shows the requests in `data.requests` as `{request_id, request}` and scores nothing |
 
-Every result line is also teed, unchanged, to an append-only log, flushed after every line: `batch` and `bead-batch` write `<anchors dir>/anchor-runs/tournament-<run>.jsonl` (`--run-dir`, `--run-name`; default name a UTC timestamp), so the log exists even when the caller consumes stdout; the tournament's log is `<out>/results.jsonl`. At most 4 calls run at once (`--max-workers`, 1 to 4). The shared client owns provider retries; plan-anchor makes one client call per logical request and does not resubmit a failed call. Attempt counts are recorded in `retry_count` and `attempts`; `AUTH.CREDENTIALS` and `POLICY.*` stop the remaining calls. Every request line is validated before the first call. A live run needs a key and `allow_remote_judge: true` (`--repository-root`); `--dry-run` and `--answers-file` (keys `<item>/<candidate>/r<n>`, `<item>/<candidate>`, `<candidate>`, `*`; fixture lists are not retried, and the current fixture path selects their first entry; `{"__error__": "<code>"}` simulates a failure) never contact Jev.
+`batch`, `bead-batch`, and `tournament` accept `__error__` entries in an answers file to exercise failed-call and cancellation handling without sending a request. Other fixture-driven commands, including `judge`, `trace`, `rubric`, `dedupe --jev`, and `check-fixtures`, require answer maps that pass the wheel’s answer validation; an `__error__` entry is malformed there.
+
+An interrupted run is recorded as `canceled`, prints no result line and gives no verdict. At most 4 calls run at once (`--max-workers`, 1 to 4). The shared client owns provider retries; plan-anchor makes one client call per logical request and does not resubmit a failed call. Attempt counts are recorded in plan-anchor's results table, and a failed line has its count in `error.attempts`; `AUTH.CREDENTIALS` and `POLICY.*` stop the remaining calls. Every request line is validated before the first call. A live run needs a key and `allow_remote_judge: true` (`--repository-root`); `--dry-run` and `--answers-file` (keys `<item>/<candidate>/r<n>`, `<item>/<candidate>`, `<candidate>`, `*`; fixture lists are not retried, and the current fixture path selects their first entry; `{"__error__": "<code>"}` simulates a failure) never contact Jev.
 
 `lint` and `shape` are deterministic and never contact Jev. `lint` with neither `--id` nor `--all` lints every non-retired anchor.
 
@@ -174,8 +176,7 @@ Every result line is also teed, unchanged, to an append-only log, flushed after 
 | `--no-triage-questions` | off | Skip the default triage questions. Without it, `judge --gate plan` adds `.sc/plan-anchor/triage/plan-questions.jsonl` next to the nearest `settings.yaml` (from `--repository-root`), else the shipped `assets/triage/plan-questions.jsonl`. Extra answers are optional: an answer missing from the response or fixture is skipped. `questions_sha256` covers the gate questions only; `extra_questions_sha256` covers the extras |
 | `--confirm-near-threshold` | on | Re-ask once when a required-role confidence is within 0.10 of the threshold; disagreement makes the cell `underspecified` with `unstable: true` (`--no-confirm` turns it off) |
 | `--timeout` | 30 s | Per-request socket timeout |
-| `--run-dir` / `--out` | `<anchors dir>/anchor-runs` | Where the run file goes |
-| `--repository-root` | `.` | Any path inside the repository whose settings file holds `allow_remote_judge` (live calls only) |
+| `--repository-root` | `.` | Any path inside the repository whose settings file holds `allow_remote_judge` and whose name the run records (live calls only) |
 | `--dry-run`, `--answers-file`, `--include-unlocked` | | See above |
 
 ## Cost and latency

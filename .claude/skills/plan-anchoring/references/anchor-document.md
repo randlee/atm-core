@@ -1,6 +1,6 @@
 ---
 name: anchor-document
-version: 0.16.1
+version: 0.18.1
 description: The intent document, the anchors.json record of truth and its rendered anchors.md, ID rules, provenance, versioning, promotion, retirement, and the optional repository guidelines file.
 ---
 
@@ -13,7 +13,7 @@ Two documents in the current phase folder, `docs/plans/phase-<current>/` (`$P`: 
 | `intent.md` | you, from `assets/templates/intent.md` | One page: purpose, success, out of scope. Frames the anchors; never judged |
 | `anchors.json` | `scripts/jev_judge.py` only (`add`, `update`, `retire`, `promote`, `set-beads`, `exclude`) | Record of truth: every anchor with provenance, status, overrides, fixtures, bead IDs, history |
 | `anchors.md` | nobody; rendered by `render` | Human view of `anchors.json`; re-render after every change |
-| `anchor-runs/*.json` | `judge` (dry runs included; `check-fixtures` under `fixtures/`) | One file per gate run: answers, attempts, bytes sent, a hash of the questions asked; diffable, countable |
+| `plan_anchor_*` tables in the sc-agent session database (not in the plan folder) | every live command | One run row, one row per verdict, and the session of every request behind it; Jev's answers are read from the session rows |
 
 ## anchors.json
 
@@ -87,7 +87,7 @@ proposed  -->  locked  -->  promoted (keeps ID, gains ADR ref)
 
 ## Why the quote is immutable and the statement is not
 
-The quote is evidence. The statement is an instrument: `lint`, `rubric` and the question tuner may send it back for rewording. Every run file copies the statement it judged, so rewording never changes what a past verdict meant. A changed directive is a different fact: new anchor, old one retired with `replaced_by`, both visible in `anchors.md`.
+The quote is evidence. The statement is an instrument: `lint`, `rubric` and the question tuner may send it back for rewording. Every recorded run copies the statement it judged, so rewording never changes what a past verdict meant. A changed directive is a different fact: new anchor, old one retired with `replaced_by`, both visible in `anchors.md`.
 
 ## Rendering
 

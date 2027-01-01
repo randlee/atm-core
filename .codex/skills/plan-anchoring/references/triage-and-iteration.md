@@ -1,6 +1,6 @@
 ---
 name: triage-and-iteration
-version: 0.16.1
+version: 0.18.1
 description: The loop at both gates - run, triage every failing verdict into plan defect, anchor defect, question defect or Jev error, apply the fix in the right place, re-run only what changed, diff, and stop conditions.
 ---
 
@@ -36,7 +36,7 @@ run -> report -> for each failing verdict: triage -> fix in the right place -> r
 
 ## 1. Run
 
-Planning gate: one `anchor-plan-review` per bead (`planning-gate.md`). Development gate: one `anchor-sprint-review` per sprint (`development-gate.md`). Then `coverage` across the run directory. Post each report on its bead.
+Planning gate: one `anchor-plan-review` per bead (`planning-gate.md`). Development gate: one `anchor-sprint-review` per sprint (`development-gate.md`). Then `coverage --project <phase>` across the recorded runs. Post each report on its bead.
 
 ## 2. Triage every failing verdict
 
@@ -75,11 +75,11 @@ Apply every fix the run found in one batch; each `to_fix` record and the anchor 
 
 ## 4. Re-run and diff
 
-Re-run only the affected beads; the run directory keeps every run. Then:
+Re-run only the affected beads; every live run stays recorded. Then:
 
 ```bash
-python3 "$S" diff --prev anchor-runs/plan-<before>-<bead>.json --next anchor-runs/plan-<after>-<bead>.json
-python3 "$S" coverage --runs anchor-runs --gate plan --format md
+python3 "$S" diff --prev <run_id before> --next <run_id after>
+python3 "$S" coverage --project <phase> --gate plan --format md
 ```
 
 `diff` reports changed verdicts, `pass_to_fail`, `fail_to_pass`, and `item_size` (before, after, delta, grew); with `--expected` it reports corrections and regressions against known-correct verdicts. A failing-to-passing edit with `item_size.grew: true` is not accepted unless its `to_fix` record traces every added passage to a locked ANC/REQ/ADR that predates the failed run. A self-declared "required work" reason is not authority. A change on a bead and anchor you did not touch is noise before it is a regression (measured-behaviour.md). The script re-asks near-threshold cells once; a cell that still differs on unchanged input is `unstable`, not regressed.
@@ -92,6 +92,6 @@ python3 "$S" coverage --runs anchor-runs --gate plan --format md
 
 ## Recording the iteration
 
-Each run file is the record. Post the final passing run's report on the bead or the PR, referencing the iterations' run IDs and each `to_fix` action.
+Each recorded run is the record. Post the final passing run's report on the bead or the PR, referencing the iterations' run IDs and each `to_fix` action.
 
 A failure without its why is not a report. Every failure list, to the planner, the lead or the user, has a why column: the item, the anchor, the run id, the question with its answer and confidence, and the cause in one sentence. Commit the `to_fix` records beside the plan with the run evidence (`$P/anchor-tuning/`); a record left in a temporary directory is lost evidence. The message that announces a batch of fixes carries a table of item, anchor, run, why and action, not a summary per sprint. The final summary lists every allowed growth exception with its pre-existing authority; no exception first declared during remediation is accepted. If tuning was needed, identify the frozen fixture or expected verdict that proved the defect, what was tuned, and why. Include the drift review: each changed anchor and plan passage, and whether its meaning held.

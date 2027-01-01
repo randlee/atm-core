@@ -24,12 +24,12 @@ class ScComposeVersionTests(unittest.TestCase):
     def test_manifest_floor_accepts_newer_cli_and_wheel_releases(self) -> None:
         manifest = tomllib.loads(PIN_FILE.read_text(encoding="utf-8"))
         minimum = manifest["sc-compose"]["minimum_version"]
-        self.assertEqual(minimum, "1.9.0")
+        self.assertEqual(minimum, "1.10.1")
         self.assertTrue(BOOTSTRAP.sc_compose_version_matches(minimum, minimum))
         self.assertTrue(BOOTSTRAP.sc_compose_version_matches("1.10.2", minimum))
         self.assertTrue(BOOTSTRAP.sc_compose_version_matches("2.0.0", minimum))
         self.assertFalse(BOOTSTRAP.sc_compose_version_matches("1.8.9", minimum))
-        self.assertFalse(BOOTSTRAP.sc_compose_version_matches("1.9.0rc1", minimum))
+        self.assertFalse(BOOTSTRAP.sc_compose_version_matches("1.10.1rc1", minimum))
 
     def test_bootstrap_resolves_latest_release_without_an_exact_pin(self) -> None:
         source = BOOTSTRAP_FILE.read_text(encoding="utf-8")

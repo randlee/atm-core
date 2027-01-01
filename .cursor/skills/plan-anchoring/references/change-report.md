@@ -1,6 +1,6 @@
 ---
 name: change-report
-version: 0.16.1
+version: 0.18.1
 description: The owner's HTML report of one planning round - every anchor and plan-item change with scores before and after, and the drift review as a table - rendered by change_report.py from local files, git and the tracker.
 ---
 
@@ -24,7 +24,7 @@ Where the page is saved, its name, the sources saved beside it, the reports inde
 | --- | --- |
 | `--anchors` | `anchors.json` now; the baseline is the same file at `--baseline-rev` (`git show`) |
 | `--baseline-rev` | the commit holding `anchors.json` before the round |
-| `--plan-dir` | the plan folder holding `anchor-runs/` (default: the folder holding `--anchors`) |
+| `--plan-dir` | the plan folder (default: the folder holding `--anchors`) |
 | `--gate` | `plan` (default) or `dev`: which runs to read; dry and fixture runs are skipped |
 | `--item` | limit to these items (repeatable); default every item with a run |
 | `--fixture-checks` | `check-fixtures` JSON outputs, oldest first; per anchor the first file holding it is "before", the last "after" |

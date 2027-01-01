@@ -57,6 +57,7 @@ from judge_jev_paths import find_settings, reports_dir_problem, REPORTS_DIR_DEFA
 from result import Err, Ok, Result, ToolError, err, run_main  # noqa: E402
 
 SCHEMA_VERSION = 1
+GIT_TIMEOUT_SECONDS = 30
 SETTINGS_RELPATH = ".sc/judge-jev/settings.yaml"
 ALLOWED_KEYS = ("schema_version", "allow_remote_judge", "reports_dir")
 SETTABLE_KEYS = ("allow_remote_judge", "reports_dir")
@@ -92,19 +93,22 @@ def load_yaml() -> Result[ModuleType, ToolError]:
         )
 
 
-def _git_toplevel(start: Path) -> Optional[Path]:
+def _git_toplevel(start: Path) -> Result[Optional[Path], ToolError]:
     try:
         proc = subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
             capture_output=True, text=True, encoding="utf-8", check=False,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired:
+        return err("REPO.NOT_FOUND", f"git rev-parse did not finish within {GIT_TIMEOUT_SECONDS} s",
+                   "Check that Git responds in this repository, then retry repository discovery.")
     except OSError:
-        return None
+        return Ok(None)
     out = proc.stdout.strip()
     if proc.returncode != 0 or not out:
-        return None
-    return Path(out).resolve()
+        return Ok(None)
+    return Ok(Path(out).resolve())
 
 
 def find_repo_root(start: Path) -> Result[Path, ToolError]:
@@ -117,8 +121,10 @@ def find_repo_root(start: Path) -> Result[Path, ToolError]:
     if start.is_file():
         start = start.parent
     top = _git_toplevel(start)
-    if top is not None:
-        return Ok(top)
+    if not top.ok:
+        return top
+    if top.value is not None:
+        return Ok(top.value)
     for candidate in (start, *start.parents):
         if (candidate / ".git").exists():
             return Ok(candidate)
@@ -278,7 +284,10 @@ def git_ignored(root: Path, rel: str) -> Result[bool, str]:
     """Whether git ignores ``rel``; ``Err(reason)`` when git cannot say (reported, not fatal)."""
     try:
         proc = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", rel],
-                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+                              timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return Err(f"git check-ignore did not finish within {GIT_TIMEOUT_SECONDS} s")
     except OSError as exc:
         return Err(f"git could not start: {type(exc).__name__}: {exc}")
     if proc.returncode in (0, 1):

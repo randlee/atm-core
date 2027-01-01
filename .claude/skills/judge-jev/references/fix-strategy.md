@@ -1,6 +1,6 @@
 ---
 name: fix-strategy
-version: 0.12.12
+version: 0.14.4
 description: How to fix a REQ, NFR or ADR record that fails Jev or passes below the confidence gate - ask Jev why with the diagnostic tree, pick strategies from the table, run one proposer per strategy in parallel, measure, accept and freeze. Rules, stop conditions, commit and report format.
 ---
 
@@ -37,16 +37,16 @@ Two commands do all the measuring. Each is one step: paste it whole.
 ```bash
 cp "$F" "$W/<v>.md"
 "$RAPTOR/.venv/bin/python" "$RAPTOR/scripts/extract.py" --project-root . --output "$W/index-<v>.json" | jq '.issues'   # must print 0
-for r in 1 2 3; do uv run -q --script "$J" quality --$KIND "$ID" --index "$W/index-<v>.json" --run-name "$ID-<v>-r$r" > "$W/<v>-r$r.json" & done; wait
-python3 "$G" --threshold "$T" "$W"/<v>-r1.json "$W"/<v>-r2.json "$W"/<v>-r3.json | jq -r 'if .success | not then "ERROR \(.error.code): \(.error.message)" else .data.records[] | "\(.id) pass=\(.pass) verdicts=\(.verdicts | join(",")) lowest=\(.lowest.median // "n/a")", (.answers[] | "  s\(.statement // "-") \(.question)=\(.choice) median \(.median) runs=\(.runs | tojson)") end'
+for r in 1 2 3; do uv run -q --script "$J" quality --$KIND "$ID" --index "$W/index-<v>.json" --no-cache > "$W/<v>-r$r.json" & done; wait
+uv run -q --script "$G" --threshold "$T" $(jq -r '.data.run_id // "failed"' "$W"/<v>-r[123].json) | jq -r 'if .success | not then "ERROR \(.error.code): \(.error.message)" else .data.records[] | "\(.id) pass=\(.pass) verdicts=\(.verdicts | join(",")) lowest=\(.lowest.median // "n/a")", (.answers[] | "  s\(.statement // "-") \(.question)=\(.choice) median \(.median) runs=\(.runs | tojson)") end'
 ```
 
-It prints each gate answer's median and per-run reasons (`runs`, with `runner_up`). Only `pass=true` passes; read failing verdicts' reasons in all three run files. On `ERROR`, rerun once, then report the code and message verbatim.
+It prints each gate answer's median and per-run reasons (`runs`, with `runner_up`). Only `pass=true` passes; read failing verdicts' reasons in all three run files. `INPUT.RUN_MISSING` for `failed` means a run file holds an error instead of a result: read its `error`. On `ERROR`, rerun once, then report the code and message verbatim.
 
 `diagnose <v>`: ask Jev why, once, for the variant `verify` just snapshotted.
 
 ```bash
-uv run -q --script "$J" quality --$KIND "$ID" --index "$W/index-<v>.json" --questions "$D" --run-name "$ID-<v>-diag" > "$W/<v>-diag.json"
+uv run -q --script "$J" quality --$KIND "$ID" --index "$W/index-<v>.json" --questions "$D" > "$W/<v>-diag.json"
 jq -r 'if .success | not then "ERROR \(.error.code): \(.error.message)" else .data.results[] | .waves[] | .reason[] | if has("statement") then "s\(.statement.index): \(.statement.text)", (.answers[] | "    \(.id)=\(.choice) @\(.confidence)") else "  \(.id)=\(.choice) @\(.confidence)" end end' "$W/<v>-diag.json"
 ```
 
@@ -196,4 +196,4 @@ Result: lowest <before> to <after>
 
 One table: record, accepted or unresolved, lowest median before and after, strategies and statements changed. For each failing or weak answer, quote each run's choice, confidence, criterion, runner-up, probability and criterion, plus `d_*` answers; mark missing fields unavailable. Include tried edits, results, owner facts and rule 1 changes with both texts.
 
-Leave `$W` and `.sc/judge-jev/accepted.jsonl` in place. Jev requests and answers are logged to `~/.sc-agent/logs/judge-jev.log.jsonl`; pruning follows the sc-observability retention policy.
+Leave `$W` and `.sc/judge-jev/accepted.jsonl` in place. Jev requests and answers are stored in `sessions.sqlite3` in `$SC_AGENT_HOME` (default `~/.sc-agent`).

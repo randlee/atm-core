@@ -1,6 +1,6 @@
 ---
 name: quality-workflow
-version: 0.12.12
+version: 0.14.4
 description: Judge whether REQ, NFR and ADR records are well written - the quality command, reading its verdict and answers, and the offline checks validate, doctor and --dry-run.
 ---
 
@@ -11,10 +11,10 @@ description: Judge whether REQ, NFR and ADR records are well written - the quali
 ## 1. Judge
 
 ```bash
-uv run -q --script "$J" quality --req REQ-ABC-0001 --nfr NFR-ABC-0001 --adr ADR-ABC-0001 --index index.json --run-name <name> > <name>.json
+uv run -q --script "$J" quality --req REQ-ABC-0001 --nfr NFR-ABC-0001 --adr ADR-ABC-0001 --index index.json > <name>.json
 ```
 
-`--req`, `--nfr` and `--adr` repeat and mix. Every request and answer is also logged to `~/.sc-agent/logs/judge-jev.log.jsonl`, shared by runs and identified by `--run-name`. Each answer in the result carries `probabilities`, the probability of every option, and `runner_up`, the option Jev nearly chose with its probability and criterion; each wave carries `models`, the Jev versions that answered.
+`--req`, `--nfr` and `--adr` repeat and mix. Every live request, answer and verdict is also stored in `sessions.sqlite3` in `$SC_AGENT_HOME` (default `~/.sc-agent`) under the result's `data.run_id`. An identical request may be answered from the cache; `--no-cache` asks Jev again. Each answer in the result carries `probabilities`, the probability of every option, and `runner_up`, the option Jev nearly chose with its probability and criterion; each wave carries `models`, the Jev versions that answered.
 
 ## 2. Read the result
 

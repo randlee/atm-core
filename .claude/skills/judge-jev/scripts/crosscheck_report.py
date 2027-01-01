@@ -1,15 +1,22 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pyyaml>=5.1",
+#   "sc-decidr==0.6.5",
+# ]
+# ///
 """Offline crosscheck reports. See references/crosscheck-report.md.
 
-  python3 crosscheck_report.py xc-*.json --index index.json --subject sc-agent
+  python3 crosscheck_report.py RUN_ID [RUN_ID ...] --index index.json --subject sc-agent
 
-Only saved result/index JSON is read. Markup belongs to runtime templates;
-this module imports no model client and assembles no HTML. Requires sc-compose
+Only judge-jev's tables and the saved index JSON are read. Markup belongs to runtime templates;
+this module calls no model and assembles no HTML. Requires sc-compose
 on PATH and PyYAML for judge-jev's existing settings boundary.
 """
 from __future__ import annotations
 
-import argparse
 import datetime as dt
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -20,12 +27,19 @@ import subprocess
 import sys
 import tempfile
 
-from result import Err, Ok, Result, ToolError, err, run_main
+from result import Err, Ok, Parser, Result, ToolError, Usage, dependency_exit, err, run_main
+_no_client = None
+try:
+    import jev_store
+    from jev_store import CROSSCHECK_RELATIONS as RELATIONS
+except ImportError as _exc:
+    if __name__ != "__main__":
+        raise
+    _no_client = _exc  # reported after the arguments are read, so --help works without the wheel
 import judge_jev_settings as settings
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "assets" / "crosscheck-report"
 SCHEMA = "judge-jev/crosscheck-report/1"
-RELATIONS = ("unrelated", "compatible", "A restricts B", "B restricts A", "both")
 RESTRICTIONS = ("A restricts B", "B restricts A", "both")
 
 
@@ -71,10 +85,21 @@ def record_text(table, record):
     statements = section.get("statements")
     require(isinstance(context, str) and isinstance(statements, list) and statements, f"{rid}: missing requirement text")
     require(all(isinstance(x, dict) and isinstance(x.get("text"), str) and x["text"].strip() for x in statements), f"{rid}: invalid statements")
-    return "\n".join(([context] if context.strip() else []) + ["- " + x["text"] for x in statements])
+    return jev_store.crosscheck_text(record)
 
 
-def prepare(args) -> Result[tuple, ToolError]:
+def stored(run_ids) -> Result[list, ToolError]:
+    """[(run id, crosscheck output, its bytes)] of the runs, from judge-jev's tables."""
+    documents = []
+    for run_id in run_ids:
+        read = jev_store.crosscheck_result(run_id)
+        if isinstance(read, Err):
+            return err(read.error.code, read.error.message, read.error.action)
+        documents.append((run_id, read.value, json_bytes(read.value)))
+    return Ok(documents)
+
+
+def prepare(args, documents) -> Result[tuple, ToolError]:
     """Validate all inputs before rendering; preserve directed entries and raw values."""
     try:
         index, index_raw = load(args.index)
@@ -92,8 +117,7 @@ def prepare(args) -> Result[tuple, ToolError]:
         entries, inputs, copies, models = [], [], [], set()
         requests = 0
         texts = {}
-        for number, path in enumerate(args.results, 1):
-            document, raw = load(path)
+        for number, (path, document, raw) in enumerate(documents, 1):
             require(isinstance(document, dict) and document.get("success") is True, f"{path}: expected a successful crosscheck result")
             data = document.get("data")
             if not isinstance(data, dict):
@@ -108,7 +132,7 @@ def prepare(args) -> Result[tuple, ToolError]:
             if isinstance(data.get("model"), str):
                 models.add(data["model"])
             saved = f"xc-{number:03d}.json"
-            inputs.append({"file": saved, "original_name": Path(path).name, "sha256": hashlib.sha256(raw).hexdigest(), "result": document})
+            inputs.append({"file": saved, "original_name": path, "sha256": hashlib.sha256(raw).hexdigest(), "result": document})
             copies.append((saved, raw))
             for row, entry in enumerate(data["entries"], 1):
                 require(isinstance(entry, dict), f"{path}: entry {row} must be an object")
@@ -136,8 +160,10 @@ def prepare(args) -> Result[tuple, ToolError]:
                     btext = entry["statement"]
                 if aid not in texts:
                     texts[aid] = record_text(*records[aid])
+                # Add the saved decimal probabilities without binary addition artifacts.
+                restriction_sum = float(sum(Decimal(str(relation[c])) for c in RESTRICTIONS))
                 entries.append({**entry, "a_text": texts[aid], "b_text": btext, "source": {"file": saved, "row": row},
-                                "restriction_sum": sum(relation[c] for c in RESTRICTIONS), "ordinal": len(entries) + 1})
+                                "restriction_sum": restriction_sum, "ordinal": len(entries) + 1})
         def order(entry, metric):
             return (-entry[metric], entry["item"], entry["partner"], entry["statement_index"] or 0, entry["ordinal"])
         restriction = sorted((e for e in entries if e["restriction_sum"] >= args.restriction_cutoff), key=lambda e: order(e, "restriction_sum"))
@@ -151,7 +177,7 @@ def prepare(args) -> Result[tuple, ToolError]:
         copies += [("index.json", index_raw), ("index-identity.json", json_bytes(identity))]
         return Ok((model, copies, restriction, overlap))
     except InvalidInput as exc:
-        return err("REPORT.INPUT", str(exc), "Use completed crosscheck result files and the matching saved Raptor index.")
+        return err("REPORT.INPUT", str(exc), "Use completed crosscheck runs and the matching saved Raptor index.")
     except OSError as exc:
         return err("SCRIPT.IO", str(exc), "Check the input paths and read permissions.")
 
@@ -237,11 +263,11 @@ def publish(stage, out, name):
         raise
 
 
-def build(args, *, runner=subprocess.run, now=None) -> Result[dict, ToolError]:
+def build(args, documents, *, runner=subprocess.run, now=None) -> Result[dict, ToolError]:
     for flag in ("restriction_cutoff", "overlap_cutoff"):
         if not probability(getattr(args, flag)):
             return err("VALIDATION.INPUT", f"--{flag.replace('_', '-')} must be in [0,1]", "Supply a finite probability.")
-    prepared = prepare(args)
+    prepared = prepare(args, documents)
     if isinstance(prepared, Err):
         return prepared
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -251,7 +277,7 @@ def build(args, *, runner=subprocess.run, now=None) -> Result[dict, ToolError]:
     out, name = found.value
     binary = shutil.which("sc-compose")
     if not binary:
-        return err("DEPENDENCY.SC_COMPOSE", "sc-compose is not on PATH", "Install sc-compose 1.9.0 or newer.")
+        return err("DEPENDENCY.SC_COMPOSE", "sc-compose is not on PATH", "Install sc-compose 1.10.1 or newer.")
     model, copies, restriction, overlap = prepared.value
     model.update(name=name, generated_at=now.strftime("%Y-%m-%d %H:%M UTC"), title=args.title or "Crosscheck: " + (args.subject or model["index_identity"]["repository"]))
     try:
@@ -263,15 +289,20 @@ def build(args, *, runner=subprocess.run, now=None) -> Result[dict, ToolError]:
             sources.mkdir(parents=True)
             for filename, raw in copies:
                 (sources / filename).write_bytes(raw)
-            panel_paths, lists = [], {}
-            for kind, entries in (("restriction", restriction), ("overlap", overlap)):
-                lists[kind] = []
-                for rank, entry in enumerate(entries, 1):
+            panel_paths, lists = [], {"restriction": [], "overlap": []}
+            panels = [(kind, rank, panel_vars(entry, kind, rank))
+                      for kind, entries in (("restriction", restriction), ("overlap", overlap))
+                      for rank, entry in enumerate(entries, 1)]
+            if panels:
+                rendered = render(binary, "entry.xhtml.j2", {"entries": [values for _kind, _rank, values in panels]},
+                                  stage / "entries.xhtml", stage, runner)
+                if isinstance(rendered, Err):
+                    return rendered
+                sections = rendered.value.removesuffix("\n</entries>").split("\n<!-- entry -->\n")[1:]
+                for (kind, rank, _values), section in zip(panels, sections):
                     target = panels_dir / f"{kind}-{rank:04d}.xhtml"
-                    rendered = render(binary, "entry.xhtml.j2", panel_vars(entry, kind, rank), target, stage, runner)
-                    if isinstance(rendered, Err):
-                        return rendered
-                    lists[kind].append(rendered.value)
+                    target.write_bytes(section.encode("utf-8"))
+                    lists[kind].append(section)
                     panel_paths.append(name + "/" + target.name)
             model["panels"] = panel_paths
             model["sources"] = [name + "/sources/" + filename for filename, _ in copies]
@@ -297,21 +328,12 @@ def build(args, *, runner=subprocess.run, now=None) -> Result[dict, ToolError]:
     except InvalidInput as exc:
         return err("REPORT.OUTPUT_CONFLICT", str(exc), "Use a new report name or the existing crosscheck report name.")
     except (OSError, UnicodeError) as exc:
-        return err("SCRIPT.IO", str(exc), "Check output permissions and rebuild from the saved sources.")
-
-
-class Usage(Exception):
-    pass
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        raise Usage(message)
+        return err("SCRIPT.IO", str(exc), "Check output permissions and rerun the command.")
 
 
 def parser():
     p = Parser(description=__doc__)
-    p.add_argument("results", nargs="+", help="completed crosscheck JSON files; directed entries are retained")
+    p.add_argument("runs", nargs="+", metavar="RUN_ID", help="the run_id of each completed crosscheck; directed entries are retained")
     p.add_argument("--index", required=True, help="the matching saved Raptor index JSON")
     p.add_argument("--repository-root", default=".", help="settings lookup starts here")
     p.add_argument("--subject", default="", help="subject in the stamped report name")
@@ -325,7 +347,11 @@ def parser():
 
 def main(argv=None, *, now=None):
     try:
-        result = build(parser().parse_args(argv), now=now)
+        args = parser().parse_args(argv)
+        if _no_client is not None:
+            dependency_exit("DEPENDENCY.SC_DECIDR", _no_client, "sc-decidr==0.6.5")
+        documents = stored(args.runs)
+        result = documents if isinstance(documents, Err) else build(args, documents.value, now=now)
     except Usage as exc:
         result = err("VALIDATION.INPUT", str(exc), "Run crosscheck_report.py --help.")
     except Exception as exc:

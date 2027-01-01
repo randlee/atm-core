@@ -1,24 +1,26 @@
 ---
 name: crosscheck-report
-version: 0.12.12
+version: 0.14.4
 description: The offline crosscheck HTML report and its saved rebuild sources.
 ---
 
 # Crosscheck HTML report
 
-`crosscheck_report.py` renders one or more completed crosscheck result files and
-the Raptor index snapshot those results used. It calls no Jev, reads no live run
-logs or labels, and needs no project, credentials or remote-judge consent.
-Requires Python 3.11+, PyYAML for settings lookup, and the sc-compose CLI 1.9.0+
-on PATH. With `--out`, settings lookup is bypassed.
+`crosscheck_report.py` renders one or more completed crosscheck runs, read by their
+`data.run_id` from the session database, and the Raptor index snapshot those runs
+used. It calls no Jev and needs no project, credentials or remote-judge consent.
+Requires Python 3.11+ and the sc-compose CLI 1.10.1+ on PATH; `uv` supplies
+sc-decidr and PyYAML (settings lookup). With `--out`, settings lookup is bypassed.
 
 ```bash
-python3 "<this skill's directory>/scripts/crosscheck_report.py" xc-*.json \
+uv run -q --script "<this skill's directory>/scripts/crosscheck_report.py" RUN_ID [RUN_ID ...] \
   --index index.json --subject sc-agent --repository-root .
 ```
 
 The page shows two reading lists: restriction sum (`A restricts B` +
-`B restricts A` + `both`) and overlap (`overlap_p`, Jev P(yes)).
+`B restricts A` + `both`) and overlap (`overlap_p`, Jev P(yes)). The restriction
+sum uses decimal addition of the saved values, without rounding the component
+probabilities or quantizing the sum before cutoff comparisons.
 `--restriction-cutoff` defaults to 0.6 and `--overlap-cutoff` to 0.9. Both are
 finite numbers in [0,1], including their boundary. They are display reading aids;
 the report assigns no class or pass/fail status. Each list sorts descending by
@@ -56,8 +58,8 @@ Each bundle contains:
 - `<name>.json`: the whole report data model (`judge-jev/crosscheck-report/1`),
   including all input envelopes and entries, not just those shown.
 - `<name>/*.xhtml`: one panel per displayed entry in each list.
-- `<name>/sources/xc-001.json`, etc.: exact bytes of the input result files;
-  the sidecar records original names and SHA-256 digests.
+- `<name>/sources/xc-001.json`, etc.: each run's result as read from the
+  database; the sidecar records the run ids and SHA-256 digests.
 - `<name>/sources/index.json` and `index-identity.json`: exact index bytes and
   their repository identity, generation timestamp and SHA-256 digest.
 
@@ -71,10 +73,12 @@ Leave a deploy-built index to its builder. Commit the page, sidecar and bundle
 together. Send the owner the page path and the sidecar/sources locations.
 
 Exit 0 means the bundle was written. Exit 2 carries a typed error:
-`VALIDATION.INPUT` (flags), `REPORT.INPUT` (failed/dry result, malformed values,
+`VALIDATION.INPUT` (flags), `INPUT.RUN_MISSING` / `INPUT.RUN_COMMAND` / `INPUT.RUN_FAILED` /
+`INPUT.RUN_MISMATCH` (no such run, not a crosscheck run, a failed or incomplete one, or one whose stored rows and
+sessions disagree), `REPORT.INPUT` (malformed values,
 missing record or a B statement that differs from the saved index),
 `REPORT.OUTPUT_CONFLICT` (the chosen name would replace unrelated files),
-`SETTINGS.*` / `DEPENDENCY.PYYAML` (settings), `DEPENDENCY.SC_COMPOSE`,
+`SETTINGS.*` / `DEPENDENCY.PYYAML` (settings), `DEPENDENCY.SC_DECIDR`, `DEPENDENCY.SC_COMPOSE`,
 `RENDER.FAILED`, `SCRIPT.IO`, or `SCRIPT.INTERNAL`. Ctrl-C exits 130 with the
 shared `CANCELED` envelope. A failed render publishes no new bundle.
 

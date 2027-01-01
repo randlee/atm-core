@@ -1,6 +1,6 @@
 ---
 name: question-tuning
-version: 0.16.1
+version: 0.18.1
 description: When and how to replace the generic Jev questions with anchor-specific wording, where the overrides live, how to test a question set with fixtures and known beads before trusting it, and when to stop tuning.
 ---
 
@@ -220,7 +220,7 @@ Rules (Jev reads literally):
 
 Never deploy an override unread by Jev. Test in this order; each step is one command.
 
-1. **Inspect the request.** `judge --anchor ANC-012 --item-file <known bead> --dry-run`, then read `requests[0].questions` in the run file. The override must appear verbatim and the other questions must still be the defaults.
+1. **Inspect the request.** `judge --anchor ANC-012 --item-file <known bead> --dry-run`, then read `data.requests[0].questions` in its output. The override must appear verbatim and the other questions must still be the defaults.
 2. **Fixtures.** With at least one `fixtures.pass` and one `fixtures.fail`
    sentence on the anchor (`update --fixture-pass/--fixture-fail`), run
    `check-fixtures --gate plan --id ANC-012` with the override in place.
@@ -272,7 +272,7 @@ agent never hand-rolls one (`jev-api.md`, "Batch runner and tournament").
 
 ```
 python3 scripts/jev_judge.py tournament --request tune-request.json \
-  --oracle oracle.json --candidates candidates.json --out <plan>/anchor-runs/tune-ANC-012-1
+  --oracle oracle.json --candidates candidates.json --out <plan>/anchor-tuning/tune-ANC-012-1
 ```
 
 - **Request.** The anchor-tuning tune request. The runner checks it with
@@ -295,8 +295,8 @@ python3 scripts/jev_judge.py tournament --request tune-request.json \
   the cross product, at most 64). The request's `current_questions` are the
   `baseline` bundle every regression is counted against.
 - **Run.** Every oracle case x bundle x `repeat_count` becomes one request line
-  of the low-layer `batch` runner (at most four parallel calls, one recorded
-  retry each); every result line is logged, unchanged, to `<out>/results.jsonl`.
+  of the low-layer `batch` runner (at most four parallel calls); every call
+  is recorded under the `run_id` in the output.
 - **Score.** Bundles rank lexicographically: semantic acceptance, exact role
   cells, exact threshold-`0.0` verdicts, stable cases, fewer regressions, then
   confidence diagnostics (cells at or above the `0.8` reference, min, p10,
@@ -308,20 +308,19 @@ python3 scripts/jev_judge.py tournament --request tune-request.json \
   with reason `TOURNAMENT.TIE_NEEDS_CHOICE`, the sealed-set fields are null,
   and `evidence.tie.co_leaders` lists each co-leader with its questions,
   score, confidence diagnostics and acceptance table. The anchor-tuning agent
-  chooses one and seals it with `--results <out>/results.jsonl --choose
+  chooses one and seals it with `--results <run_id> --choose
   <bundle_id>` into a new `--out`; no call is repeated.
 - **Output.** `<out>/result_vars.json` holds the `anchor-tuning-result.md.j2`
   variables, already checked by `anchor_tuning_contract.py`. The runner never
   writes a bead: reading the result, choosing and sealing stay with the
-  anchor-tuning agent. `--results <out>/results.jsonl` rescores the logged
-  stream without calling Jev; lines are matched by request id, so their order
+  anchor-tuning agent. `--results <run_id>` rescores the recorded
+  run without calling Jev; lines are matched by request id, so their order
   does not matter.
 
 To judge question beads directly, without an oracle, `bead-batch --anchor
 ANC-012 --gate plan --item <bead> --candidates` runs the gate question bead
-and each open child candidate bead against the items and streams one result
-line per (item, candidate, repeat) to stdout and to
-`anchor-runs/tournament-<run>.jsonl`.
+and each open child candidate bead against the items and prints one result
+line per (item, candidate, repeat) and records the run.
 
 ## Testing a new anchor before the first gate run
 

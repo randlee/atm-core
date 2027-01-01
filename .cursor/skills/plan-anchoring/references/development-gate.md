@@ -1,6 +1,6 @@
 ---
 name: development-gate
-version: 0.16.1
+version: 0.18.1
 description: Running the development gate (sprint review) end to end - what evidence to pass, what Jev sees, the command and exit codes, pairing with deterministic checks, and how to read the results.
 ---
 
@@ -29,10 +29,10 @@ Delegate to the harness-specific `anchor-sprint-review` definition. Claude Code 
 
 ```bash
 python3 "$S" judge --anchors "$A" --gate dev --all --item-id <sprint ID> --item-title "<sprint title>" \
-  --item-file "$W/item.txt" [--overrides-file "$W/overrides.json"] --run-dir "$P/anchor-runs"
+  --item-file "$W/item.txt" [--overrides-file "$W/overrides.json"]
 ```
 
-Exit codes as at the planning gate: 0 the run completed with an answer for every anchor (read `data.summary.pass`: false on failing verdicts, with the run file written), 2 fatal, including any anchor Jev gave no answer for (`data.run_path` names the partial run).
+Exit codes as at the planning gate: 0 the run completed with an answer for every anchor (read `data.summary.pass`: false on failing verdicts, with the run recorded), 2 fatal, including any anchor Jev gave no answer for (`data.run_id` names the recorded run).
 
 ## Pairing with deterministic checks
 

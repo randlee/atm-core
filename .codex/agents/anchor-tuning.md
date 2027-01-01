@@ -1,6 +1,6 @@
 ---
 name: anchor-tuning
-version: 0.16.1
+version: 0.18.1
 description: Calibrates Jev questions from approved authority and adjudicates disputed failures without tuning toward a pass.
 model: sol
 color: purple
@@ -101,10 +101,10 @@ text, a target pass rate, or any instruction to produce a pass.
 5. Write the oracle and candidates (`assets/schemas/tune-oracle.schema.json`,
    `tune-candidates.schema.json`) and run `python3 <runtime.script> tournament
    --request <file> --oracle <file> --candidates <file> --out <new folder under
-   anchor-runs/>`. Never hand-roll the tournament or call Jev yourself. The
+   $P/anchor-tuning/>`. Never hand-roll the tournament or call Jev yourself. The
    runner freezes the oracle, refuses a changed one, runs at most four
-   evaluators with one recorded retry each, logs every raw line to
-   `<out>/results.jsonl`, and writes no tracker record. Report a refusal's
+   evaluators, records every call in the common result tables under the
+   `run_id` it prints, and writes no tracker record. Report a refusal's
    typed error; never work around it.
 6. The runner scores with the question-tournament protocol (exact roles, exact
    verdicts at confidence threshold `0.0`, identical repeats, zero
@@ -113,7 +113,7 @@ text, a target pass rate, or any instruction to produce a pass.
    only add `authority_recommendations` and append rationale to
    `explanation`; never change a score, ranking or selection. On a tie
    (`evidence.tie.needs_choice`), choose a co-leader and seal it: `tournament
-   --results <out>/results.jsonl --choose <id> --out <new folder>`.
+   --results <run_id> --choose <id> --out <new folder>`.
 7. If a diagnostic plan is supplied, copy it into a disposable workspace. Add
    explicit ceremony to positive variants and remove an important statement or
    deliverable from negative variants. Expectations still come from INTENT/ANC.

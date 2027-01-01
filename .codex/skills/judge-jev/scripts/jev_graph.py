@@ -1,4 +1,4 @@
-"""The graph store port, tree side (ADR-JEV-0006, ADR-JEV-0007): a quality tree written in Turtle.
+"""Tree processing (ADR-JEV-0006, ADR-JEV-0007): a quality tree written in Turtle.
 
 A tree is TTL against the judge-jev ontology (``assets/ontology/judge-jev.ttl``, prefix
 ``jj: <urn:judge-jev:ontology#>``): waves, questions, options and rules are resources linked by edges, and a question
@@ -10,10 +10,6 @@ exactly this API:
     with its focus node, path, shape and message.
   - ``tree_to_quality_json(tree)``: the equivalent JSON quality tree (today's format), rules and questions by rank, so
     the existing walker and the pydantic models run on it unchanged. The tree must have passed ``validate_tree``.
-  - ``compile_wave(tree, node_id)``: that wave's JSON ``questions`` object, exactly as sent to Jev.
-  - ``tree_digest(tree)``: ``Ok(SHA-256 of the tree's RDFC-1.0 canonical N-Quads)``, or the ``QUALITY.TREE`` error of a
-    tree that does not validate (the digest never runs over a graph the shapes have not accepted).
-  - ``iri_index(tree)``: the tree graph's own IRIs for its tree, nodes, questions, options and rules, which run triples use.
   - ``rule_ranks(tree)``: ``{wave id: [jj:rank of each rule, in rank order]}``. The compiled JSON lists rules in that
     order without their ranks, and the shapes require ranks to be unique, not consecutive, so a rule's position is not
     its rank.
@@ -33,7 +29,6 @@ for validation only. Everything else uses the store.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import logging
 import os
 import pathlib
@@ -78,7 +73,7 @@ class TreeGraph:
 
 
 class TreeInvalid(Exception):
-    """Raised by ``tree_to_quality_json`` and ``compile_wave`` for a graph that does not validate; ``.error`` is the Err's ClientError."""
+    """Raised by ``tree_to_quality_json`` for a graph that does not validate; ``.error`` is the Err's ClientError."""
 
     def __init__(self, error: "ClientError"):
         super().__init__(error.message)
@@ -302,59 +297,6 @@ def tree_to_quality_json(tree: TreeGraph) -> dict:
     return out
 
 
-def compile_wave(tree: TreeGraph, node_id: str) -> dict:
-    """The ``questions`` object of wave ``node_id``, questions in rank order, exactly as sent to Jev.
-
-    Raises ``KeyError`` when the tree has no wave with that id (a bug in the caller: the walker takes ids from the tree)
-    and ``TreeInvalid`` when the graph does not validate. ``OxigraphGraphStore.compile_wave`` turns both into an ``Err``.
-    """
-    _ensure_valid(tree)
-    for node in _objects(tree, _trees(tree)[0], "node"):
-        if _one(tree, node, "id") == node_id and _is_a(tree, node, "Wave"):
-            return _questions_json(tree, node)
-    raise KeyError(f"no wave {node_id!r} in the tree")
-
-
-class GraphIris:
-    """The tree graph's own IRIs, by the ids the walker and the log use.
-
-    ``tree()``; ``node(node_id)``; ``question(node_id, question_id)``; ``option(node_id, question_id, label)``;
-    ``rule(node_id, position)`` with ``position`` the rule's 1-based position in rank order (as ``jev_runs.fired_rule``
-    counts; ``rule_ranks`` gives its ``jj:rank``).
-    A name the graph does not hold is a ``KeyError``. No naming scheme is assumed: the IRIs are whatever the tree file says.
-    """
-
-    def __init__(self, tree: TreeGraph):
-        root = _trees(tree)[0]
-        self._tree = root.value
-        self._nodes, self._questions, self._options, self._rules = {}, {}, {}, {}
-        for node in _objects(tree, root, "node"):
-            node_id = _one(tree, node, "id")
-            self._nodes[node_id] = node.value
-            for position, rule in enumerate(_by_rank(tree, _objects(tree, node, "rule")), 1):
-                self._rules[(node_id, position)] = rule.value
-            for question in _objects(tree, node, "asks"):
-                qid = _one(tree, question, "id")
-                self._questions[(node_id, qid)] = question.value
-                for option in _objects(tree, question, "option"):
-                    self._options[(node_id, qid, _one(tree, option, "label"))] = option.value
-
-    def tree(self) -> str:
-        return self._tree
-
-    def node(self, node_id: str) -> str:
-        return self._nodes[node_id]
-
-    def question(self, node_id: str, question_id: str) -> str:
-        return self._questions[(node_id, question_id)]
-
-    def option(self, node_id: str, question_id: str, label: str) -> str:
-        return self._options[(node_id, question_id, label)]
-
-    def rule(self, node_id: str, position: int) -> str:
-        return self._rules[(node_id, position)]
-
-
 def rule_ranks(tree: TreeGraph) -> dict:
     """``{wave id: [jj:rank of each rule, in rank order]}`` of a valid tree (``TreeInvalid`` when it does not validate)."""
     _ensure_valid(tree)
@@ -365,29 +307,6 @@ def rule_ranks(tree: TreeGraph) -> dict:
             out[_one(tree, node, "id")] = [_one(tree, rule, "rank") for rule in rules]
     return out
 
-
-def iri_index(tree: TreeGraph) -> GraphIris:
-    """The ``GraphIris`` of a valid tree (``TreeInvalid`` when the graph does not validate)."""
-    _ensure_valid(tree)
-    return GraphIris(tree)
-
-
-def tree_digest(tree: TreeGraph) -> Result[str, ClientError]:
-    """``Ok`` of the SHA-256 (lower-case hex) of the tree's RDFC-1.0 canonical N-Quads, one quad per line in sorted order.
-
-    The tree is validated first (once): the shapes are closed, every subject is a shaped class, every ``rdf:type`` object
-    is one of those classes and only conditions may be blank nodes, so canonicalization cannot meet a deep blank-node
-    chain. A tree that does not validate is its ``QUALITY.TREE`` ``Err``.
-    Blank nodes are relabelled by pyoxigraph's RDFC-1.0 (``CanonicalizationAlgorithm.RDFC_1_0``), so triple order,
-    prefixes, whitespace and blank node names do not change the digest; any change to a triple does.
-    """
-    checked = validate_tree(tree) if not tree.state.get("valid") else Ok(None)
-    if isinstance(checked, Err):
-        return checked
-    dataset = ox.Dataset(tree.store.quads_for_pattern(None, None, None, ox.DefaultGraph()))  # the tree's own graph: a named graph (definitions) never changes the digest
-    dataset.canonicalize(ox.CanonicalizationAlgorithm.RDFC_1_0)
-    lines = sorted(line for line in ox.serialize(dataset, format=ox.RdfFormat.N_QUADS).decode("utf-8").splitlines() if line)
-    return Ok(hashlib.sha256(("\n".join(lines) + "\n").encode("utf-8")).hexdigest())
 
 
 # --------------------------------------------------------------------------- #
