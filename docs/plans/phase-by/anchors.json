@@ -250,8 +250,8 @@
       "id": "ANC-008",
       "source_type": "ANC",
       "source_ref": "ANC-BY-008",
-      "statement": "A global setting in ATM config turns socket nudges off; when off, every member uses its configured herdr or tmux backend. On by default.",
-      "quote": "\"we can set a global disable for the feature in atm config, just in case there is a bug and we need to turn it off.  i.e. if claude code api changes it might break until we can fix it.\"",
+      "statement": "ATM config has two independent global settings, one for Claude Code socket nudges and one for Codex queue nudges; each is on by default, and turning one off makes those members use their configured herdr or tmux backend without affecting the other. |",
+      "quote": "\"we can set a global disable for the feature in atm config, just in case there is a bug and we need to turn it off.  i.e. if claude code api changes it might break until we can fix it.\"; \"Make sure the feature can be disabled globally for Claude/codex independently\"",
       "kind": "directive",
       "stated_by": "Rand",
       "stated_at": "2026-12-31",
@@ -264,7 +264,7 @@
         "fail": []
       },
       "question_overrides": {},
-      "version": 1,
+      "version": 2,
       "status": "locked",
       "promoted_to": null,
       "beads": {
@@ -276,6 +276,11 @@
         {
           "at": "2027-01-01T03:52:37+00:00",
           "event": "locked",
+          "by": "Rand"
+        },
+        {
+          "at": "2027-01-01T05:27:37+00:00",
+          "event": "amended: independent Claude/Codex switches",
           "by": "Rand"
         }
       ]

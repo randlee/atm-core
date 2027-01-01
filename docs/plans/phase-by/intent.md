@@ -8,7 +8,7 @@ Release a session nudge path for Claude Code (bead atm-338w, inbox socket) and C
    - The daemon, on the member's host, posts the normal nudge text to the socket, for immediate, queue-replay and cron lifecycle nudges. Emitter lives beside the tmux emitter in atm-daemon-bootstrap.
    - Codex: `atm register` records the Codex session id (from its SessionStart hook); the daemon runs `codex queue --thread <id> --message <normal nudge text>`. Same fallback and global disable.
    - No opt-in: the socket is used whenever it is registered, exists and reported `accept`; otherwise, or if the post fails, the member's configured herdr or tmux backend is used.
-   - A global ATM config setting disables socket nudges (on by default), in case a Claude Code change breaks them.
+   - Two independent global ATM config switches, one for Claude Code socket nudges and one for Codex queue nudges (both on by default), in case a harness change breaks one.
    - `atm doctor` reads `crossSessionInbound` and tells the user to set it to `accept` when a team member registered a socket without `accept`.
 
 Out of scope, next phase: a published wheel that absorbs the SessionStart hook for Claude, Codex and other harnesses; similar nudge features for Antigravity (Neon).

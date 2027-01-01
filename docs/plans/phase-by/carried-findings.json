@@ -1,0 +1,980 @@
+{
+ "findings": [
+  {
+   "id": "atm-phase-bx.9",
+   "priority": "P2",
+   "still_valid": true,
+   "current": "Cargo.toml:60",
+   "quote": "tokio = {... \"sync\", \"test-util\", \"time\"] }",
+   "crate": "workspace",
+   "owned_paths": [
+    "Cargo.toml",
+    "crates/*/Cargo.toml [dev-dependencies] of crates using start_paused/time::advance (atm-daemon-bootstrap, atm-cron, others)"
+   ],
+   "fix": "Drop test-util from the workspace tokio features and add it under dev-dependencies in the crates whose tests use paused time.",
+   "est_lines": {
+    "prod": 0,
+    "test": 6
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.10",
+    "atm-phase-bx.29"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.10",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "atm-cron/Cargo.toml:33 (dup of :25); atm-daemon-client/Cargo.toml:25 (dup :15); atm-storage-rusqlite/Cargo.toml:38-39 (dup :23-24); atm-daemon-bootstrap/Cargo.toml:69 (dup :50)",
+   "crate": "workspace",
+   "owned_paths": [
+    "crates/atm-cron/Cargo.toml",
+    "crates/atm-daemon-client/Cargo.toml",
+    "crates/atm-storage-rusqlite/Cargo.toml",
+    "crates/atm-daemon-bootstrap/Cargo.toml"
+   ],
+   "fix": "Delete the 5 redundant dev-dependency lines.",
+   "est_lines": {
+    "prod": -5,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.9",
+    "atm-phase-bx.29"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.29",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "e.g. chrono = { version = \"0.4.46\", ...} repeated in atm-cron:21, atm-storage-rusqlite:25, atm-daemon-bootstrap:49, etc.",
+   "crate": "workspace",
+   "owned_paths": [
+    "Cargo.toml",
+    "crates/*/Cargo.toml"
+   ],
+   "fix": "Move repeated floors (chrono, tempfile, serial_test, toml, tokio-stream, opentelemetry-proto, interprocess, libc, pyo3, rcgen, windows-sys) into [workspace.dependencies] and use .workspace = true with local features.",
+   "est_lines": {
+    "prod": 12,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.9",
+    "atm-phase-bx.10"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.11",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "crates/atm-storage-rusqlite/src/writer/stmt_cache.rs:4",
+   "quote": "pub(crate) struct WriterStatementCache;",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/writer/stmt_cache.rs",
+    "src/writer/ops.rs",
+    "src/writer/mod.rs"
+   ],
+   "fix": "Replace the stateless struct with free fns calling prepare_cached and drop the cache parameter.",
+   "est_lines": {
+    "prod": -25,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.14",
+    "atm-phase-bx.20",
+    "atm-phase-bx.21"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.12",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "crates/atm-storage-rusqlite/src/shared_db_support.rs:80-88",
+   "quote": ".prepare(&format!(\"PRAGMA table_info({table});\"))",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/shared_db_support.rs",
+    "src/schema_support.rs"
+   ],
+   "fix": "Make ensure_column call schema_support::table_column_names, then run the DDL if the column is absent.",
+   "est_lines": {
+    "prod": -22,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.13"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.13",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "graft_receiver_endpoint_schema.rs:47-82 (6 calls); shared_db.rs:732-886 (17 calls); template_catalog_schema.rs:145-173",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/graft_receiver_endpoint_schema.rs",
+    "src/shared_db.rs (schema region)",
+    "src/template_catalog_schema.rs"
+   ],
+   "fix": "Declare const (table, column, DDL) rows and apply them in one loop through ensure_column, keeping the order, the table_exists guard and the index creation.",
+   "est_lines": {
+    "prod": -90,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.12",
+    "atm-phase-bx.15",
+    "atm-phase-bx.17"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.14",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "writer/ops.rs:978 fn parse_optional_timestamp; message_store.rs:35; mailbox_reader.rs parse_timestamp (used at :254); store_support.rs:32 parse_optional_stamp already exists",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/writer/ops.rs",
+    "src/message_store.rs",
+    "src/mailbox_reader.rs",
+    "src/store_support.rs"
+   ],
+   "fix": "Route every caller through store_support::parse_optional_stamp, passing an error constructor so each caller keeps its error kind.",
+   "est_lines": {
+    "prod": -30,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.11",
+    "atm-phase-bx.15",
+    "atm-phase-bx.20"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.15",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "shared_db.rs:580 copy; mailbox_reader.rs:346 original, :355 alias storage_error",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/shared_db.rs",
+    "src/mailbox_reader.rs"
+   ],
+   "fix": "Delete the copy and the alias and use mailbox_reader::read_lane_storage_error.",
+   "est_lines": {
+    "prod": -10,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.13",
+    "atm-phase-bx.14",
+    "atm-phase-bx.17"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.16",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "search_store.rs:566 and template_catalog_store.rs:122 (both fn decode_tag_provenance)",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/search_store.rs",
+    "src/template_catalog_store.rs",
+    "src/store_support.rs?"
+   ],
+   "fix": "Keep one verifier (decode, expected_tag_provenance_for, compare); callers keep only their NULL handling.",
+   "est_lines": {
+    "prod": -25,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.18"
+   ],
+   "needs": "if the verifier lives in store_support.rs, coordinate with .14; put it in search_store.rs to avoid that"
+  },
+  {
+   "id": "atm-phase-bx.17",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "search_reader.rs:13 pub(crate) struct SearchReader; shared_db.rs:376 submit_search_async",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/search_reader.rs (delete)",
+    "src/shared_db.rs",
+    "src/lib.rs (mod decl)"
+   ],
+   "fix": "Have SharedDb::submit_search(_async) call read_pool.submit_tool(_blocking) with execute_search, delete search_reader.rs and its field, and move its one real test.",
+   "est_lines": {
+    "prod": -40,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.13",
+    "atm-phase-bx.15"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.18",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "search_store.rs:266-268",
+   "quote": "tokio::time::timeout(deadline.remaining(), self.db.submit_search_async(query, deadline.remaining()))",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/search_store.rs"
+   ],
+   "fix": "Await submit_search_async directly so the typed DeadlineExpired is kept.",
+   "est_lines": {
+    "prod": -6,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.16"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.19",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "reader_pool.rs:95 pub struct ReaderLanesMetricsSnapshot; lib.rs:78 re-export, :630 reader_lane_metrics; shared_db_diagnostics.rs:8",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/reader_pool.rs (metrics types)",
+    "src/shared_db_diagnostics.rs (delete)",
+    "src/lib.rs"
+   ],
+   "fix": "Return ReaderLaneMetricsSnapshot from read_pool.metrics() and delete the map type and shared_db_diagnostics.rs.",
+   "est_lines": {
+    "prod": -35,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.22",
+    "atm-phase-bx.25"
+   ],
+   "needs": "check callers of reader_lane_metrics outside the crate (pub re-export); update them if any"
+  },
+  {
+   "id": "atm-phase-bx.20",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "writer/ops.rs:997 fn initial_state_timestamps (single caller :782)",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/writer/ops.rs"
+   ],
+   "fix": "Replace the constructor with an InitialStateTimestamps struct literal at the call site.",
+   "est_lines": {
+    "prod": -12,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.11",
+    "atm-phase-bx.14"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.21",
+   "priority": "P2",
+   "still_valid": true,
+   "current": "writer/mod.rs:405 thread::park_timeout(SUBMIT_RETRY_INTERVAL); :59 const",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/writer/mod.rs"
+   ],
+   "fix": "Have the blocking path wait on the channel's send future under the write deadline through one helper shared with the async path, and delete SUBMIT_RETRY_INTERVAL.",
+   "est_lines": {
+    "prod": -10,
+    "test": 20
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.11"
+   ],
+   "needs": "new test must be deterministic (no sleeps): a full-queue send wakes on receive"
+  },
+  {
+   "id": "atm-phase-bx.22",
+   "priority": "P2",
+   "still_valid": true,
+   "current": "reader_pool.rs:578 and :693 thread::park_timeout(Duration::from_millis(2)); (:718 grace park is separate)",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/reader_pool.rs (submit_tool_blocking, enqueue_request)"
+   ],
+   "fix": "Have submit_tool_blocking and enqueue_request block on the async acquire and send futures under the deadline, sharing the async implementation.",
+   "est_lines": {
+    "prod": -20,
+    "test": 20
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.19"
+   ],
+   "needs": "deterministic test, no sleeps"
+  },
+  {
+   "id": "atm-phase-bx.25",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "lib.rs:44 mod mailbox_metadata; :46 mod mailbox_metadata_types; :635 query_mailbox_metadata; test :4616",
+   "crate": "atm-storage-rusqlite",
+   "owned_paths": [
+    "src/mailbox_metadata.rs (delete)",
+    "src/mailbox_metadata_types.rs (delete)",
+    "src/lib.rs"
+   ],
+   "fix": "Delete both cfg(test) modules and query_mailbox_metadata, and delete the test at lib.rs:4616 or point it at the production mailbox reader.",
+   "est_lines": {
+    "prod": 0,
+    "test": -230
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.19"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.30",
+   "priority": "P1",
+   "still_valid": true,
+   "current": "crates/atm-http-runtime/src/message_handler.rs:403",
+   "quote": ".expect(\"message route kind must decode to a message request\")",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/message_handler.rs"
+   ],
+   "fix": "Use one exhaustive match on HttpRouteKind with a generic json::<T>(label, body, Variant) helper, and delete the Option wrappers and the expect calls.",
+   "est_lines": {
+    "prod": -45,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.31",
+    "atm-phase-bx.36",
+    "atm-phase-bx.39",
+    "atm-phase-bx.45"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.31",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "message_handler.rs:540 let invalid = |request_kind: &str, source| {...}",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/message_handler.rs"
+   ],
+   "fix": "Delete the closure and call invalid_framework_body.",
+   "est_lines": {
+    "prod": -6,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.30"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.32",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "client_tail.rs:241 and client.rs:618 (\"shared HTTP request has a malformed header\")",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/client.rs",
+    "src/client_tail.rs"
+   ],
+   "fix": "Add one parse_header(&str) -> Result<(HeaderName, HeaderValue), _> used by both builders.",
+   "est_lines": {
+    "prod": -15,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.33",
+    "atm-phase-bx.34",
+    "atm-phase-bx.39"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.33",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "client_tail.rs:99 and client.rs:727 fn transport_for_generation",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/client.rs",
+    "src/client_tail.rs"
+   ],
+   "fix": "Keep one generation-keyed reqwest client cache that takes a builder closure, used by both adapters.",
+   "est_lines": {
+    "prod": -17,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.32"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.34",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "client.rs:289 pub fn selected_write_transport; callers atm-graft/src/lib.rs:427,:534 (atm/src/composition.rs no longer calls it); boundary_enforcement.rs:2647-2677; test client.rs:1170; re-export lib.rs:117",
+   "crate": "atm-http-runtime (+atm-graft, atm-architecture tests)",
+   "owned_paths": [
+    "crates/atm-http-runtime/src/client.rs",
+    "crates/atm-http-runtime/src/lib.rs",
+    "crates/atm-graft/src/lib.rs",
+    "crates/atm-architecture/tests/boundary_enforcement.rs"
+   ],
+   "fix": "Delete the identity function, use async_transport directly in atm-graft, and update the boundary source-string test.",
+   "est_lines": {
+    "prod": -10,
+    "test": -15
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.32",
+    "atm-phase-bx.33",
+    "atm-phase-bx.35"
+   ],
+   "needs": "removes a pub API that atm-graft uses; same workspace, change both in one PR"
+  },
+  {
+   "id": "atm-phase-bx.35",
+   "priority": "P1",
+   "still_valid": true,
+   "current": "runtime_listener.rs:6-8 (_health: &RuntimeHealth unused); 11 mark_not_ready in runtime_listener.rs, 2 in lib.rs",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/runtime_listener.rs",
+    "src/lib.rs (HttpRuntime::start)",
+    "src/runtime_health.rs"
+   ],
+   "fix": "Remove the per-site mark_not_ready calls and the health params, and mark not-ready once in HttpRuntime::start on any startup error (this fixes the direct-peer bind gap).",
+   "est_lines": {
+    "prod": -22,
+    "test": 15
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.34"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.36",
+   "priority": "P1",
+   "still_valid": true,
+   "current": "message_handler.rs:760",
+   "quote": "&& atm_error::render(&error).starts_with(\"bounded mailbox reader request failed:\")",
+   "crate": "atm-http-runtime (+atm-storage predicate)",
+   "owned_paths": [
+    "crates/atm-http-runtime/src/message_handler.rs",
+    "crates/atm-storage/src/read_lane_error.rs (only if a predicate is added)"
+   ],
+   "fix": "Classify through the typed ReadLaneError cause (downcast the with_cause source) instead of matching the message prefix.",
+   "est_lines": {
+    "prod": 3,
+    "test": 10
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.30"
+   ],
+   "needs": "prefer a downcast only in http-runtime, to avoid adding an atm-storage API"
+  },
+  {
+   "id": "atm-phase-bx.37",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "hook_registry_routes.rs:203,233,265,294 (4 cron deadline mappings)",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/hook_registry_routes.rs"
+   ],
+   "fix": "Add within_deadline(deadline, op, fut) and admit(ingress, team, identity) helpers and use them on the hook and cron routes.",
+   "est_lines": {
+    "prod": -25,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.38"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.38",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "hook_registry_routes.rs:224",
+   "quote": "TriggerDelay::parse(&request.delay_secs.to_string())?",
+   "crate": "atm-core (+atm-http-runtime)",
+   "owned_paths": [
+    "crates/atm-core/src/boundary (TriggerDelay)",
+    "crates/atm-http-runtime/src/hook_registry_routes.rs"
+   ],
+   "fix": "Add a numeric TriggerDelay constructor in atm-core and call it.",
+   "est_lines": {
+    "prod": 5,
+    "test": 5
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.37"
+   ],
+   "needs": "adds a pub constructor to atm-core (additive)"
+  },
+  {
+   "id": "atm-phase-bx.39",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "message_handler.rs:49 and client.rs:54 const REQUEST_ID_HEADER",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/message_handler.rs",
+    "src/client.rs"
+   ],
+   "fix": "Keep one pub(crate) constant and import it in the other module.",
+   "est_lines": {
+    "prod": -1,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.30",
+    "atm-phase-bx.32"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.40",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "herdr_escalation.rs:28 ESCALATION_RECIPIENT_CAP; diagnostics_route.rs:28 pub MAX_DIAGNOSTICS_LIMIT",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/herdr_escalation.rs",
+    "src/diagnostics_route.rs"
+   ],
+   "fix": "Use the owning atm-core constants and delete both aliases.",
+   "est_lines": {
+    "prod": -2,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [],
+   "needs": "MAX_DIAGNOSTICS_LIMIT is pub; confirm no external consumer"
+  },
+  {
+   "id": "atm-phase-bx.41",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "hook_actions.rs:114 and :167 (run_as roster check)",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/hook_actions.rs"
+   ],
+   "fix": "Extract validate_action_identity(team, identity, command).",
+   "est_lines": {
+    "prod": -7,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.42",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "herdr_queue_wake/task_pass.rs:488 caller discards result; :502 fn record_task_reminder",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/herdr_queue_wake/task_pass.rs"
+   ],
+   "fix": "Inline write_reminder with if let Err that logs a warning, and delete record_task_reminder.",
+   "est_lines": {
+    "prod": -10,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.43"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.43",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "herdr_queue_wake/task_pass.rs:409 if stats.prompted >= HERDR_MAX_PROMPTS_PER_TICK",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/herdr_queue_wake/task_pass.rs"
+   ],
+   "fix": "Delete the redundant second check.",
+   "est_lines": {
+    "prod": -3,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.42"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.44",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "storage_and_nudge_router.rs:494 .expect(\"projection retains runtime status\")",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/storage_and_nudge_router.rs"
+   ],
+   "fix": "Read the fields from the local value before assigning Some(runtime_status).",
+   "est_lines": {
+    "prod": -5,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.46"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.45",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "message_handler.rs:91 local(), peer(), :103 peer_socket()",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/message_handler.rs",
+    "in-crate test call sites"
+   ],
+   "fix": "Delete the three constructors and name the enum variants directly.",
+   "est_lines": {
+    "prod": -12,
+    "test": 0
+   },
+   "small": true,
+   "depends_on": [
+    "atm-phase-bx.30"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.46",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "storage_and_nudge_router.rs:252 None => direct_peer_tcp_client(...); bootstrap replacement_handler.rs:373 always sets the shared client",
+   "crate": "atm-http-runtime (+atm-daemon-bootstrap)",
+   "owned_paths": [
+    "crates/atm-http-runtime/src/storage_and_nudge_router.rs",
+    "crates/atm-daemon-bootstrap/src/replacement_handler.rs",
+    "router test fixtures"
+   ],
+   "fix": "Make the shared direct-peer client a required constructor input, and delete the fallback branch and the with_ builder.",
+   "est_lines": {
+    "prod": -3,
+    "test": 10
+   },
+   "small": false,
+   "small_reason": "changes the StorageAndNudgeRouter constructor API used by atm-daemon-bootstrap and the fixtures; still small in lines",
+   "depends_on": [
+    "atm-phase-bx.44"
+   ],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.47",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "hook_filter.rs:60 pub fn load (callers only in tests: doctor_hooks.rs:274, hook_actions.rs:417, hook_chains.rs:239, hook_filter.rs tests)",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/hook_filter.rs"
+   ],
+   "fix": "Put load under #[cfg(test)].",
+   "est_lines": {
+    "prod": -8,
+    "test": 8
+   },
+   "small": true,
+   "depends_on": [],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.48",
+   "priority": "P3",
+   "still_valid": true,
+   "current": "peer_connection_pool.rs:592 tokio::time::sleep(interval).await in eviction loop",
+   "crate": "atm-http-runtime",
+   "owned_paths": [
+    "src/peer_connection_pool.rs"
+   ],
+   "fix": "Sleep until the earliest idle expiry and wake on a Notify when the pool goes from empty to non-empty.",
+   "est_lines": {
+    "prod": 0,
+    "test": 25
+   },
+   "small": true,
+   "depends_on": [],
+   "needs": "test with tokio start_paused (needs test-util as a dev-dep once .9 lands)"
+  },
+  {
+   "id": "atm-phase-bx.62",
+   "priority": "P2",
+   "still_valid": true,
+   "current": "crates/atm-graft-python/tests/python_api.rs:8",
+   "quote": "assert_eq!(env!(\"CARGO_PKG_NAME\"), \"atm-graft-python\");",
+   "crate": "atm-graft-python",
+   "owned_paths": [
+    "crates/atm-graft-python/tests/python_api.rs (delete)",
+    "crates/atm-graft-python/Cargo.toml [[test]] entry if any"
+   ],
+   "fix": "Delete the file.",
+   "est_lines": {
+    "prod": 0,
+    "test": -9
+   },
+   "small": true,
+   "depends_on": [],
+   "needs": null
+  },
+  {
+   "id": "atm-phase-bx.66",
+   "priority": "P2 (DEFERRED)",
+   "still_valid": true,
+   "current": "crates/atm-error/src/wire.rs:32-48",
+   "quote": "let mut error = sc_error::Error::from_code(code, detail); ... if hints.last().copied() == row_hint.as_deref() && row_hint.is_some() { hints.pop(); }",
+   "crate": "atm-error",
+   "owned_paths": [
+    "crates/atm-error/src/wire.rs",
+    "crates/atm-error/src/tests.rs",
+    "Cargo.toml (sc-error floor)"
+   ],
+   "fix": "Build the error without the local row hint so decoding keeps the foreign recovery text exactly, and assert a byte-exact round-trip.",
+   "est_lines": {
+    "prod": -4,
+    "test": 15
+   },
+   "small": true,
+   "depends_on": [],
+   "needs": "BLOCKED: needs sc-error >= 0.2.5 with Error::without_row_hint (sc-error#26). crates.io latest is 0.2.4; workspace pins 0.2.3"
+  }
+ ],
+ "sprints": [
+  {
+   "slug": "by-workspace-manifests",
+   "crate": "workspace",
+   "findings": [
+    "atm-phase-bx.9",
+    "atm-phase-bx.10",
+    "atm-phase-bx.29"
+   ],
+   "owned_paths": [
+    "Cargo.toml",
+    "crates/*/Cargo.toml"
+   ],
+   "est_net_lines": {
+    "prod": 7,
+    "test": 6
+   }
+  },
+  {
+   "slug": "by-storage-schema-writer",
+   "crate": "atm-storage-rusqlite",
+   "findings": [
+    "atm-phase-bx.11",
+    "atm-phase-bx.12",
+    "atm-phase-bx.13",
+    "atm-phase-bx.14",
+    "atm-phase-bx.15",
+    "atm-phase-bx.17",
+    "atm-phase-bx.20",
+    "atm-phase-bx.21"
+   ],
+   "owned_paths": [
+    "src/writer/**",
+    "src/shared_db.rs",
+    "src/shared_db_support.rs",
+    "src/schema_support.rs",
+    "src/graft_receiver_endpoint_schema.rs",
+    "src/template_catalog_schema.rs",
+    "src/message_store.rs",
+    "src/mailbox_reader.rs",
+    "src/store_support.rs",
+    "src/search_reader.rs"
+   ],
+   "est_net_lines": {
+    "prod": -239,
+    "test": 20
+   }
+  },
+  {
+   "slug": "by-storage-read-path",
+   "crate": "atm-storage-rusqlite",
+   "findings": [
+    "atm-phase-bx.16",
+    "atm-phase-bx.18",
+    "atm-phase-bx.19",
+    "atm-phase-bx.22",
+    "atm-phase-bx.25"
+   ],
+   "owned_paths": [
+    "src/search_store.rs",
+    "src/template_catalog_store.rs",
+    "src/reader_pool.rs",
+    "src/shared_db_diagnostics.rs",
+    "src/lib.rs",
+    "src/mailbox_metadata.rs",
+    "src/mailbox_metadata_types.rs"
+   ],
+   "est_net_lines": {
+    "prod": -86,
+    "test": -210
+   }
+  },
+  {
+   "slug": "by-http-message-client",
+   "crate": "atm-http-runtime",
+   "findings": [
+    "atm-phase-bx.30",
+    "atm-phase-bx.31",
+    "atm-phase-bx.32",
+    "atm-phase-bx.33",
+    "atm-phase-bx.34",
+    "atm-phase-bx.35",
+    "atm-phase-bx.36",
+    "atm-phase-bx.39",
+    "atm-phase-bx.45"
+   ],
+   "owned_paths": [
+    "crates/atm-http-runtime/src/message_handler.rs",
+    "crates/atm-http-runtime/src/client.rs",
+    "crates/atm-http-runtime/src/client_tail.rs",
+    "crates/atm-http-runtime/src/lib.rs",
+    "crates/atm-http-runtime/src/runtime_listener.rs",
+    "crates/atm-http-runtime/src/runtime_health.rs",
+    "crates/atm-graft/src/lib.rs",
+    "crates/atm-architecture/tests/boundary_enforcement.rs"
+   ],
+   "est_net_lines": {
+    "prod": -125,
+    "test": 10
+   }
+  },
+  {
+   "slug": "by-http-hooks-cron",
+   "crate": "atm-http-runtime (+atm-core TriggerDelay)",
+   "findings": [
+    "atm-phase-bx.37",
+    "atm-phase-bx.38",
+    "atm-phase-bx.41",
+    "atm-phase-bx.47"
+   ],
+   "owned_paths": [
+    "crates/atm-http-runtime/src/hook_registry_routes.rs",
+    "crates/atm-http-runtime/src/hook_actions.rs",
+    "crates/atm-http-runtime/src/hook_filter.rs",
+    "crates/atm-core/src/boundary (TriggerDelay file)"
+   ],
+   "est_net_lines": {
+    "prod": -35,
+    "test": 13
+   }
+  },
+  {
+   "slug": "by-http-herdr-router-pool",
+   "crate": "atm-http-runtime (+atm-daemon-bootstrap call site)",
+   "findings": [
+    "atm-phase-bx.40",
+    "atm-phase-bx.42",
+    "atm-phase-bx.43",
+    "atm-phase-bx.44",
+    "atm-phase-bx.46",
+    "atm-phase-bx.48"
+   ],
+   "owned_paths": [
+    "crates/atm-http-runtime/src/herdr_escalation.rs",
+    "crates/atm-http-runtime/src/diagnostics_route.rs",
+    "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs",
+    "crates/atm-http-runtime/src/storage_and_nudge_router.rs",
+    "crates/atm-http-runtime/src/peer_connection_pool.rs",
+    "crates/atm-daemon-bootstrap/src/replacement_handler.rs"
+   ],
+   "est_net_lines": {
+    "prod": -23,
+    "test": 35
+   }
+  },
+  {
+   "slug": "by-graft-python-test",
+   "crate": "atm-graft-python",
+   "findings": [
+    "atm-phase-bx.62"
+   ],
+   "owned_paths": [
+    "crates/atm-graft-python/tests/python_api.rs"
+   ],
+   "est_net_lines": {
+    "prod": 0,
+    "test": -9
+   }
+  },
+  {
+   "slug": "by-error-wire-recovery",
+   "crate": "atm-error",
+   "findings": [
+    "atm-phase-bx.66"
+   ],
+   "owned_paths": [
+    "crates/atm-error/src/wire.rs",
+    "crates/atm-error/src/tests.rs"
+   ],
+   "est_net_lines": {
+    "prod": -4,
+    "test": 15
+   },
+   "blocked": "sc-error 0.2.5 (without_row_hint) not published; latest 0.2.4"
+  }
+ ],
+ "notes": "Checked at origin/develop f32c39031: all 37 findings still valid, with code moved a few lines from the finding text. Changes since the findings: .14 now has an existing helper, store_support::parse_optional_stamp, to consolidate into. .34 has no atm/src/composition.rs caller any more (only atm-graft :427/:534). .66 wire.rs now pops a trailing hint only when it equals the row hint, but from_code still attaches the local row hint, so the finding stands. It is blocked on sc-error >= 0.2.5 (crates.io latest 0.2.4; workspace pins 0.2.3); merging .66 into the manifests sprint is optional once that release exists. Cross-crate API touches: .34 (removes a pub fn used by atm-graft, same workspace), .38 (additive atm-core constructor), .46 (changes the StorageAndNudgeRouter constructor used by atm-daemon-bootstrap; marked small=false only for that reason). .19 and .40 remove pub re-exports; check for consumers outside the workspace. Sprint ownership: shared_db.rs, writer/ops.rs and mailbox_reader.rs are all in by-storage-schema-writer because .13/.15/.17 and .11/.14/.20 touch the same files; lib.rs is in by-storage-read-path (.19, .25). .17 adds nothing to lib.rs beyond deleting its mod line, so coordinate that one line or move .17 to read-path. Not verified: whether .11's cache parameter reaches writer/mod.rs (kept with .21 to be safe). .48's paused-time test depends on .9 keeping test-util available as a dev-dependency, so land by-workspace-manifests first or keep the dev-dep. .21, .22 and .48 need deterministic, sleep-free tests (CLAUDE.md flaky rule). Line estimates come from the finding texts, adjusted by inspection, and are not measured."
+}
