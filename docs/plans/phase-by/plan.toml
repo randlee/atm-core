@@ -27,9 +27,66 @@ branch = "wave/phase-by-1"
 mode = "aggressive"
 anchors = ["ANC-001"]
 records = []
-evidence = "bd list -l phase-by-carry (36 phase-bx findings); .66 when sc-error >= 0.2.5 publishes"
+evidence = "carried-findings.json (37 phase-bx findings, all valid at f32c39031)"
 blocked_on = []
 design = "wave-1.md"
+
+[[wave.sprint]]
+bead = "w1_manifests"
+design = "wave-1.md#w1_manifests"
+crate = "workspace"
+findings = ["atm-phase-bx.9", "atm-phase-bx.10", "atm-phase-bx.29"]
+owned_paths = ["Cargo.toml", "crates/*/Cargo.toml"]
+records = []
+est_net_prod_lines = 7
+[[wave.sprint]]
+bead = "w1_storage_writer"
+design = "wave-1.md#w1_storage_writer"
+crate = "atm-storage-rusqlite"
+findings = ["atm-phase-bx.11", "atm-phase-bx.12", "atm-phase-bx.13", "atm-phase-bx.14", "atm-phase-bx.15", "atm-phase-bx.17", "atm-phase-bx.20", "atm-phase-bx.21"]
+owned_paths = ["crates/atm-storage-rusqlite/src/writer/**", "crates/atm-storage-rusqlite/src/shared_db.rs", "crates/atm-storage-rusqlite/src/shared_db_support.rs", "crates/atm-storage-rusqlite/src/schema_support.rs", "crates/atm-storage-rusqlite/src/graft_receiver_endpoint_schema.rs", "crates/atm-storage-rusqlite/src/template_catalog_schema.rs", "crates/atm-storage-rusqlite/src/message_store.rs", "crates/atm-storage-rusqlite/src/mailbox_reader.rs", "crates/atm-storage-rusqlite/src/store_support.rs", "crates/atm-storage-rusqlite/src/search_reader.rs"]
+records = []
+est_net_prod_lines = -239
+[[wave.sprint]]
+bead = "w1_storage_read"
+design = "wave-1.md#w1_storage_read"
+crate = "atm-storage-rusqlite"
+findings = ["atm-phase-bx.16", "atm-phase-bx.18", "atm-phase-bx.19", "atm-phase-bx.22", "atm-phase-bx.25"]
+owned_paths = ["crates/atm-storage-rusqlite/src/search_store.rs", "crates/atm-storage-rusqlite/src/template_catalog_store.rs", "crates/atm-storage-rusqlite/src/reader_pool.rs", "crates/atm-storage-rusqlite/src/shared_db_diagnostics.rs", "crates/atm-storage-rusqlite/src/lib.rs", "crates/atm-storage-rusqlite/src/mailbox_metadata.rs", "crates/atm-storage-rusqlite/src/mailbox_metadata_types.rs"]
+records = []
+est_net_prod_lines = -86
+[[wave.sprint]]
+bead = "w1_http_message"
+design = "wave-1.md#w1_http_message"
+crate = "atm-http-runtime"
+findings = ["atm-phase-bx.30", "atm-phase-bx.31", "atm-phase-bx.32", "atm-phase-bx.33", "atm-phase-bx.34", "atm-phase-bx.35", "atm-phase-bx.36", "atm-phase-bx.39", "atm-phase-bx.45"]
+owned_paths = ["crates/atm-http-runtime/src/message_handler.rs", "crates/atm-http-runtime/src/client.rs", "crates/atm-http-runtime/src/client_tail.rs", "crates/atm-http-runtime/src/lib.rs", "crates/atm-http-runtime/src/runtime_listener.rs", "crates/atm-http-runtime/src/runtime_health.rs", "crates/atm-graft/src/lib.rs", "crates/atm-architecture/tests/boundary_enforcement.rs"]
+records = []
+est_net_prod_lines = -125
+[[wave.sprint]]
+bead = "w1_http_hooks"
+design = "wave-1.md#w1_http_hooks"
+crate = "atm-http-runtime"
+findings = ["atm-phase-bx.37", "atm-phase-bx.38", "atm-phase-bx.41", "atm-phase-bx.47"]
+owned_paths = ["crates/atm-http-runtime/src/hook_registry_routes.rs", "crates/atm-http-runtime/src/hook_actions.rs", "crates/atm-http-runtime/src/hook_filter.rs", "crates/atm-core/src/boundary (TriggerDelay file)"]
+records = []
+est_net_prod_lines = -35
+[[wave.sprint]]
+bead = "w1_http_router"
+design = "wave-1.md#w1_http_router"
+crate = "atm-http-runtime"
+findings = ["atm-phase-bx.40", "atm-phase-bx.42", "atm-phase-bx.43", "atm-phase-bx.44", "atm-phase-bx.46", "atm-phase-bx.48"]
+owned_paths = ["crates/atm-http-runtime/src/herdr_escalation.rs", "crates/atm-http-runtime/src/diagnostics_route.rs", "crates/atm-http-runtime/src/herdr_queue_wake/task_pass.rs", "crates/atm-http-runtime/src/storage_and_nudge_router.rs", "crates/atm-http-runtime/src/peer_connection_pool.rs", "crates/atm-daemon-bootstrap/src/replacement_handler.rs"]
+records = []
+est_net_prod_lines = -23
+[[wave.sprint]]
+bead = "w1_graft_py"
+design = "wave-1.md#w1_graft_py"
+crate = "atm-graft-python"
+findings = ["atm-phase-bx.62"]
+owned_paths = ["crates/atm-graft-python/tests/python_api.rs"]
+records = []
+est_net_prod_lines = 0
 
 [[wave]]
 n = 2
@@ -37,11 +94,63 @@ slug = "session-nudge"
 branch = "wave/phase-by-2"
 mode = "conservative"
 anchors = ["ANC-002", "ANC-003", "ANC-004", "ANC-005", "ANC-006", "ANC-007", "ANC-008", "ANC-009"]
-records = ["ADR-061", "ADR-054", "ADR-058"]
-evidence = "bead atm-338w; socket tests 2026-12-30 (fenix -> team-lead pid 6608)"
+records = ["ADR-071", "ADR-061", "ADR-054", "ADR-058"]
+evidence = "bead atm-338w; claude-surfaces.json; codex-surfaces.json; live socket test 2026-12-30 (team-lead), live codex queue test 2027-01-01 (solar)"
 blocked_on = []
 design = "wave-2.md"
 
+# Wave 2 tracks, lowest layer first. Items I1..I13; every edge names the item used.
+# Naming: no production identifier contains "nudge" (scripts/check-nudge-taxonomy.py, ADR-054 frozen list).
+[[wave.sprint]]
+bead = "w2_storage"
+design = "wave-2.md#w2_storage"
+crate = "atm-storage + atm-storage-rusqlite"
+delivers = ["I1 HarnessSessionRegistration type + RosterMember.harness_session field", "I2 team_roster.harness_session_json column (DDL, ensure_column, rebuild DDL) with load/save round-trip", "I3 STORAGE_SCHEMA_VERSION 3.1.0", "I4 one-row registration write that never rewrites the team"]
+owned_paths = ["crates/atm-storage/src/contract/roster.rs", "crates/atm-storage-rusqlite/src/shared_db.rs (team_roster DDL + ensure_team_roster_columns only)", "crates/atm-storage-rusqlite/src/team_roster_schema.rs", "crates/atm-storage-rusqlite/src/roster_store.rs", "crates/atm-storage-rusqlite/src/roster_runtime.rs", "crates/atm-storage-rusqlite/src/schema_version.rs", "crates/atm-storage-rusqlite/tests/roster_write_through_production_path.rs", "boundaries/atm-storage/", "boundaries/atm-storage-rusqlite/"]
+uses = []
+records = ["ADR-071", "ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_core"
+design = "wave-2.md#w2_core"
+crate = "atm-core + atm-error"
+delivers = ["I5 SessionRegister request/response envelopes, route /v1/atm/session/register, HTTP_API_VERSION 1.19.0", "I6 DirectSessionTarget (ClaudeSocket{socket_path,pid} | CodexQueue{thread}) on BuiltInPostSendDispatch and the cron lifecycle target, filled from RosterEntry.harness_session", "I7 doctor warnings: Claude registration without crossSessionInbound accept; codex binary not found", "I8 RosterStore method persisting one registration (trait side)"]
+owned_paths = ["crates/atm-core/src/protocol.rs", "crates/atm-core/src/api.rs", "crates/atm-core/src/boundary/", "crates/atm-core/src/delivery_policy.rs", "crates/atm-core/src/send/hook.rs", "crates/atm-core/src/doctor/harness_session.rs", "crates/atm-core/src/doctor/team_scope.rs", "crates/atm-error/src/codes.rs", "boundaries/atm-core/"]
+uses = ["w2_storage:I1", "w2_storage:I4"]
+records = ["ADR-071", "ADR-061"]
+
+[[wave.sprint]]
+bead = "w2_http"
+design = "wave-2.md#w2_http"
+crate = "atm-http-runtime"
+delivers = ["I9 register route decode + handler persisting through I8"]
+owned_paths = ["crates/atm-http-runtime/src/message_handler.rs (decode arm only)", "crates/atm-http-runtime/src/storage_and_nudge_router/non_write_dispatch.rs", "crates/atm-http-runtime/src/storage_and_nudge_router/session_register.rs", "boundaries/atm-http-runtime/"]
+uses = ["w2_core:I5", "w2_core:I8"]
+records = ["ADR-071"]
+
+[[wave.sprint]]
+bead = "w2_bootstrap"
+design = "wave-2.md#w2_bootstrap"
+crate = "atm-daemon-bootstrap"
+delivers = ["I10 ClaudeSocketReceivedHook: UnixStream JSON-line write after socket-exists and pid-alive checks", "I11 CodexQueueReceivedHook: spawns `codex queue --thread <uuid> --message <text>` (no --resume) through one process helper shared with the tmux emitter", "I12 fallback composition in select_emitter and the CronLifecycleNudgeEmitter impl: direct target first, else/on failure the member's tmux or herdr emitter", "I13 $HOME/.atm.toml [claude_socket] enabled and [codex_queue] enabled (+ binary_path) loaded at bootstrap, independent, both default on"]
+owned_paths = ["crates/atm-daemon-bootstrap/src/received_hook_selector.rs", "crates/atm-daemon-bootstrap/src/direct_session_emitters.rs", "crates/atm-daemon-bootstrap/src/direct_session_config.rs", "crates/atm-daemon-bootstrap/src/replacement_handler.rs", "crates/atm-daemon-bootstrap/src/lib.rs", "crates/atm-daemon-bootstrap/Cargo.toml", "boundaries/atm-daemon-bootstrap/", "sc-lint.toml"]
+uses = ["w2_core:I6"]
+records = ["ADR-071"]
+
+[[wave.sprint]]
+bead = "w2_cli"
+design = "wave-2.md#w2_cli"
+crate = "atm"
+delivers = ["I14 `atm register --harness claude|codex`: Claude reads CLAUDE_CODE_MESSAGING_SOCKET, pid and crossSessionInbound; Codex reads session_id from SessionStart stdin JSON; sends I5; missing daemon is a no-op", "I15 SessionStart hook entries for Claude and Codex in scripts/hooks and docs/ setup page incl. crossSessionInbound accept and the two config switches"]
+owned_paths = ["crates/atm/src/commands/register.rs", "crates/atm/src/commands/mod.rs", "scripts/hooks/atm_queue_hook.py", "scripts/hooks/README.md", "scripts/hooks/test_queue_hooks.py", "boundaries/atm/", ".just/check_env_var_boundary.py (allowlist entry only)"]
+uses = ["w2_core:I5"]
+records = ["ADR-071"]
+
 [records]
 existing = ["ADR-061", "ADR-054", "ADR-058"]
-pending = []
+pending = ["ADR-071"]
+
+[[known_gap]]
+check = "scope"
+what = "atm-phase-bx.66 (wire recovery byte-exact round-trip) is not in wave 1."
+why = "Needs sc-error >= 0.2.5 Error::without_row_hint (randlee/sc-error#26); crates.io latest is 0.2.4. Owner decision pending with Rand. Joins wave 1 as w1_error_wire (crates/atm-error/src/wire.rs, tests.rs) if published before wave 1 review."

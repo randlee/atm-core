@@ -1,0 +1,182 @@
+{
+ "1": {
+  "owner_crate": "atm-storage-rusqlite (SQL). The row type RosterMember lives in atm-storage (crates/atm-storage/src/contract/roster.rs:157). atm-core re-exports it at crates/atm-core/src/boundary/store.rs:33 as `pub type RosterEntry = atm_storage::contract::RosterMember`. Note: RosterEntry is NOT at boundary/mod.rs:177; that line is PostSendHookEvent.recipient_pane_id.",
+  "roster_table_ddl": "crates/atm-storage-rusqlite/src/shared_db.rs:74 (CREATE TABLE IF NOT EXISTS team_roster inside DB_MIGRATIONS at :46). Columns: team_name, agent_name, member_kind, harness, agent_type, model, metadata_json, source, recipient_pane_id, updated_at.",
+  "table_rebuild_migration": "crates/atm-storage-rusqlite/src/team_roster_schema.rs:20 (staging DDL) and :39 ensure_team_roster_harness_values. This rebuild copies an explicit column list and rejects unknown legacy columns (test at :159), so a new column must also be added to the staging DDL at :20.",
+  "additive_column_pattern": "ensure_schema at shared_db.rs:697 calls ensure_team_roster_columns at shared_db.rs:798. Each column is one ensure_column(conn, target, \"team_roster\", \"<col>\", \"ALTER TABLE team_roster ADD COLUMN ...\") call. Add the new column there, and in the DDL at :74 and the rebuild DDL.",
+  "schema_version": "crates/atm-storage-rusqlite/src/schema_version.rs:9 STORAGE_SCHEMA_VERSION = \"3.0.0\" with MAJOR/MINOR/PATCH consts at :11-13. Stored in the atm_storage_schema_version singleton table (:16), upserted monotonically by ensure_schema_version (:24), which is called last in ensure_schema (shared_db.rs:739). An additive nullable column is a MINOR bump to 3.1.0 under ADR-061 (docs/adr/ADR-061-governed-interface-schema-versioning.md, see ~:407). No numbered migration list exists: migrations are idempotent ensure_* calls.",
+  "sql_read_write": "crates/atm-storage-rusqlite/src/roster_store.rs: row struct :36, load_roster SELECT :41-62, save_roster INSERT :91-142 (replaces the whole team roster), build_roster_member :350-386. Runtime mirror: roster_runtime.rs:286 load_team_roster.",
+  "design_risk": "save_roster rewrites the whole team. A CLI update-member (read-modify-write through with_retained_roster_store) keeps the new column only if RosterMember carries the field and every code path round-trips it. It is also a non-atomic read-modify-write against daemon register writes. The alternative is a dedicated per-member UPDATE, or a separate table keyed (team_name, agent_name) like graft_receiver_endpoint_schema.rs:14."
+ },
+ "2": {
+  "route_table": "crates/atm-core/src/api.rs: path consts :27-48 (e.g. HEARTBEAT_PATH \"/v1/atm/heartbeat\" :32, GRAFT_RECEIVER_REGISTER_PATH :35), HttpRouteKind enum :57-81, HTTP_ROUTE_SPECS :89+ (one table for encoding and decoding), request->kind map :309, body encode :475, further matches :544 and :597.",
+  "envelopes": "crates/atm-core/src/protocol.rs: RequestEnvelope :58 (Heartbeat :62), ResponseEnvelope (Heartbeat :94), TeamMemberHeartbeatRequest :353, variant-name tables :951/:980, round-trip tests :618-665.",
+  "http_api_version": "crates/atm-core/src/protocol.rs:120 HTTP_API_VERSION = \"1.18.0\" (HttpApiVersion :160). A new optional route is a minor bump to 1.19.0 under ADR-061. CLI_SCHEMA_VERSION = 1 at :119.",
+  "server_decode": "crates/atm-http-runtime/src/message_handler.rs: route registration loop :281-285, kind list :406, body decode :478 (Heartbeat -> ApiRequest::Heartbeat), response mapping :674.",
+  "server_handler": "crates/atm-http-runtime/src/storage_and_nudge_router/non_write_dispatch.rs:68 dispatches ApiRequest::Heartbeat to StorageAndNudgeRouter::heartbeat at crates/atm-http-runtime/src/storage_and_nudge_router.rs:529. That handler runs its sync work on control_path_sync_bridge.run with service_runtime.",
+  "update_member_is_not_http": "`atm teams update-member` does not use HTTP for the write. It writes SQLite directly through with_retained_roster_store (crates/atm/src/commands/teams.rs:543-552; crates/atm/src/commands/retained_roster.rs:10), then calls reload_runtime_view (teams.rs:382, RUNTIME_RELOAD_PATH). So it is not a template for an HTTP register route.",
+  "best_place": "Mirror Heartbeat exactly: a REGISTER path const plus an HttpRouteKind plus a spec in atm-core/src/api.rs, RequestEnvelope/ResponseEnvelope variants in protocol.rs, a decode arm in message_handler.rs, a dispatch arm in non_write_dispatch.rs and a handler beside heartbeat in storage_and_nudge_router.rs. Suggested path: /v1/atm/claude/session/register."
+ },
+ "3": {
+  "command_enum": "crates/atm/src/commands/mod.rs:121 enum Command, run match :157-181. Add `Register(RegisterCommand)` and a new file crates/atm/src/commands/register.rs.",
+  "template": "crates/atm/src/commands/internal_heartbeat.rs:1-105. Caller resolution at :64-68 via atm_core::caller_context::resolve_cli_mutation_caller_context_with_overrides (crates/atm-core/src/caller_context.rs:176), which takes --as/--team overrides over ATM_IDENTITY/ATM_TEAM and also yields activity_observation.session_id. The daemon is reached with resolve_daemon_local_ipc_endpoint() (atm-daemon-client), then atm_http_runtime::preferred_local_client(endpoint, SAME_HOST_REQUEST_DEADLINE), then transport.execute(ApiRequest::new(RequestEnvelope::...)).",
+  "hook_fit": "Heartbeat returns Ok when the daemon is unavailable (:82, :90, :95), which is the right behaviour for a SessionStart hook. It has a testable run_with_endpoint seam at :59, and clap parse tests from :117.",
+  "env_gate": "Reading CLAUDE_CODE_MESSAGING_SOCKET in the CLI falls under .just/check_env_var_boundary.py (sc-lint.toml:156 env-var-boundary-*). Check its allowlist before adding the env read."
+ },
+ "4": {
+  "project_config": "crates/atm-core/src/config/mod.rs:43 load_config walks upward for .atm.toml. Struct AtmConfig is at crates/atm-core/src/config/types.rs:52. The existing feature flag GraftConfig{enabled} is at types.rs:41 and parsed by normalize_graft_config (mod.rs:307, raw section :224). This config is per-cwd, not daemon-global.",
+  "daemon_global_config_pattern": "crates/atm-daemon-bootstrap/src/herdr_config.rs:29 daemon_herdr_config(env) reads $HOME/.atm.toml [herdr] once at bootstrap. It warns on unknown keys and returns a missing file as the default. It is called at crates/atm-daemon-bootstrap/src/lib.rs:416 and threaded through ReplacementHandler composition (replacement_handler.rs:85, :259-267) to compose_queue_workers, then to the selector constructor ReplacementReceivedHookSelector::with_herdr_process_and_fifo (received_hook_selector.rs:256).",
+  "flag_recommendation": "Add an [claude_socket] enabled=true default section read by a new daemon_claude_socket_config in a new file crates/atm-daemon-bootstrap/src/claude_socket_config.rs, or extend herdr_config.rs into one RawConfig read. Pass a bool into the selector constructor. If the flag is false, the selector never picks the socket emitter. Tests for the pattern are at herdr_config.rs:84+ (FakeEnvSource with a temp HOME)."
+ },
+ "5": {
+  "structure": "crates/atm-core/src/doctor/mod.rs:188 run_doctor_with_runtime_ports. It loads scoped rosters (:204), builds per-team findings and assembles them with collect_doctor_findings. Per-team roster checks run from crates/atm-core/src/doctor/team_scope.rs (~:136 calls roster_names::push_duplicate_effective_name_warnings). DoctorFinding{severity, code, message, remediation}.",
+  "mirror": "crates/atm-core/src/doctor/roster_names.rs:6-53 is the best template: a pure function over &[RosterEntry] that pushes a Warning DoctorFinding with an atm_error code, a team_scope::team_message wrapper and a remediation string. herdr_state.rs is a composition-owned probe report (finding enum :159), which is heavier than needed. A new doctor/claude_socket.rs with push_claude_socket_inbound_warnings(team, roster, findings) fits.",
+  "error_code": "A new ATM_WARNING_* code goes in crates/atm-error/src/codes.rs."
+ },
+ "6": {
+  "emitter_trait": "crates/atm-core/src/boundary/message_received_hook_emitter.rs:34 `pub trait AsyncMessageReceivedHookEmitter: sealed::Sealed + Send + Sync { fn emit_received_message(&self, dispatch: BuiltInPostSendDispatch, deadline: RequestDeadline) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>>; }`",
+  "selector_trait": "same file :54 `pub trait MessageReceivedHookSelector: sealed::Sealed + Send + Sync { fn select_emitter(&self, dispatch: &BuiltInPostSendDispatch) -> Option<&dyn AsyncMessageReceivedHookEmitter>; }`",
+  "cron_trait": "crates/atm-core/src/boundary/cron_lifecycle_nudge_emitter.rs:33 `async fn emit(&self, nudge: &CronLifecycleNudge, target: &CronLifecycleNudgeTarget) -> Result<DeliveryReceipt, Error>`. The target enum at :12 has Tmux/Herdr/Graft and no socket data.",
+  "selector_impl": "crates/atm-daemon-bootstrap/src/received_hook_selector.rs: struct ReplacementReceivedHookSelector{tmux, herdr, graft, queue_pull} :235, select_emitter :292-320 (a match on (dispatch.kind, &dispatch.target)), the CronLifecycleNudgeEmitter impl :323-390 (maps emit failure to DeliveryReceipt::Unknown through unknown_lifecycle_receipt :392), ReceivedHookTransports :34 (one instance serves both ports).",
+  "tmux_emitter": "TokioTmuxReceivedHook :434-505. It destructures LocalSteer::Tmux or returns a validation error, then emit_nudge runs tmux send-keys -l, then Enter, then a deadline-bounded sleep (sc_lint allow SCB-RUNTIME-005), then Enter, and returns Ok(PostSendEmissionPath::LocalTmux). HerdrReceivedHook :507-600 delegates to the HerdrProcessAdapter.",
+  "dispatch_build": "crates/atm-core/src/send/hook.rs:34 build_built_in_dispatch_with_open_tasks picks tmux (:45-63), then herdr (:65), then graft from DeliveryRecipientSnapshot flags. Target types are LocalTmuxNudgeTarget{pane_id, rendered_nudge} at boundary/mod.rs:239 and LocalSteerTarget at :255. DeliveryRecipientSnapshot is at crates/atm-core/src/delivery_policy.rs:48 (pub(crate)), built by resolve_recipient_snapshot :211 through DeliveryRecipientSnapshot::from_roster(member, lease).",
+  "fallback_composition": "The emitter receives only the dispatch, so socket data must travel in it. Add an optional `claude_socket: Option<ClaudeSocketTarget{socket_path, pid}>` to BuiltInPostSendDispatch (plus the same on the cron target or nudge), filled from the roster when inbound==accept. The selector returns a composite emitter that (a) checks the config flag, socket file existence and pid liveness, (b) writes the JSON line with tokio::net::UnixStream within the deadline, and (c) on any failure delegates to self.tmux or self.herdr with the unchanged dispatch. PostSendEmissionPath needs a new variant. queue_drain tmux_marker logic (queue_drain.rs:325) keys on target and is unaffected if the target stays Tmux/Herdr.",
+  "callers": "crates/atm-daemon-bootstrap/src/queue_drain.rs:332 (drain_one; requeues on error :343). crates/atm-http-runtime/src/storage_and_nudge_router.rs:335 (immediate). crates/atm-http-runtime/src/herdr_queue_wake.rs:579 and herdr_queue_wake/task_pass.rs:444. Cron: lifecycle_nudge_emitter threaded at replacement_handler.rs:62/:267/:311, cron_composition.rs:21/:41 and lib.rs:532. I did not locate where CronLifecycleNudgeTarget::Tmux is constructed in atm-cron or atm-core; that needs one more grep."
+ },
+ "7": {
+  "emitter_boundary": "boundaries/atm-core/message-received-hook-emitter.toml: the [status] notes list the authoritative implementer set (TokioTmuxReceivedHook, HerdrReceivedHook, PublishedGraftReceivedHook, PullPendingReceivedHook); add the new emitter there. [testing] forbidden_test_bypasses = [\"std::process::Command\"]. io_forbidden includes sqlite, so the emitter must not read the roster itself.",
+  "cron_boundary": "boundaries/atm-core/cron-lifecycle-nudge-emitter.toml, if the cron target gains socket data.",
+  "bootstrap_boundary": "boundaries/atm-daemon-bootstrap/replacement-bootstrap.toml:20 io_owns includes receiver_hook_harness_selection, :21 io_forbidden (process_spawn is module-scoped; received_hook_selector is an explicit exception per the :36 notes). A unix-socket write is new I/O: add an io_owns entry (e.g. claude_socket_emission) and a note.",
+  "other_boundaries": "boundaries/atm-storage-rusqlite/roster-store-sqlite.toml and shared-db.toml (column and schema). boundaries/atm-core/roster-store.toml and atm-protocol.toml (new envelope). boundaries/atm-core/config-doctor.toml (doctor check). boundaries/atm-http-runtime/http-runtime.toml (route). boundaries/atm/local-socket-client-transport.toml (CLI register call).",
+  "nudge_taxonomy": "scripts/check-nudge-taxonomy.py: every production identifier matching [A-Za-z_]*[Nn]udge[A-Za-z_]* (:160) must be in the frozen ALLOWED_NUDGE_IDENTIFIERS (:78); growing it needs an ADR-054 amendment. Check at :296-309, test sources exempt. So name new types without 'nudge' (e.g. ClaudeSocketReceivedHook, ClaudeSocketTarget). The backendType literal may appear only in team_admin/member_mutation.rs and delivery_channel.rs (:247-263), which is another reason to use a new column rather than a metadata key. Herdr wire literals must stay in crates/atm-herdr.",
+  "sc_lint": "sc-lint.toml:295-306 nudge-taxonomy-* and :156 env-var-boundary-*. fixed-sleep-* gates sleeps, and the socket emitter needs none."
+ },
+ "8": {
+  "unix_socket_emitter_test": "crates/atm-herdr/src/transport_socket.rs:617 (tokio UnixListener bound in a tempdir; the test reads the line the client wrote) and the reusable fake crates/atm-herdr/tests/support/fake_herdr_socket/mod.rs:25. Selector tests to extend: crates/atm-daemon-bootstrap/src/received_hook_selector.rs:904-921, :1037-1250 (with_herdr_process_and_fifo with a fake adapter). For determinism: accept on the listener, read_line, assert the JSON, and drive fallback with a missing path or a dropped listener, not timing.",
+  "register_route_test": "crates/atm-http-runtime/src/storage_and_nudge_router.rs:2910 authenticated_heartbeat_is_retained_without_affecting_runtime_readiness and :2970 heartbeat_route_drives_canonical_roster_state_with_a_deterministic_clock. Protocol round-trip: crates/atm-core/src/protocol.rs:618-665. CLI: internal_heartbeat.rs tests (:117+, run_with_endpoint with an isolated endpoint).",
+  "migration_test": "crates/atm-storage-rusqlite/src/shared_db.rs:1682 ensure_mail_message_states_nudge_columns_migrates_legacy_rows_and_creates_the_partial_index and :1445. crates/atm-storage-rusqlite/src/team_roster_schema.rs:102 (legacy team_roster rebuild) and :159 (unknown-column rejection). Roster write path: crates/atm-storage-rusqlite/tests/roster_write_through_production_path.rs.",
+  "doctor_test": "crates/atm-core/src/doctor/mod.rs:2511 run_doctor_reports_member_metadata_from_roster_truth.",
+  "config_test": "crates/atm-daemon-bootstrap/src/herdr_config.rs:84+."
+ },
+ "9": {
+  "order_lowest_first": [
+   "atm-error",
+   "atm-storage (no atm deps)",
+   "atm-storage-rusqlite -> atm-storage",
+   "atm-core -> atm-storage, atm-error",
+   "atm-herdr (no atm deps besides error)",
+   "atm-http-runtime -> atm-core, atm-herdr, atm-runtime",
+   "atm-daemon-bootstrap -> atm-core, atm-cron, atm-herdr, atm-http-runtime, atm-runtime, atm-storage, atm-storage-rusqlite, atm-template-sc-compose, peer-tls",
+   "atm (CLI) -> atm-core, atm-daemon-bootstrap, atm-daemon-client, atm-http-runtime, atm-storage"
+  ],
+  "source": "crates/*/Cargo.toml at f32c39031 (atm-http-runtime :19-25, atm-daemon-bootstrap :29-46, atm :88-97)"
+ },
+ "proposed_tracks": [
+  {
+   "track": "T1-atm-storage",
+   "owned_paths": [
+    "crates/atm-storage/src/contract/roster.rs",
+    "boundaries/atm-storage/"
+   ],
+   "delivers": [
+    "I1: ClaudeSocketRegistration{session_id, socket_path, pid, cross_session_inbound} type + `claude_socket: Option<ClaudeSocketRegistration>` field on RosterMember (serde default)"
+   ],
+   "uses": []
+  },
+  {
+   "track": "T2-atm-storage-rusqlite",
+   "owned_paths": [
+    "crates/atm-storage-rusqlite/src/shared_db.rs",
+    "crates/atm-storage-rusqlite/src/team_roster_schema.rs",
+    "crates/atm-storage-rusqlite/src/roster_store.rs",
+    "crates/atm-storage-rusqlite/src/roster_runtime.rs",
+    "crates/atm-storage-rusqlite/src/schema_version.rs",
+    "crates/atm-storage-rusqlite/tests/",
+    "boundaries/atm-storage-rusqlite/"
+   ],
+   "delivers": [
+    "I2: team_roster.claude_socket_json column (DDL + ensure_column + rebuild DDL) with load/save round-trip",
+    "I3: STORAGE_SCHEMA_VERSION 3.1.0",
+    "I4: single-member registration write (UPDATE one row) so register never rewrites the team"
+   ],
+   "uses": [
+    "I1"
+   ]
+  },
+  {
+   "track": "T3-atm-core",
+   "owned_paths": [
+    "crates/atm-core/src/protocol.rs",
+    "crates/atm-core/src/api.rs",
+    "crates/atm-core/src/boundary/",
+    "crates/atm-core/src/delivery_policy.rs",
+    "crates/atm-core/src/send/hook.rs",
+    "crates/atm-core/src/doctor/claude_socket.rs",
+    "crates/atm-core/src/doctor/team_scope.rs",
+    "crates/atm-core/src/transport/testing.rs",
+    "crates/atm-error/src/codes.rs",
+    "boundaries/atm-core/"
+   ],
+   "delivers": [
+    "I5: ClaudeSessionRegisterRequest/Response envelopes, route const/kind/spec, HTTP_API_VERSION 1.19.0",
+    "I6: ClaudeSocketTarget on BuiltInPostSendDispatch (and cron target), filled from RosterEntry when inbound==accept",
+    "I7: doctor warning for a registered socket with inbound!=accept + new ATM_WARNING code",
+    "I8: RosterStore/runtime method to persist a registration (trait side)"
+   ],
+   "uses": [
+    "I1",
+    "I4 (through the RosterStore trait impl)"
+   ]
+  },
+  {
+   "track": "T4-atm-http-runtime",
+   "owned_paths": [
+    "crates/atm-http-runtime/src/message_handler.rs",
+    "crates/atm-http-runtime/src/storage_and_nudge_router/non_write_dispatch.rs",
+    "crates/atm-http-runtime/src/storage_and_nudge_router/claude_register.rs",
+    "boundaries/atm-http-runtime/"
+   ],
+   "delivers": [
+    "I9: POST register route decode + handler persisting through I8 (mirrors heartbeat at storage_and_nudge_router.rs:529)"
+   ],
+   "uses": [
+    "I5",
+    "I8"
+   ],
+   "note": "storage_and_nudge_router.rs is large and shared. Put the handler in a new submodule and keep its edit to a single mod line."
+  },
+  {
+   "track": "T5-atm-daemon-bootstrap",
+   "owned_paths": [
+    "crates/atm-daemon-bootstrap/src/received_hook_selector.rs",
+    "crates/atm-daemon-bootstrap/src/claude_socket_emitter.rs",
+    "crates/atm-daemon-bootstrap/src/claude_socket_config.rs",
+    "crates/atm-daemon-bootstrap/src/replacement_handler.rs",
+    "crates/atm-daemon-bootstrap/src/lib.rs",
+    "boundaries/atm-daemon-bootstrap/"
+   ],
+   "delivers": [
+    "I10: ClaudeSocketReceivedHook (UnixStream JSON-line write, checks for socket file and pid liveness) composed with fallback to tmux/herdr in select_emitter and in the CronLifecycleNudgeEmitter impl",
+    "I11: $HOME/.atm.toml [claude_socket] enabled flag loader threaded to the selector"
+   ],
+   "uses": [
+    "I6"
+   ]
+  },
+  {
+   "track": "T6-atm-cli",
+   "owned_paths": [
+    "crates/atm/src/commands/register.rs",
+    "crates/atm/src/commands/mod.rs",
+    "boundaries/atm/"
+   ],
+   "delivers": [
+    "I12: `atm register` (SessionStart hook) sending I5 over preferred_local_client; a missing daemon is a no-op like internal_heartbeat"
+   ],
+   "uses": [
+    "I5",
+    "I9 (runtime)"
+   ]
+  }
+ ]
+}
