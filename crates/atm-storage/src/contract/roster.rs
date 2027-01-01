@@ -170,9 +170,7 @@ impl CodexThreadId {
         {
             return Ok(Self(value.to_owned()));
         }
-        Err(atm_error::atm_message_validation_failed_default(
-            "Codex thread ID must be an 8-4-4-4-12 hexadecimal UUID",
-        ))
+        Err(atm_error::atm_codex_thread_id_invalid())
     }
 
     pub fn as_str(&self) -> &str {

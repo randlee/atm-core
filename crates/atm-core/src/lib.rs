@@ -161,6 +161,7 @@ pub use boundary::{
     UpsertMailMessageStateRequest, UpsertMailMessageStateResponse,
 };
 pub use config::AtmConfig;
+pub use config::direct_session::DirectSessionConfig;
 pub use config::load_config as load_atm_config;
 pub use config::retired_hook_warning;
 pub use config::types::GraftConfig;

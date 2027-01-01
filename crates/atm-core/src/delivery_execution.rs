@@ -232,6 +232,7 @@ mod tests {
             graft_post_send: false,
             bare_cli_post_send: false,
             roster_backed: true,
+            direct: None,
         }
     }
 

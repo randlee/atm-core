@@ -284,12 +284,24 @@ pub enum PostSendBuiltInTarget {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum DirectSessionTarget {
+    ClaudeSocket {
+        socket_path: std::path::PathBuf,
+    },
+    CodexQueue {
+        thread: atm_storage::contract::CodexThreadId,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct BuiltInPostSendDispatch {
     pub event: PostSendHookEvent,
     pub target: PostSendBuiltInTarget,
     /// Whether this dispatch is an immediate steer or a deferred queue
     /// marker. See [`NudgeKind`].
     pub kind: NudgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectSessionTarget>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -299,6 +311,8 @@ pub enum PostSendEmissionPath {
     LocalHerdr,
     GraftPort,
     QueuePull,
+    ClaudeSocket,
+    CodexQueue,
 }
 
 #[cfg(test)]

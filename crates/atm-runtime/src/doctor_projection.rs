@@ -690,6 +690,7 @@ mod tests {
             calls: Arc::clone(&calls),
         });
         let ports = RuntimeDoctorPorts {
+            codex_binary_probe: atm_core::doctor::CodexBinaryProbe::NotProbed,
             config_doctor: Arc::clone(&assembly.doctor_ports.config_doctor),
             mail_store_doctor: Arc::clone(&assembly.doctor_ports.mail_store_doctor),
             roster_store_doctor: Arc::clone(&assembly.doctor_ports.roster_store_doctor),

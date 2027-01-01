@@ -1137,6 +1137,7 @@ fn handle_graft_receiver_connection(
         GraftReceiverRequest::PostSend(request) => {
             let event = request.event;
             let dispatch = BuiltInPostSendDispatch {
+                direct: None,
                 target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                     recipient: event.recipient.clone(),
                     recipient_team: event.recipient_team.clone(),

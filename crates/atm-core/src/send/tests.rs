@@ -672,6 +672,7 @@ pub(super) fn delivery_snapshot(harness: DeliveryHarnessPath) -> DeliveryRecipie
         graft_post_send: false,
         bare_cli_post_send: false,
         roster_backed: true,
+        direct: None,
     }
 }
 
@@ -700,6 +701,7 @@ fn tmux_and_herdr_dispatches_share_the_rendered_template() {
         &runtime,
         &tmux_snapshot,
         &event,
+        false,
         crate::send::NudgeMode::Immediate,
     )
     .expect("tmux dispatch result")
@@ -711,6 +713,7 @@ fn tmux_and_herdr_dispatches_share_the_rendered_template() {
         &runtime,
         &herdr_snapshot,
         &event,
+        false,
         crate::send::NudgeMode::Immediate,
     )
     .expect("Herdr dispatch result")
@@ -731,14 +734,32 @@ fn tmux_and_herdr_dispatches_share_the_rendered_template() {
     };
     let mut bare_cli_snapshot = delivery_snapshot(DeliveryHarnessPath::NonClaude);
     bare_cli_snapshot.bare_cli_post_send = true;
+    let direct = crate::boundary::DirectSessionTarget::CodexQueue {
+        thread: atm_storage::contract::CodexThreadId::parse("12345678-1234-1234-1234-123456789abc")
+            .unwrap(),
+    };
+    bare_cli_snapshot.direct = Some(direct.clone());
     let bare_cli = super::hook::build_built_in_dispatch(
         &runtime,
         &bare_cli_snapshot,
         &event,
+        false,
         crate::send::NudgeMode::Immediate,
     )
     .expect("bare-CLI dispatch result")
     .expect("bare-CLI dispatch");
+    assert_eq!(bare_cli.direct, Some(direct));
+    let chat_bound = super::hook::build_built_in_dispatch(
+        &runtime,
+        &bare_cli_snapshot,
+        &event,
+        true,
+        crate::send::NudgeMode::Immediate,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(chat_bound.direct, None);
+    assert_eq!(chat_bound.target, bare_cli.target);
     let PostSendBuiltInTarget::QueuePull(target) = bare_cli.target else {
         panic!("expected bare-CLI queue-pull target");
     };
@@ -772,6 +793,7 @@ fn post_send_herdr_skips_a_nonconforming_canonical_recipient_without_panicking()
         &runtime,
         &snapshot,
         &event,
+        false,
         crate::send::NudgeMode::Immediate,
     )
     .expect("invalid fallback is advisory, not an error");

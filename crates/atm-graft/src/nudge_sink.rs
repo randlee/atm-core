@@ -261,6 +261,7 @@ mod tests {
         };
         let event = request_event();
         let dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event,
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: TEST_ARCH_CTM.parse().expect("recipient"),

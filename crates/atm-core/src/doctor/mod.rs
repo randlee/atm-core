@@ -1,11 +1,14 @@
 use sc_error::Error;
 mod ax6;
+mod harness_session;
 pub mod health;
 mod herdr_state;
 pub mod hooks;
 pub mod report;
 mod roster_names;
 mod team_scope;
+
+pub use harness_session::CodexBinaryProbe;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -117,6 +120,7 @@ impl DoctorQuery {
 
 #[derive(Clone)]
 pub struct RuntimeDoctorPorts {
+    pub codex_binary_probe: CodexBinaryProbe,
     pub config_doctor: Arc<dyn ConfigDoctor + Send + Sync>,
     pub mail_store_doctor: Arc<dyn MailStoreDoctor + Send + Sync>,
     pub roster_store_doctor: Arc<dyn RosterStoreDoctor + Send + Sync>,
@@ -127,6 +131,7 @@ pub struct RuntimeDoctorPorts {
 impl std::fmt::Debug for RuntimeDoctorPorts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RuntimeDoctorPorts")
+            .field("codex_binary_probe", &self.codex_binary_probe)
             .field("config_doctor", &"dyn ConfigDoctor")
             .field("mail_store_doctor", &"dyn MailStoreDoctor")
             .field("roster_store_doctor", &"dyn RosterStoreDoctor")
@@ -197,6 +202,10 @@ pub fn run_doctor_with_runtime_ports(
     let (observability_health, observability_finding) = doctor_observability_status(observability);
     let mut general_findings = Vec::new();
     let mut drift_findings = Vec::new();
+    harness_session::push_codex_binary_warning(
+        &runtime_doctors.codex_binary_probe,
+        &mut general_findings,
+    );
     let mut reports = inspect_runtime_doctor_sections(runtime_doctors, &mut general_findings);
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
     push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
@@ -922,6 +931,7 @@ pub(crate) mod testing {
 
     pub(crate) fn runtime_doctor_ports() -> RuntimeDoctorPorts {
         RuntimeDoctorPorts {
+            codex_binary_probe: super::CodexBinaryProbe::NotProbed,
             config_doctor: Arc::new(NoopRuntimeDoctor),
             mail_store_doctor: Arc::new(NoopRuntimeDoctor),
             roster_store_doctor: Arc::new(NoopRuntimeDoctor),

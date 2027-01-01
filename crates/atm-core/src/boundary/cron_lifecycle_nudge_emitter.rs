@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use sc_error::Error;
 
-use super::sealed;
+use super::{DirectSessionTarget, sealed};
 use crate::types::{AgentName, TeamName};
 use atm_storage::{CronNoticeKey, DeliveryReceipt};
 
@@ -13,6 +13,7 @@ pub enum CronLifecycleNudgeTarget {
     Tmux(crate::boundary::LocalTmuxNudgeTarget),
     Herdr(crate::boundary::HerdrNudgeTarget),
     Graft(crate::boundary::GraftNudgeTarget),
+    Unconfigured,
 }
 
 /// Rendered, committed lifecycle notice for a direct prompt transport.
@@ -35,5 +36,6 @@ pub trait CronLifecycleNudgeEmitter: sealed::Sealed + Send + Sync {
         &self,
         nudge: &CronLifecycleNudge,
         target: &CronLifecycleNudgeTarget,
+        direct: Option<&DirectSessionTarget>,
     ) -> Result<DeliveryReceipt, Error>;
 }

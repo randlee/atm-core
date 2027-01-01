@@ -85,9 +85,15 @@ impl CronLifecycleNudgeEmitter for TestNoopReceivedHookSelector {
     async fn emit(
         &self,
         _nudge: &CronLifecycleNudge,
-        _target: &CronLifecycleNudgeTarget,
+        target: &CronLifecycleNudgeTarget,
+        _direct: Option<&atm_core::boundary::DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
-        Ok(atm_storage::DeliveryReceipt::Suppressed)
+        Ok(match target {
+            CronLifecycleNudgeTarget::Unconfigured => {
+                atm_storage::DeliveryReceipt::RecipientUnavailable
+            }
+            _ => atm_storage::DeliveryReceipt::Suppressed,
+        })
     }
 }
 
@@ -325,6 +331,7 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
         &self,
         nudge: &CronLifecycleNudge,
         target: &CronLifecycleNudgeTarget,
+        _direct: Option<&atm_core::boundary::DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
         let receipt_id = format!(
             "cron-lifecycle:{}:{}:{}",
@@ -333,6 +340,9 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
             nudge.key.transition_seq
         );
         match target {
+            CronLifecycleNudgeTarget::Unconfigured => {
+                Ok(atm_storage::DeliveryReceipt::RecipientUnavailable)
+            }
             CronLifecycleNudgeTarget::Tmux(target) => TokioTmuxReceivedHook::emit_nudge(
                 target,
                 RequestDeadline::after(std::time::Duration::from_secs(30)),
@@ -422,9 +432,15 @@ impl CronLifecycleNudgeEmitter for DisabledReceivedHookSelector {
     async fn emit(
         &self,
         _nudge: &CronLifecycleNudge,
-        _target: &CronLifecycleNudgeTarget,
+        target: &CronLifecycleNudgeTarget,
+        _direct: Option<&atm_core::boundary::DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
-        Ok(atm_storage::DeliveryReceipt::Suppressed)
+        Ok(match target {
+            CronLifecycleNudgeTarget::Unconfigured => {
+                atm_storage::DeliveryReceipt::RecipientUnavailable
+            }
+            _ => atm_storage::DeliveryReceipt::Suppressed,
+        })
     }
 }
 
@@ -849,6 +865,7 @@ mod tests {
 
     fn tmux_dispatch() -> BuiltInPostSendDispatch {
         BuiltInPostSendDispatch {
+            direct: None,
             event: PostSendHookEvent {
                 sender: "sender".parse::<AgentName>().expect("agent"),
                 sender_chat_id: None,
@@ -891,6 +908,47 @@ mod tests {
                 rendered_nudge: "test".to_owned(),
             }));
         dispatch
+    }
+
+    #[tokio::test]
+    async fn cron_lifecycle_without_a_configured_fallback_reports_unavailable() {
+        use atm_core::boundary::{
+            CronLifecycleNudge, CronLifecycleNudgeEmitter, CronLifecycleNudgeTarget, CronNoticeKey,
+            DirectSessionTarget,
+        };
+        use atm_storage::{CronGeneration, CronScheduleId, DeliveryReceipt};
+
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, _, team, recipient) = queue_graft_runtime(root.path());
+        let emitter = ReplacementReceivedHookSelector::new(runtime);
+        let notice = CronLifecycleNudge {
+            key: CronNoticeKey {
+                schedule_id: CronScheduleId::new(7),
+                generation: CronGeneration::FIRST,
+                transition_seq: 1,
+            },
+            team,
+            recipient,
+            rendered_nudge: "cron stopped".to_owned(),
+        };
+        let direct = DirectSessionTarget::CodexQueue {
+            thread: atm_storage::contract::CodexThreadId::parse(
+                "12345678-1234-1234-1234-123456789abc",
+            )
+            .unwrap(),
+        };
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(5),
+            emitter.emit(
+                &notice,
+                &CronLifecycleNudgeTarget::Unconfigured,
+                Some(&direct),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt, DeliveryReceipt::RecipientUnavailable);
     }
 
     #[test]

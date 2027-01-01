@@ -155,6 +155,18 @@ sc_error::error_codes! {
     ATM_TOOL_GENERATION_CONFLICT(detail) => CONFLICT, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_SIGNATURE_INVALID(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_REQUEST_EXPIRED(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
+    ATM_SESSION_REGISTER_CALLER_MISMATCH() => PERMISSION, Error, "caller does not match the named roster member", "Register from the named member’s local SessionStart hook.";
+    ATM_SESSION_REGISTER_LOCAL_ONLY() => ARGUMENT, Error, "session registration requires authenticated local ingress", "Register on the machine running the harness session.";
+    ATM_SESSION_REGISTER_INVALID_ARGUMENT(detail) => ARGUMENT, Error, "invalid harness session announcement: {detail}", "Check the harness session ID and socket path, then retry registration.";
+    ATM_CLAUDE_SOCKET_UNAVAILABLE(detail) => DEPENDENCY, Error, "Claude Code inbox socket is unavailable: {detail}", "Check that the registered socket is a live local socket owned by the daemon user.";
+    ATM_CLAUDE_SOCKET_WRITE_FAILED(detail) => OUTCOME_UNKNOWN, Error, "Claude Code inbox write failed: {detail}", "Check the session and mailbox before retrying.";
+    ATM_CLAUDE_PID_NOT_ALIVE(detail) => DEPENDENCY, Error, "Claude Code inbox owner is unavailable: {detail}", "Restart the Claude Code session to re-register its socket.";
+    ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM() => DEPENDENCY, Error, "Claude Code inbox sockets are unsupported on this platform", "Use the configured delivery backend on this host.";
+    ATM_CODEX_STALE_SESSION(detail) => NOT_FOUND, Error, "Codex could not find the registered thread: {detail}", "Restart the Codex session to register its current thread.";
+    ATM_CODEX_BINARY_NOT_FOUND(searched) => DEPENDENCY, Error, "Codex binary not found in {searched}", "Install Codex or set codex.binary_path in .atm.toml.";
+    ATM_CODEX_THREAD_ID_INVALID() => CONFIG, Error, "Codex thread ID must be an 8-4-4-4-12 hexadecimal UUID", "Register using the Codex session UUID.";
+    ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT(detail) => ADVISORY, Error, "{detail}", "Set crossSessionInbound to accept in Claude Code settings and restart the session to re-register.";
+    ATM_WARNING_CODEX_BINARY_NOT_FOUND(searched) => ADVISORY, Error, "Codex binary not found in {searched}", "Install Codex or set codex.binary_path in .atm.toml.";
     ATM_TOOL_COMMIT_UNCERTAIN(detail) => OUTCOME_UNKNOWN, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
 }
 
@@ -168,3 +180,31 @@ pub const DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT: &str =
 /// Default recovery for ATM_MESSAGE_VALIDATION_FAILED.
 pub const DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT: &str =
     "Correct the invalid ATM request or state before retrying.";
+
+#[cfg(test)]
+mod direct_session_tests {
+    use super::*;
+
+    #[test]
+    fn direct_session_codes_keep_their_class_and_documentation() {
+        let docs = include_str!("../../../docs/atm-error-codes.md");
+        for (code, class) in [
+            (ATM_SESSION_REGISTER_CALLER_MISMATCH, PERMISSION),
+            (ATM_SESSION_REGISTER_LOCAL_ONLY, ARGUMENT),
+            (ATM_SESSION_REGISTER_INVALID_ARGUMENT, ARGUMENT),
+            (ATM_CLAUDE_SOCKET_UNAVAILABLE, DEPENDENCY),
+            (ATM_CLAUDE_SOCKET_WRITE_FAILED, OUTCOME_UNKNOWN),
+            (ATM_CLAUDE_PID_NOT_ALIVE, DEPENDENCY),
+            (ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM, DEPENDENCY),
+            (ATM_CODEX_STALE_SESSION, NOT_FOUND),
+            (ATM_CODEX_BINARY_NOT_FOUND, DEPENDENCY),
+            (ATM_CODEX_THREAD_ID_INVALID, CONFIG),
+            (ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT, ADVISORY),
+            (ATM_WARNING_CODEX_BINARY_NOT_FOUND, ADVISORY),
+        ] {
+            assert_eq!(crate::code_from_wire(code.wire()), Some(code));
+            assert_eq!(code.class(), class);
+            assert!(docs.contains(&format!("| `{}` | {} |", code.wire(), class.name())));
+        }
+    }
+}

@@ -1,4 +1,4 @@
-use crate::boundary::{RosterEntry, RosterHarness};
+use crate::boundary::{DirectSessionTarget, RosterEntry, RosterHarness};
 use crate::delivery_channel::{
     DeliveryChannel, GraftLeaseState, classify_delivery_channel, graft_lease_state,
     local_message_received_backend,
@@ -8,7 +8,41 @@ use crate::schema::{AtmMessageId, ThreadMode};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, PaneId, TeamName};
 use crate::{HerdrAgentName, HerdrSession};
+use atm_storage::contract::HarnessSessionRegistration;
 use sc_error::Error;
+
+pub(crate) fn direct_session_target(member: &RosterEntry) -> Option<DirectSessionTarget> {
+    if matches!(
+        member.harness,
+        RosterHarness::Hermes | RosterHarness::PythonGraft
+    ) {
+        return None;
+    }
+    match member.harness_session.as_ref()? {
+        HarnessSessionRegistration::ClaudeCode {
+            socket_path,
+            cross_session_inbound,
+            ..
+        } if cross_session_inbound == "accept"
+            && socket_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| {
+                    !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_digit())
+                }) =>
+        {
+            Some(DirectSessionTarget::ClaudeSocket {
+                socket_path: socket_path.clone(),
+            })
+        }
+        HarnessSessionRegistration::CodexCli { thread, .. } => {
+            Some(DirectSessionTarget::CodexQueue {
+                thread: thread.clone(),
+            })
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeliveryEventFamily {
@@ -57,6 +91,7 @@ pub(crate) struct DeliveryRecipientSnapshot {
     pub(crate) graft_post_send: bool,
     pub(crate) bare_cli_post_send: bool,
     pub(crate) roster_backed: bool,
+    pub(crate) direct: Option<DirectSessionTarget>,
 }
 
 impl DeliveryRecipientSnapshot {
@@ -73,6 +108,7 @@ impl DeliveryRecipientSnapshot {
             graft_post_send: false,
             bare_cli_post_send: false,
             roster_backed: false,
+            direct: None,
         }
     }
 
@@ -93,6 +129,11 @@ impl DeliveryRecipientSnapshot {
         };
         let graft_post_send = delivery_channel == DeliveryChannel::Graft;
         let bare_cli_post_send = delivery_channel == DeliveryChannel::BareCli;
+        let direct = if graft_post_send {
+            None
+        } else {
+            direct_session_target(&member)
+        };
         Self {
             agent: member.agent_name,
             team: member.team_name,
@@ -105,6 +146,7 @@ impl DeliveryRecipientSnapshot {
             graft_post_send,
             bare_cli_post_send,
             roster_backed: true,
+            direct,
         }
     }
 }
@@ -312,6 +354,57 @@ pub(crate) fn persisted_success_transition_names(
 mod tests {
     use super::{DeliveryEventFamily, DeliveryHarnessPath, DeliveryPolicyCoordinator};
     use crate::schema::ThreadMode;
+
+    #[test]
+    fn direct_targets_require_an_eligible_roster_registration() {
+        use super::{
+            DirectSessionTarget, HarnessSessionRegistration, RosterEntry, RosterHarness,
+            direct_session_target,
+        };
+        use atm_storage::contract::CodexThreadId;
+        use serde_json::json;
+
+        let mut member: RosterEntry = serde_json::from_value(json!({
+            "team_name": "example", "agent_name": "agent",
+            "member_kind": "permanent", "harness": "claude-code",
+        }))
+        .unwrap();
+        assert_eq!(direct_session_target(&member), None);
+        let registered_at: crate::types::IsoTimestamp = "2027-01-01T00:00:00Z".parse().unwrap();
+        for (path, inbound, allowed) in [
+            ("/tmp/123.sock", "accept", true),
+            ("/tmp/123.sock", "deny", false),
+            ("/tmp/123.sock", "", false),
+            ("/tmp/session.sock", "accept", false),
+        ] {
+            member.harness_session = Some(HarnessSessionRegistration::ClaudeCode {
+                socket_path: path.into(),
+                cross_session_inbound: inbound.to_owned(),
+                registered_at,
+            });
+            assert_eq!(
+                direct_session_target(&member),
+                allowed.then(|| DirectSessionTarget::ClaudeSocket {
+                    socket_path: path.into()
+                }),
+            );
+        }
+
+        let thread = CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap();
+        member.harness = RosterHarness::CodexCli;
+        member.harness_session = Some(HarnessSessionRegistration::CodexCli {
+            thread: thread.clone(),
+            registered_at,
+        });
+        assert_eq!(
+            direct_session_target(&member),
+            Some(DirectSessionTarget::CodexQueue { thread })
+        );
+        for harness in [RosterHarness::Hermes, RosterHarness::PythonGraft] {
+            member.harness = harness;
+            assert_eq!(direct_session_target(&member), None);
+        }
+    }
 
     #[test]
     fn send_family_defaults_to_new_message_without_thread_fields() {
