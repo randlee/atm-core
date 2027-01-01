@@ -28,6 +28,18 @@ use crate::replacement_handler::{
 };
 use crate::{DaemonLaunchIdentity, queue_drain};
 
+/// Locate the fake Codex executable built by Cargo for integration tests.
+pub fn fake_codex_binary() -> Result<std::path::PathBuf, String> {
+    let current = std::env::current_exe().map_err(|error| error.to_string())?;
+    // Cargo can run tests from deps/ or a nested build/.../out/ directory.
+    let executable = format!("fake-codex{}", std::env::consts::EXE_SUFFIX);
+    current.ancestors().map(|path| path.join(&executable)).find(|path| path.is_file())
+        .ok_or_else(|| format!(
+            "Cannot find {executable} above {}. Run cargo build -p atm-daemon-bootstrap --features test-support --bin fake-codex.",
+            current.display(),
+        ))
+}
+
 /// A deterministic, SQLite-backed composition for CLI integration tests.
 ///
 /// Requests execute through the production replacement router, and cron is
@@ -80,6 +92,7 @@ impl ControlledCronComposition {
                         health,
                         bare_cli.fifo(),
                         bare_cli.queue_full_drops(),
+            atm_core::DirectSessionConfig::parse("").unwrap(),
                     )
                     },
                 daemon_launch_identity: DaemonLaunchIdentity::default(),

@@ -92,6 +92,7 @@ fn fixture() -> Fixture {
             RuntimeHealth::default(),
             Default::default(),
             Default::default(),
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         )
         .selector,
         RuntimeHealth::default(),

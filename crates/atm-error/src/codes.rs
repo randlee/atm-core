@@ -155,7 +155,6 @@ sc_error::error_codes! {
     ATM_TOOL_GENERATION_CONFLICT(detail) => CONFLICT, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_SIGNATURE_INVALID(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_REQUEST_EXPIRED(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
-    ATM_SESSION_REGISTER_CALLER_MISMATCH() => PERMISSION, Error, "caller does not match the named roster member", "Register from the named member’s local SessionStart hook.";
     ATM_SESSION_REGISTER_LOCAL_ONLY() => ARGUMENT, Error, "session registration requires authenticated local ingress", "Register on the machine running the harness session.";
     ATM_SESSION_REGISTER_INVALID_ARGUMENT(detail) => ARGUMENT, Error, "invalid harness session announcement: {detail}", "Check the harness session ID and socket path, then retry registration.";
     ATM_CLAUDE_SOCKET_UNAVAILABLE(detail) => DEPENDENCY, Error, "Claude Code inbox socket is unavailable: {detail}", "Check that the registered socket is a live local socket owned by the daemon user.";
@@ -189,7 +188,6 @@ mod direct_session_tests {
     fn direct_session_codes_keep_their_class_and_documentation() {
         let docs = include_str!("../../../docs/atm-error-codes.md");
         for (code, class) in [
-            (ATM_SESSION_REGISTER_CALLER_MISMATCH, PERMISSION),
             (ATM_SESSION_REGISTER_LOCAL_ONLY, ARGUMENT),
             (ATM_SESSION_REGISTER_INVALID_ARGUMENT, ARGUMENT),
             (ATM_CLAUDE_SOCKET_UNAVAILABLE, DEPENDENCY),
