@@ -1,0 +1,26 @@
+2027-01-01T06:24:26Z
+ %CPU COMM
+354.2 /Users/Shared/atm-bench-1.7.4/atm-daemon
+ 53.2 /Users/atmbench/github/atm-benchmark-v1.7.4/.bootstrap-venv/bin/python
+ 51.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 12.5 /usr/libexec/syspolicyd
+  9.1 /opt/homebrew/bin/claude
+  7.0 /usr/libexec/opendirectoryd
+  6.9 sshd-session: atmbench [postauth]
+  6.6 /opt/homebrew/Cellar/bun/1.4.4/bin/bun
+  5.7 btop
+  4.6 /usr/libexec/symptomsd
+  4.1 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+2027-01-01T06:24:56Z
+ %CPU COMM
+ 30.0 /usr/libexec/syspolicyd
+  8.5 sshd-session: atmbench [postauth]
+  5.4 /opt/homebrew/opt/herdr/bin/herdr
+  4.8 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+  4.7 /System/Library/DriverExtensions/AppleCentauriAlpha.dext/AppleCentauriAlpha
+  3.9 /usr/libexec/opendirectoryd
+  3.0 /opt/homebrew/Cellar/bun/1.4.4/bin/bun
+  2.6 /opt/homebrew/bin/claude
+  2.3 ssh
+  2.2 /usr/libexec/trustd
+  2.1 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
