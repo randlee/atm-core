@@ -12,6 +12,8 @@ sc_error::error_codes! {
     ATM_IDENTITY_UNAVAILABLE() => ARGUMENT, Error, "identity is not configured", "Set ATM_IDENTITY and ATM_TEAM, or register this session: ATM_IDENTITY=<name> ATM_TEAM=<team> atm register";
     ATM_IDENTITY_INVALID(detail) => ARGUMENT, Error, "caller identity is invalid: {detail}", "Set a valid ATM identity before retrying.";
     ATM_IDENTITY_CONFLICT(detail) => CONFLICT, Error, "{detail}", "Set a valid ATM identity before retrying.";
+    ATM_UNREGISTERED_RECIPIENT_FORBIDDEN() => PERMISSION, Error, "an unregistered session may send only to its team lead", "Send to the team lead and ask to be added to the roster.";
+    ATM_UNREGISTERED_LIMIT_REACHED() => CONFLICT, Error, "unregistered session message limit reached", "Ask the team lead to register your session before sending again.";
     ATM_MEMBER_ALREADY_EXISTS(member, team) => CONFLICT, Error, "member '{member}' already exists in team '{team}'", "Confirm the target team and member before retrying.";
     ATM_MEMBER_NOT_FOUND(member, team) => NOT_FOUND, Error, "member '{member}' was not found in team '{team}'", "Confirm the target team and member before retrying.";
     ATM_DAEMON_UNAVAILABLE(detail) => RUNTIME, Error, "{detail}", "";
@@ -113,6 +115,7 @@ sc_error::error_codes! {
     ATM_WARNING_IDENTITY_DRIFT(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_ROSTER_DRIFT(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET(detail) => ADVISORY, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
+    ATM_WARNING_HERDR_MISMATCH(detail) => ADVISORY, Error, "{detail}", "Inspect the ATM and Herdr observations; delivery remains available.";
     ATM_WARNING_BASELINE_MEMBER_MISSING(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_RESTORE_IN_PROGRESS(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_STALE_MAILBOX_LOCK(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";

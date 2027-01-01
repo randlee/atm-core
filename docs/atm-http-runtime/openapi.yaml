@@ -261,6 +261,9 @@ components:
         body: { type: string }
         requires_ack: { type: boolean }
         acknowledges_message_id: { type: string }
+        unregistered_session_id:
+          type: string
+          description: Harness session ID for a restricted unregistered sender; rejected for all other senders.
         peer_http_api_version:
           type: string
           description: Optional cross-host wire API version. Receivers reject only a major-version mismatch.
@@ -368,6 +371,15 @@ components:
         team: { type: string }
         member: { type: string }
         state: { type: string, enum: [unknown, identity_conflict, offline, idle, active, blocked] }
+        herdr_status:
+          type: object
+          nullable: true
+          required: [status, observed_at, changed_at]
+          properties:
+            status: { type: string, enum: [unknown, identity_conflict, offline, idle, active, blocked] }
+            observed_at: { type: string, format: date-time }
+            changed_at: { type: string, format: date-time }
+            absent_since: { type: string, format: date-time, nullable: true }
         revision: { type: integer, format: uint64, default: 0, description: Monotonic accepted-observation revision; added in HTTP API 1.4.0. }
         availability: { $ref: '#/components/schemas/RuntimeObservationAvailability', description: Freshness of the most recent accepted observation attempt; added in HTTP API 1.4.0. }
         last_observation_attempt_by: { $ref: '#/components/schemas/RuntimeObservationSource', nullable: true, description: Source of the latest accepted attempt; added in HTTP API 1.4.0. }
@@ -430,6 +442,8 @@ components:
       properties:
         name: { type: string, description: Canonical roster member name. }
         herdr_agent: { type: string, nullable: true, description: Effective Herdr agent name; nullable for backward-compatible v1.1 payloads; added in HTTP API 1.2.0. }
+        agent_session: { type: string, nullable: true }
+        foreground_pids: { type: array, items: { type: integer, format: uint32 } }
         outcome: { type: object, description: Presence probe outcome. }
     SearchRequest:
       type: object

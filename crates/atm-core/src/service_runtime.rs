@@ -30,8 +30,10 @@ use sc_error::Error;
 
 mod roster_resolution;
 mod runtime_helpers;
+mod unregistered;
 mod workspace_config;
 pub use runtime_helpers::{graft_store_error, with_default_local_service_runtime};
+use unregistered::UnregisteredCounts;
 use workspace_config::{WorkspaceConfigAccess, load_workspace_config};
 const MAX_NON_CLAUDE_PAYLOAD_BYTES: usize = 1024 * 1024;
 
@@ -417,7 +419,7 @@ pub struct LocalServiceRuntime {
     /// Short-lived receiver endpoint snapshots keep the graft registry's
     /// control-path SQLite lookup out of the local write hot path.
     graft_receiver_lease_cache: Arc<GraftReceiverLeaseCache>,
-    session_registration: Arc<std::sync::Mutex<()>>,
+    session_registration: Arc<std::sync::Mutex<UnregisteredCounts>>,
     workspace_config_access: WorkspaceConfigAccess,
 }
 
@@ -518,7 +520,7 @@ impl LocalServiceRuntime {
             template_catalog_store: None,
             roster_runtime: roster.mirror(),
             graft_receiver_lease_cache: Arc::new(GraftReceiverLeaseCache::default()),
-            session_registration: Arc::new(std::sync::Mutex::new(())),
+            session_registration: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             workspace_config_access: WorkspaceConfigAccess::Client,
         }
     }
@@ -920,7 +922,7 @@ impl LocalServiceRuntime {
         member: &AgentName,
         report: atm_storage::contract::HarnessIdentity,
     ) -> Result<(bool, bool), Error> {
-        let _writer = self
+        let mut writer = self
             .session_registration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -937,7 +939,11 @@ impl LocalServiceRuntime {
                 return Ok((false, false));
             }
         }
+        let session_id = report.session_id.clone();
         let result = self.report_harness_session(team, member, report);
+        if result.is_some() {
+            writer.remove(&session_id);
+        }
         Ok((result == Some(false), result == Some(true)))
     }
 

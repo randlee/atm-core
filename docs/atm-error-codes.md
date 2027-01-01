@@ -175,6 +175,7 @@ message.
 | `ATM_WARNING_IDENTITY_DRIFT` | ADVISORY |
 | `ATM_WARNING_ROSTER_DRIFT` | ADVISORY |
 | `ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET` | ADVISORY |
+| `ATM_WARNING_HERDR_MISMATCH` | ADVISORY |
 | `ATM_WARNING_BASELINE_MEMBER_MISSING` | ADVISORY |
 | `ATM_WARNING_RESTORE_IN_PROGRESS` | ADVISORY |
 | `ATM_WARNING_STALE_MAILBOX_LOCK` | ADVISORY |
@@ -218,6 +219,8 @@ message.
 | `ATM_TOOL_SIGNATURE_INVALID` | PERMISSION |
 | `ATM_TOOL_REQUEST_EXPIRED` | PERMISSION |
 | `ATM_TOOL_COMMIT_UNCERTAIN` | OUTCOME_UNKNOWN |
+| `ATM_UNREGISTERED_RECIPIENT_FORBIDDEN` | PERMISSION |
+| `ATM_UNREGISTERED_LIMIT_REACHED` | CONFLICT |
 | `ATM_SESSION_REGISTER_LOCAL_ONLY` | ARGUMENT |
 | `ATM_SESSION_REGISTER_INVALID_ARGUMENT` | ARGUMENT |
 | `ATM_CLAUDE_SOCKET_UNAVAILABLE` | DEPENDENCY |
@@ -367,6 +370,8 @@ message.
   its Herdr agent and answer the prompt`
 - `ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET` — Herdr exposes an unnamed agent;
   run `herdr agent rename <pane_id> <target>` rather than only labelling its pane
+- `ATM_WARNING_HERDR_MISMATCH` — ATM and Herdr report differing status, session,
+  or foreground process; compare observations without changing liveness or delivery
 - `ATM_HERDR_AGENT_NOT_VISIBLE` — the configured Herdr target does not resolve;
   inspect `atm doctor --json` and rename the Herdr agent or correct the roster alias
 - `ATM_HERDR_UNAVAILABLE` — the Herdr process breaker is open or the endpoint is
@@ -382,6 +387,11 @@ message.
 - `ATM_OBSERVABILITY_FOLLOW_FAILED`
 - `ATM_OBSERVABILITY_HEALTH_FAILED`
 - `ATM_OBSERVABILITY_BOOTSTRAP_FAILED`
+
+### Unregistered sessions
+
+- `ATM_UNREGISTERED_RECIPIENT_FORBIDDEN` — Send to the team lead and ask to be added to the roster.
+- `ATM_UNREGISTERED_LIMIT_REACHED` — Ask the team lead to register your session before sending again.
 
 ### Direct harness sessions
 
@@ -924,6 +934,7 @@ Classification rules:
 | `ATM_WARNING_SQLITE_HEALTH_DEGRADED` | `warning_only` |
 | `ATM_WARNING_ROSTER_DRIFT` | `warning_only` |
 | `ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET` | `warning_only` |
+| `ATM_WARNING_HERDR_MISMATCH` | `warning_only` |
 | `ATM_HERDR_AGENT_NOT_VISIBLE` | `operator_actionable` |
 | `ATM_HERDR_UNAVAILABLE` | `retryable` |
 | `ATM_HERDR_PROMPT_FAILED` | `retryable` |

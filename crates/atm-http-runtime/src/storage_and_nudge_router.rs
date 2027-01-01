@@ -58,7 +58,9 @@ mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
 mod session_register;
+mod unregistered_send;
 use session_register::{accepts_activity, heartbeat_caller};
+use unregistered_send::unregistered_host;
 
 const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
     "request deadline expired before graft receiver lease lookup";
@@ -121,11 +123,26 @@ impl StorageAndNudgeRouter {
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
     ) -> Result<CommittedWrite, Error> {
+        let unregistered_session = (!request.dry_run)
+            .then(|| request.unregistered_session_id.clone())
+            .flatten();
         validate_activity(&self.service_runtime, request.activity_observation.as_ref())?;
-        let source_preflight = self
+        let mut source_preflight = self
             .write_source_preflight_bridge
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
+        if request.caller_identity.as_str() == "unregistered" {
+            let session = request
+                .unregistered_session_id
+                .as_ref()
+                .ok_or_else(atm_error::atm_identity_unavailable)?;
+            let host = unregistered_host(
+                self.hooks.local_host.as_ref().map(ToString::to_string),
+                std::env::var("HOSTNAME").ok(),
+                std::env::var("COMPUTERNAME").ok(),
+            );
+            source_preflight.prefix_unregistered(session, &host, request.max_message_bytes)?;
+        }
         let execution = if let Some(permit) = cron_permit {
             match stable_message_id {
                 Some(message_id) => {
@@ -161,7 +178,11 @@ impl StorageAndNudgeRouter {
             .await?
         };
         crate::task_telemetry::project_task_events(&self.task_telemetry, &execution.task_events);
-        self.commit_write(execution.operation?, deadline).await
+        let operation = execution.operation?;
+        if let Some(session) = unregistered_session {
+            self.service_runtime.reserve_unregistered_send(&session)?;
+        }
+        self.commit_write(operation, deadline).await
     }
 
     async fn commit_write(
@@ -793,33 +814,6 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
 }
 
 impl StorageAndNudgeRouter {
-    pub(crate) fn write_with_request_id(
-        &self,
-        request: atm_core::send::WriteRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
-        Box::pin(async move {
-            let Some(commands) = self.hooks.task_commands.clone() else {
-                return self
-                    .write_unhooked(request, ingress, deadline, request_id)
-                    .await;
-            };
-            match atm_core::boundary::TaskCommand::classify(ApiRequest::Write(Box::new(request))) {
-                Ok(command) => {
-                    self.call_task_command(&*commands, command, ingress, deadline, request_id)
-                        .await
-                }
-                Err(ApiRequest::Write(request)) => {
-                    self.write_unhooked(*request, ingress, deadline, request_id)
-                        .await
-                }
-                Err(_) => unreachable!("classify returns a write request unchanged"),
-            }
-        })
-    }
-
     /// The un-hooked write body: the single owner of the write path that
     /// `NormalTaskCommands` and an un-hooked router both call.
     pub(crate) fn write_unhooked(
@@ -1062,6 +1056,7 @@ pub(crate) mod tests {
     mod bd3_task_telemetry;
     mod self_task_assignment;
     mod session_registration;
+    mod unregistered_send;
 
     use std::fs;
     use std::future::Future;

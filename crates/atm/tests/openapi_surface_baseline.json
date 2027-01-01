@@ -843,6 +843,8 @@
     },
     "HerdrMemberPresence": {
       "properties": [
+        "agent_session",
+        "foreground_pids",
         "herdr_agent",
         "name",
         "outcome"
@@ -1111,6 +1113,7 @@
       "properties": [
         "availability",
         "harness_sessions",
+        "herdr_status",
         "last_active_at",
         "last_observation_attempt_at",
         "last_observation_attempt_by",
@@ -1465,7 +1468,8 @@
         "requires_ack",
         "to",
         "tool_runtime_proof",
-        "tool_sender_attestation"
+        "tool_sender_attestation",
+        "unregistered_session_id"
       ],
       "required": [
         "body",

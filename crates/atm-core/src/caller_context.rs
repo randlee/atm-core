@@ -12,6 +12,11 @@ use sc_error::Error;
 // A CLI process handles one invocation. Only its authenticated daemon lookup publishes this fallback.
 static REGISTERED_CALLER: OnceLock<crate::protocol::SessionResolveResponse> = OnceLock::new();
 
+/// Whether this CLI invocation resolved an existing session owner.
+pub fn has_registered_cli_caller() -> bool {
+    REGISTERED_CALLER.get().is_some()
+}
+
 pub fn install_registered_cli_caller(
     caller: crate::protocol::SessionResolveResponse,
 ) -> Result<(), Error> {

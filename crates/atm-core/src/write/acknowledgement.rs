@@ -460,6 +460,7 @@ pub(crate) fn canonical_ack_write_request(
         caller_chat_id: request.caller_chat_id.clone(),
         caller_team: team.clone(),
         activity_observation: request.activity_observation.clone(),
+        unregistered_session_id: None,
         authenticated_source_host: None,
         peer_http_api_version: None,
         peer_wire_security: None,

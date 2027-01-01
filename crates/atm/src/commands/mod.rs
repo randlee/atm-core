@@ -132,9 +132,26 @@ impl Cli {
                 | Command::Hook(_)
                 | Command::InternalQueueGet(_)
         ) {
-            crate::composition::resolve_registered_cli_caller().await?;
+            allow_unregistered_send(
+                matches!(self.command, Command::Send(_)),
+                crate::composition::resolve_registered_cli_caller().await,
+            )?;
         }
         self.command.run(observability).await
+    }
+}
+
+fn allow_unregistered_send(is_send: bool, result: Result<()>) -> Result<()> {
+    match result {
+        Err(error)
+            if is_send
+                && error
+                    .downcast_ref::<sc_error::Error>()
+                    .is_some_and(|error| error.is(atm_error::ATM_IDENTITY_UNAVAILABLE)) =>
+        {
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -207,5 +224,29 @@ impl Command {
             Self::Templates(command) => command.run(observability).await,
             Self::Task(command) => command.run(observability).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod unregistered_resolution_tests {
+    use super::allow_unregistered_send;
+
+    #[test]
+    fn only_send_continues_for_an_unavailable_identity() {
+        assert!(
+            allow_unregistered_send(true, Err(atm_error::atm_identity_unavailable().into()))
+                .is_ok()
+        );
+        assert!(
+            allow_unregistered_send(false, Err(atm_error::atm_identity_unavailable().into()))
+                .is_err()
+        );
+        assert!(
+            allow_unregistered_send(
+                true,
+                Err(atm_error::atm_identity_conflict("different member").into())
+            )
+            .is_err()
+        );
     }
 }

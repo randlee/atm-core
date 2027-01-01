@@ -71,6 +71,7 @@ impl AckRequest {
             caller_chat_id: self.caller_chat_id,
             caller_team: self.caller_team,
             activity_observation: self.activity_observation,
+            unregistered_session_id: None,
             authenticated_source_host: None,
             peer_http_api_version: None,
             peer_wire_security: None,
