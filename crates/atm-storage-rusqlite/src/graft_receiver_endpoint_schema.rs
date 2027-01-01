@@ -7,7 +7,8 @@
 //! features land their own schema modules, mirroring
 //! `template_catalog_schema` and `search_schema`).
 
-use crate::shared_db::{SharedDbTarget, SqliteConnection, ensure_column, sqlite_error};
+use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
+use crate::shared_db_support::ensure_columns;
 use sc_error::Error;
 
 const GRAFT_RECEIVER_ENDPOINTS_DDL: &str = r#"
@@ -44,49 +45,39 @@ pub(crate) fn ensure_graft_receiver_endpoint_columns(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
 ) -> Result<(), Error> {
-    ensure_column(
-        connection,
-        target,
-        "graft_receiver_endpoints",
-        "endpoint",
-        "ALTER TABLE graft_receiver_endpoints ADD COLUMN endpoint TEXT NOT NULL DEFAULT '127.0.0.1:0';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "graft_receiver_endpoints",
-        "capability",
-        "ALTER TABLE graft_receiver_endpoints ADD COLUMN capability TEXT NOT NULL DEFAULT '';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "graft_receiver_endpoints",
-        "owner_generation",
-        "ALTER TABLE graft_receiver_endpoints ADD COLUMN owner_generation TEXT NOT NULL DEFAULT '';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "graft_receiver_endpoints",
-        "registered_at",
-        "ALTER TABLE graft_receiver_endpoints ADD COLUMN registered_at TEXT NOT NULL DEFAULT '';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "graft_receiver_endpoints",
-        "last_seen_at",
-        "ALTER TABLE graft_receiver_endpoints ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT '';",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "graft_receiver_endpoints",
-        "unreachable_at",
-        "ALTER TABLE graft_receiver_endpoints ADD COLUMN unreachable_at TEXT NULL;",
-    )?;
-    Ok(())
+    const COLUMNS: &[(&str, &str, &str)] = &[
+        (
+            "graft_receiver_endpoints",
+            "endpoint",
+            "ALTER TABLE graft_receiver_endpoints ADD COLUMN endpoint TEXT NOT NULL DEFAULT '127.0.0.1:0';",
+        ),
+        (
+            "graft_receiver_endpoints",
+            "capability",
+            "ALTER TABLE graft_receiver_endpoints ADD COLUMN capability TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "graft_receiver_endpoints",
+            "owner_generation",
+            "ALTER TABLE graft_receiver_endpoints ADD COLUMN owner_generation TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "graft_receiver_endpoints",
+            "registered_at",
+            "ALTER TABLE graft_receiver_endpoints ADD COLUMN registered_at TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "graft_receiver_endpoints",
+            "last_seen_at",
+            "ALTER TABLE graft_receiver_endpoints ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "graft_receiver_endpoints",
+            "unreachable_at",
+            "ALTER TABLE graft_receiver_endpoints ADD COLUMN unreachable_at TEXT NULL;",
+        ),
+    ];
+    ensure_columns(connection, target, COLUMNS)
 }
 
 #[cfg(test)]

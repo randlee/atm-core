@@ -4,7 +4,6 @@ use super::message_admission::execute_upsert_message;
 use super::ops::{
     WriteOp, load_existing_message, load_pending_ack_source, mark_source_acknowledged,
 };
-use super::stmt_cache::WriterStatementCache;
 use super::task_close::apply_task_close;
 use super::task_rejection::{
     is_task_rejection, task_already_closed, task_move_invalid, task_not_counterparty,
@@ -160,7 +159,6 @@ fn is_pre_admission_reassignment_refusal(op: &WriteOp, error: &Error) -> bool {
 pub(super) fn apply_task_message(
     record: &Message,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<TaskMessageResult, Error> {
     let Some(task_id) = record.envelope.task_id.as_ref() else {
@@ -187,7 +185,6 @@ pub(super) fn apply_task_message(
             task_id,
             record.envelope.placement.as_ref(),
             connection,
-            cache,
             target,
         )
         .map(|applied| TaskMessageResult::Applied {
@@ -214,7 +211,6 @@ pub(super) fn apply_task_message(
             *outcome,
             reason.as_deref(),
             connection,
-            cache,
             target,
         ),
     }
@@ -252,7 +248,6 @@ fn apply_task_assignment(
     task_id: &TaskId,
     placement: Option<&MoveTarget>,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<TaskAssignmentApplied, Error> {
     let row = load_task_row(connection, target, &record.team, task_id)?;
@@ -314,7 +309,6 @@ fn apply_task_assignment(
                 task_id,
                 old_assignee,
                 connection,
-                cache,
                 target,
             )
         })
@@ -840,7 +834,6 @@ fn write_queue_positions(
 
 pub(super) fn acknowledge_assignment(
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
     record: &Message,
     row: &TaskRow,
@@ -871,13 +864,7 @@ pub(super) fn acknowledge_assignment(
     let mut assignment = load_existing_message(&requested, connection, target)?;
     if assignment.envelope.acknowledged_at.is_none() {
         mark_source_acknowledged(&mut assignment, record.envelope.timestamp);
-        let _ = execute_upsert_message(
-            &assignment,
-            MessageWriteOrigin::Local,
-            connection,
-            cache,
-            target,
-        )?;
+        let _ = execute_upsert_message(&assignment, MessageWriteOrigin::Local, connection, target)?;
     }
     Ok(())
 }

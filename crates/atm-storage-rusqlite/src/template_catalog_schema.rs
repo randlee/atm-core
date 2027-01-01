@@ -4,6 +4,7 @@
 //! root from accumulating feature-specific DDL or capability methods.
 
 use crate::shared_db::{SharedDb, SharedDbTarget, SqliteConnection, ensure_column, sqlite_error};
+use crate::shared_db_support::ensure_columns;
 use crate::writer::{WriteOp, WriteOpResult};
 use atm_storage::{
     DecomposedMessageAdmission, DecomposedMessageAdmissionOutcome, TemplateRegistration,
@@ -142,78 +143,74 @@ fn ensure_mail_message_template_columns(
     connection: &SqliteConnection,
     target: &SharedDbTarget,
 ) -> Result<(), Error> {
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "template_sha",
-        "ALTER TABLE mail_messages ADD COLUMN template_sha TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "vars_json",
-        "ALTER TABLE mail_messages ADD COLUMN vars_json TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "category",
-        "ALTER TABLE mail_messages ADD COLUMN category TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "content_format",
-        "ALTER TABLE mail_messages ADD COLUMN content_format TEXT NULL;",
-    )?;
-    ensure_column(
-        connection,
-        target,
-        "mail_messages",
-        "tags_json",
-        "ALTER TABLE mail_messages ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';",
-    )?;
-    for (name, statement) in [
+    const TEMPLATE_COLUMNS: &[(&str, &str, &str)] = &[
         (
+            "mail_messages",
+            "template_sha",
+            "ALTER TABLE mail_messages ADD COLUMN template_sha TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "vars_json",
+            "ALTER TABLE mail_messages ADD COLUMN vars_json TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "category",
+            "ALTER TABLE mail_messages ADD COLUMN category TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "content_format",
+            "ALTER TABLE mail_messages ADD COLUMN content_format TEXT NULL;",
+        ),
+        (
+            "mail_messages",
+            "tags_json",
+            "ALTER TABLE mail_messages ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';",
+        ),
+        (
+            "mail_messages",
             "workflow_scope_kind",
             "ALTER TABLE mail_messages ADD COLUMN workflow_scope_kind TEXT NULL;",
         ),
         (
+            "mail_messages",
             "workflow_scope_id",
             "ALTER TABLE mail_messages ADD COLUMN workflow_scope_id TEXT NULL;",
         ),
         (
+            "mail_messages",
             "workflow_state",
             "ALTER TABLE mail_messages ADD COLUMN workflow_state TEXT NULL;",
         ),
         (
+            "mail_messages",
             "workflow_stage",
             "ALTER TABLE mail_messages ADD COLUMN workflow_stage TEXT NULL;",
         ),
         (
+            "mail_messages",
             "workflow_transition",
             "ALTER TABLE mail_messages ADD COLUMN workflow_transition TEXT NULL;",
         ),
         (
+            "mail_messages",
             "workflow_iteration",
             "ALTER TABLE mail_messages ADD COLUMN workflow_iteration TEXT NULL;",
         ),
         (
+            "mail_messages",
             "applied_template_tags_json",
             "ALTER TABLE mail_messages ADD COLUMN applied_template_tags_json TEXT NULL;",
         ),
         (
+            "mail_messages",
             "effective_tags_json",
             "ALTER TABLE mail_messages ADD COLUMN effective_tags_json TEXT NULL;",
         ),
-    ] {
-        ensure_column(connection, target, "mail_messages", name, statement)?;
-    }
-    Ok(())
+    ];
+    ensure_columns(connection, target, TEMPLATE_COLUMNS)
 }
 
 impl SharedDb {

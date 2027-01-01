@@ -14,6 +14,7 @@ use sc_error::Error;
 use crate::reader_pool::ReaderPool;
 use crate::shared_db::{SharedDbTarget, deserialize_json, sqlite_error};
 use crate::sql_filters::{SqlFilterAliases, compile_sql_filters_for};
+use crate::store_support::parse_mail_state_stamp;
 use sc_lint_attributes::sc_lint;
 
 #[sc_lint(boundary.internal_only)]
@@ -251,9 +252,9 @@ fn decode_matching_message(
         .map(|_| {
             Ok::<StoredState, Error>(StoredState {
                 read: read.unwrap_or_default() != 0,
-                pending_ack_at: parse_timestamp(pending_ack_at, "pending_ack_at")?,
-                acknowledged_at: parse_timestamp(acknowledged_at, "acknowledged_at")?,
-                expires_at: parse_timestamp(expires_at, "expires_at")?,
+                pending_ack_at: parse_mail_state_stamp(pending_ack_at, "pending_ack_at")?,
+                acknowledged_at: parse_mail_state_stamp(acknowledged_at, "acknowledged_at")?,
+                expires_at: parse_mail_state_stamp(expires_at, "expires_at")?,
             })
         })
         .transpose()?;
@@ -350,10 +351,6 @@ pub(crate) fn read_lane_storage_error(error: Error) -> ReadLaneError {
         message: wire.message,
         cause: wire.cause,
     }
-}
-
-fn storage_error(error: Error) -> ReadLaneError {
-    read_lane_storage_error(error)
 }
 
 fn list_messages(
@@ -455,9 +452,9 @@ fn decode_list_messages(
             .map(|_| {
                 Ok::<StoredState, Error>(StoredState {
                     read: read.unwrap_or_default() != 0,
-                    pending_ack_at: parse_timestamp(pending_ack_at, "pending_ack_at")?,
-                    acknowledged_at: parse_timestamp(acknowledged_at, "acknowledged_at")?,
-                    expires_at: parse_timestamp(expires_at, "expires_at")?,
+                    pending_ack_at: parse_mail_state_stamp(pending_ack_at, "pending_ack_at")?,
+                    acknowledged_at: parse_mail_state_stamp(acknowledged_at, "acknowledged_at")?,
+                    expires_at: parse_mail_state_stamp(expires_at, "expires_at")?,
                 })
             })
             .transpose()?;
@@ -489,7 +486,8 @@ fn load_message(
     scope: &MailboxScope,
     key: &MessageKey,
 ) -> Result<Option<Message>, ReadLaneError> {
-    let transaction = open_reader_transaction(connection, target).map_err(storage_error)?;
+    let transaction =
+        open_reader_transaction(connection, target).map_err(read_lane_storage_error)?;
     let row = transaction
         .query_row(
             "SELECT team, agent, envelope_json FROM mail_messages WHERE message_key = ?1;",
@@ -504,7 +502,7 @@ fn load_message(
         )
         .optional()
         .map_err(|error| {
-            storage_error(sqlite_error(
+            read_lane_storage_error(sqlite_error(
                 target,
                 "failed to load mailbox reader record",
                 error,
@@ -513,13 +511,13 @@ fn load_message(
     let message = row
         .map(|(team, agent, envelope_json)| {
             let team = team.parse().map_err(|error| {
-                storage_error(atm_error::atm_message_validation_failed_default(format!(
+                read_lane_storage_error(atm_error::atm_message_validation_failed_default(format!(
                     "failed to parse sqlite team: {}",
                     atm_error::render(&error)
                 )))
             })?;
             let agent = agent.parse().map_err(|error| {
-                storage_error(atm_error::atm_message_validation_failed_default(format!(
+                read_lane_storage_error(atm_error::atm_message_validation_failed_default(format!(
                     "failed to parse sqlite agent: {}",
                     atm_error::render(&error)
                 )))
@@ -527,11 +525,11 @@ fn load_message(
             if scope.team != team || scope.agent != agent {
                 return Err(ReadLaneError::UnauthorizedScope);
             }
-            let state =
-                load_state(&transaction, target, &team, &agent, key).map_err(storage_error)?;
+            let state = load_state(&transaction, target, &team, &agent, key)
+                .map_err(read_lane_storage_error)?;
             let envelope = apply_state(
                 deserialize_json(&envelope_json, "sqlite message envelope")
-                    .map_err(storage_error)?,
+                    .map_err(read_lane_storage_error)?,
                 state.as_ref(),
             );
             Ok(Message {
@@ -542,7 +540,7 @@ fn load_message(
             })
         })
         .transpose()?;
-    close_reader_transaction(transaction, target).map_err(storage_error)?;
+    close_reader_transaction(transaction, target).map_err(read_lane_storage_error)?;
     Ok(message)
 }
 
@@ -618,20 +616,12 @@ fn load_state(
         .map(|(read, pending, acknowledged, expires)| {
             Ok(StoredState {
                 read: read != 0,
-                pending_ack_at: parse_timestamp(pending, "pending_ack_at")?,
-                acknowledged_at: parse_timestamp(acknowledged, "acknowledged_at")?,
-                expires_at: parse_timestamp(expires, "expires_at")?,
+                pending_ack_at: parse_mail_state_stamp(pending, "pending_ack_at")?,
+                acknowledged_at: parse_mail_state_stamp(acknowledged, "acknowledged_at")?,
+                expires_at: parse_mail_state_stamp(expires, "expires_at")?,
             })
         })
         .transpose()
-}
-
-fn parse_timestamp(raw: Option<String>, field: &str) -> Result<Option<IsoTimestamp>, Error> {
-    raw.map(|value| value.parse()).transpose().map_err(|error| {
-        atm_error::atm_message_validation_failed_default(format!(
-            "failed to parse mail-store {field} timestamp: {error}"
-        ))
-    })
 }
 
 fn count_messages(

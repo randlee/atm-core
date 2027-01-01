@@ -1,5 +1,4 @@
 use super::ops_envelope::StorageEnvelope;
-use super::stmt_cache::WriterStatementCache;
 
 #[path = "ops_admission.rs"]
 mod ops_admission;
@@ -187,12 +186,11 @@ pub(crate) enum WriteOpResult {
 pub(crate) fn execute(
     op: &WriteOp,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     match op {
         WriteOp::ApplyReadDisplayState { .. } => {
-            execute_read_display_state_op(op, connection, cache, target)
+            execute_read_display_state_op(op, connection, target)
         }
         WriteOp::DeleteMessage { key, provenance } => {
             execute_delete_message(key, *provenance, connection, target)
@@ -202,13 +200,10 @@ pub(crate) fn execute(
                 record,
                 *provenance,
                 connection,
-                cache,
                 target,
             )
         }
-        WriteOp::UpsertMessages(records) => {
-            execute_upsert_messages(records, connection, cache, target)
-        }
+        WriteOp::UpsertMessages(records) => execute_upsert_messages(records, connection, target),
         WriteOp::Acknowledge {
             source,
             builder,
@@ -218,7 +213,6 @@ pub(crate) fn execute(
             builder,
             *provenance,
             connection,
-            cache,
             target,
         ),
         WriteOp::TaskMove {
@@ -247,7 +241,7 @@ pub(crate) fn execute(
             execute_decomposed_message_admission(admission, connection, target)
         }
         WriteOp::AdmitTemplateMessage(admission) => {
-            ops_admission::execute_admit_template_message(admission, connection, cache, target)
+            ops_admission::execute_admit_template_message(admission, connection, target)
         }
         WriteOp::RecordDiagnostics(events) => execute_diagnostic_batch(events, connection, target),
         WriteOp::PruneDiagnostics { now_unix_ms } => {
@@ -259,7 +253,6 @@ pub(crate) fn execute(
 fn execute_read_display_state_op(
     op: &WriteOp,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     let WriteOp::ApplyReadDisplayState {
@@ -277,7 +270,6 @@ fn execute_read_display_state_op(
         *seen_watermark,
         *provenance,
         connection,
-        cache,
         target,
     )
 }
@@ -308,7 +300,6 @@ fn execute_delete_message(
 fn execute_upsert_messages(
     records: &[Message],
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     for record in records {
@@ -316,7 +307,6 @@ fn execute_upsert_messages(
             record,
             MessageWriteOrigin::Local,
             connection,
-            cache,
             target,
         )?;
     }
@@ -549,7 +539,6 @@ fn execute_acknowledgement(
     source: &AcknowledgementSource,
     builder: &Arc<dyn AcknowledgementReplyBuilder>,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     let source = load_pending_ack_source(source, connection, target)?;
@@ -560,14 +549,12 @@ fn execute_acknowledgement(
         &reply,
         MessageWriteOrigin::Local,
         connection,
-        cache,
         target,
     )?;
     let _ = super::message_admission::execute_upsert_message(
         &acknowledged_source,
         MessageWriteOrigin::Local,
         connection,
-        cache,
         target,
     )?;
     Ok(WriteOpResult::Acknowledged(Box::new(
@@ -722,45 +709,40 @@ fn decode_pending_acknowledgement_source(
 }
 
 fn parse_timestamp(value: Option<String>, field: &str) -> Result<Option<IsoTimestamp>, Error> {
-    value
-        .map(|value| value.parse::<IsoTimestamp>())
-        .transpose()
-        .map_err(|_| {
-            atm_error::atm_mailbox_read_failed(format!("acknowledgement source {field} is invalid"))
-        })
+    crate::store_support::parse_optional_stamp_with(value.as_deref(), |_| {
+        atm_error::atm_mailbox_read_failed(format!("acknowledgement source {field} is invalid"))
+    })
 }
 
 pub(super) fn insert_message_canonical(
     record: &Message,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<bool, Error> {
     let values = prepare_message_insert_values(record)?;
-    let inserted = cache
-        .insert_message_row(
-            connection,
-            params![
-                record.team.as_str(),
-                record.agent.as_str(),
-                record.message_key.as_ref(),
-                values.envelope_json,
-                values.from_agent,
-                values.source_chat_id,
-                values.destination_chat_id,
-                values.message_text,
-                values.classification.category,
-                values.classification.content_format,
-                values.classification.tags_json,
-                values.summary,
-                values.message_at,
-                values.message_id,
-                values.parent_message_id,
-                values.thread_mode,
-                values.recorded_at.clone(),
-            ],
-        )
-        .map_err(|error| map_message_insert_error(target, error))?
+    let inserted = super::stmt_cache::insert_message_row(
+        connection,
+        params![
+            record.team.as_str(),
+            record.agent.as_str(),
+            record.message_key.as_ref(),
+            values.envelope_json,
+            values.from_agent,
+            values.source_chat_id,
+            values.destination_chat_id,
+            values.message_text,
+            values.classification.category,
+            values.classification.content_format,
+            values.classification.tags_json,
+            values.summary,
+            values.message_at,
+            values.message_id,
+            values.parent_message_id,
+            values.thread_mode,
+            values.recorded_at.clone(),
+        ],
+    )
+    .map_err(|error| map_message_insert_error(target, error))?
         == 1;
     if inserted {
         sync_inserted_message_projection(
@@ -779,13 +761,13 @@ pub(super) fn insert_message_canonical(
             },
         )?;
     }
-    let timestamps = initial_state_timestamps(
-        values.pending_ack_at,
-        values.acknowledged_at,
-        values.expires_at,
-        values.recorded_at,
-    );
-    insert_initial_message_state(connection, cache, target, record, timestamps)?;
+    let timestamps = InitialStateTimestamps {
+        pending_ack_at: values.pending_ack_at,
+        acknowledged_at: values.acknowledged_at,
+        expires_at: values.expires_at,
+        recorded_at: values.recorded_at,
+    };
+    insert_initial_message_state(connection, target, record, timestamps)?;
     Ok(inserted)
 }
 
@@ -979,12 +961,9 @@ fn parse_optional_timestamp(
     value: Option<String>,
     field: &str,
 ) -> Result<Option<IsoTimestamp>, Error> {
-    value
-        .map(|value| value.parse::<IsoTimestamp>())
-        .transpose()
-        .map_err(|_| {
-            atm_error::atm_mailbox_read_failed(format!("duplicate message {field} is invalid"))
-        })
+    crate::store_support::parse_optional_stamp_with(value.as_deref(), |_| {
+        atm_error::atm_mailbox_read_failed(format!("duplicate message {field} is invalid"))
+    })
 }
 
 struct InitialStateTimestamps {
@@ -994,45 +973,29 @@ struct InitialStateTimestamps {
     recorded_at: String,
 }
 
-fn initial_state_timestamps(
-    pending_ack_at: Option<String>,
-    acknowledged_at: Option<String>,
-    expires_at: Option<String>,
-    recorded_at: String,
-) -> InitialStateTimestamps {
-    InitialStateTimestamps {
-        pending_ack_at,
-        acknowledged_at,
-        expires_at,
-        recorded_at,
-    }
-}
-
 fn insert_initial_message_state(
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
     record: &Message,
     timestamps: InitialStateTimestamps,
 ) -> Result<(), Error> {
-    cache
-        .upsert_message_state(
-            connection,
-            params![
-                record.team.as_str(),
-                record.agent.as_str(),
-                record.message_key.as_ref(),
-                i64::from(record.envelope.read),
-                timestamps.pending_ack_at,
-                timestamps.acknowledged_at,
-                timestamps.expires_at,
-                Option::<String>::None,
-                timestamps.recorded_at,
-            ],
-        )
-        .map_err(|error| {
-            crate::shared_db::sqlite_error(target, "failed to upsert mail message state row", error)
-        })?;
+    super::stmt_cache::upsert_message_state(
+        connection,
+        params![
+            record.team.as_str(),
+            record.agent.as_str(),
+            record.message_key.as_ref(),
+            i64::from(record.envelope.read),
+            timestamps.pending_ack_at,
+            timestamps.acknowledged_at,
+            timestamps.expires_at,
+            Option::<String>::None,
+            timestamps.recorded_at,
+        ],
+    )
+    .map_err(|error| {
+        crate::shared_db::sqlite_error(target, "failed to upsert mail message state row", error)
+    })?;
     Ok(())
 }
 
