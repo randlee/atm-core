@@ -79,7 +79,7 @@ pub struct StorageAndNudgeRouter {
     #[cfg(test)]
     direct_peer_port: NonZeroU16,
     peer_connection_pool: Option<PeerConnectionPool>,
-    shared_direct_peer_client: Option<reqwest::Client>,
+    shared_direct_peer_client: reqwest::Client,
     maintenance: Option<Arc<dyn crate::RuntimeMaintenance>>,
     bare_cli_fifo: BareCliFifo,
     bare_cli_queue_full_drops: BareCliQueueFullDrops,
@@ -244,13 +244,14 @@ impl StorageAndNudgeRouter {
                 remaining,
                 pool.clone(),
             ),
-            None => match self.shared_direct_peer_client.as_ref() {
-                Some(client) => crate::client::peer_write_client(
-                    crate::client::DirectPeerTcpConnector::new(client.clone(), host.clone(), port),
-                    remaining,
+            None => crate::client::peer_write_client(
+                crate::client::DirectPeerTcpConnector::new(
+                    self.shared_direct_peer_client.clone(),
+                    host.clone(),
+                    port,
                 ),
-                None => crate::client::direct_peer_tcp_client(host.clone(), port, remaining)?,
-            },
+                remaining,
+            ),
         };
         let security = if self.peer_connection_pool.is_some() {
             atm_core::peer_wire::PeerWireSecurity::Mtls
@@ -487,12 +488,8 @@ impl StorageAndNudgeRouter {
         );
         runtime_status.bare_cli_queue_full_drops_total =
             bare_cli_queue_full_drops.load(std::sync::atomic::Ordering::Relaxed);
-        report.runtime_status = Some(runtime_status);
-        let runtime_status = report
-            .runtime_status
-            .as_ref()
-            .expect("projection retains runtime status");
         report.herdr_queue_pump.last_tick_at = runtime_status.herdr_queue_last_tick_at;
+        report.runtime_status = Some(runtime_status);
         report.herdr_queue_pump.breaker = report.herdr_breaker.clone();
         project_counter_health(&mut report.observability, diagnostic_counters);
         append_counter_finding(&mut report.findings, diagnostic_counters);
@@ -1762,6 +1759,7 @@ pub(crate) mod tests {
             select(received_hook.clone()),
             home_dir.clone(),
             health.clone(),
+            shared_direct_peer_client().expect("shared direct peer client"),
         );
         Fixture {
             _temporary_root: temporary_root,
@@ -2287,6 +2285,7 @@ pub(crate) mod tests {
             }),
             fixture.home_dir.clone(),
             RuntimeHealth::default(),
+            shared_direct_peer_client().expect("shared direct peer client"),
         )
         .with_async_mailbox_runtime(Arc::new(mailbox_runtime));
         let endpoint_record = fixture
@@ -4509,7 +4508,7 @@ pub(crate) mod tests {
         let fixture = fixture(true, None, None);
         let app = canonical_api_router(
             Arc::new(fixture.router.clone()),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             RuntimeLimits::new(
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(4).expect("non-zero request limit"),
@@ -4857,7 +4856,7 @@ pub(crate) mod tests {
     async fn axum_route_persists_before_emitting_one_received_hook() {
         let fixture = fixture(true, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let location = response
             .headers()
@@ -4910,7 +4909,7 @@ pub(crate) mod tests {
         let fixture = route_task_commands(fixture(true, None, None), through);
         let write = task_write_request(&fixture, "BB6-STEER");
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         let handoffs = prompt_handoffs(&fixture, "BB6-STEER").await;
@@ -4931,7 +4930,7 @@ pub(crate) mod tests {
         let fixture = fixture(true, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(
@@ -5184,7 +5183,7 @@ pub(crate) mod tests {
             .with_origin_metadata(message_id, timestamp)
             .with_nudge_mode(NudgeMode::Deferred);
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let emitted_count = fixture
             .received_hook
@@ -5225,7 +5224,7 @@ pub(crate) mod tests {
         .expect("deferred marker is claimable");
         assert_eq!(first_claim.msg, message_id);
 
-        let duplicate = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let duplicate = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(duplicate.status(), StatusCode::CREATED);
         let second_claim = tokio::task::spawn_blocking({
             let store = fixture.pending_nudge_store.clone();
@@ -5259,7 +5258,7 @@ pub(crate) mod tests {
             .with_origin_metadata(message_id, atm_core::types::IsoTimestamp::now())
             .with_nudge_mode(NudgeMode::Deferred);
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
             fixture
@@ -5301,7 +5300,7 @@ pub(crate) mod tests {
             .with_origin_metadata(message_id, atm_core::types::IsoTimestamp::now())
             .with_nudge_mode(NudgeMode::Deferred);
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
             fixture
@@ -5338,7 +5337,7 @@ pub(crate) mod tests {
             },
         );
         let write = template_write_request(&fixture, body);
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), usize::MAX)
@@ -5398,7 +5397,7 @@ pub(crate) mod tests {
             });
 
         let write = template_write_request(&fixture, body);
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         let status = response.status();
         let error = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6047,10 +6046,7 @@ pub(crate) mod tests {
             .router
             .clone()
             .with_direct_peer_port(different_port(remote_port))
-            .with_peer_port_resolver(local.peer_port_resolver.clone())
-            .with_shared_direct_peer_client(
-                shared_direct_peer_client().expect("shared direct peer client"),
-            );
+            .with_peer_port_resolver(local.peer_port_resolver.clone());
         let mut outbound = write_request(local.home_dir.clone(), local.current_dir.clone());
         outbound.to = Some(
             "recipient@test-team.127.0.0.1"
@@ -6258,10 +6254,7 @@ pub(crate) mod tests {
             .router
             .clone()
             .with_direct_peer_port(different_port(remote_port))
-            .with_peer_port_resolver(local.peer_port_resolver.clone())
-            .with_shared_direct_peer_client(
-                shared_direct_peer_client().expect("shared direct peer client"),
-            );
+            .with_peer_port_resolver(local.peer_port_resolver.clone());
         let local_runtime = HttpRuntimeBuilder::new(
             direct_peer_runtime_config(&local, crate::DirectPeerTcpConfig::ephemeral_for_test()),
             Arc::new(local.router.clone()),
@@ -6689,7 +6682,7 @@ pub(crate) mod tests {
     async fn axum_route_rejected_write_emits_no_hook_and_persists_no_message() {
         let fixture = fixture(false, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6728,7 +6721,7 @@ pub(crate) mod tests {
         install_sqlite_message_write_failure(&fixture.database_path)
             .expect("install deterministic SQLite storage failure");
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         // The deterministic SQLite trigger is a constraint rejection, which
         // the shared ADR-032 mapper exposes as a client error.  The contract
         // under test here is that any failed durable admission emits no hook
@@ -6770,12 +6763,14 @@ pub(crate) mod tests {
         // This test isolates idempotency. An unqualified mailbox target
         // avoids exercising AO2.3's separate daemon-owned remote delivery.
 
-        let origin = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let origin = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(origin.status(), StatusCode::CREATED);
         let receipt = post_write(
             router(
                 &fixture,
-                AuthenticatedConnector::peer("localhost".parse().expect("source host")),
+                AuthenticatedConnector::Peer {
+                    source_host: "localhost".parse().expect("source host"),
+                },
             ),
             &write,
         )
@@ -6804,7 +6799,7 @@ pub(crate) mod tests {
             None,
         );
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6851,7 +6846,7 @@ pub(crate) mod tests {
         );
         let write = task_write_request(&fixture, "BB6-FAILED-STEER");
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(
@@ -6872,7 +6867,7 @@ pub(crate) mod tests {
     async fn axum_route_without_a_selected_receiver_hook_keeps_durable_success() {
         let fixture = fixture_with_selector(true, None, None, |_| Arc::new(NoReceivedHookSelector));
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6938,7 +6933,7 @@ pub(crate) mod tests {
         )
         .expect("write request");
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
 
         let daemon_copy = fixture
@@ -6963,7 +6958,7 @@ pub(crate) mod tests {
         let response = post_write(
             router_with_timeout(
                 &fixture,
-                AuthenticatedConnector::local(),
+                AuthenticatedConnector::Local,
                 Duration::from_secs(1),
             ),
             &write,

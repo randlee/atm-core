@@ -9,6 +9,7 @@ impl StorageAndNudgeRouter {
         received_hook_selector: Arc<dyn MessageReceivedHookSelector>,
         daemon_home: PathBuf,
         runtime_health: RuntimeHealth,
+        shared_direct_peer_client: reqwest::Client,
     ) -> Self {
         Self {
             service_runtime,
@@ -29,7 +30,7 @@ impl StorageAndNudgeRouter {
             #[cfg(test)]
             direct_peer_port: crate::direct_peer_port(),
             peer_connection_pool: None,
-            shared_direct_peer_client: None,
+            shared_direct_peer_client,
             maintenance: None,
             bare_cli_fifo: Default::default(),
             bare_cli_queue_full_drops: Default::default(),
@@ -131,15 +132,6 @@ impl StorageAndNudgeRouter {
     #[must_use]
     pub fn with_peer_connection_pool(mut self, pool: PeerConnectionPool) -> Self {
         self.peer_connection_pool = Some(pool);
-        self
-    }
-
-    /// Injects the daemon-lifetime reqwest client for direct plaintext peers.
-    /// Clones share reqwest's built-in connection pool; this router never
-    /// creates a second plaintext pooling mechanism.
-    #[must_use]
-    pub fn with_shared_direct_peer_client(mut self, client: reqwest::Client) -> Self {
-        self.shared_direct_peer_client = Some(client);
         self
     }
 

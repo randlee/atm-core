@@ -49,6 +49,18 @@ struct DeadlineProbe {
 }
 
 impl UnhookedRouter {
+    fn validate_action_identity(
+        &self,
+        team: &atm_core::types::TeamName,
+        identity: &atm_core::types::AgentName,
+        command: HookActionCommand,
+    ) -> Result<(), Error> {
+        validate_roster_member(&self.router.service_runtime, team, identity).map_err(|_| {
+            atm_error::atm_hook_malformed(format!(
+                "action {command}: run_as {identity} is not on the roster"
+            ))
+        })
+    }
     pub(crate) fn new(router: StorageAndNudgeRouter) -> Self {
         Self {
             router,
@@ -108,14 +120,7 @@ impl HookActionDispatcher for UnhookedRouter {
         for action in &actions {
             let request = action.into_api_request(&spec.team, &spec.default_as)?;
             let identity = action.run_as.as_ref().unwrap_or(&spec.default_as);
-            validate_roster_member(&self.router.service_runtime, &spec.team, identity).map_err(
-                |_| {
-                    atm_error::atm_hook_malformed(format!(
-                        "action {}: run_as {identity} is not on the roster",
-                        action.command
-                    ))
-                },
-            )?;
+            self.validate_action_identity(&spec.team, identity, action.command)?;
             requests.push((action.command, identity.clone(), request));
         }
         if spec.dry_run {
@@ -161,14 +166,7 @@ impl HookActionDispatcher for UnhookedRouter {
         for action in &actions {
             let (identity, cron_sender) = cron_action_identity(action, &spec)?;
             let request = action.into_cron_api_request(&spec.team, identity)?;
-            validate_roster_member(&self.router.service_runtime, &spec.team, identity).map_err(
-                |_| {
-                    atm_error::atm_hook_malformed(format!(
-                        "action {}: run_as {identity} is not on the roster",
-                        action.command
-                    ))
-                },
-            )?;
+            self.validate_action_identity(&spec.team, identity, action.command)?;
             requests.push((action.command, identity.clone(), request, cron_sender));
         }
         // Validate the permit before a dry-run reports a valid action set.

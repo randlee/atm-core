@@ -272,8 +272,7 @@ impl<'a> CliComposition<'a> {
         &self,
         request: SendRequest,
     ) -> Result<HookableOutcome<SendOutcome>, sc_error::Error> {
-        let transport =
-            atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
+        let transport = &self.async_transport;
         match transport
             .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
             .await?
@@ -713,6 +712,8 @@ pub(crate) mod tests {
                     Arc::new(atm_core::boundary::NoopMessageReceivedHookSelector),
                     self.home_dir.clone(),
                     atm_http_runtime::RuntimeHealth::default(),
+                    atm_http_runtime::shared_direct_peer_client()
+                        .expect("shared direct peer client"),
                 )
                 .with_async_mailbox_runtime(Arc::new(runtime.async_mailbox_runtime)),
             )
