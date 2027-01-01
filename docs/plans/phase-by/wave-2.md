@@ -25,6 +25,8 @@ Owned paths: docs/requirements.md, docs/atm/requirements.md, docs/atm/commands/r
 - docs/atm/requirements.md (REQ-ATM-RUNTIME-001): add `atm register` to the §4 command list and the session-registration route to the §6 resource list; add docs/atm/commands/register.md beside the other command pages.
 - docs/atm-rusqlite/{requirements,architecture,boundaries}.md: the `team_roster.harness_session_json` column and schema 3.1.0 (REQ-CORE-STORE-001, REQ-RUSQLITE-MIGRATION-001).
 - ADR-061: append the D5 (HTTP API 1.19.0, additive route `/v1/atm/session/register`) and D6 (storage schema 3.1.0, additive column) records. The D5 entry lists the new I16 error codes and says a 1.18 consumer maps them to `UnknownAtmErrorCode`.
+- docs/adr/ADR-054-nudge-taxonomy-and-queue-mechanism.md (wave 2 edit): add one line, "Amended by ADR-071: lines 410-412 superseded for Codex (daemon-side `codex queue` delivery); the 393-399 matrix gains ClaudeSocket/CodexQueue selected ahead of the classifier's channel, which remains the fallback; BK-14 extended with the ClaudeSocket/CodexQueue PostSendEmissionPath variants, the widened dispatch rebuild and the cron emit `direct` argument."
+- docs/atm-daemon/requirements.md: also amend the receiver-specific handoff rule (lines 77-86) and the §5 platform restatements (lines 485-502, including the owned-adapter cfg line at 492-494) with the ADR-071 exception.
 - docs/adr/ADR-019-direct-post-send-and-claude-json-retirement.md (wave 2 edit; the other ADR-019 file is a retired draft): add one line, "Amended by ADR-071: the direct-session emitters join the §6 receiver-side handoff list and daemon-owned harness session registration is in scope."
 - docs/user-documents setup page: SessionStart hook for Claude and Codex, `"crossSessionInbound": "accept"`, the `[claude_socket]` / `[codex_queue]` / `[codex]` settings, the unix-only note; a `reviewed_for_release` header (ADR-025); validated fenced toml/json examples.
 - Test: none beyond the repo's doc checks; the ADR-061 schema-reviewer pass is the w2_storage review step.
@@ -49,7 +51,7 @@ pub enum HarnessSessionRegistration {
     },
 }
 
-/// Canonical 8-4-12 lowercase-or-uppercase hex UUID string; `CodexThreadId::parse(&str) -> Result<Self, Error>` is the only constructor (serde uses it).
+/// Canonical 8-4-4-4-12 lowercase-or-uppercase hex UUID string; `CodexThreadId::parse(&str) -> Result<Self, Error>` is the only constructor (serde uses it).
 pub struct CodexThreadId(String);
 
 pub struct RosterMember {
@@ -202,7 +204,7 @@ async fn run_bounded_process(program: &OsStr, args: &[&OsStr], deadline: Request
 - Cron lifecycle dispatches only (REQ-P-CRON-004, ADR-069 BK-9): a direct attempt that timed out or was killed yields `DeliveryReceipt` unknown with a typed `retry_cause` and no fallback, because the handoff may have happened. Fallback runs only on proven no-handoff failures: socket missing or connect refused, pid dead, binary not found, codex stale "no rollout found". Immediate and queue-replay dispatches keep the fallback-on-any-error rule above.
 - I13: the two switches are independent, and turning one off changes only that harness. They are read once at bootstrap; a change takes effect on daemon restart (no SIGHUP reload; ADR-006 reload scope is unchanged, recorded in ADR-071).
 - Boundaries and lint:
-  - Add DirectSessionReceivedHook to the implementer list in boundaries/atm-core/message-received-hook-emitter.toml (ADR-001); that file's owner for the wave is w2_bootstrap, and w2_core does not touch it.
+  - Add DirectSessionReceivedHook to the implementer list in boundaries/atm-core/message-received-hook-emitter.toml and to the accepted async implementer list in docs/atm-core/boundaries.md:361-366 (ADR-001); that file's owner for the wave is w2_bootstrap, and w2_core does not touch it.
   - Add `io_owns` entries direct_session_socket_write and direct_session_process_spawn to replacement-bootstrap.toml, each with a note.
   - sc-lint.toml entries this sprint's code needs are applied by w2_cli (it owns sc-lint.toml, I14); w2_bootstrap edits no sc-lint.toml.
   - Nothing new is needed for the fixed-sleep gate.
@@ -256,7 +258,7 @@ Prototype branch `scratch/phase-by-wave-2-direct-session`: I10, I11 and I12 agai
 Built at `161a32609`: I10-I13 and `DirectSessionTarget`, about 570 production and 540 test lines (estimated by hand). Clippy is clean, the core and bootstrap tests pass, the direct_session tests passed 15/15 on three runs, and the nudge-taxonomy check passes. Findings the sprints adopt:
 
 - `CodexThreadId` validates the 8-4-4-4-12 hex UUID form, and serde re-validates it.
-- The emitters return a private typed `DirectSessionError`: SocketMissing, SessionProcessDead, SocketUnsupported (non-unix), SocketIo, CodexBinaryNotFound, CodexStaleSession, CodexFailed, Process, Deadline. The composite logs it with `tracing::warn!`, which reaches the facade through the atm-observability `TracingBridgeLayer`. No new atm-error codes.
+- The emitters return a private typed `DirectSessionError`: SocketMissing, SessionProcessDead, SocketUnsupported (non-unix), SocketIo, CodexBinaryNotFound, CodexStaleSession, CodexFailed, Process, Deadline. The composite logs it with `tracing::warn!`, which reaches the facade through the atm-observability `TracingBridgeLayer`. The sprint maps each `DirectSessionError` variant onto the w2_core:I16 `AtmErrorCode` entries (socket unavailable or write failed, pid not alive, unsupported platform, Codex stale, Codex binary not found); it constructs no ad-hoc errors.
 - One bounded spawn helper serves tmux and codex. It holds `ChildStdin` open, so the hang mode never sees EOF, and it captures stderr to detect "no rollout found". On timeout the child is killed and reaped.
 - `fake-codex` is a `[[bin]]` with `required-features = ["test-support"]`, enabled by a self dev-dependency. The integration test `tests/fake_codex_contract.rs` pins the fake's ok and stale modes, and it also makes sure the bin is built. Unit tests find the bin beside `current_exe()`. `FAKE_CODEX_MODE` was set through `EnvGuard` in the prototype; the sprint replaces that with the emitter's private child-env field (no EnvGuard, no parent-env mutation).
 - The existing emitter match is extracted into `existing_emitter()`, which the selector and the composite share, so there is no second copy of the match.
