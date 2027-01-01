@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>phase-by wave 3 hexide-review report</title>
+  <style type="text/css">
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; padding: 24px; color: #1f2937; background: #ffffff; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e5e7eb; } .section { background: #111827; border-color: #1f2937; } th, td { border-color: #1f2937 !important; } thead th, code { background: #1f2937; } a { color: #93c5fd; } }
+    header { border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .subtitle, .fragment-source { color: #6b7280; }
+    .status { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.8em; border: 1px solid transparent; }
+    .status-info { color: #1e40af; background: #dbeafe; border-color: #3b82f6; }
+    .status-fail { color: #991b1b; background: #fee2e2; border-color: #ef4444; }
+    .section { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .section-head { display: flex; justify-content: space-between; gap: 12px; }
+    .section-head h2 { margin: 0; font-size: 1.15rem; }
+    .section-summary { font-style: italic; }
+    .icon-button { width: 30px; height: 30px; border-radius: 999px; border: 1px solid #cbd5e1; background: transparent; color: inherit; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; display: block; overflow-x: auto; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; vertical-align: top; font-size: 0.9rem; }
+    code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    .finding { border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; min-width: 180px; color: #6b7280; font-size: 0.85rem; }
+    .big { font-size: 1.6rem; font-weight: 700; color: inherit; }
+    td.over { color: #991b1b; font-weight: 700; }
+    .bar-dev { fill: #3b82f6; background: #3b82f6; } .bar-fix { fill: #f59e0b; background: #f59e0b; } .bar-review { fill: #8b5cf6; background: #8b5cf6; }
+    .bar-qa { fill: #10b981; background: #10b981; } .bar-triage { fill: #ef4444; background: #ef4444; } .bar-land { fill: #6b7280; background: #6b7280; } .bar-decision { fill: #ec4899; background: #ec4899; }
+    .legend span { color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; margin-right: 4px; }
+  </style>
+</head>
+<body>
+<!-- atm-nav:start --><nav class="atm-nav" style="font:14px system-ui,sans-serif;line-height:1.6;padding:.45rem 1rem;margin:0 0 .5rem;background:#f3f5f7;border-bottom:1px solid #d5d9de;color:#333"><a href="../../../../">ATM</a> › <a href="../../../">Reports</a> › <span>v0.1.30</span> › <span>hexide-bd-lite</span> › <span>phase-by</span></nav><!-- atm-nav:end -->
+  <header>
+    <h1>phase-by wave 3 hexide-review report</h1>
+  </header>
+  <table>
+    <thead><tr><th scope="col">Panel</th><th scope="col">Findings / rulings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decision</th><th scope="col">Open</th><th scope="col">Fix beads</th><th scope="col">Net line delta</th><th scope="col">Crates over limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="#panel-001">wave-3 hexide-bd-reviewer</a></th><td>2</td><td>0</td><td>0</td><td>0</td><td>0</td><td>2</td><td></td><td>-5</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-002">wave-3 quality-mgr</a></th><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td>0</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-003">wave-3 hexide-bd-architect</a></th><td>2</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td>-5</td><td></td></tr>
+    </tbody>
+  </table>
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-001">
+  <div class="section-head">
+    <h2>hexide-bd-reviewer <span class="status status-info">conservative</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-reviewer&quot;,&quot;mode&quot;:&quot;conservative&quot;,&quot;scope&quot;:[&quot;crates/atm&quot;,&quot;crates/atm-core&quot;,&quot;crates/atm-storage&quot;,&quot;crates/atm-http-runtime&quot;,&quot;crates/atm-daemon-bootstrap&quot;],&quot;frozen_head&quot;:&quot;1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-by.17&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm/src/commands/doctor.rs:212&quot;,&quot;summary&quot;:&quot;The CLI and the daemon each read the user-home .atm.toml direct-session config separately&quot;,&quot;net_line_delta&quot;:-4},{&quot;id&quot;:&quot;atm-phase-by.18&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm/src/commands/register.rs:108&quot;,&quot;summary&quot;:&quot;RegisterCommand::run still takes an observability argument it never uses&quot;,&quot;net_line_delta&quot;:-1}],&quot;net_line_delta&quot;:-5,&quot;summary&quot;:&quot;Wave 3 fixed wave-2 findings .12-.16. 0 blocking, 0 important, 2 minor findings. The fix commit added 24 net lines against a -27 budget.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35</code> · scope crates/atm, crates/atm-core, crates/atm-storage, crates/atm-http-runtime, crates/atm-daemon-bootstrap · net line delta -5</p>
+  <p class="section-summary">Wave 3 fixed wave-2 findings .12-.16. 0 blocking, 0 important, 2 minor findings. The fix commit added 24 net lines against a -27 budget.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.17</th><td>minor</td><td><code>crates/atm/src/commands/doctor.rs:212</code></td><td>The CLI and the daemon each read the user-home .atm.toml direct-session config separately</td><td>-4</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.18</th><td>minor</td><td><code>crates/atm/src/commands/register.rs:108</code></td><td>RegisterCommand::run still takes an observability argument it never uses</td><td>-1</td><td>open</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-002">
+  <div class="section-head">
+    <h2>quality-mgr <span class="status status-info">quality</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;quality-mgr&quot;,&quot;mode&quot;:&quot;quality&quot;,&quot;scope&quot;:[&quot;Wave 3: verify atm-phase-by.12-.16 at frozen head; independent lint, test and static flaky-test review&quot;,&quot;sc-lint production totals: atm 10394, atm-core 23615, atm-daemon-bootstrap 6817, atm-http-runtime 12672, atm-storage 7658; crate-wide limits not configured (1000 is per file)&quot;],&quot;frozen_head&quot;:&quot;1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[],&quot;net_line_delta&quot;:0,&quot;summary&quot;:&quot;Rust QA: 0 findings; just lint 39 steps and just test 5 steps passed. Flaky-test QA: 0 findings. Static fix verification confirms .12-.16 fixed; each closed at 1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35. No new findings, ceremony drops, or blast triage.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35</code> · scope Wave 3: verify atm-phase-by.12-.16 at frozen head; independent lint, test and static flaky-test review, sc-lint production totals: atm 10394, atm-core 23615, atm-daemon-bootstrap 6817, atm-http-runtime 12672, atm-storage 7658; crate-wide limits not configured (1000 is per file) · net line delta 0</p>
+  <p class="section-summary">Rust QA: 0 findings; just lint 39 steps and just test 5 steps passed. Flaky-test QA: 0 findings. Static fix verification confirms .12-.16 fixed; each closed at 1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35. No new findings, ceremony drops, or blast triage.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><td colspan="6">No findings.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-003">
+  <div class="section-head">
+    <h2>hexide-bd-architect <span class="status status-info">triage</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-architect&quot;,&quot;mode&quot;:&quot;triage&quot;,&quot;scope&quot;:[&quot;atm&quot;,&quot;atm-core&quot;,&quot;atm-storage&quot;,&quot;atm-http-runtime&quot;,&quot;atm-daemon-bootstrap&quot;],&quot;frozen_head&quot;:&quot;1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-by.17&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm/src/commands/doctor.rs:212&quot;,&quot;summary&quot;:&quot;CLI and daemon each read user-home .atm.toml direct-session config&quot;,&quot;net_line_delta&quot;:-4,&quot;outcome&quot;:&quot;deferred&quot;},{&quot;id&quot;:&quot;atm-phase-by.18&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;crates/atm/src/commands/register.rs:108&quot;,&quot;summary&quot;:&quot;RegisterCommand::run keeps an unused observability argument&quot;,&quot;net_line_delta&quot;:-1,&quot;outcome&quot;:&quot;deferred&quot;}],&quot;net_line_delta&quot;:-5,&quot;triage&quot;:[{&quot;finding&quot;:&quot;atm-phase-by.17&quot;,&quot;call&quot;:&quot;decision&quot;,&quot;fix_bead&quot;:&quot;&quot;,&quot;reason&quot;:&quot;no defect after .12; -4 consolidation; last wave; phase-bz-carry&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.18&quot;,&quot;call&quot;:&quot;decision&quot;,&quot;fix_bead&quot;:&quot;&quot;,&quot;reason&quot;:&quot;unused param left by .16; -1; phase-bz-carry&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage&quot;}],&quot;overages&quot;:[],&quot;limit_changes&quot;:[{&quot;crate&quot;:&quot;fix_w2_findings&quot;,&quot;from&quot;:-27,&quot;to&quot;:-13,&quot;reason&quot;:&quot;reviewer estimate optimistic; rule (a)&quot;}],&quot;wave&quot;:{&quot;net_production_delta_approx&quot;:-13,&quot;budget_sum&quot;:-27,&quot;dev_design_questions&quot;:1},&quot;removal_accounting&quot;:[{&quot;crate&quot;:&quot;atm&quot;,&quot;estimated&quot;:19,&quot;landed&quot;:8,&quot;kept&quot;:0,&quot;obsolete&quot;:0,&quot;pending&quot;:5},{&quot;crate&quot;:&quot;atm-core&quot;,&quot;estimated&quot;:13,&quot;landed&quot;:1,&quot;kept&quot;:0,&quot;obsolete&quot;:0,&quot;pending&quot;:0},{&quot;crate&quot;:&quot;atm-http-runtime&quot;,&quot;estimated&quot;:4,&quot;landed&quot;:4,&quot;kept&quot;:0,&quot;obsolete&quot;:0,&quot;pending&quot;:0}],&quot;summary&quot;:&quot;Wave 3 triage (atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage), frozen head 1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35. Decider: fenix, triage bead as named.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-by.17 | decision | - | No defect after .12 (both readers use user-HOME .atm.toml); shared loader saves ~4 lines; last wave, carried to phase bz (phase-bz-carry) |\n| atm-phase-by.18 | decision | - | register.rs:108 unused _observability left after .16; -1 line; carried to phase bz with .17 |\n\nCounts this wave: 2 findings triaged, 0 fix calls. Phase (waves 2-3): wave-2 findings .12-.16 landed in one bead (5 findings per fix bead), .11 in the records bead. quality-mgr: 0 findings, just lint and just test pass, .12-.16 verified fixed.\n\nWave row: net production delta -13 (production-only count of the fix diff) against line_budget sum -27 (approved -13). Design questions: 1 (.12 test seam).\n\nRemoval accounting (phase bz carries the pending rows): landed .12 -3 (defect fix added lines), .13 4, .14 1, .15 3, .16 8 = 13 net; pending .17 4, .18 1.\n\nCritical evaluation: the wave did what it was poured for; both new findings are small follow-ons to the fix itself, not defects, and opening a wave 4 for 5 lines would be churn. Phase is ready for phase-end; the records bead stays open on atm-phase-by.1.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35</code> · scope atm, atm-core, atm-storage, atm-http-runtime, atm-daemon-bootstrap · net line delta -5</p>
+  <p class="section-summary">Wave 3 triage (atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage), frozen head 1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35. Decider: fenix, triage bead as named.
+
+| finding | call | fix bead | reason |
+|---|---|---|---|
+| atm-phase-by.17 | decision | - | No defect after .12 (both readers use user-HOME .atm.toml); shared loader saves ~4 lines; last wave, carried to phase bz (phase-bz-carry) |
+| atm-phase-by.18 | decision | - | register.rs:108 unused _observability left after .16; -1 line; carried to phase bz with .17 |
+
+Counts this wave: 2 findings triaged, 0 fix calls. Phase (waves 2-3): wave-2 findings .12-.16 landed in one bead (5 findings per fix bead), .11 in the records bead. quality-mgr: 0 findings, just lint and just test pass, .12-.16 verified fixed.
+
+Wave row: net production delta -13 (production-only count of the fix diff) against line_budget sum -27 (approved -13). Design questions: 1 (.12 test seam).
+
+Removal accounting (phase bz carries the pending rows): landed .12 -3 (defect fix added lines), .13 4, .14 1, .15 3, .16 8 = 13 net; pending .17 4, .18 1.
+
+Critical evaluation: the wave did what it was poured for; both new findings are small follow-ons to the fix itself, not defects, and opening a wave 4 for 5 lines would be churn. Phase is ready for phase-end; the records bead stays open on atm-phase-by.1.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.17</th><td>minor</td><td><code>crates/atm/src/commands/doctor.rs:212</code></td><td>CLI and daemon each read user-home .atm.toml direct-session config</td><td>-4</td><td>deferred</td></tr>
+      <tr><th scope="row">atm-phase-by.18</th><td>minor</td><td><code>crates/atm/src/commands/register.rs:108</code></td><td>RegisterCommand::run keeps an unused observability argument</td><td>-1</td><td>deferred</td></tr>
+    </tbody>
+  </table>
+  <h3>Triage</h3>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Call</th><th scope="col">Fix bead</th><th scope="col">Reason</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.17</th><td>decision</td><td></td><td>no defect after .12; -4 consolidation; last wave; phase-bz-carry</td></tr>
+      <tr><th scope="row">atm-phase-by.18</th><td>decision</td><td></td><td>unused param left by .16; -1; phase-bz-carry</td></tr>
+    </tbody>
+  </table>
+  <p>Limit fix_w2_findings: -27 → -13 (reviewer estimate optimistic; rule (a))</p>
+</section>
+
+  <script>
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-copy-text]");
+      if (!button) return;
+      try { await navigator.clipboard.writeText(button.getAttribute("data-copy-text") || ""); button.setAttribute("title", "Copied"); }
+      catch (err) { button.setAttribute("title", "Copy failed"); }
+    });
+  </script>
+</body>
+</html>

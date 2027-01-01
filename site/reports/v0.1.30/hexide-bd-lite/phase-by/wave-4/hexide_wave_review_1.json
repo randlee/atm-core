@@ -1,0 +1,12 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "conservative",
+  "scope": ["crates/atm", "crates/atm-core"],
+  "frozen_head": "f230d68980268ce562d047fa90b0dd90994737e3",
+  "crates": [],
+  "findings": [
+    {"id": "atm-phase-by.19", "severity": "important", "location": "docs/adr/ADR-071-direct-harness-session-delivery.md:137", "summary": "ADR-071 D5 still says atm doctor warns whenever the codex binary is missing; the code now warns only when a roster member has a Codex registration", "net_line_delta": 0}
+  ],
+  "net_line_delta": 0,
+  "summary": "Wave 4 fixed the CI landing failures (clippy needless_bool; Codex warning on Codex-less hosts). 0 blocking, 1 important (record drift), 0 minor. The fix added 55 net lines against a +10 budget."
+}

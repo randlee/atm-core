@@ -1,0 +1,56 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "normal",
+  "scope": [
+    "bounded_submit.rs: injected clock/wait, errors as values, no new poll loop",
+    "removed mailbox_metadata/shared_db_diagnostics had no remaining in-crate users",
+    "Cargo.toml dependency dedupe to workspace",
+    "not reviewed: [{\"what\":\".sc/hexide/context.md and exception.yaml\",\"why\":\"files do not exist in the worktree or main repo; no exceptions applied and consumer evidence for deletions not available\"},{\"what\":\"most of the ~25k-line crate (stores, schemas, task_*, roster_*, search_*)\",\"why\":\"sampled the diff hot spots (bounded_submit, reader_pool, writer batch/shutdown) only; not read fully\"},{\"what\":\"base_commit mismatch\",\"why\":\"bead metadata says f32c3903, task says 03a8dfc92; used 03a8dfc92\"},{\"what\":\"scenarios (list C)\",\"why\":\"none supplied\"}]"
+  ],
+  "frozen_head": "c9c2a38ad",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.waves-wave_1.3",
+      "severity": "important",
+      "location": "atm-storage-rusqlite/src/writer/batch.rs:240",
+      "summary": "B-1 important atm-storage-rusqlite/src/writer/batch.rs:240: collect_batch busy-spins on yield_now until the batch deadline",
+      "net_line_delta": -3,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.4",
+      "severity": "minor",
+      "location": "atm-storage-rusqlite/src/writer/batch.rs:105-125",
+      "summary": "B-2 minor atm-storage-rusqlite/src/writer/batch.rs:105-125: receive_next_work duplicates the Submit/Shutdown handling in both branches",
+      "net_line_delta": -15,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.5",
+      "severity": "minor",
+      "location": "atm-storage-rusqlite/src/writer/batch.rs:150-165",
+      "summary": "B-3 minor atm-storage-rusqlite/src/writer/batch.rs:150-165: process_diagnostic_batch has two identical written_total branches",
+      "net_line_delta": -5,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.6",
+      "severity": "minor",
+      "location": "atm-storage-rusqlite/src/reader_pool.rs:566-582",
+      "summary": "B-4 minor atm-storage-rusqlite/src/reader_pool.rs:566-582: submit_tool_blocking hand-rolls a second generation/wait_for_change loop",
+      "net_line_delta": -15,
+      "outcome": "fix"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.7",
+      "severity": "minor",
+      "location": "atm-storage-rusqlite/src/writer/task_ops.rs:323",
+      "summary": "B-5 minor atm-storage-rusqlite/src/writer/task_ops.rs:323: eight functions suppress clippy::too_many_arguments instead of taking a params struct",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    }
+  ],
+  "net_line_delta": -38,
+  "summary": "5 findings; 38 lines removable"
+}

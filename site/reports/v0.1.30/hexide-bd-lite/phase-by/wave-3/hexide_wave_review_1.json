@@ -1,0 +1,13 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "conservative",
+  "scope": ["crates/atm", "crates/atm-core", "crates/atm-storage", "crates/atm-http-runtime", "crates/atm-daemon-bootstrap"],
+  "frozen_head": "1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35",
+  "crates": [],
+  "findings": [
+    {"id": "atm-phase-by.17", "severity": "minor", "location": "crates/atm/src/commands/doctor.rs:212", "summary": "The CLI and the daemon each read the user-home .atm.toml direct-session config separately", "net_line_delta": -4},
+    {"id": "atm-phase-by.18", "severity": "minor", "location": "crates/atm/src/commands/register.rs:108", "summary": "RegisterCommand::run still takes an observability argument it never uses", "net_line_delta": -1}
+  ],
+  "net_line_delta": -5,
+  "summary": "Wave 3 fixed wave-2 findings .12-.16. 0 blocking, 0 important, 2 minor findings. The fix commit added 24 net lines against a -27 budget."
+}
