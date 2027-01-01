@@ -13,11 +13,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const POSSIBLE_HANDOFF_CODES: [sc_error::Code; 2] = [
-    atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED,
-    atm_error::ATM_CLAUDE_SOCKET_WRITE_FAILED,
-];
-
 use atm_core::LocalServiceRuntime;
 use atm_core::api::RequestDeadline;
 use atm_core::boundary::{
@@ -688,7 +683,7 @@ impl HerdrQueueWakePump {
         release: &mut ReleasePendingOnDrop,
         stats: &mut HerdrQueueWakeStats,
     ) {
-        if POSSIBLE_HANDOFF_CODES.contains(&error.code()) {
+        if error.code().class() == atm_error::OUTCOME_UNKNOWN {
             release.disarm();
             self.rearm_handoff(member, claim, terminal_after_handoff)
                 .await;

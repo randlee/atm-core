@@ -42,7 +42,7 @@ mod tests {
         let request =
             prepare_registration(harness, caller, socket, &input, fixture.home()).unwrap();
         let endpoint = DaemonLocalIpcEndpoint::new(fixture.endpoint().to_owned()).unwrap();
-        RegisterCommand::run_with_endpoint(Ok(endpoint), request, &CliObservability::fallback())
+        RegisterCommand::run_with_endpoint(Ok(endpoint), request)
             .await
             .unwrap();
     }

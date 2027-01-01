@@ -13,14 +13,9 @@ use sc_error::Error;
 use super::StorageAndNudgeRouter;
 
 fn validate_socket_path(path: &Path) -> Result<(), Error> {
-    let numeric_socket = path.extension().is_some_and(|ext| ext == "sock")
-        && path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_digit()));
     if !path.is_absolute()
         || path.components().any(|part| part == Component::ParentDir)
-        || !numeric_socket
+        || atm_core::boundary::claude_socket_pid(path).is_none()
     {
         return Err(atm_error::atm_session_register_invalid_argument(
             "socket path must be absolute, contain no parent component, and end in <pid>.sock",

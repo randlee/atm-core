@@ -184,6 +184,19 @@ impl<'de> Deserialize<'de> for CodexThreadId {
     }
 }
 
+/// Parse the process ID from a Claude socket named `<pid>.sock`.
+#[must_use]
+pub fn claude_socket_pid(path: &std::path::Path) -> Option<u32> {
+    if path.extension()? != "sock" {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    stem.parse().ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "harness", rename_all = "snake_case")]
 pub enum HarnessSessionRegistration {
@@ -440,6 +453,29 @@ mod codex_thread_id_tests {
         ] {
             assert!(CodexThreadId::parse(invalid).is_err());
             assert!(serde_json::from_value::<CodexThreadId>(serde_json::json!(invalid)).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod claude_socket_pid_tests {
+    use super::claude_socket_pid;
+    use std::path::Path;
+
+    #[test]
+    fn parses_only_numeric_socket_names_with_representable_pids() {
+        for (name, expected) in [
+            ("1.sock", Some(1)),
+            ("00042.sock", Some(42)),
+            ("4294967295.sock", Some(u32::MAX)),
+            ("4294967296.sock", None),
+            ("123.txt", None),
+            (".sock", None),
+            ("-1.sock", None),
+            ("１２.sock", None),
+            ("1.sock.extra", None),
+        ] {
+            assert_eq!(claude_socket_pid(Path::new(name)), expected, "{name}");
         }
     }
 }

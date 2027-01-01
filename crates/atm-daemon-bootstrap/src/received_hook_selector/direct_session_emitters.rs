@@ -99,7 +99,7 @@ use claude_socket::{SocketWrite, daemon_uid, pid_alive, post_claude_socket};
 mod claude_socket {
     use super::DirectSessionError;
     use atm_core::RequestDeadline;
-    use std::{ffi::OsStr, io, path::Path};
+    use std::{io, path::Path};
 
     pub(super) fn pid_alive(pid: u32) -> bool {
         let Some(pid) = i32::try_from(pid)
@@ -143,11 +143,7 @@ mod claude_socket {
                     "expected a socket owned by the daemon user".to_owned(),
                 ));
             }
-            let pid = socket_path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .filter(|stem| stem.bytes().all(|byte| byte.is_ascii_digit()))
-                .and_then(|stem| stem.parse().ok());
+            let pid = atm_storage::contract::claude_socket_pid(socket_path);
             if !pid.is_some_and(pid_alive) {
                 return Err(DirectSessionError::SessionProcessDead);
             }

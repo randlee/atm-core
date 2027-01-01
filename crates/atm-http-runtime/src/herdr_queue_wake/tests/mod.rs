@@ -303,7 +303,17 @@ impl AsyncMessageReceivedHookEmitter for UncertainEmitter {
 
 #[tokio::test]
 async fn uncertain_replay_defers_each_possible_handoff_code() {
-    for code in super::POSSIBLE_HANDOFF_CODES {
+    tokio::time::timeout(atm_core::test_support::HANG_GUARD, uncertain_replay_cases())
+        .await
+        .expect("uncertain replay test hung");
+}
+
+async fn uncertain_replay_cases() {
+    for code in [
+        atm_error::ATM_DAEMON_MAY_HAVE_EXECUTED,
+        atm_error::ATM_CLAUDE_SOCKET_WRITE_FAILED,
+        atm_error::REMOTE_DELIVERY_UNCONFIRMED,
+    ] {
         let (root, runtime, fake, _original, health, key) = build_test_pump();
         let store = runtime.pending_nudge_store().unwrap();
         let claim = store.claim_next_pending(&key).unwrap().unwrap();
@@ -322,9 +332,7 @@ async fn uncertain_replay_defers_each_possible_handoff_code() {
             clock,
             emitter.clone(),
         );
-        tokio::time::timeout(Duration::from_secs(10), pump.tick_once())
-            .await
-            .expect("first sweep");
+        pump.tick_once().await;
         let (pending_at, attempts) = pending_state(root.path(), &key, claim.msg);
         let now = IsoTimestamp::from_str("2099-01-01T00:00:00Z").unwrap();
         assert_eq!(
@@ -341,9 +349,7 @@ async fn uncertain_replay_defers_each_possible_handoff_code() {
             "marker is deferred, not immediately claimable"
         );
         queue_idle_result(&fake, &key);
-        tokio::time::timeout(Duration::from_secs(10), pump.tick_once())
-            .await
-            .expect("second sweep");
+        pump.tick_once().await;
         assert_eq!(
             emitter.calls.load(Ordering::SeqCst),
             1,

@@ -41,14 +41,7 @@ fn read_claude_socket() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn cross_session_inbound(
-    override_value: Option<&str>,
-    project_dir: &Path,
-    atm_home: &Path,
-) -> String {
-    if let Some(value) = override_value {
-        return value.to_owned();
-    }
+fn cross_session_inbound(project_dir: &Path, atm_home: &Path) -> String {
     for path in [
         project_dir.join(".claude/settings.local.json"),
         project_dir.join(".claude/settings.json"),
@@ -92,7 +85,7 @@ fn prepare_registration(
     let announcement = match (harness, socket) {
         (RegisterHarness::Claude, Some(socket_path)) => HarnessSessionAnnouncement::ClaudeCode {
             socket_path,
-            cross_session_inbound: cross_session_inbound(None, &project, home),
+            cross_session_inbound: cross_session_inbound(&project, home),
         },
         (RegisterHarness::Codex, _) => HarnessSessionAnnouncement::CodexCli {
             thread: atm_storage::contract::CodexThreadId::parse(&session.session_id)?,
@@ -112,7 +105,7 @@ fn prepare_registration(
 }
 
 impl RegisterCommand {
-    pub async fn run(self, observability: &CliObservability) -> Result<()> {
+    pub async fn run(self, _observability: &CliObservability) -> Result<()> {
         let caller = resolve_cli_mutation_caller_context(None)?;
         if caller.caller_chat_id.is_some() {
             tracing::info!("register ignores chat identity and uses the base member");
@@ -128,13 +121,12 @@ impl RegisterCommand {
         std::io::stdin().read_to_string(&mut input)?;
         let home = atm_core::home::atm_home()?;
         let request = prepare_registration(self.harness, caller, socket, &input, &home)?;
-        Self::run_with_endpoint(resolve_daemon_local_ipc_endpoint(), request, observability).await
+        Self::run_with_endpoint(resolve_daemon_local_ipc_endpoint(), request).await
     }
 
     async fn run_with_endpoint(
         endpoint: Result<DaemonLocalIpcEndpoint, sc_error::Error>,
         request: SessionRegisterRequest,
-        _observability: &CliObservability,
     ) -> Result<()> {
         let endpoint = endpoint?;
         let client = atm_http_runtime::preferred_local_client(
@@ -220,29 +212,30 @@ mod tests {
         let global = home.join(".claude/settings.json");
         let shared = project.join(".claude/settings.json");
         let local = project.join(".claude/settings.local.json");
-        assert_eq!(cross_session_inbound(None, &project, &home), "");
+        assert_eq!(cross_session_inbound(&project, &home), "");
         std::fs::write(&global, r#"{"crossSessionInbound":"global"}"#).unwrap();
-        assert_eq!(cross_session_inbound(None, &project, &home), "global");
+        assert_eq!(cross_session_inbound(&project, &home), "global");
         std::fs::write(&shared, r#"{"crossSessionInbound":"shared"}"#).unwrap();
-        assert_eq!(cross_session_inbound(None, &project, &home), "shared");
+        assert_eq!(cross_session_inbound(&project, &home), "shared");
         std::fs::write(&local, r#"{"crossSessionInbound":" local "}"#).unwrap();
-        assert_eq!(cross_session_inbound(None, &project, &home), " local ");
-        assert_eq!(
-            cross_session_inbound(Some("override"), &project, &home),
-            "override"
-        );
+        assert_eq!(cross_session_inbound(&project, &home), " local ");
         std::fs::write(&local, "invalid json").unwrap();
-        assert_eq!(cross_session_inbound(None, &project, &home), "shared");
+        assert_eq!(cross_session_inbound(&project, &home), "shared");
         std::fs::write(&shared, "{}").unwrap();
         std::fs::write(&global, "invalid json").unwrap();
-        assert_eq!(cross_session_inbound(None, &project, &home), "");
+        assert_eq!(cross_session_inbound(&project, &home), "");
     }
 
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn missing_context_fails_even_without_socket_and_valid_context_noops() {
+        tokio::time::timeout(atm_core::test_support::HANG_GUARD, missing_context_cases())
+            .await
+            .expect("register context test hung");
+    }
+
+    async fn missing_context_cases() {
         use atm_core::test_support::EnvGuard;
-        use std::time::Duration;
         for (identity, team, expected_code) in [
             (
                 None,
@@ -258,15 +251,11 @@ mod tests {
                 ("ATM_CHAT_ID", None),
                 ("CLAUDE_CODE_MESSAGING_SOCKET", None),
             ]);
-            let result = tokio::time::timeout(
-                Duration::from_secs(5),
-                RegisterCommand {
-                    harness: RegisterHarness::Claude,
-                }
-                .run(&CliObservability::fallback()),
-            )
-            .await
-            .unwrap();
+            let result = RegisterCommand {
+                harness: RegisterHarness::Claude,
+            }
+            .run(&CliObservability::fallback())
+            .await;
             if let Some(code) = expected_code {
                 assert!(
                     result
@@ -308,9 +297,14 @@ mod tests {
 
     #[tokio::test]
     async fn old_daemon_skips_registration_and_current_daemon_receives_it() {
+        tokio::time::timeout(atm_core::test_support::HANG_GUARD, daemon_version_cases())
+            .await
+            .expect("register version test hung");
+    }
+
+    async fn daemon_version_cases() {
         use atm_core::transport::testing::FakeClientTransport;
         use std::sync::{Arc, Mutex};
-        use std::time::Duration;
         for version in ["1.18.0", "1.19.0"] {
             let seen = Arc::new(Mutex::new(Vec::new()));
             let recorded = seen.clone();
@@ -348,13 +342,9 @@ mod tests {
                     .unwrap(),
                 },
             };
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                RegisterCommand::dispatch_registration(&transport, request),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            RegisterCommand::dispatch_registration(&transport, request)
+                .await
+                .unwrap();
             let expected: &[&str] = if version == "1.18.0" {
                 &["compatibility"]
             } else {

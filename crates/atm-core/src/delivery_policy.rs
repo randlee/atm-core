@@ -24,12 +24,7 @@ pub(crate) fn direct_session_target(member: &RosterEntry) -> Option<DirectSessio
             cross_session_inbound,
             ..
         } if cross_session_inbound == "accept"
-            && socket_path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .is_some_and(|stem| {
-                    !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_digit())
-                }) =>
+            && atm_storage::contract::claude_socket_pid(socket_path).is_some() =>
         {
             Some(DirectSessionTarget::ClaudeSocket {
                 socket_path: socket_path.clone(),
@@ -376,6 +371,8 @@ mod tests {
             ("/tmp/123.sock", "deny", false),
             ("/tmp/123.sock", "", false),
             ("/tmp/session.sock", "accept", false),
+            ("/tmp/123.txt", "accept", false),
+            ("/tmp/4294967296.sock", "accept", false),
         ] {
             member.harness_session = Some(HarnessSessionRegistration::ClaudeCode {
                 socket_path: path.into(),

@@ -119,24 +119,14 @@ impl DoctorCommand {
                     .any(|item| item.code == finding.code)
             {
                 report.config.findings.push(finding.clone());
-                report.findings.push(finding.clone());
-                report.summary.warning_count += 1;
-                if report.summary.status == atm_core::doctor::DoctorStatus::Healthy {
-                    report.summary.status = atm_core::doctor::DoctorStatus::Warning;
-                    report.summary.message = "ATM doctor completed with warnings".to_string();
-                }
+                push_local_warning(&mut report, finding);
             }
         }
         for finding in &local_report.findings {
             if finding.code == atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND
                 && !report.findings.iter().any(|item| item.code == finding.code)
             {
-                report.findings.push(finding.clone());
-                report.summary.warning_count += 1;
-                if report.summary.status == doctor::DoctorStatus::Healthy {
-                    report.summary.status = doctor::DoctorStatus::Warning;
-                    report.summary.message = "ATM doctor completed with warnings".to_owned();
-                }
+                push_local_warning(&mut report, finding);
             }
         }
         append_pane_alias_mismatches(&mut report, &query);
@@ -153,6 +143,7 @@ impl DoctorCommand {
             observability,
             home_dir,
             current_dir,
+            &atm_core::home::user_home()?,
             std::env::var_os("PATH").as_deref(),
         )
     }
@@ -162,6 +153,7 @@ impl DoctorCommand {
         observability: &CliObservability,
         home_dir: PathBuf,
         current_dir: PathBuf,
+        config_home: &Path,
         search_path: Option<&std::ffi::OsStr>,
     ) -> Result<atm_core::doctor::DoctorReport> {
         let query = self.build_query(home_dir.clone(), current_dir)?;
@@ -172,7 +164,7 @@ impl DoctorCommand {
         let (peer_config, peer_findings) =
             doctor::peer_config_doctor_report(runtime.peer_config_store().as_ref());
         let mut ports = runtime.doctor_ports.clone();
-        ports.codex_binary_probe = probe_codex_binary(&home_dir, search_path)?;
+        ports.codex_binary_probe = probe_codex_binary(config_home, search_path)?;
         doctor::run_doctor_with_runtime_ports(
             query,
             observability,
@@ -184,6 +176,15 @@ impl DoctorCommand {
             }),
         )
         .map_err(anyhow::Error::from)
+    }
+}
+
+fn push_local_warning(report: &mut doctor::DoctorReport, finding: &doctor::DoctorFinding) {
+    report.findings.push(finding.clone());
+    report.summary.warning_count += 1;
+    if report.summary.status == doctor::DoctorStatus::Healthy {
+        report.summary.status = doctor::DoctorStatus::Warning;
+        report.summary.message = "ATM doctor completed with warnings".to_owned();
     }
 }
 
@@ -363,7 +364,9 @@ mod tests {
 
     #[test]
     fn doctor_reports_codex_binary_probe_sources() {
-        let (_root, home, cwd) = test_paths();
+        let (root, home, cwd) = test_paths();
+        let user_home = root.path().join("user-home");
+        std::fs::create_dir_all(&user_home).unwrap();
         std::fs::create_dir_all(home.join(".atm/db")).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
         let command = DoctorCommand {
@@ -380,13 +383,19 @@ mod tests {
                     &observability,
                     home.clone(),
                     cwd.clone(),
+                    &user_home,
                     Some(empty_path.as_os_str()),
                 )
                 .unwrap()
         };
-        let missing = home.join("missing-codex");
+        let missing = user_home.join("missing-codex");
         std::fs::write(
             home.join(".atm.toml"),
+            "[codex]\nbinary_path = 'wrong-home'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user_home.join(".atm.toml"),
             format!(
                 "[codex]\nbinary_path = {}\n",
                 serde_json::to_string(missing.to_str().unwrap()).unwrap()
@@ -399,7 +408,7 @@ mod tests {
             .find(|finding| finding.code == atm_error::ATM_WARNING_CODEX_BINARY_NOT_FOUND)
             .unwrap();
         assert!(warning.message.contains(missing.to_str().unwrap()));
-        std::fs::remove_file(home.join(".atm.toml")).unwrap();
+        std::fs::remove_file(user_home.join(".atm.toml")).unwrap();
         let warning = report()
             .findings
             .into_iter()
