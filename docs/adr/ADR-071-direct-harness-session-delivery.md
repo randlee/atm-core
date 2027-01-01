@@ -64,7 +64,18 @@ applies to the base member and the chat-id is dropped with a log line.
 hook script ignores a non-zero exit so the session never blocks. The command
 first checks the daemon's advertised `HTTP_API_VERSION` (ADR-027 schema-verified
 connection, ADR-042 capability gate): against a daemon older than 1.19.0 it
-exits 0 with one stderr warning.
+exits 0 with one stderr warning. If the daemon answers `stored=false` (no roster
+row for the member), `atm register` prints one stderr warning naming the member
+and exits 0, so the SessionStart hook never fails.
+
+The daemon validates a Claude announcement before any write: `socket_path` must
+be absolute, must contain no `..` component, and its file name must be
+`<digits>.sock` (numeric stem). Anything else is rejected with a new
+invalid-argument error code (HTTP 400, added with the other codes in the
+contract sprint) and nothing is stored. The `<pid>.sock` naming is an observed
+assumption, not a documented Claude Code contract: it was observed live on
+2027-01-01 at `/tmp/cc-socks/<pid>.sock`. A registration whose stem is not
+numeric yields no direct target, so the member uses its configured backend.
 
 The daemon stores routing data only, in one nullable roster column,
 `team_roster.harness_session_json` (storage schema 3.1.0, an additive minor
@@ -79,8 +90,10 @@ The registration is one typed write through the single SQLite writer
 in the same write-through step, so a dispatch after registration sees the
 direct target without a restart. `save_roster` preserves the stored
 `harness_session_json` of the existing row and never writes a stale in-memory
-copy, so a concurrent CLI roster edit cannot clobber or resurrect a
-registration. A roster restore clears the column.
+copy, and the write-through view carries each member's stored registration into
+the RAM replacement roster, so a concurrent CLI roster edit cannot clobber or
+resurrect a registration in the database or in RAM. A roster restore clears the
+column and the RAM entry.
 
 ### D2. Delivery
 The ATM daemon on the member's host delivers the normal notification text, with
@@ -88,9 +101,11 @@ no extra prefix, for immediate, queue-replay and cron lifecycle deliveries.
 - Claude Code: one JSON line
   `{"type":"user","message":{"role":"user","content":<text>}}` written to the
   registered unix socket. This path is used only when the member is registered,
-  the socket file exists, the registered pid is alive and the registered
-  `crossSessionInbound` is `"accept"`. The pid is parsed from the socket file
-  stem at delivery time.
+  the registered `crossSessionInbound` is `"accept"`, the socket file exists,
+  an lstat of it shows a unix socket that is not a symlink and is owned by the
+  daemon's uid, and the registered pid is alive. The pid is parsed from the
+  socket file stem at delivery time; a non-numeric stem means no direct target.
+  Any failed check takes the logged fallback.
 - Codex: `codex queue --thread <uuid> --message <text>`, without `--resume`.
 
 For cron lifecycle dispatches only (REQ-P-CRON-004, ADR-069 BK-9), a direct
@@ -104,10 +119,12 @@ The direct attempt is capped at `min(remaining/2, 5s)` of the request's
 remaining budget (ADR-035, ADR-041, ADR-058 D10), so the fallback always keeps
 time to run. The emitter path reads no store: the switch and the fallback come
 only from the bootstrap `DirectSessionConfig` and `dispatch.target`. A direct
-success returns `ClaudeSocket` or `CodexQueue`; a QueuePull member still gets
-its QueuePull FIFO append, because the FIFO is the pull-side record and the
-two paths deliver to different readers. Logging goes through the
-`atm-observability` facade (ADR-020).
+success returns `ClaudeSocket` or `CodexQueue`. On a direct success for a
+QueuePull member nothing is appended to the QueuePull FIFO: the direct success
+is the handoff, the same rule as queue replay, so the member is not delivered
+the same message twice. A direct failure falls back to the existing QueuePull
+path, which appends as today. Logging goes through the `atm-observability`
+facade (ADR-020).
 
 ### D3. No opt-in; logged fallback
 There is no per-member opt-in. When the direct path is not usable, or the socket
@@ -117,14 +134,21 @@ silent.
 
 ### D4. Two independent global switches
 `$HOME/.atm.toml` carries `[claude_socket] enabled` and `[codex_queue] enabled`
-(plus `[codex] binary_path`) as daemon-bootstrap sections, following the
-`[herdr]` precedent (they are not ATM-owned `[atm]` config; `atm-core` never
-parses them). Both default to on. An invalid value in any of the three sections is a typed daemon startup failure (REQ-DAEMON-CONFIG-001). Turning one off sends those
+(plus `[codex] binary_path`) as sections that are not ATM-owned `[atm]` config.
+`atm-core` owns the pure parser (`config/direct_session.rs`,
+`DirectSessionConfig::parse`, no file or env access); daemon-bootstrap reads
+`$HOME/.atm.toml` once at startup and consumes it, and the CLI doctor consumes
+it to resolve the searched codex binary. This diverges from the `[herdr]`
+precedent, whose parser lives in daemon-bootstrap only, because both the CLI
+doctor and the daemon need the same parse and a second parser would drift.
+Both default to on. An invalid value in any of the three sections is a typed daemon startup failure (REQ-DAEMON-CONFIG-001). Turning one off sends those
 members through their herdr or tmux backend and does not affect the other.
 
 ### D5. Doctor checks
 `atm doctor` warns when a Claude Code registration's `crossSessionInbound` is
-not `accept`, and when the codex binary is not found.
+not `accept` (remediation: set `"crossSessionInbound": "accept"` in Claude Code
+settings and restart the session to re-register), and when the codex binary is
+not found.
 
 ### D6. Out of scope
 A published SessionStart wheel for Claude, Codex and other harnesses, and
@@ -167,6 +191,10 @@ New production identifiers for this feature do not contain the word `nudge`
   telemetry ingress. It adds no session id or pid to SQLite. The exception is
   recorded in `docs/requirements.md` §22.1, with a boundary record and a
   regression test through `.just/check_runtime_observation_boundary.py`.
+- **Socket naming assumption.** The `<pid>.sock` file naming (numeric stem) is
+  an observed assumption, observed live on 2027-01-01 at
+  `/tmp/cc-socks/<pid>.sock`. Registration rejects other names and the
+  delivery path falls back when the stem is not numeric.
 - **ADR-045 liveness pid.** The Claude liveness check uses a pid parsed from the registered socket file name at delivery time. It is not ADR-045 telemetry pid or `RuntimeMemberState`, and is the one pid-based delivery input this exception allows.
 - **ADR-054.** Supersedes ADR-054:410-412 for Codex (a daemon-side Codex
   delivery path now exists). Direct-target selection happens outside
