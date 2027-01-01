@@ -22,6 +22,10 @@ targets = []
 
 [[wave]]
 n = 1
+critical_path = 2
+width = 6
+sprints = 7
+must_follow = 1  # w1_storage_read after w1_storage_writer: shared atm-storage-rusqlite lib.rs
 slug = "carried-findings"
 branch = "wave/phase-by-1"
 mode = "aggressive"
@@ -33,6 +37,8 @@ design = "wave-1.md"
 
 [[wave.sprint]]
 bead = "w1_manifests"
+closure_type = "removal"
+target_boundary = "workspace manifests"
 design = "wave-1.md#w1_manifests"
 crate = "workspace"
 findings = ["atm-phase-bx.9", "atm-phase-bx.10", "atm-phase-bx.29"]
@@ -41,6 +47,8 @@ records = ["ADR-064", "ADR-049"]
 est_net_prod_lines = 7
 [[wave.sprint]]
 bead = "w1_storage_writer"
+closure_type = "removal"
+target_boundary = "atm-storage-rusqlite writer"
 design = "wave-1.md#w1_storage_writer"
 crate = "atm-storage-rusqlite"
 findings = ["atm-phase-bx.11", "atm-phase-bx.12", "atm-phase-bx.13", "atm-phase-bx.14", "atm-phase-bx.15", "atm-phase-bx.17", "atm-phase-bx.20", "atm-phase-bx.21"]
@@ -49,6 +57,8 @@ records = ["ADR-008", "ADR-059", "ADR-046", "ADR-ATM-RUSQLITE-002", "ADR-070", "
 est_net_prod_lines = -239
 [[wave.sprint]]
 bead = "w1_storage_read"
+closure_type = "removal"
+target_boundary = "atm-storage-rusqlite read pools"
 design = "wave-1.md#w1_storage_read"
 crate = "atm-storage-rusqlite"
 findings = ["atm-phase-bx.16", "atm-phase-bx.18", "atm-phase-bx.19", "atm-phase-bx.22", "atm-phase-bx.25"]
@@ -57,6 +67,8 @@ records = ["ADR-008", "ADR-059", "ADR-046", "ADR-070", "R-READ-CONC-2"]
 est_net_prod_lines = -86
 [[wave.sprint]]
 bead = "w1_http_message"
+closure_type = "removal"
+target_boundary = "atm-http-runtime message/listener"
 design = "wave-1.md#w1_http_message"
 crate = "atm-http-runtime"
 findings = ["atm-phase-bx.30", "atm-phase-bx.31", "atm-phase-bx.32", "atm-phase-bx.33", "atm-phase-bx.34", "atm-phase-bx.35", "atm-phase-bx.36", "atm-phase-bx.39", "atm-phase-bx.45"]
@@ -65,6 +77,8 @@ records = ["ADR-059", "ADR-061", "ADR-047", "REQ-GRAFT-CLIENT-001"]
 est_net_prod_lines = -125
 [[wave.sprint]]
 bead = "w1_http_hooks"
+closure_type = "removal"
+target_boundary = "atm-http-runtime hook/cron routes"
 design = "wave-1.md#w1_http_hooks"
 crate = "atm-http-runtime"
 findings = ["atm-phase-bx.37", "atm-phase-bx.38", "atm-phase-bx.41", "atm-phase-bx.47"]
@@ -73,6 +87,8 @@ records = ["ADR-061"]
 est_net_prod_lines = -35
 [[wave.sprint]]
 bead = "w1_http_router"
+closure_type = "removal"
+target_boundary = "atm-http-runtime router/escalation"
 design = "wave-1.md#w1_http_router"
 crate = "atm-http-runtime"
 findings = ["atm-phase-bx.40", "atm-phase-bx.42", "atm-phase-bx.43", "atm-phase-bx.44", "atm-phase-bx.46", "atm-phase-bx.48"]
@@ -81,6 +97,8 @@ records = ["ADR-008", "ADR-057", "ADR-060", "ADR-058", "ADR-062", "ADR-047", "AD
 est_net_prod_lines = -23
 [[wave.sprint]]
 bead = "w1_graft_py"
+closure_type = "removal"
+target_boundary = "atm-graft-python tests"
 design = "wave-1.md#w1_graft_py"
 crate = "atm-graft-python"
 findings = ["atm-phase-bx.62"]
@@ -90,6 +108,10 @@ est_net_prod_lines = 0
 
 [[wave]]
 n = 2
+critical_path = 4  # w2_storage -> w2_core -> w2_bootstrap -> w2_cli
+width = 2
+sprints = 6
+must_follow = 6  # each names a consumed item: w2_storage:I1, w2_core:I5/I6/I16, w2_storage:I8, w2_bootstrap:I12
 slug = "session-nudge"
 branch = "wave/phase-by-2"
 mode = "conservative"
@@ -104,6 +126,8 @@ design = "wave-2.md"
 # "(wave 2 edit)" marks a file a wave 1 sprint also owns; wave 2 starts after wave 1 merges.
 [[wave.sprint]]
 bead = "w2_records"
+closure_type = "records"
+target_boundary = "docs (requirements, ADR pointers, user docs)"
 design = "wave-2.md#w2_records"
 crate = "docs"
 delivers = ["I17 requirements/architecture/user-doc edits: atm/requirements.md §4 command list and §6 resource list plus atm/commands/register.md, requirements.md §22.1 exception line, §2 register, §3.3 [claude_socket]/[codex_queue]/[codex] daemon-bootstrap sections, §4.1 caller-matrix row, approved additive CLI feature line for Phase BY, platform note; atm-core and atm-daemon requirements pid lines; atm-rusqlite requirements/architecture/boundaries; ADR-061 D5 and D6 entries; ADR-019 amendment pointer to ADR-071; atm-daemon/requirements.md ADR-071 platform/pid exception, packet-family list and host-integration note; requirements.md §11.3/§11.4 doctor codes and §3.4 second purpose; user-documents setup page"]
@@ -113,6 +137,8 @@ records = ["ADR-071", "ADR-061", "ADR-045", "REQ-CORE-RUNTIME-002", "REQ-CORE-RU
 
 [[wave.sprint]]
 bead = "w2_storage"
+closure_type = "contract"
+target_boundary = "atm-storage RosterStore contract + atm-storage-rusqlite schema"
 design = "wave-2.md#w2_storage"
 crate = "atm-storage + atm-storage-rusqlite"
 delivers = ["I1 HarnessSessionRegistration (Claude {socket_path, cross_session_inbound, registered_at}; Codex {thread, registered_at}) + CodexThreadId + RosterMember.harness_session field", "I2 team_roster.harness_session_json column (DDL, ensure_column, rebuild DDL); load reads it, save_roster preserves the stored value, backup keeps it, restore clears it", "I3 STORAGE_SCHEMA_VERSION 3.1.0", "I4 one-row registration write through the single SQLite writer that never rewrites the team", "I8 RosterStore::set_harness_session (trait in crates/atm-storage/src/contract.rs, rusqlite impl wrapping I4 and updating the RAM master roster in the same step, in-memory double in testing.rs); no default body, so every RosterStore implementor (grep -rn \"RosterStore for\" crates/) gains the method in this sprint and the write-through wrappers forward it"]
@@ -122,6 +148,8 @@ records = ["ADR-012", "ADR-036", "ADR-024", "ADR-061", "ADR-056", "ADR-045", "AD
 
 [[wave.sprint]]
 bead = "w2_core"
+closure_type = "contract"
+target_boundary = "atm-core protocol/delivery types + atm-error codes"
 design = "wave-2.md#w2_core"
 crate = "atm-core + atm-error"
 delivers = ["I5 SessionRegister request/response (route-specific wire JSON; envelopes internal), route /v1/atm/session/register, HTTP_API_VERSION 1.19.0, docs/atm-daemon/http-api.md row, openapi.yaml, surface baseline", "I6 DirectSessionTarget (ClaudeSocket{socket_path} | CodexQueue{thread}) on BuiltInPostSendDispatch and the cron lifecycle target (widened emit signature incl. CronLifecycleNudgerAdapter and RecordingCronLifecycleNudgeEmitter), filled from RosterEntry.harness_session", "I7 doctor warnings: Claude registration without crossSessionInbound accept; codex binary not found", "I16 all new AtmErrorCode entries with catalog text, exit/HTTP class rows and docs/atm-error-codes.md rows"]
@@ -131,6 +159,8 @@ records = ["ADR-012", "ADR-032", "ADR-033", "ADR-027", "ADR-036", "ADR-037", "AD
 
 [[wave.sprint]]
 bead = "w2_http"
+closure_type = "layer"
+target_boundary = "atm-http-runtime route handler"
 design = "wave-2.md#w2_http"
 crate = "atm-http-runtime"
 delivers = ["I9 register route decode + handler persisting through I8 and the RAM master roster"]
@@ -140,6 +170,8 @@ records = ["ADR-033", "ADR-032", "ADR-023", "ADR-045", "ADR-051", "ADR-061", "AD
 
 [[wave.sprint]]
 bead = "w2_bootstrap"
+closure_type = "layer"
+target_boundary = "atm-daemon-bootstrap received-hook emitters"
 design = "wave-2.md#w2_bootstrap"
 crate = "atm-daemon-bootstrap"
 delivers = ["I10 ClaudeSocketReceivedHook: UnixStream JSON-line write after socket-exists and pid-alive checks (pid parsed from the socket file stem into a plain u32 inside the emitter)", "I11 CodexQueueReceivedHook: spawns `codex queue --thread <uuid> --message <text>` (no --resume) through one process helper shared with the tmux emitter, kill+reap on deadline", "I12 fallback composition in select_emitter and the CronLifecycleNudgeEmitter impl: direct target first (capped at min(remaining/2, 5s)), else/on failure the member's tmux or herdr emitter; a direct success on queue-replay re-arms or clears the pending marker like the fallback's success; QueuePull FIFO append kept", "I13 $HOME/.atm.toml [claude_socket] enabled and [codex_queue] enabled (+ [codex] binary_path) loaded at bootstrap, independent, both default on"]
@@ -149,6 +181,8 @@ records = ["ADR-006", "ADR-007", "ADR-008", "ADR-012", "ADR-019", "ADR-035", "AD
 
 [[wave.sprint]]
 bead = "w2_cli"
+closure_type = "integration"
+target_boundary = "atm CLI + SessionStart hook (end-to-end register path)"
 design = "wave-2.md#w2_cli"
 crate = "atm"
 delivers = ["I14 `atm register --harness claude|codex` (no --as, no --team; identity/team from ATM_IDENTITY/ATM_TEAM; version gate >= 1.19.0; schema-verified dispatch); owns sc-lint.toml env_var_boundary entry for the CLAUDE_CODE_MESSAGING_SOCKET reader and the sc-lint.toml entries w2_bootstrap's code needs", "I15 SessionStart hook mode in scripts/hooks (ignores non-zero exit) and cli_surface_baseline register entry"]
