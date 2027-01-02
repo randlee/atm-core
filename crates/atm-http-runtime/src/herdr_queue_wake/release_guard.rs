@@ -112,8 +112,38 @@ impl ReleasePendingOnDrop {
         self.batch.as_ref()
     }
 
-    pub(crate) async fn settle(&mut self) {
-        self.resolve(QueueBatchResolution::Settled, None).await;
+    pub(crate) async fn settle(&mut self, permit: tokio::sync::OwnedSemaphorePermit) {
+        let Some(batch) = self.batch.take() else {
+            return;
+        };
+        self.disarm();
+        let store = Arc::clone(&self.store);
+        let member = self.member.clone();
+        #[cfg(test)]
+        let test_gate = self.release_test_gate.clone();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let settlement = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            #[cfg(test)]
+            if let Some(gate) = test_gate {
+                gate.enter_and_wait();
+            }
+            if let Err(error) = store.resolve_ordinary_batch(
+                &member,
+                &batch,
+                QueueBatchResolution::Settled,
+                IsoTimestamp::now(),
+            ) {
+                tracing::warn!(subsystem = "herdr_queue_wake", action = "queue_claim_settle",
+                    error = %atm_error::render(&error), %member, "failed to settle confirmed Herdr prompt");
+            }
+        });
+        // Cancelling the drain's wait leaves the scheduled SQLite write intact.
+        self.track_release(tokio::spawn(async move {
+            let _ = settlement.await;
+            let _ = done.send(());
+        }));
+        let _ = tokio::time::timeout(super::HERDR_REQUEST_BUDGET, finished).await;
     }
 
     async fn resolve(&mut self, resolution: QueueBatchResolution, due: Option<IsoTimestamp>) {

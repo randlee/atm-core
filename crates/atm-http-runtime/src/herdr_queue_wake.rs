@@ -673,6 +673,17 @@ impl HerdrQueueWakePump {
             .await;
             return None;
         };
+        let settlement = if let Some(generation) = ordinary_generation {
+            let Some(permit) = self.blocking_bridge.try_reserve() else {
+                // No prompt was sent. Leave the lease to expire without consuming an attempt.
+                release.disarm();
+                tracing::debug!(member = %member.key, "Herdr queue settlement capacity unavailable");
+                return None;
+            };
+            Some((generation, permit))
+        } else {
+            None
+        };
         #[cfg(test)]
         self.notify_prompt_started_test_gate();
         let QueuedDispatch {
@@ -698,12 +709,13 @@ impl HerdrQueueWakePump {
                     terminal_after_handoff,
                     release,
                     stats,
-                    ordinary_generation,
+                    settlement,
                 )
                 .await;
                 Some(message_id)
             }
             Err(error) => {
+                drop(settlement);
                 let uncertain_ordinary = ordinary_generation.is_some()
                     && error.code().class() == atm_error::OUTCOME_UNKNOWN;
                 self.handle_emit_error(
@@ -855,18 +867,20 @@ impl HerdrQueueWakePump {
         terminal_after_handoff: bool,
         release: &mut ReleasePendingOnDrop,
         stats: &mut HerdrQueueWakeStats,
-        ordinary_generation: Option<u64>,
+        settlement: Option<(u64, tokio::sync::OwnedSemaphorePermit)>,
     ) {
-        if let Some(generation) = ordinary_generation {
-            release.settle().await;
-            let mut episodes = self
-                .notified_episodes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let episode = episodes.entry(member.key.clone()).or_default();
-            if episode.generation == generation {
-                episode.notified = true;
+        if let Some((generation, permit)) = settlement {
+            {
+                let mut episodes = self
+                    .notified_episodes
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let episode = episodes.entry(member.key.clone()).or_default();
+                if episode.generation == generation {
+                    episode.notified = true;
+                }
             }
+            release.settle(permit).await;
         } else {
             // Herdr has accepted the prompt. Disarm before any cleanup await so
             // cancellation cannot re-release an already delivered claim.
