@@ -1,0 +1,19 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "conservative",
+  "scope": [
+    "crates/atm",
+    "crates/atm-core",
+    "crates/atm-storage",
+    "crates/atm-storage-rusqlite",
+    "crates/atm-http-runtime",
+    "crates/atm-daemon-bootstrap",
+    "crates/atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "c603450523c30deef90c339232cab5fc4c12031f",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Wave 9 (.39 windows-sys feature removal + .11 plan-doc cherry-pick): 0 findings. Crate line counts carried from wave 8; no production source changed."
+}

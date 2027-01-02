@@ -1,0 +1,22 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Wave 9: verify .11, .35, .39 and independent lint/test",
+    "sc-lint atm-core production 24180; no crate-wide limit configured (1000 is per file); count measured at fa8f7b1, with only plan-document changes in c6034505"
+  ],
+  "frozen_head": "c603450523c30deef90c339232cab5fc4c12031f",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.39",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:48",
+      "summary": "Feature removal is present; required Windows CI confirmation at current head pending.",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 0,
+  "summary": "Independent just lint 39/39 and just test 5/5 passed at pinned head. .11 fixed at c6034505 and .35 fixed at 005b4e8b with test seam retained per architect ruling. .39 remains open pending its required Windows CI build; no check runs had appeared at the initial read for c6034505. No new findings; ceremony screen 0 dropped, existing CI is the validation."
+}

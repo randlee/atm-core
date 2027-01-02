@@ -1,0 +1,54 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm-core",
+    "docs/plans/phase-by"
+  ],
+  "frozen_head": "c603450523c30deef90c339232cab5fc4c12031f",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.39",
+      "severity": "minor",
+      "summary": "windows-sys Win32_System_Threading feature no longer used",
+      "net_line_delta": 0,
+      "location": "crates/atm-core/Cargo.toml:48",
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": 0,
+  "triage": [
+    {
+      "finding": "atm-phase-by.39",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves9-wave_9.wave-w9_probe_tidy",
+      "reason": "Feature removed at Cargo.toml:48 in fa8f7b1a7; closes on PR #2776 Windows test"
+    }
+  ],
+  "overages": [],
+  "limit_changes": [],
+  "removal_accounting": [
+    {
+      "finding": "atm-phase-by.35",
+      "crate": "atm-core",
+      "lines_saved": 4,
+      "lines_added_elsewhere": 0,
+      "status": "obsolete",
+      "reason": "with_process_probe is the used test seam (session_registration.rs:261, direct_session_emitters.rs:539); removal premise wrong"
+    },
+    {
+      "finding": "atm-phase-by.39",
+      "crate": "atm-core",
+      "lines_saved": 0,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    }
+  ],
+  "wave": {
+    "net_production_delta_approx": 0,
+    "budget_sum": -5,
+    "dev_design_questions": 1
+  },
+  "summary": "Wave 9 triage (atm-phase-by.waves9-wave_9.wave_end-hexide_wave_triage). Conservative review: 0 new findings. QA closed .11 and .35.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-by.39 | fix | w9_probe_tidy | feature dropped at Cargo.toml:48 (fa8f7b1a7); verify on PR #2776 Windows CI |\n\nDecider: atm-phase-by.waves9-wave_9.wave_end-hexide_wave_triage. Wave: 1 finding, 1 fix call, 1 fix bead. Net production delta 0 against budget -5. The -5 came from my wrong plan to delete with_process_probe (premise error on .35, ruled resolved with no change), not from under-delivery. 1 dev design question (cipher's scope stop). Removal accounting: .35 obsolete (est 4), .39 pending (est 0). Critical evaluation: wave 9 existed only for two small tidies, and half of it rested on an unverified claim, repeated by my explore audit and by QA, that the method had no callers. I should have run git grep before pouring. The identity rule has converged: no blocking or important findings in waves 8 and 9. Recommend phase end once .39 clears."
+}
