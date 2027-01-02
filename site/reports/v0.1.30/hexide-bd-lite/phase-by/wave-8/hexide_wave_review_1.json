@@ -1,0 +1,27 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "conservative",
+  "scope": [
+    "crates/atm",
+    "crates/atm-core",
+    "crates/atm-storage",
+    "crates/atm-storage-rusqlite",
+    "crates/atm-http-runtime",
+    "crates/atm-daemon-bootstrap",
+    "crates/atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "b450c866fe892bdce904e106eb9f570730071acf",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.39",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:48",
+      "summary": "atm-core still enables the windows-sys Win32_System_Threading feature although this wave deleted its only use",
+      "net_line_delta": 0
+    }
+  ],
+  "net_line_delta": 0,
+  "summary": "Wave 8 (wave 7 review fixes + records cherry-pick): 0 blocking, 0 important, 1 minor (unused windows-sys feature)."
+}

@@ -1,0 +1,99 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm",
+    "atm-core",
+    "atm-storage",
+    "atm-storage-rusqlite",
+    "atm-http-runtime",
+    "atm-daemon-bootstrap",
+    "atm-herdr",
+    "scripts/hooks"
+  ],
+  "frozen_head": "b450c866fe892bdce904e106eb9f570730071acf",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.35",
+      "severity": "important",
+      "location": "crates/atm-core/src/service_runtime.rs:432",
+      "summary": "B-1 important atm-core/delivery_policy.rs:450-461: the test probe re-implements the PID-reuse rule, so the reused-pid test never runs the production rule, and with_process_probe has no caller",
+      "net_line_delta": -4,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.39",
+      "severity": "minor",
+      "location": "crates/atm-core/Cargo.toml:48",
+      "summary": "B-1 minor atm-core/Cargo.toml:48: atm-core still enables the windows-sys Win32_System_Threading feature although this wave deleted its only use",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.11",
+      "severity": "important",
+      "location": "docs/plans/phase-by/wave-2.md:45",
+      "summary": "A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a caller that is not the named member, which ADR-071 D1 requires",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": -4,
+  "triage": [
+    {
+      "finding": "atm-phase-by.35",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves9-wave_9.wave-w9_probe_tidy",
+      "reason": "w8_one_rule_each closed with an unmet acceptance item: with_process_probe (service_runtime.rs:432) is neither used nor deleted; delete it, since it has no production caller",
+      "triage_bead": "atm-phase-by.waves8-wave_8.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.39",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves9-wave_9.wave-w9_probe_tidy",
+      "reason": "defect of this phase's deletion (005b4e8b6): atm-core/Cargo.toml:48 still enables Win32_System_Threading with no user; one-line feature removal, grouped with .35 in one bead",
+      "triage_bead": "atm-phase-by.waves8-wave_8.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.11",
+      "call": "fix",
+      "fix_bead": "atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr",
+      "reason": "records fix landed in #2774; the remaining plan-doc lines (docs/plans/phase-by/wave-2.md:45,179,226,230) are assigned to trinity's records branch and cherry-picked per fenix ruling; quality-mgr closes against that commit",
+      "triage_bead": "atm-phase-by.waves8-wave_8.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [
+    {
+      "crate": "w8_one_report",
+      "plan_followed": "yes after two corrections (fallback kept per reversed ruling)",
+      "over_designed": "yes at +19 and +31: test-only wrapper functions (agent_report, enrich_hook_report, hook_report)",
+      "wrong_layer": "no",
+      "missed_in_plan": "no; the detached-child no-walk case was found by the dev and changed my ruling",
+      "action": "message: directed to one enrich function with a value argument and a closure; explore audits at +16 and +31; final +11 accepted (spot-checked)"
+    }
+  ],
+  "limit_changes": [],
+  "wave": {
+    "net_production_delta_approx": 11,
+    "budget_sum": -20,
+    "dev_design_questions": 5
+  },
+  "removal_accounting": [
+    {
+      "finding": "atm-phase-by.35",
+      "crate": "atm-core",
+      "lines_saved": 4,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    },
+    {
+      "finding": "atm-phase-by.39",
+      "crate": "atm-core",
+      "lines_saved": 0,
+      "lines_added_elsewhere": 0,
+      "status": "pending"
+    }
+  ],
+  "summary": "finding|call|fix bead|reason\n.35|fix|w9_probe_tidy (P2)|w8_one_rule_each closed with an unmet acceptance item: with_process_probe neither used nor deleted\n.39|fix|w9_probe_tidy (P2)|unused windows-sys Win32_System_Threading feature left by this phase's deletion\n.11|fix|records bead (trinity)|plan-doc lines still assert caller-mismatch rejection; corrected on the records branch, not narrowed\nDecider: fenix, triage bead atm-phase-by.waves8-wave_8.wave_end-hexide_wave_triage. Wave 8: 2 new findings (.39 and the .35 remainder), plus .11 carried; 3 fix calls, 2 fix beads. Verified closed this wave: .19, .34, .36.\nCritical evaluation (architect): wave 8 was aimed at the duplicated identity rules found by the record review, and the review found no blocking or important new defect, so the rule is now converging. w8_one_report took three budget rounds because I first directed removing the roster fallback without checking the detached-child path; arch-ctm caught it, and I recorded the remaining same-session CLI-to-App limitation on atm-phase-by.38. w8_one_rule_each reported no overrun and I did not audit it; its unmet acceptance item (.35) shows a closed bead is not proof of a delivered acceptance list, and quality-mgr caught it. Wave net production shown is w8_one_report +11 only (audited); w8_one_rule_each (budget -30) was not measured, so the wave row is incomplete. Wave 9 is one easy bead, about -5."
+}
