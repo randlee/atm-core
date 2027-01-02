@@ -23,9 +23,30 @@ struct RestoreExecutionPlan {
     skipped_entries: usize,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+struct RestoreFaults<'a> {
+    fail_inbox_stage: bool,
+    fail_marker_remove: bool,
+    on_inbox_failure: Option<&'a dyn Fn()>,
+}
+
 pub(super) fn restore_team_with_roster_store(
     roster_store: &dyn RosterStore,
     request: RestoreRequest,
+) -> Result<RestoreResult, Error> {
+    restore_team_with_faults(
+        roster_store,
+        request,
+        #[cfg(test)]
+        RestoreFaults::default(),
+    )
+}
+
+fn restore_team_with_faults(
+    roster_store: &dyn RosterStore,
+    request: RestoreRequest,
+    #[cfg(test)] faults: RestoreFaults,
 ) -> Result<RestoreResult, Error> {
     let plan = build_restore_execution_plan(roster_store, &request)?;
 
@@ -69,7 +90,12 @@ pub(super) fn restore_team_with_roster_store(
     }
     let _ownership = lock;
     prepare_restore_workspace(&plan.team_dir, &plan.backup_dir)?;
-    let outcome = match apply_restore_execution_plan(&request, &plan) {
+    let outcome = match apply_restore_execution_plan(
+        &request,
+        &plan,
+        #[cfg(test)]
+        faults,
+    ) {
         Ok(outcome) => outcome,
         Err(error) => return restore_with_cleanup_failure(&request.team, &plan.team_dir, error),
     };
@@ -80,7 +106,12 @@ pub(super) fn restore_team_with_roster_store(
         }
     }
 
-    let marker_cleanup_error = clear_restore_marker(&plan.team_dir).err();
+    let marker_cleanup_error = clear_restore_marker(
+        &plan.team_dir,
+        #[cfg(test)]
+        faults,
+    )
+    .err();
     cleanup_restore_workspace(&plan.team_dir)?;
     if let Some(error) = marker_cleanup_error {
         warn!(
@@ -171,8 +202,15 @@ fn build_restore_dry_run(
 fn apply_restore_execution_plan(
     request: &RestoreRequest,
     plan: &RestoreExecutionPlan,
+    #[cfg(test)] faults: RestoreFaults,
 ) -> Result<RestoreOutcome, Error> {
-    apply_restored_inboxes(&plan.team_dir, &plan.backup_dir, &plan.inboxes_to_restore)?;
+    apply_restored_inboxes(
+        &plan.team_dir,
+        &plan.backup_dir,
+        &plan.inboxes_to_restore,
+        #[cfg(test)]
+        faults,
+    )?;
 
     let tasks_dir = super::filesystem::tasks_dir_from_home(&request.home_dir, &request.team)?;
     let mut skipped_entries = plan.skipped_entries;
@@ -436,10 +474,11 @@ pub(super) fn cleanup_restore_workspace(team_dir: &Path) -> Result<(), Error> {
     })
 }
 
-pub(super) fn apply_restored_inboxes(
+fn apply_restored_inboxes(
     team_dir: &Path,
     backup_dir: &Path,
     inboxes_to_restore: &[String],
+    #[cfg(test)] faults: RestoreFaults,
 ) -> Result<(), Error> {
     let inboxes_dir = team_dir.join("inboxes");
     fs::create_dir_all(&inboxes_dir).map_err(|error| {
@@ -459,7 +498,10 @@ pub(super) fn apply_restored_inboxes(
         let from = backup_dir.join("inboxes").join(inbox_name);
         let staged = inbox_staging_dir.join(inbox_name);
         #[cfg(test)]
-        if std::env::var_os("ATM_TEST_FAIL_RESTORE_INBOX_STAGE").is_some() {
+        if faults.fail_inbox_stage {
+            if let Some(on_failure) = faults.on_inbox_failure {
+                on_failure();
+            }
             return Err(atm_error::atm_mailbox_write_failed(format!(
                 "forced inbox staging failure for {}",
                 staged.display()
@@ -504,14 +546,14 @@ fn write_restore_marker(team_dir: &Path, backup_dir: &Path) -> Result<(), Error>
     )
 }
 
-pub(super) fn clear_restore_marker(team_dir: &Path) -> Result<(), Error> {
+fn clear_restore_marker(team_dir: &Path, #[cfg(test)] faults: RestoreFaults) -> Result<(), Error> {
     let marker = restore_marker_path(team_dir);
     if !marker.exists() {
         return Ok(());
     }
 
     #[cfg(test)]
-    if std::env::var_os("ATM_TEST_FAIL_RESTORE_MARKER_REMOVE").is_some() {
+    if faults.fail_marker_remove {
         return Err(atm_error::atm_file_policy_rejected(format!(
             "failed to remove restore marker {}: forced test failure",
             marker.display()
@@ -539,8 +581,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        clear_restore_marker, prepare_restore_workspace, recompute_highwatermark,
-        restore_marker_path, restore_staging_dir, restore_task_bucket,
+        RestoreFaults, clear_restore_marker, prepare_restore_workspace, recompute_highwatermark,
+        restore_marker_path, restore_staging_dir, restore_task_bucket, restore_team_with_faults,
         restore_team_with_roster_store,
     };
     use crate::boundary::{RosterEntry, RosterHarness, RosterMemberKind};
@@ -763,7 +805,9 @@ mod tests {
             serde_json::to_value(dry_run).expect("serialize")["skipped_entries"],
             2
         );
-        let outcome = super::apply_restore_execution_plan(&request, &plan).expect("restore");
+        let outcome =
+            super::apply_restore_execution_plan(&request, &plan, RestoreFaults::default())
+                .expect("restore");
         assert_eq!(
             serde_json::to_value(outcome).expect("serialize")["skipped_entries"],
             2
@@ -1107,7 +1151,80 @@ mod tests {
     }
 
     #[test]
-    #[serial(team_config_write_env)]
+    fn injected_inbox_failure_is_isolated_from_an_overlapping_restore() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = tempdir().expect("temporary home");
+        let store = RecordingRosterStore::default();
+        store.seed_team(
+            TEST_TEAM,
+            vec![
+                roster_member(TEST_TEAM, ROLE_TEAM_LEAD),
+                roster_member(TEST_TEAM, TEST_SENDER),
+            ],
+        );
+        let fault_home = root.path().join("fault-home");
+        let normal_home = root.path().join("normal-home");
+        let backup = root.path().join("backup");
+        write_inbox(
+            &backup.join("inboxes").join(format!("{TEST_SENDER}.json")),
+            "restored",
+        );
+        let request = |home: &Path| RestoreRequest {
+            home_dir: home.to_path_buf(),
+            team: TEST_TEAM.parse().expect("team"),
+            from: Some(backup.clone()),
+            dry_run: false,
+        };
+        let (started_tx, started_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let fault_request = request(&fault_home);
+        std::thread::scope(|scope| {
+            let store_ref = &store;
+            let faulty = scope.spawn(move || {
+                let pause = || {
+                    started_tx.send(()).expect("announce injected fault");
+                    release_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("release injected fault");
+                };
+                restore_team_with_faults(
+                    store_ref,
+                    fault_request,
+                    RestoreFaults {
+                        fail_inbox_stage: true,
+                        on_inbox_failure: Some(&pause),
+                        ..RestoreFaults::default()
+                    },
+                )
+            });
+            started_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("fault reached staging");
+            let normal = restore_team_with_roster_store(&store, request(&normal_home));
+            release_tx.send(()).expect("release faulty restore");
+            let failure = faulty
+                .join()
+                .expect("faulty restore thread")
+                .expect_err("injected failure");
+            assert!(failure.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
+            assert!(matches!(
+                normal.expect("normal restore succeeds"),
+                RestoreResult::Applied(_)
+            ));
+            assert!(
+                normal_home
+                    .join(".claude/teams")
+                    .join(TEST_TEAM)
+                    .join("inboxes")
+                    .join(format!("{TEST_SENDER}.json"))
+                    .is_file()
+            );
+        });
+    }
+
+    #[test]
     fn restore_team_treats_marker_cleanup_failure_as_warning_only() {
         let tempdir = tempdir().expect("tempdir");
         let roster_store = RecordingRosterStore::default();
@@ -1137,17 +1254,19 @@ mod tests {
             "restored worker inbox",
         );
 
-        let result = with_env_var_serial("ATM_TEST_FAIL_RESTORE_MARKER_REMOVE", "1", || {
-            restore_team_with_roster_store(
-                &roster_store,
-                RestoreRequest {
-                    home_dir: tempdir.path().to_path_buf(),
-                    team: TEST_TEAM.parse().expect("team"),
-                    from: Some(backup_dir.clone()),
-                    dry_run: false,
-                },
-            )
-        });
+        let result = restore_team_with_faults(
+            &roster_store,
+            RestoreRequest {
+                home_dir: tempdir.path().to_path_buf(),
+                team: TEST_TEAM.parse().expect("team"),
+                from: Some(backup_dir.clone()),
+                dry_run: false,
+            },
+            RestoreFaults {
+                fail_marker_remove: true,
+                ..RestoreFaults::default()
+            },
+        );
 
         assert!(
             result.is_ok(),
@@ -1164,7 +1283,6 @@ mod tests {
     }
 
     #[test]
-    #[serial(team_config_write_env)]
     fn restore_team_cleans_staging_and_preserves_live_config_on_inbox_stage_failure() {
         let tempdir = tempdir().expect("tempdir");
         let roster_store = RecordingRosterStore::default();
@@ -1195,17 +1313,19 @@ mod tests {
             "restored worker inbox",
         );
 
-        let result = with_env_var_serial("ATM_TEST_FAIL_RESTORE_INBOX_STAGE", "1", || {
-            restore_team_with_roster_store(
-                &roster_store,
-                RestoreRequest {
-                    home_dir: tempdir.path().to_path_buf(),
-                    team: TEST_TEAM.parse().expect("team"),
-                    from: Some(backup_dir.clone()),
-                    dry_run: false,
-                },
-            )
-        });
+        let result = restore_team_with_faults(
+            &roster_store,
+            RestoreRequest {
+                home_dir: tempdir.path().to_path_buf(),
+                team: TEST_TEAM.parse().expect("team"),
+                from: Some(backup_dir.clone()),
+                dry_run: false,
+            },
+            RestoreFaults {
+                fail_inbox_stage: true,
+                ..RestoreFaults::default()
+            },
+        );
 
         let error = result.expect_err("restore should fail on injected inbox stage error");
         assert!(error.is(atm_error::ATM_MAILBOX_WRITE_FAILED));
@@ -1358,6 +1478,7 @@ mod tests {
         let team_dir = tempdir.path().join(".claude").join("teams").join(TEST_TEAM);
         fs::create_dir_all(&team_dir).expect("team dir");
 
-        clear_restore_marker(&team_dir).expect("missing marker should be ok");
+        clear_restore_marker(&team_dir, RestoreFaults::default())
+            .expect("missing marker should be ok");
     }
 }

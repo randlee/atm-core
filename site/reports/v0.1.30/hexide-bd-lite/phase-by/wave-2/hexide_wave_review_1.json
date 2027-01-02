@@ -1,0 +1,66 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "conservative",
+  "scope": [
+    "emitters are constructed and selected only in atm-daemon-bootstrap; no new sideways crate dependency seen in production code",
+    "direct delivery falls back only on errors classed as proven no-handoff",
+    "save_roster preserves the stored harness session, and save and registration are serialised per team",
+    "the two global switches are independent and default on",
+    "no new production poll loop or fixed sleep seen",
+    "not reviewed: .sc/hexide/context.md and exception.yaml; code-growth guideline and growth check; wave 1 changes (f32c390317..a756da110); full contents of changed files; build, tests and lint; extensibility changes (list C)"
+  ],
+  "frozen_head": "efa1838aa4f124dc6f32eabafd8775726877832f",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.11",
+      "severity": "important",
+      "location": "atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50",
+      "summary": "A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a caller that is not the named member, which ADR-071 D1 requires",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.12",
+      "severity": "important",
+      "location": "atm/commands/doctor.rs:207-219",
+      "summary": "A-2 important atm/commands/doctor.rs:207-219: doctor reads [codex] binary_path from .atm.toml under ATM_HOME while the daemon reads it under the user HOME",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.13",
+      "severity": "minor",
+      "location": "atm-http-runtime/herdr_queue_wake.rs:16-19",
+      "summary": "A-3 minor atm-http-runtime/herdr_queue_wake.rs:16-19: a hand-kept list of possible-handoff error codes restates the OUTCOME_UNKNOWN error class",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.14",
+      "severity": "important",
+      "location": "atm-core/delivery_policy.rs:27-32",
+      "summary": "B-1 important atm-core/delivery_policy.rs:27-32: the <pid>.sock socket naming rule is written three times in three crates, with different checks",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.15",
+      "severity": "minor",
+      "location": "atm/commands/doctor.rs:130-141",
+      "summary": "B-2 minor atm/commands/doctor.rs:130-141: the block that promotes a local doctor finding into the daemon report was copied",
+      "net_line_delta": 0,
+      "outcome": "open"
+    },
+    {
+      "id": "atm-phase-by.16",
+      "severity": "minor",
+      "location": "atm/commands/register.rs:44-51,134-138",
+      "summary": "B-3 minor atm/commands/register.rs:44-51,134-138: register carries two parameters no production caller uses",
+      "net_line_delta": 0,
+      "outcome": "open"
+    }
+  ],
+  "net_line_delta": -31,
+  "summary": "6 findings; 31 lines removable"
+}

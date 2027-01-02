@@ -1,0 +1,36 @@
+{
+  "reviewer": "hexide-bd-reviewer",
+  "mode": "normal",
+  "scope": [
+    "message_handler decode collapsed to one exhaustive match, no _ arm, no expect",
+    "parse_header and cached_transport deduplicated",
+    "selected_write_transport identity fn removed",
+    "mark_not_ready centralized in HttpRuntime::start",
+    "ReadLaneError classified by typed downcast with wire-code test",
+    "peer pool idle eviction is expiry-timer plus wake, no fixed sweep",
+    "crate net diff 509+/589-",
+    "not reviewed: [{\"what\":\".sc/hexide/context.md and exception.yaml\",\"why\":\"absent in worktree and main repo; no exceptions applied\"},{\"what\":\"storage_and_nudge_router.rs (7178 lines), hook_registry_routes.rs, hook_actions.rs reduce targets\",\"why\":\"read-only diff review only; no evidenced excess found in changed hunks, file-wide reduction not assessed\"},{\"what\":\"build, clippy, tests\",\"why\":\"builds_allowed false\"}]"
+  ],
+  "frozen_head": "c9c2a38ad",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.waves-wave_1.1",
+      "severity": "minor",
+      "location": "atm-http-runtime/src/herdr_queue_wake.rs:157-160",
+      "summary": "B-1 minor atm-http-runtime/src/herdr_queue_wake.rs:157-160: fixed 5s poll loop (default 14)",
+      "net_line_delta": 0,
+      "outcome": "decision"
+    },
+    {
+      "id": "atm-phase-by.waves-wave_1.2",
+      "severity": "minor",
+      "location": "atm-http-runtime/src/unix_socket.rs:477",
+      "summary": "B-2 minor atm-http-runtime/src/unix_socket.rs:477: sleep backoff retry in liveness probe (default 14)",
+      "net_line_delta": 0,
+      "outcome": "declined"
+    }
+  ],
+  "net_line_delta": -0,
+  "summary": "2 findings; 0 lines removable"
+}

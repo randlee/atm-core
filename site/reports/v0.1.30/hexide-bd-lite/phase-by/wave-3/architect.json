@@ -1,0 +1,89 @@
+{
+  "reviewer": "hexide-bd-architect",
+  "mode": "triage",
+  "scope": [
+    "atm",
+    "atm-core",
+    "atm-storage",
+    "atm-http-runtime",
+    "atm-daemon-bootstrap"
+  ],
+  "frozen_head": "1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35",
+  "crates": [],
+  "findings": [
+    {
+      "id": "atm-phase-by.17",
+      "severity": "minor",
+      "location": "crates/atm/src/commands/doctor.rs:212",
+      "summary": "CLI and daemon each read user-home .atm.toml direct-session config",
+      "net_line_delta": -4,
+      "outcome": "deferred"
+    },
+    {
+      "id": "atm-phase-by.18",
+      "severity": "minor",
+      "location": "crates/atm/src/commands/register.rs:108",
+      "summary": "RegisterCommand::run keeps an unused observability argument",
+      "net_line_delta": -1,
+      "outcome": "deferred"
+    }
+  ],
+  "net_line_delta": -5,
+  "triage": [
+    {
+      "finding": "atm-phase-by.17",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "no defect after .12; -4 consolidation; last wave; phase-bz-carry",
+      "triage_bead": "atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage"
+    },
+    {
+      "finding": "atm-phase-by.18",
+      "call": "decision",
+      "fix_bead": "",
+      "reason": "unused param left by .16; -1; phase-bz-carry",
+      "triage_bead": "atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage"
+    }
+  ],
+  "overages": [],
+  "limit_changes": [
+    {
+      "crate": "fix_w2_findings",
+      "from": -27,
+      "to": -13,
+      "reason": "reviewer estimate optimistic; rule (a)"
+    }
+  ],
+  "wave": {
+    "net_production_delta_approx": -13,
+    "budget_sum": -27,
+    "dev_design_questions": 1
+  },
+  "removal_accounting": [
+    {
+      "crate": "atm",
+      "estimated": 19,
+      "landed": 8,
+      "kept": 0,
+      "obsolete": 0,
+      "pending": 5
+    },
+    {
+      "crate": "atm-core",
+      "estimated": 13,
+      "landed": 1,
+      "kept": 0,
+      "obsolete": 0,
+      "pending": 0
+    },
+    {
+      "crate": "atm-http-runtime",
+      "estimated": 4,
+      "landed": 4,
+      "kept": 0,
+      "obsolete": 0,
+      "pending": 0
+    }
+  ],
+  "summary": "Wave 3 triage (atm-phase-by.waves3-wave_3.wave_end-hexide_wave_triage), frozen head 1785d4dc9e9d49fbdc86ef5d285ac29398a4ca35. Decider: fenix, triage bead as named.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-by.17 | decision | - | No defect after .12 (both readers use user-HOME .atm.toml); shared loader saves ~4 lines; last wave, carried to phase bz (phase-bz-carry) |\n| atm-phase-by.18 | decision | - | register.rs:108 unused _observability left after .16; -1 line; carried to phase bz with .17 |\n\nCounts this wave: 2 findings triaged, 0 fix calls. Phase (waves 2-3): wave-2 findings .12-.16 landed in one bead (5 findings per fix bead), .11 in the records bead. quality-mgr: 0 findings, just lint and just test pass, .12-.16 verified fixed.\n\nWave row: net production delta -13 (production-only count of the fix diff) against line_budget sum -27 (approved -13). Design questions: 1 (.12 test seam).\n\nRemoval accounting (phase bz carries the pending rows): landed .12 -3 (defect fix added lines), .13 4, .14 1, .15 3, .16 8 = 13 net; pending .17 4, .18 1.\n\nCritical evaluation: the wave did what it was poured for; both new findings are small follow-ons to the fix itself, not defects, and opening a wave 4 for 5 lines would be churn. Phase is ready for phase-end; the records bead stays open on atm-phase-by.1."
+}

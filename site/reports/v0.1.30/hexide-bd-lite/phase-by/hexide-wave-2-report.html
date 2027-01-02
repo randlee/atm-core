@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>phase-by wave 2 hexide-review report</title>
+  <style type="text/css">
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; padding: 24px; color: #1f2937; background: #ffffff; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) { body { background: #0b1220; color: #e5e7eb; } .section { background: #111827; border-color: #1f2937; } th, td { border-color: #1f2937 !important; } thead th, code { background: #1f2937; } a { color: #93c5fd; } }
+    header { border-bottom: 1px solid #e5e7eb; padding-bottom: 16px; margin-bottom: 20px; }
+    .subtitle, .fragment-source { color: #6b7280; }
+    .status { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.8em; border: 1px solid transparent; }
+    .status-info { color: #1e40af; background: #dbeafe; border-color: #3b82f6; }
+    .status-fail { color: #991b1b; background: #fee2e2; border-color: #ef4444; }
+    .section { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .section-head { display: flex; justify-content: space-between; gap: 12px; }
+    .section-head h2 { margin: 0; font-size: 1.15rem; }
+    .section-summary { font-style: italic; }
+    .icon-button { width: 30px; height: 30px; border-radius: 999px; border: 1px solid #cbd5e1; background: transparent; color: inherit; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; display: block; overflow-x: auto; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; vertical-align: top; font-size: 0.9rem; }
+    code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    .finding { border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; min-width: 180px; color: #6b7280; font-size: 0.85rem; }
+    .big { font-size: 1.6rem; font-weight: 700; color: inherit; }
+    td.over { color: #991b1b; font-weight: 700; }
+    .bar-dev { fill: #3b82f6; background: #3b82f6; } .bar-fix { fill: #f59e0b; background: #f59e0b; } .bar-review { fill: #8b5cf6; background: #8b5cf6; }
+    .bar-qa { fill: #10b981; background: #10b981; } .bar-triage { fill: #ef4444; background: #ef4444; } .bar-land { fill: #6b7280; background: #6b7280; } .bar-decision { fill: #ec4899; background: #ec4899; }
+    .legend span { color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 0.75rem; margin-right: 4px; }
+  </style>
+</head>
+<body>
+<!-- atm-nav:start --><nav class="atm-nav" style="font:14px system-ui,sans-serif;line-height:1.6;padding:.45rem 1rem;margin:0 0 .5rem;background:#f3f5f7;border-bottom:1px solid #d5d9de;color:#333"><a href="../../../../">ATM</a> › <a href="../../../">Reports</a> › <span>v0.1.30</span> › <span>hexide-bd-lite</span> › <span>phase-by</span></nav><!-- atm-nav:end -->
+  <header>
+    <h1>phase-by wave 2 hexide-review report</h1>
+  </header>
+  <table>
+    <thead><tr><th scope="col">Panel</th><th scope="col">Findings / rulings</th><th scope="col">Fixed</th><th scope="col">Declined</th><th scope="col">Duplicate</th><th scope="col">Decision</th><th scope="col">Open</th><th scope="col">Fix beads</th><th scope="col">Net line delta</th><th scope="col">Crates over limit</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="#panel-001">wave-2 hexide-bd-reviewer</a></th><td>6</td><td>0</td><td>0</td><td>0</td><td>0</td><td>6</td><td></td><td>-31</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-002">wave-2 quality-mgr</a></th><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td>0</td><td></td></tr>
+      <tr><th scope="row"><a href="#panel-003">wave-2 hexide-bd-architect</a></th><td>6</td><td>0</td><td>0</td><td>0</td><td>0</td><td>6</td><td>2</td><td>-31</td><td></td></tr>
+    </tbody>
+  </table>
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-001">
+  <div class="section-head">
+    <h2>hexide-bd-reviewer <span class="status status-info">conservative</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-reviewer&quot;,&quot;mode&quot;:&quot;conservative&quot;,&quot;scope&quot;:[&quot;emitters are constructed and selected only in atm-daemon-bootstrap; no new sideways crate dependency seen in production code&quot;,&quot;direct delivery falls back only on errors classed as proven no-handoff&quot;,&quot;save_roster preserves the stored harness session, and save and registration are serialised per team&quot;,&quot;the two global switches are independent and default on&quot;,&quot;no new production poll loop or fixed sleep seen&quot;,&quot;not reviewed: .sc/hexide/context.md and exception.yaml; code-growth guideline and growth check; wave 1 changes (f32c390317..a756da110); full contents of changed files; build, tests and lint; extensibility changes (list C)&quot;],&quot;frozen_head&quot;:&quot;efa1838aa4f124dc6f32eabafd8775726877832f&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-by.11&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50&quot;,&quot;summary&quot;:&quot;A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a caller that is not the named member, which ADR-071 D1 requires&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.12&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;atm/commands/doctor.rs:207-219&quot;,&quot;summary&quot;:&quot;A-2 important atm/commands/doctor.rs:207-219: doctor reads [codex] binary_path from .atm.toml under ATM_HOME while the daemon reads it under the user HOME&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.13&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;atm-http-runtime/herdr_queue_wake.rs:16-19&quot;,&quot;summary&quot;:&quot;A-3 minor atm-http-runtime/herdr_queue_wake.rs:16-19: a hand-kept list of possible-handoff error codes restates the OUTCOME_UNKNOWN error class&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.14&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;atm-core/delivery_policy.rs:27-32&quot;,&quot;summary&quot;:&quot;B-1 important atm-core/delivery_policy.rs:27-32: the &lt;pid&gt;.sock socket naming rule is written three times in three crates, with different checks&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.15&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;atm/commands/doctor.rs:130-141&quot;,&quot;summary&quot;:&quot;B-2 minor atm/commands/doctor.rs:130-141: the block that promotes a local doctor finding into the daemon report was copied&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.16&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;atm/commands/register.rs:44-51,134-138&quot;,&quot;summary&quot;:&quot;B-3 minor atm/commands/register.rs:44-51,134-138: register carries two parameters no production caller uses&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-31,&quot;summary&quot;:&quot;6 findings; 31 lines removable&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>efa1838aa4f124dc6f32eabafd8775726877832f</code> · scope emitters are constructed and selected only in atm-daemon-bootstrap; no new sideways crate dependency seen in production code, direct delivery falls back only on errors classed as proven no-handoff, save_roster preserves the stored harness session, and save and registration are serialised per team, the two global switches are independent and default on, no new production poll loop or fixed sleep seen, not reviewed: .sc/hexide/context.md and exception.yaml; code-growth guideline and growth check; wave 1 changes (f32c390317..a756da110); full contents of changed files; build, tests and lint; extensibility changes (list C) · net line delta -31</p>
+  <p class="section-summary">6 findings; 31 lines removable</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.11</th><td>important</td><td><code>atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50</code></td><td>A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a caller that is not the named member, which ADR-071 D1 requires</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.12</th><td>important</td><td><code>atm/commands/doctor.rs:207-219</code></td><td>A-2 important atm/commands/doctor.rs:207-219: doctor reads [codex] binary_path from .atm.toml under ATM_HOME while the daemon reads it under the user HOME</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.13</th><td>minor</td><td><code>atm-http-runtime/herdr_queue_wake.rs:16-19</code></td><td>A-3 minor atm-http-runtime/herdr_queue_wake.rs:16-19: a hand-kept list of possible-handoff error codes restates the OUTCOME_UNKNOWN error class</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.14</th><td>important</td><td><code>atm-core/delivery_policy.rs:27-32</code></td><td>B-1 important atm-core/delivery_policy.rs:27-32: the &lt;pid&gt;.sock socket naming rule is written three times in three crates, with different checks</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.15</th><td>minor</td><td><code>atm/commands/doctor.rs:130-141</code></td><td>B-2 minor atm/commands/doctor.rs:130-141: the block that promotes a local doctor finding into the daemon report was copied</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.16</th><td>minor</td><td><code>atm/commands/register.rs:44-51,134-138</code></td><td>B-3 minor atm/commands/register.rs:44-51,134-138: register carries two parameters no production caller uses</td><td>0</td><td>open</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-002">
+  <div class="section-head">
+    <h2>quality-mgr <span class="status status-info">quality</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;quality-mgr&quot;,&quot;mode&quot;:&quot;quality&quot;,&quot;scope&quot;:[&quot;Wave 2: assigned task completion, tests, lint, changed test determinism, CLI feature and governed-interface checks&quot;,&quot;sc-lint production totals: atm 10402, atm-core 23620, atm-daemon-bootstrap 6821, atm-http-runtime 12681, atm-storage 7647, atm-storage-rusqlite 16271; crate-wide limits not configured (1000 is a per-file limit)&quot;],&quot;frozen_head&quot;:&quot;efa1838aa4f124dc6f32eabafd8775726877832f&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[],&quot;net_line_delta&quot;:0,&quot;summary&quot;:&quot;Rust QA: 0 findings; fmt, all-features clippy, full workspace tests and 39 lint steps pass. Flaky-test QA: 0 findings, static review. Schema focused check: no unapproved breaking change identified; old-database compatibility verified only by SQL fixture, not a previous binary. Planned ADR-061 version records and other requirements updates are already tracked by open recordsjev-w2_records_req_adr, blocked on atm-phase-by.1. Req QA traced principal CLI acceptance paths but did not finish its full checklist; native Windows was not independently tested. No full requirements or schema signoff claimed.&quot;}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>efa1838aa4f124dc6f32eabafd8775726877832f</code> · scope Wave 2: assigned task completion, tests, lint, changed test determinism, CLI feature and governed-interface checks, sc-lint production totals: atm 10402, atm-core 23620, atm-daemon-bootstrap 6821, atm-http-runtime 12681, atm-storage 7647, atm-storage-rusqlite 16271; crate-wide limits not configured (1000 is a per-file limit) · net line delta 0</p>
+  <p class="section-summary">Rust QA: 0 findings; fmt, all-features clippy, full workspace tests and 39 lint steps pass. Flaky-test QA: 0 findings, static review. Schema focused check: no unapproved breaking change identified; old-database compatibility verified only by SQL fixture, not a previous binary. Planned ADR-061 version records and other requirements updates are already tracked by open recordsjev-w2_records_req_adr, blocked on atm-phase-by.1. Req QA traced principal CLI acceptance paths but did not finish its full checklist; native Windows was not independently tested. No full requirements or schema signoff claimed.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><td colspan="6">No findings.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section xmlns="http://www.w3.org/1999/xhtml" class="section" id="panel-003">
+  <div class="section-head">
+    <h2>hexide-bd-architect <span class="status status-info">triage</span></h2>
+    <div class="section-actions"><button type="button" class="icon-button" title="Copy JSON" data-copy-text="{&quot;reviewer&quot;:&quot;hexide-bd-architect&quot;,&quot;mode&quot;:&quot;triage&quot;,&quot;scope&quot;:[&quot;atm&quot;,&quot;atm-core&quot;,&quot;atm-http-runtime&quot;,&quot;atm-daemon-bootstrap&quot;,&quot;atm-storage&quot;,&quot;docs&quot;],&quot;frozen_head&quot;:&quot;efa1838aa4f124dc6f32eabafd8775726877832f&quot;,&quot;crates&quot;:[],&quot;findings&quot;:[{&quot;id&quot;:&quot;atm-phase-by.11&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;session&quot;,&quot;summary&quot;:&quot;A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a ca&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.12&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;doctor&quot;,&quot;summary&quot;:&quot;A-2 important atm/commands/doctor.rs:207-219: doctor reads [codex] binary_path from .atm.toml under ATM_HOME while the d&quot;,&quot;net_line_delta&quot;:0,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.13&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;a&quot;,&quot;summary&quot;:&quot;A-3 minor atm-http-runtime/herdr_queue_wake.rs:16-19: a hand-kept list of possible-handoff error codes restates the OUTC&quot;,&quot;net_line_delta&quot;:-4,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.14&quot;,&quot;severity&quot;:&quot;important&quot;,&quot;location&quot;:&quot;the&quot;,&quot;summary&quot;:&quot;B-1 important atm-core/delivery_policy.rs:27-32: the &lt;pid&gt;.sock socket naming rule is written three times in three crate&quot;,&quot;net_line_delta&quot;:-13,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.15&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;the&quot;,&quot;summary&quot;:&quot;B-2 minor atm/commands/doctor.rs:130-141: the block that promotes a local doctor finding into the daemon report was copi&quot;,&quot;net_line_delta&quot;:-8,&quot;outcome&quot;:&quot;open&quot;},{&quot;id&quot;:&quot;atm-phase-by.16&quot;,&quot;severity&quot;:&quot;minor&quot;,&quot;location&quot;:&quot;register&quot;,&quot;summary&quot;:&quot;B-3 minor atm/commands/register.rs:44-51,134-138: register carries two parameters no production caller uses&quot;,&quot;net_line_delta&quot;:-6,&quot;outcome&quot;:&quot;open&quot;}],&quot;net_line_delta&quot;:-31,&quot;triage&quot;:[{&quot;finding&quot;:&quot;atm-phase-by.11&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr&quot;,&quot;reason&quot;:&quot;Code matches the recorded ruling (caller check dropped: local ingress carries no caller identity; session_register.rs:39-50 narrowed to local ingress + alias-aware membership). The stale claim is in ADR-071 D1/D5, wave-2.md and openapi wording; removed by the records bead, which waits on atm-phase-by.1.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.12&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)&quot;,&quot;reason&quot;:&quot;Real defect in this phase: doctor.rs:207-219 reads .atm.toml under ATM_HOME while direct_session_config.rs reads user HOME; with ATM_HOME set doctor reports the wrong codex binary (ADR-071 D4 one source).&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.13&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)&quot;,&quot;reason&quot;:&quot;Real defect risk in this phase: herdr_queue_wake.rs:16-19 hand list restates OUTCOME_UNKNOWN; a new unknown-outcome code would be released and re-sent (duplicate delivery). Classify by error class.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.14&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)&quot;,&quot;reason&quot;:&quot;Phase code copied the &lt;pid&gt;.sock rule three times (delivery_policy.rs:31, session_register.rs:20, direct_session_emitters.rs:149) with differing checks; one function beside HarnessSessionRegistration (roster.rs).&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.15&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)&quot;,&quot;reason&quot;:&quot;Phase code copied the finding-promotion block in doctor.rs:113-141; one helper.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage&quot;},{&quot;finding&quot;:&quot;atm-phase-by.16&quot;,&quot;call&quot;:&quot;fix&quot;,&quot;fix_bead&quot;:&quot;pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)&quot;,&quot;reason&quot;:&quot;register.rs:44-51 override_value has no production caller (no flag); my earlier precedence ruling over-specified it. Drop it and the unused _observability param at 134-138.&quot;,&quot;triage_bead&quot;:&quot;atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage&quot;}],&quot;overages&quot;:[],&quot;limit_changes&quot;:[{&quot;crate&quot;:&quot;atm (w2_cli)&quot;,&quot;from&quot;:210,&quot;to&quot;:290,&quot;reason&quot;:&quot;+40 settings reader ruling, rest from mid-sprint rulings (typed daemon-unavailable, no auto-start, doctor probe); rule (a)&quot;},{&quot;crate&quot;:&quot;atm-storage (w2_contract_storage)&quot;,&quot;from&quot;:140,&quot;to&quot;:185,&quot;reason&quot;:&quot;rule (a)&quot;},{&quot;crate&quot;:&quot;atm-core (w2_contract_core)&quot;,&quot;from&quot;:240,&quot;to&quot;:275,&quot;reason&quot;:&quot;rule (a)&quot;},{&quot;crate&quot;:&quot;atm-daemon-bootstrap (w2_bootstrap)&quot;,&quot;from&quot;:450,&quot;to&quot;:650,&quot;reason&quot;:&quot;rule (a)&quot;},{&quot;crate&quot;:&quot;atm-http-runtime (w2_http)&quot;,&quot;from&quot;:150,&quot;to&quot;:170,&quot;reason&quot;:&quot;rule (a)&quot;},{&quot;crate&quot;:&quot;atm-daemon-bootstrap (e2efix)&quot;,&quot;from&quot;:150,&quot;to&quot;:215,&quot;reason&quot;:&quot;rule (a)&quot;}],&quot;wave&quot;:{&quot;net_production_delta_approx&quot;:null,&quot;budget_sum_planned&quot;:1160,&quot;budget_sum_approved&quot;:1848,&quot;dev_design_questions&quot;:11},&quot;summary&quot;:&quot;Wave 2 triage (atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage), frozen head efa1838aa4f124dc6f32eabafd8775726877832f. Decider for every finding: fenix, triage bead atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage.\n\n| finding | call | fix bead | reason |\n|---|---|---|---|\n| atm-phase-by.11 | fix | atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr | Code follows the recorded ruling (no caller identity on local ingress); the stale caller-mismatch claim in ADR-071 D1/D5, wave-2.md and openapi is removed by the records bead, blocked on atm-phase-by.1 |\n| atm-phase-by.12 | fix | wave 3 w2fix (pending Rand OK) | doctor.rs:207-219 reads .atm.toml under ATM_HOME, daemon reads user HOME; wrong codex probe with ATM_HOME set |\n| atm-phase-by.13 | fix | wave 3 w2fix (pending Rand OK) | herdr_queue_wake.rs:16-19 hand list restates OUTCOME_UNKNOWN; a new unknown-outcome code would be re-sent |\n| atm-phase-by.14 | fix | wave 3 w2fix (pending Rand OK) | &lt;pid&gt;.sock rule copied in three crates with differing checks; one function in atm-storage roster.rs |\n| atm-phase-by.15 | fix | wave 3 w2fix (pending Rand OK) | doctor.rs:113-141 finding-promotion block copied; one helper |\n| atm-phase-by.16 | fix | wave 3 w2fix (pending Rand OK) | register.rs override_value and _observability have no production caller |\n\nCounts: 6 findings triaged (quality-mgr filed 0), 6 fix calls, 2 distinct fix targets (records bead: 1; w2fix: 5). No 1:1 discrepancy.\n\nCritical evaluation: the conservative review found two real defects (.12 config source, .13 duplicate-delivery risk) and three copies this phase introduced (.14-.16, about -27 lines). All five share one small grouped fix. Wave 2 is the last planned wave, so the fix bead is not poured: a wave beyond the plan needs Rand&#x27;s OK, asked in the close report. Budgets: every wave-2 overrun was rule (a), a planning gap; approved total 1848 against 1160 planned (plus 0 for test-only fixes), so the plan under-estimated the integration by about 60%. The net production delta was not measured exactly (inline #[cfg(test)] blocks make a numstat count wrong), so it is null, not estimated. Req QA did not finish its checklist and native Windows was not tested; both are reported by quality-mgr, not resolved here. Removal accounting: 31 lines estimated across .13-.16, all pending.&quot;,&quot;removal_accounting&quot;:[{&quot;crate&quot;:&quot;atm&quot;,&quot;estimated&quot;:14,&quot;landed&quot;:0,&quot;kept&quot;:0,&quot;obsolete&quot;:0,&quot;pending&quot;:14},{&quot;crate&quot;:&quot;atm-core&quot;,&quot;estimated&quot;:13,&quot;landed&quot;:0,&quot;kept&quot;:0,&quot;obsolete&quot;:0,&quot;pending&quot;:13},{&quot;crate&quot;:&quot;atm-http-runtime&quot;,&quot;estimated&quot;:4,&quot;landed&quot;:0,&quot;kept&quot;:0,&quot;obsolete&quot;:0,&quot;pending&quot;:4}]}">{}</button></div>
+  </div>
+  <p class="fragment-source">Head <code>efa1838aa4f124dc6f32eabafd8775726877832f</code> · scope atm, atm-core, atm-http-runtime, atm-daemon-bootstrap, atm-storage, docs · net line delta -31</p>
+  <p class="section-summary">Wave 2 triage (atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage), frozen head efa1838aa4f124dc6f32eabafd8775726877832f. Decider for every finding: fenix, triage bead atm-phase-by.waves-wave_2.wave_end-hexide_wave_triage.
+
+| finding | call | fix bead | reason |
+|---|---|---|---|
+| atm-phase-by.11 | fix | atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr | Code follows the recorded ruling (no caller identity on local ingress); the stale caller-mismatch claim in ADR-071 D1/D5, wave-2.md and openapi is removed by the records bead, blocked on atm-phase-by.1 |
+| atm-phase-by.12 | fix | wave 3 w2fix (pending Rand OK) | doctor.rs:207-219 reads .atm.toml under ATM_HOME, daemon reads user HOME; wrong codex probe with ATM_HOME set |
+| atm-phase-by.13 | fix | wave 3 w2fix (pending Rand OK) | herdr_queue_wake.rs:16-19 hand list restates OUTCOME_UNKNOWN; a new unknown-outcome code would be re-sent |
+| atm-phase-by.14 | fix | wave 3 w2fix (pending Rand OK) | &lt;pid&gt;.sock rule copied in three crates with differing checks; one function in atm-storage roster.rs |
+| atm-phase-by.15 | fix | wave 3 w2fix (pending Rand OK) | doctor.rs:113-141 finding-promotion block copied; one helper |
+| atm-phase-by.16 | fix | wave 3 w2fix (pending Rand OK) | register.rs override_value and _observability have no production caller |
+
+Counts: 6 findings triaged (quality-mgr filed 0), 6 fix calls, 2 distinct fix targets (records bead: 1; w2fix: 5). No 1:1 discrepancy.
+
+Critical evaluation: the conservative review found two real defects (.12 config source, .13 duplicate-delivery risk) and three copies this phase introduced (.14-.16, about -27 lines). All five share one small grouped fix. Wave 2 is the last planned wave, so the fix bead is not poured: a wave beyond the plan needs Rand&#x27;s OK, asked in the close report. Budgets: every wave-2 overrun was rule (a), a planning gap; approved total 1848 against 1160 planned (plus 0 for test-only fixes), so the plan under-estimated the integration by about 60%. The net production delta was not measured exactly (inline #[cfg(test)] blocks make a numstat count wrong), so it is null, not estimated. Req QA did not finish its checklist and native Windows was not tested; both are reported by quality-mgr, not resolved here. Removal accounting: 31 lines estimated across .13-.16, all pending.</p>
+  <table>
+    <thead><tr><th scope="col">Crate</th><th scope="col">Lines</th><th scope="col">Limit</th></tr></thead>
+    <tbody>
+    </tbody>
+  </table>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Summary</th><th scope="col">Net lines</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.11</th><td>important</td><td><code>session</code></td><td>A-1 important atm-http-runtime/storage_and_nudge_router/session_register.rs:39-50: session register does not reject a ca</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.12</th><td>important</td><td><code>doctor</code></td><td>A-2 important atm/commands/doctor.rs:207-219: doctor reads [codex] binary_path from .atm.toml under ATM_HOME while the d</td><td>0</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.13</th><td>minor</td><td><code>a</code></td><td>A-3 minor atm-http-runtime/herdr_queue_wake.rs:16-19: a hand-kept list of possible-handoff error codes restates the OUTC</td><td>-4</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.14</th><td>important</td><td><code>the</code></td><td>B-1 important atm-core/delivery_policy.rs:27-32: the &lt;pid&gt;.sock socket naming rule is written three times in three crate</td><td>-13</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.15</th><td>minor</td><td><code>the</code></td><td>B-2 minor atm/commands/doctor.rs:130-141: the block that promotes a local doctor finding into the daemon report was copi</td><td>-8</td><td>open</td></tr>
+      <tr><th scope="row">atm-phase-by.16</th><td>minor</td><td><code>register</code></td><td>B-3 minor atm/commands/register.rs:44-51,134-138: register carries two parameters no production caller uses</td><td>-6</td><td>open</td></tr>
+    </tbody>
+  </table>
+  <h3>Triage</h3>
+  <table>
+    <thead><tr><th scope="col">Finding</th><th scope="col">Call</th><th scope="col">Fix bead</th><th scope="col">Reason</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">atm-phase-by.11</th><td>fix</td><td>atm-phase-by.waves-wave_2.recordsjev-w2_records_req_adr</td><td>Code matches the recorded ruling (caller check dropped: local ingress carries no caller identity; session_register.rs:39-50 narrowed to local ingress + alias-aware membership). The stale claim is in ADR-071 D1/D5, wave-2.md and openapi wording; removed by the records bead, which waits on atm-phase-by.1.</td></tr>
+      <tr><th scope="row">atm-phase-by.12</th><td>fix</td><td>pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)</td><td>Real defect in this phase: doctor.rs:207-219 reads .atm.toml under ATM_HOME while direct_session_config.rs reads user HOME; with ATM_HOME set doctor reports the wrong codex binary (ADR-071 D4 one source).</td></tr>
+      <tr><th scope="row">atm-phase-by.13</th><td>fix</td><td>pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)</td><td>Real defect risk in this phase: herdr_queue_wake.rs:16-19 hand list restates OUTCOME_UNKNOWN; a new unknown-outcome code would be released and re-sent (duplicate delivery). Classify by error class.</td></tr>
+      <tr><th scope="row">atm-phase-by.14</th><td>fix</td><td>pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)</td><td>Phase code copied the &lt;pid&gt;.sock rule three times (delivery_policy.rs:31, session_register.rs:20, direct_session_emitters.rs:149) with differing checks; one function beside HarnessSessionRegistration (roster.rs).</td></tr>
+      <tr><th scope="row">atm-phase-by.15</th><td>fix</td><td>pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)</td><td>Phase code copied the finding-promotion block in doctor.rs:113-141; one helper.</td></tr>
+      <tr><th scope="row">atm-phase-by.16</th><td>fix</td><td>pending: wave 3 w2fix bead (needs Rand OK for wave beyond plan)</td><td>register.rs:44-51 override_value has no production caller (no flag); my earlier precedence ruling over-specified it. Drop it and the unused _observability param at 134-138.</td></tr>
+    </tbody>
+  </table>
+  <p>Limit atm (w2_cli): 210 → 290 (+40 settings reader ruling, rest from mid-sprint rulings (typed daemon-unavailable, no auto-start, doctor probe); rule (a))</p>
+  <p>Limit atm-storage (w2_contract_storage): 140 → 185 (rule (a))</p>
+  <p>Limit atm-core (w2_contract_core): 240 → 275 (rule (a))</p>
+  <p>Limit atm-daemon-bootstrap (w2_bootstrap): 450 → 650 (rule (a))</p>
+  <p>Limit atm-http-runtime (w2_http): 150 → 170 (rule (a))</p>
+  <p>Limit atm-daemon-bootstrap (e2efix): 150 → 215 (rule (a))</p>
+</section>
+
+  <script>
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-copy-text]");
+      if (!button) return;
+      try { await navigator.clipboard.writeText(button.getAttribute("data-copy-text") || ""); button.setAttribute("title", "Copied"); }
+      catch (err) { button.setAttribute("title", "Copy failed"); }
+    });
+  </script>
+</body>
+</html>
