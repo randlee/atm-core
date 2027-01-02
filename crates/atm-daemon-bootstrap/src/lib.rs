@@ -831,8 +831,9 @@ async fn shutdown_replacement_daemon(
     let entered = tokio::time::Instant::now();
     let deadline = entered + REPLACEMENT_DRAIN_DEADLINE;
     shutdown_probe::record("entry", entered, deadline);
+    let draining = running.begin_shutdown();
     cron_composition::run_shutdown_steps(
-        async move { running.begin_shutdown().finish(deadline).await.map(|_| ()) },
+        async move { draining.finish(deadline).await.map(|_| ()) },
         handler,
         workers,
         deadline,
@@ -846,15 +847,25 @@ async fn shutdown_remaining_steps(
     workers: DaemonWorkers,
     deadline: tokio::time::Instant,
 ) -> Result<(), sc_error::Error> {
-    // The runtime bounds its own drain, cancellation and cleanup by
-    // `deadline`, so it is awaited to completion rather than dropped.
-    let stopped = shutdown_probe::step("listener", deadline, listener).await;
-    shutdown_probe::step(
-        "recovery_sweep",
+    // The listener quiesces while the recovery workers stop. Their cancellations
+    // can enqueue release jobs after the pump's first shutdown drain.
+    let (stopped, ()) = tokio::join!(
+        shutdown_probe::step("listener", deadline, listener),
+        shutdown_probe::step(
+            "recovery_sweep",
+            deadline,
+            workers.recovery_sweep.shutdown(deadline)
+        ),
+    );
+    if tokio::time::timeout_at(
         deadline,
-        workers.recovery_sweep.shutdown(deadline),
+        atm_http_runtime::RuntimeMaintenance::drain(handler, deadline),
     )
-    .await;
+    .await
+    .is_err()
+    {
+        tracing::warn!("final maintenance release drain exceeded the shutdown deadline");
+    }
     shutdown_probe::step(
         "peer_connections",
         deadline,

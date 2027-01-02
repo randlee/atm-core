@@ -17,6 +17,14 @@ pub(crate) const ENDPOINT_CLEANUP_RESERVE: Duration = Duration::from_millis(100)
 /// A runtime-owned maintenance task that follows the server shutdown signal.
 pub trait RuntimeMaintenance: Send + Sync {
     fn start(&self, shutdown: watch::Receiver<()>) -> JoinHandle<()>;
+
+    /// Drain work registered after the maintenance task received shutdown.
+    fn drain(
+        &self,
+        _deadline: Instant,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
 }
 
 pub struct Running {

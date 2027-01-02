@@ -576,16 +576,31 @@ impl StorageAndNudgeRouter {
         let runtime = self.service_runtime.clone();
         let host = self.hooks.local_host.clone();
         let sink = self.member_state_transition_sink.clone();
+        let sync_sink = sink.clone();
         self.control_path_sync_bridge
-            .run(deadline, move || apply_heartbeat(&runtime, host, request))
+            .run(deadline, move || {
+                let (response, transition) = apply_heartbeat(&runtime, host, request)?;
+                if let (Some((from, RuntimeMemberState::Active)), Some(sink)) =
+                    (transition, sync_sink.as_ref())
+                {
+                    let member = atm_core::boundary::MemberKey::new(
+                        response.team.clone(),
+                        response.member.clone(),
+                    );
+                    sink.on_transition(&member, from, RuntimeMemberState::Active);
+                }
+                Ok((response, transition))
+            })
             .await
             .map(|(response, transition)| {
-                let member = atm_core::boundary::MemberKey::new(
-                    response.team.clone(),
-                    response.member.clone(),
-                );
-                if let (Some(from), Some(sink)) = (transition, sink.as_ref()) {
-                    sink.on_transition(&member, from, atm_core::protocol::RuntimeMemberState::Idle);
+                if let (Some((from, RuntimeMemberState::Idle)), Some(sink)) =
+                    (transition, sink.as_ref())
+                {
+                    let member = atm_core::boundary::MemberKey::new(
+                        response.team.clone(),
+                        response.member.clone(),
+                    );
+                    sink.on_transition(&member, from, RuntimeMemberState::Idle);
                 }
                 ApiResponse::new(ResponseEnvelope::Heartbeat(response))
             })
@@ -774,6 +789,17 @@ impl crate::RuntimeMaintenance for StorageAndNudgeRouter {
             |maintenance| maintenance.start(shutdown),
         )
     }
+
+    fn drain(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if let Some(maintenance) = &self.maintenance {
+                maintenance.drain(deadline).await;
+            }
+        })
+    }
 }
 
 struct CommittedWrite {
@@ -957,7 +983,13 @@ fn apply_heartbeat(
     runtime: &LocalServiceRuntime,
     host: Option<HostName>,
     request: TeamMemberHeartbeatRequest,
-) -> Result<(TeamMemberHeartbeatResponse, Option<RuntimeMemberState>), Error> {
+) -> Result<
+    (
+        TeamMemberHeartbeatResponse,
+        Option<(RuntimeMemberState, RuntimeMemberState)>,
+    ),
+    Error,
+> {
     let report = request.report;
     let (team, member) = heartbeat_caller(runtime, request.team, request.member, report.as_ref())?;
     let load = || {
@@ -1011,8 +1043,9 @@ fn apply_heartbeat(
             .apply_roster_runtime_observations(&team, &[update])
             .pop()
         {
-            transition = (outcome.state_changed && state == RuntimeMemberState::Idle)
-                .then_some(outcome.previous_state);
+            transition = outcome
+                .state_changed
+                .then_some((outcome.previous_state, state));
             current = outcome.current;
         }
     }

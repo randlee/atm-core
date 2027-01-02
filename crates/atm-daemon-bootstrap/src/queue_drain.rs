@@ -10,17 +10,15 @@ use std::time::Duration;
 
 use atm_core::LocalServiceRuntime;
 use atm_core::api::RequestDeadline;
-use atm_core::boundary::{MemberKey, MessageReceivedHookSelector, NudgeClaim, NudgeKind};
+use atm_core::boundary::MemberKey;
 use atm_core::delivery_channel::{
     DeliveryChannel, classify_delivery_channel, graft_lease_state, local_message_received_backend,
 };
 
-use atm_core::nudge_dispatch::{
-    load_received_hook_dispatch_message, rebuild_received_hook_dispatch,
-};
 use atm_core::protocol::RuntimeMemberState;
 use atm_http_runtime::{
-    BoundedBlockingBridge, HERDR_MAX_PROMPTS_PER_TICK, MemberStateTransitionSink, RuntimeHealth,
+    BoundedBlockingBridge, HERDR_MAX_PROMPTS_PER_TICK, HerdrQueueWakePump,
+    MemberStateTransitionSink, RuntimeHealth,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -58,7 +56,7 @@ pub(crate) fn queue_drain_channel_allowed(
 #[derive(Clone)]
 pub(crate) struct DrainOnTransitionSink {
     runtime: LocalServiceRuntime,
-    selector: Arc<dyn MessageReceivedHookSelector>,
+    pump: Arc<HerdrQueueWakePump>,
     runtime_health: RuntimeHealth,
     tracker: TransitionDrainTracker,
 }
@@ -66,13 +64,13 @@ pub(crate) struct DrainOnTransitionSink {
 impl DrainOnTransitionSink {
     pub(crate) fn new(
         runtime: LocalServiceRuntime,
-        selector: Arc<dyn MessageReceivedHookSelector>,
+        pump: Arc<HerdrQueueWakePump>,
         runtime_health: RuntimeHealth,
         tracker: TransitionDrainTracker,
     ) -> Self {
         Self {
             runtime,
-            selector,
+            pump,
             runtime_health,
             tracker,
         }
@@ -81,13 +79,13 @@ impl DrainOnTransitionSink {
 
 pub(crate) fn transition_sink(
     runtime: LocalServiceRuntime,
-    selector: Arc<dyn MessageReceivedHookSelector>,
+    pump: Arc<HerdrQueueWakePump>,
     runtime_health: RuntimeHealth,
     tracker: TransitionDrainTracker,
 ) -> Arc<dyn MemberStateTransitionSink> {
     Arc::new(DrainOnTransitionSink::new(
         runtime,
-        selector,
+        pump,
         runtime_health,
         tracker,
     ))
@@ -97,24 +95,32 @@ impl atm_core::boundary::sealed::Sealed for DrainOnTransitionSink {}
 
 impl MemberStateTransitionSink for DrainOnTransitionSink {
     fn on_transition(&self, member: &MemberKey, from: RuntimeMemberState, to: RuntimeMemberState) {
+        if to == RuntimeMemberState::Active && from != RuntimeMemberState::Active {
+            drop(
+                self.pump
+                    .drain_member(member, Some(RuntimeMemberState::Active)),
+            );
+            return;
+        }
         if to != RuntimeMemberState::Idle || from == RuntimeMemberState::Idle {
             return;
         }
         let runtime = self.runtime.clone();
-        let selector = Arc::clone(&self.selector);
+        let pump = Arc::clone(&self.pump);
         let health = self.runtime_health.clone();
         let blocking_bridge = self.tracker.blocking_bridge.clone();
         let member = member.clone();
         let mut cancelled = self.tracker.subscribe();
-        let join = tokio::spawn(async move {
+        self.tracker.spawn(async move {
             tokio::select! {
                 _ = cancelled.changed() => {}
                 result = drain_one(
                     &runtime,
-                    &selector,
+                    &pump,
                     &health,
                     &blocking_bridge,
                     &member,
+                    Some(to),
                 ) => {
                     if let Err(error) = result {
                         health.record_queue_drain_failure();
@@ -130,7 +136,6 @@ impl MemberStateTransitionSink for DrainOnTransitionSink {
                 }
             }
         });
-        self.tracker.track(join);
     }
 }
 
@@ -163,6 +168,7 @@ impl TransitionDrainTracker {
         self.cancel.subscribe()
     }
 
+    #[cfg(test)]
     fn track(&self, join: JoinHandle<()>) {
         self.joins
             .lock()
@@ -170,8 +176,18 @@ impl TransitionDrainTracker {
             .push(join);
     }
 
+    fn spawn(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut joins = self
+            .joins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*self.cancel.borrow() {
+            joins.push(tokio::spawn(future));
+        }
+    }
+
     fn abort_all(&self) {
-        let _ = self.cancel.send(true);
+        self.cancel.send_replace(true);
         let joins = self
             .joins
             .lock()
@@ -182,7 +198,7 @@ impl TransitionDrainTracker {
     }
 
     async fn shutdown(&self, deadline: Duration) {
-        let _ = self.cancel.send(true);
+        self.cancel.send_replace(true);
         let deadline_at = tokio::time::Instant::now() + deadline;
         let joins = std::mem::take(
             &mut *self
@@ -216,7 +232,7 @@ impl Drop for RecoverySweepHandle {
 
 pub(crate) fn spawn_recovery_sweep(
     runtime: LocalServiceRuntime,
-    selector: Arc<dyn MessageReceivedHookSelector>,
+    pump: Arc<HerdrQueueWakePump>,
     runtime_health: RuntimeHealth,
 ) -> RecoverySweepHandle {
     let tracker = TransitionDrainTracker::new(runtime_health.clone());
@@ -232,7 +248,7 @@ pub(crate) fn spawn_recovery_sweep(
                 _ = interval.tick() => {
                     if let Err(error) = run_recovery_sweep_once(
                         &runtime,
-                        &selector,
+                        &pump,
                         &runtime_health,
                         &blocking_bridge,
                     ).await {
@@ -268,7 +284,7 @@ impl RecoverySweepHandle {
 
 pub(crate) async fn run_recovery_sweep_once(
     runtime: &LocalServiceRuntime,
-    selector: &Arc<dyn MessageReceivedHookSelector>,
+    pump: &Arc<HerdrQueueWakePump>,
     runtime_health: &RuntimeHealth,
     blocking_bridge: &BoundedBlockingBridge,
 ) -> Result<(), sc_error::Error> {
@@ -283,7 +299,16 @@ pub(crate) async fn run_recovery_sweep_once(
     let candidate_count = members.len();
     let mut drained = 0usize;
     for member in members {
-        match drain_one(runtime, selector, runtime_health, blocking_bridge, &member).await {
+        match drain_one(
+            runtime,
+            pump,
+            runtime_health,
+            blocking_bridge,
+            &member,
+            None,
+        )
+        .await
+        {
             Ok(true) => drained += 1,
             Ok(false) => {}
             Err(error) => {
@@ -312,226 +337,32 @@ pub(crate) async fn run_recovery_sweep_once(
 
 async fn drain_one(
     runtime: &LocalServiceRuntime,
-    selector: &Arc<dyn MessageReceivedHookSelector>,
+    pump: &Arc<HerdrQueueWakePump>,
     runtime_health: &RuntimeHealth,
     blocking_bridge: &BoundedBlockingBridge,
     member: &MemberKey,
+    from: Option<RuntimeMemberState>,
 ) -> Result<bool, sc_error::Error> {
-    let Some((mut claim_guard, dispatch)) =
-        claim_next_dispatch(runtime, blocking_bridge, member).await?
-    else {
-        return Ok(false);
-    };
-    let message_id = claim_guard.message_id();
-    let tmux_marker = matches!(
-        &dispatch.target,
-        atm_core::boundary::PostSendBuiltInTarget::LocalSteer(
-            atm_core::boundary::LocalSteerTarget::Tmux(_)
-        )
-    );
-    let emit_result = match selector.select_emitter(&dispatch) {
-        Some(emitter) => emitter
-            .emit_received_message(dispatch, RequestDeadline::after(QUEUE_DRAIN_DEADLINE))
-            .await
-            .map(|_| ()),
-        None => Err(atm_error::from_code_with_defaults(
-            atm_error::ATM_INTERNAL_ERROR,
-            "queue claim rebuilt without a selected receiver emitter",
-        )),
-    };
-    if let Err(error) = emit_result {
-        requeue_claim(runtime, blocking_bridge, member, &claim_guard).await?;
-        claim_guard.disarm();
-        tracing::warn!(
-            subsystem = "atm_core.queue",
-            action = "drain",
-            outcome = "requeued",
-            member = %member,
-            msg_id = %message_id,
-            error = %atm_error::render(&error),
-            "queue dispatch failed and was requeued"
-        );
-        return Err(error);
-    }
-    if tmux_marker {
-        clear_delivered_marker(runtime, runtime_health, blocking_bridge, member, message_id).await;
-    }
-    claim_guard.disarm();
-    runtime_health.record_queue_message_drained();
-    tracing::info!(
-        subsystem = "atm_core.queue",
-        action = "drain",
-        outcome = "delivered",
-        member = %member,
-        msg_id = %message_id,
-        "one pending queue message drained"
-    );
-    Ok(true)
-}
-
-async fn claim_next_dispatch(
-    runtime: &LocalServiceRuntime,
-    blocking_bridge: &BoundedBlockingBridge,
-    member: &MemberKey,
-) -> Result<
-    Option<(
-        ClaimedPendingMessage,
-        atm_core::boundary::BuiltInPostSendDispatch,
-    )>,
-    sc_error::Error,
-> {
     let runtime_for_channel = runtime.clone();
     let member_for_channel = member.clone();
-    let channel_allowed = blocking_bridge
+    let allowed = blocking_bridge
         .run(RequestDeadline::after(QUEUE_DRAIN_DEADLINE), move || {
             queue_drain_channel_allowed(&runtime_for_channel, &member_for_channel)
         })
         .await?;
-    if !channel_allowed {
-        return Ok(None);
+    if !allowed {
+        return Ok(false);
     }
-
-    let runtime_for_claim = runtime.clone();
-    let member_for_claim = member.clone();
-    let claim = blocking_bridge
-        .run(RequestDeadline::after(QUEUE_DRAIN_DEADLINE), move || {
-            let store = runtime_for_claim.pending_nudge_store()?;
-            store.claim_next_pending(&member_for_claim)
-        })
-        .await?;
-    let Some(claim) = claim else {
-        return Ok(None);
-    };
-
-    let mut claim_guard = ClaimedPendingMessage::new(runtime.clone(), member.clone(), claim);
-    let message_id = claim_guard.message_id();
-    let runtime_for_load = runtime.clone();
-    let member_for_load = member.clone();
-    let message = blocking_bridge
-        .run(RequestDeadline::after(QUEUE_DRAIN_DEADLINE), move || {
-            load_received_hook_dispatch_message(&runtime_for_load, &member_for_load, message_id)
-        })
-        .await;
-    match message {
-        Ok(Some(message)) => {
-            rebuild_received_hook_dispatch(runtime, member, message_id, NudgeKind::Queue, &message)
-                .map(|dispatch| dispatch.map(|dispatch| (claim_guard, dispatch)))
-        }
-        Ok(None) => {
-            requeue_claim(runtime, blocking_bridge, member, &claim_guard).await?;
-            claim_guard.disarm();
-            Ok(None)
-        }
-        Err(error) => {
-            if requeue_claim(runtime, blocking_bridge, member, &claim_guard)
-                .await
-                .is_ok()
-            {
-                claim_guard.disarm();
-            }
-            Err(error)
-        }
+    let prompted = pump.drain_member(member, from).await?;
+    if prompted {
+        runtime_health.record_queue_message_drained();
     }
-}
-
-async fn requeue_claim(
-    runtime: &LocalServiceRuntime,
-    blocking_bridge: &BoundedBlockingBridge,
-    member: &MemberKey,
-    claim_guard: &ClaimedPendingMessage,
-) -> Result<(), sc_error::Error> {
-    let runtime_for_requeue = runtime.clone();
-    let member_for_requeue = member.clone();
-    let claim_for_requeue = claim_guard.claim().clone();
-    blocking_bridge
-        .run(RequestDeadline::after(QUEUE_DRAIN_DEADLINE), move || {
-            runtime_for_requeue
-                .pending_nudge_store()?
-                .requeue_pending(&member_for_requeue, &claim_for_requeue)
-        })
-        .await
-}
-
-fn clear_delivered_marker<'a>(
-    runtime: &'a LocalServiceRuntime,
-    runtime_health: &'a RuntimeHealth,
-    blocking_bridge: &'a BoundedBlockingBridge,
-    member: &'a MemberKey,
-    message_id: atm_core::schema::AtmMessageId,
-) -> impl std::future::Future<Output = ()> + 'a {
-    let runtime_for_clear = runtime.clone();
-    let member_for_clear = member.clone();
-    let health_for_clear = runtime_health.clone();
-    async move {
-        if let Err(error) = blocking_bridge
-            .run(RequestDeadline::after(QUEUE_DRAIN_DEADLINE), move || {
-                atm_core::nudge_dispatch::rearm_queue_marker_after_handoff(
-                    &runtime_for_clear,
-                    &member_for_clear,
-                    &message_id,
-                    atm_storage::next_reminder_due(atm_core::types::IsoTimestamp::now()),
-                    || health_for_clear.record_graft_queue_marker_clear_failure(),
-                );
-                Ok(())
-            })
-            .await
-        {
-            runtime_health.record_queue_drain_failure();
-            tracing::warn!(
-                subsystem = "atm_core.queue",
-                action = "handoff_marker_clear",
-                outcome = "failed",
-                member = %member,
-                msg_id = %message_id,
-                error = %atm_error::render(&error),
-                "tmux queue delivery succeeded but marker clear task failed"
-            );
-        }
-    }
-}
-
-struct ClaimedPendingMessage {
-    runtime: LocalServiceRuntime,
-    member: MemberKey,
-    claim: Option<NudgeClaim>,
-}
-
-impl ClaimedPendingMessage {
-    fn new(runtime: LocalServiceRuntime, member: MemberKey, claim: NudgeClaim) -> Self {
-        Self {
-            runtime,
-            member,
-            claim: Some(claim),
-        }
-    }
-
-    fn claim(&self) -> &NudgeClaim {
-        self.claim.as_ref().expect("claim guard is armed")
-    }
-
-    fn message_id(&self) -> atm_core::schema::AtmMessageId {
-        self.claim().msg
-    }
-
-    fn disarm(&mut self) {
-        self.claim = None;
-    }
-}
-
-impl Drop for ClaimedPendingMessage {
-    fn drop(&mut self) {
-        let Some(claim) = self.claim.take() else {
-            return;
-        };
-        if let Ok(store) = self.runtime.pending_nudge_store() {
-            let _ = store.release_pending(&self.member, &claim);
-        }
-    }
+    Ok(prompted)
 }
 
 impl RecoverySweepHandle {
     pub(crate) async fn shutdown(mut self, deadline_at: tokio::time::Instant) {
-        let _ = self.tracker.cancel.send(true);
+        self.tracker.cancel.send_replace(true);
         if let Some(mut join) = self.join.take()
             && tokio::time::timeout(
                 deadline_at.saturating_duration_since(tokio::time::Instant::now()),
@@ -604,6 +435,44 @@ mod tests {
         TransitionDrainTracker::new(runtime_health.clone()).blocking_bridge
     }
 
+    fn observe(
+        runtime: &atm_core::LocalServiceRuntime,
+        member: &MemberKey,
+        state: RuntimeMemberState,
+        at: &str,
+    ) {
+        use std::str::FromStr;
+        runtime.apply_roster_runtime_observations(
+            member.team(),
+            &[
+                atm_core::protocol::RosterRuntimeObservationUpdate::observed(
+                    member.agent().clone(),
+                    state,
+                    atm_core::protocol::RuntimeObservationSource::Heartbeat,
+                    atm_core::types::IsoTimestamp::from_str(at).unwrap(),
+                ),
+            ],
+        );
+    }
+
+    fn test_pump(
+        runtime: &atm_core::LocalServiceRuntime,
+        selector: Arc<dyn MessageReceivedHookSelector>,
+        health: &RuntimeHealth,
+    ) -> Arc<atm_http_runtime::HerdrQueueWakePump> {
+        use std::str::FromStr;
+        let clock = atm_core::types::IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap();
+        Arc::new(
+            atm_http_runtime::HerdrQueueWakePump::new(
+                runtime.clone(),
+                selector,
+                health.clone(),
+                Arc::new(atm_herdr::testing::FakeHerdrProcessAdapter::default()),
+            )
+            .with_clock(Arc::new(move || clock)),
+        )
+    }
+
     #[test]
     fn shared_channel_precheck_skips_herdr_and_bare_cli_members() {
         let root = tempfile::tempdir().expect("queue drain fixture root");
@@ -647,7 +516,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_drain_delivers_oldest_then_next_transition_drains_next() {
+    async fn backlog_coalesces_once_per_working_idle_transition() {
         let root = tempfile::tempdir().expect("queue drain fixture root");
         let assembly = open_isolated_sqlite_boundary(root.path()).expect("runtime");
         let team: TeamName = "queue-team".parse().expect("team");
@@ -681,33 +550,301 @@ mod tests {
             },
         });
         let health = RuntimeHealth::default();
+        let pump = test_pump(&runtime, selector, &health);
         let blocking_bridge = test_blocking_bridge(&health);
+        let tracker = TransitionDrainTracker::new(health.clone());
+        let sink =
+            DrainOnTransitionSink::new(runtime.clone(), Arc::clone(&pump), health.clone(), tracker);
 
         assert!(
-            drain_one(&runtime, &selector, &health, &blocking_bridge, &member)
+            drain_one(&runtime, &pump, &health, &blocking_bridge, &member, None)
                 .await
-                .expect("first drain")
+                .unwrap()
         );
+        let prompts = seen.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 1, "one prompt covers both messages");
+        assert!(prompts[0] == first || prompts[0] == second);
         assert!(
-            drain_one(&runtime, &selector, &health, &blocking_bridge, &member)
-                .await
-                .expect("second drain")
+            !runtime
+                .pending_nudge_store()
+                .unwrap()
+                .list_pending_members()
+                .unwrap()
+                .contains(&member)
         );
-        assert_eq!(*seen.lock().expect("recording lock"), vec![first, second]);
+        let third = queue_write(root.path(), &runtime, member.team(), "third");
+        run_recovery_sweep_once(&runtime, &pump, &health, &blocking_bridge)
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "closed episode blocks recovery"
+        );
         assert!(
             runtime
                 .pending_nudge_store()
-                .expect("pending store")
+                .unwrap()
                 .list_pending_members()
-                .expect("pending members")
-                .contains(&member),
-            "successful handoff rearms the open queue marker"
+                .unwrap()
+                .contains(&member)
+        );
+        observe(
+            &runtime,
+            &member,
+            RuntimeMemberState::Active,
+            "2030-01-01T00:00:01Z",
+        );
+        sink.on_transition(
+            &member,
+            RuntimeMemberState::Idle,
+            RuntimeMemberState::Active,
+        );
+        run_recovery_sweep_once(&runtime, &pump, &health, &blocking_bridge)
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "active members are not nudged"
+        );
+        assert_eq!(health.snapshot().queue_drain_failures_total, 0);
+        observe(
+            &runtime,
+            &member,
+            RuntimeMemberState::Idle,
+            "2030-01-01T00:00:02Z",
+        );
+        pump.tick_once().await;
+        assert_eq!(seen.lock().unwrap().as_slice(), &[prompts[0], third]);
+        assert!(
+            !drain_one(
+                &runtime,
+                &pump,
+                &health,
+                &blocking_bridge,
+                &member,
+                Some(RuntimeMemberState::Idle)
+            )
+            .await
+            .unwrap(),
+            "an idle callback after the poll must not reopen the episode"
+        );
+        let fourth = queue_write(root.path(), &runtime, member.team(), "fourth");
+        observe(
+            &runtime,
+            &member,
+            RuntimeMemberState::Active,
+            "2030-01-01T00:00:03Z",
+        );
+        sink.on_transition(
+            &member,
+            RuntimeMemberState::Idle,
+            RuntimeMemberState::Active,
+        );
+        observe(
+            &runtime,
+            &member,
+            RuntimeMemberState::Idle,
+            "2030-01-01T00:00:04Z",
+        );
+        assert!(
+            drain_one(
+                &runtime,
+                &pump,
+                &health,
+                &blocking_bridge,
+                &member,
+                Some(RuntimeMemberState::Idle)
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[prompts[0], third, fourth]
         );
         assert_eq!(health.snapshot().queue_messages_drained_total, 2);
     }
 
     #[tokio::test]
-    async fn concurrent_transition_and_sweep_claim_once() {
+    async fn graft_backlog_uses_the_shared_episode_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let assembly = open_isolated_sqlite_boundary(root.path()).unwrap();
+        let team: TeamName = "queue-team".parse().unwrap();
+        let sender = "sender".parse().unwrap();
+        let recipient = "recipient".parse().unwrap();
+        let mut graft = entry(&team, &recipient, None, None);
+        graft.harness = RosterHarness::PythonGraft;
+        graft.metadata_json.insert(
+            "workspace_root".to_owned(),
+            root.path().display().to_string().into(),
+        );
+        assembly
+            .service_runtime
+            .shared_roster_store_arc()
+            .save_roster(&RosterSnapshot {
+                team_name: team.clone(),
+                members: vec![entry(&team, &sender, None, None), graft],
+                refreshed_at: None,
+            })
+            .unwrap();
+        let endpoint = atm_runtime_test_support::open_graft_receiver_endpoint_store(
+            root.path().join("runtime").join("mail.sqlite3"),
+        )
+        .unwrap();
+        endpoint
+            .register(
+                &atm_storage::GraftReceiverRegistration {
+                    team: team.clone(),
+                    agent: recipient.clone(),
+                    endpoint: "127.0.0.1:9".parse().unwrap(),
+                    capability: atm_core::local_http::LocalCapability::generate().unwrap(),
+                    owner_generation: atm_storage::types::OwnerGeneration::new(
+                        "01J00000000000000000000000",
+                    )
+                    .unwrap(),
+                },
+                "2030-01-01T00:00:00Z".parse().unwrap(),
+            )
+            .unwrap();
+        let runtime = assembly
+            .service_runtime
+            .with_graft_receiver_endpoint_store(endpoint);
+        let first = queue_write(root.path(), &runtime, &team, "first");
+        let second = queue_write(root.path(), &runtime, &team, "second");
+        let member = MemberKey::new(team, recipient);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let selector: Arc<dyn MessageReceivedHookSelector> = Arc::new(GraftSelector {
+            seen: Arc::clone(&seen),
+        });
+        let health = RuntimeHealth::default();
+        let pump = test_pump(&runtime, selector, &health);
+        let bridge = test_blocking_bridge(&health);
+        assert!(
+            drain_one(&runtime, &pump, &health, &bridge, &member, None)
+                .await
+                .unwrap()
+        );
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0] == first || recorded[0] == second);
+        assert!(
+            !drain_one(&runtime, &pump, &health, &bridge, &member, None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !runtime
+                .pending_nudge_store()
+                .unwrap()
+                .list_pending_members()
+                .unwrap()
+                .contains(&member)
+        );
+    }
+
+    #[tokio::test]
+    async fn active_heartbeat_reopens_the_shared_queue_episode() {
+        use atm_core::protocol::{HeartbeatActivity, TeamMemberHeartbeatRequest};
+        use atm_http_runtime::CanonicalWriteHandler;
+        let root = tempfile::tempdir().unwrap();
+        let assembly = open_isolated_sqlite_boundary(root.path()).unwrap();
+        let team: TeamName = "queue-team".parse().unwrap();
+        let sender = "sender".parse().unwrap();
+        let recipient = "recipient".parse().unwrap();
+        assembly
+            .service_runtime
+            .shared_roster_store_arc()
+            .save_roster(&RosterSnapshot {
+                team_name: team.clone(),
+                members: vec![
+                    entry(&team, &sender, None, None),
+                    entry(
+                        &team,
+                        &recipient,
+                        Some(PaneId::from_cli("%7").unwrap()),
+                        None,
+                    ),
+                ],
+                refreshed_at: None,
+            })
+            .unwrap();
+        let runtime = assembly.service_runtime;
+        let member = MemberKey::new(team.clone(), recipient);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let selector: Arc<dyn MessageReceivedHookSelector> = Arc::new(RecordingSelector {
+            emitter: RecordingEmitter {
+                seen: Arc::clone(&seen),
+            },
+        });
+        let health = RuntimeHealth::default();
+        let pump = test_pump(&runtime, Arc::clone(&selector), &health);
+        let tracker = TransitionDrainTracker::new(health.clone());
+        let sink =
+            super::transition_sink(runtime.clone(), Arc::clone(&pump), health.clone(), tracker);
+        let router = atm_http_runtime::StorageAndNudgeRouter::new(
+            runtime.clone(),
+            Arc::new(NullObservability),
+            selector,
+            root.path().into(),
+            health.clone(),
+            atm_http_runtime::shared_direct_peer_client().unwrap(),
+        )
+        .with_member_state_transition_sink(sink);
+        let bridge = test_blocking_bridge(&health);
+        queue_write(root.path(), &runtime, &team, "first");
+        assert!(
+            drain_one(&runtime, &pump, &health, &bridge, &member, None)
+                .await
+                .unwrap()
+        );
+        queue_write(root.path(), &runtime, &team, "second");
+        assert!(
+            !drain_one(&runtime, &pump, &health, &bridge, &member, None)
+                .await
+                .unwrap()
+        );
+        let request = TeamMemberHeartbeatRequest {
+            observed_pid: None,
+            report: None,
+            team: Some(team),
+            member: Some(member.agent().clone()),
+            observed_at: "2030-01-01T00:00:01Z".parse().unwrap(),
+            activity: HeartbeatActivity::ActiveToolUse,
+        };
+        router
+            .dispatch_with_request_id(
+                atm_core::api::ApiRequest::Heartbeat(request),
+                atm_core::AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(5)),
+                atm_core::protocol::next_request_id(),
+            )
+            .await
+            .unwrap();
+        observe(
+            &runtime,
+            &member,
+            RuntimeMemberState::Idle,
+            "2030-01-01T00:00:02Z",
+        );
+        assert!(
+            drain_one(
+                &runtime,
+                &pump,
+                &health,
+                &bridge,
+                &member,
+                Some(RuntimeMemberState::Idle)
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn herdr_poll_and_transition_share_inflight_claim() {
         let root = tempfile::tempdir().expect("queue drain fixture root");
         let assembly = open_isolated_sqlite_boundary(root.path()).expect("runtime");
         let team: TeamName = "queue-team".parse().expect("team");
@@ -734,38 +871,45 @@ mod tests {
         let message_id = queue_write(root.path(), &runtime, &team, "concurrent");
         let member = MemberKey::new(team, recipient);
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let selector: Arc<dyn MessageReceivedHookSelector> = Arc::new(RecordingSelector {
-            emitter: RecordingEmitter {
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let selector: Arc<dyn MessageReceivedHookSelector> = Arc::new(ParkedSelector {
+            emitter: ParkedEmitter {
                 seen: Arc::clone(&seen),
+                started: Arc::clone(&started),
+                resume: Arc::clone(&resume),
             },
         });
         let health = RuntimeHealth::default();
+        let pump = test_pump(&runtime, selector, &health);
         let blocking_bridge = test_blocking_bridge(&health);
-        let (left, right) = tokio::join!(
-            drain_one(&runtime, &selector, &health, &blocking_bridge, &member),
-            drain_one(&runtime, &selector, &health, &blocking_bridge, &member),
+        let polling = tokio::spawn({
+            let pump = Arc::clone(&pump);
+            async move { pump.tick_once().await }
+        });
+        started.notified().await;
+        assert!(
+            !drain_one(&runtime, &pump, &health, &blocking_bridge, &member, None)
+                .await
+                .unwrap(),
+            "transition cannot overlap the poll handoff"
         );
-        assert_eq!(
-            [left.expect("transition drain"), right.expect("sweep drain")]
-                .into_iter()
-                .filter(|drained| *drained)
-                .count(),
-            1
-        );
+        resume.notify_one();
+        polling.await.unwrap();
         assert_eq!(*seen.lock().expect("recording lock"), vec![message_id]);
         assert!(
-            runtime
+            !runtime
                 .pending_nudge_store()
-                .expect("pending store")
+                .unwrap()
                 .list_pending_members()
-                .expect("pending members")
+                .unwrap()
                 .contains(&member),
-            "the one successful concurrent handoff leaves its marker rearmed"
+            "the successful coalesced handoff settles its marker"
         );
     }
 
-    #[tokio::test]
-    async fn shutdown_cancels_tracked_transition_and_releases_in_flight_claim() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_shutdown_releases_cancelled_transition_claim() {
         let root = tempfile::tempdir().expect("queue drain fixture root");
         let assembly = open_isolated_sqlite_boundary(root.path()).expect("runtime");
         let team: TeamName = "queue-team".parse().expect("team");
@@ -792,14 +936,39 @@ mod tests {
         queue_write(root.path(), &runtime, &team, "shutdown");
         let member = MemberKey::new(team, recipient);
         let started = Arc::new(Notify::new());
+        let cancelled = Arc::new(Notify::new());
+        let (allow_cancel, cancel_receiver) = std::sync::mpsc::channel();
         let selector: Arc<dyn MessageReceivedHookSelector> = Arc::new(BlockingSelector {
             emitter: BlockingEmitter {
                 started: Arc::clone(&started),
+                cancelled: Arc::clone(&cancelled),
+                cancel_receiver: Mutex::new(Some(cancel_receiver)),
             },
         });
         let health = RuntimeHealth::default();
-        let tracker = TransitionDrainTracker::new(health.clone());
-        let sink = DrainOnTransitionSink::new(runtime.clone(), selector, health, tracker.clone());
+        let release_started = Arc::new(Notify::new());
+        let drain_started = Arc::new(Notify::new());
+        let (allow_release, release_receiver) = std::sync::mpsc::channel();
+        let release_receiver = Arc::new(Mutex::new(release_receiver));
+        let release_signal = Arc::clone(&release_started);
+        let release_hook = Arc::new(move || {
+            release_signal.notify_one();
+            let _ = release_receiver.lock().unwrap().recv();
+        });
+        let drain_signal = Arc::clone(&drain_started);
+        let drain_hook = Arc::new(move || drain_signal.notify_one());
+        let pump = Arc::new(
+            Arc::try_unwrap(test_pump(&runtime, selector, &health))
+                .ok()
+                .unwrap()
+                .with_release_test_hooks(release_hook, drain_hook),
+        );
+        let mut world = crate::hook_cron_composition_tests::World::new();
+        world.workers.recovery_sweep =
+            super::spawn_recovery_sweep(runtime.clone(), Arc::clone(&pump), health.clone());
+        let tracker = world.workers.recovery_sweep.transition_tracker();
+        let sink =
+            DrainOnTransitionSink::new(runtime.clone(), Arc::clone(&pump), health, tracker.clone());
 
         sink.on_transition(
             &member,
@@ -807,7 +976,55 @@ mod tests {
             RuntimeMemberState::Idle,
         );
         started.notified().await;
-        tracker.shutdown(Duration::from_secs(1)).await;
+        // The listener future models the already-signalled production pump drain.
+        observe(
+            &runtime,
+            &member,
+            RuntimeMemberState::Active,
+            "2030-01-01T00:00:01Z",
+        );
+        let (shutdown, receiver) = tokio::sync::watch::channel(());
+        let handler =
+            world.handler.as_ref().clone().with_maintenance(
+                Arc::clone(&pump) as Arc<dyn atm_http_runtime::RuntimeMaintenance>
+            );
+        let first_drain_done = Arc::new(Notify::new());
+        let first_drain_signal = Arc::clone(&first_drain_done);
+        let listener = async move {
+            shutdown.send(()).unwrap();
+            Arc::clone(&pump).start(receiver).await.unwrap();
+            first_drain_signal.notify_one();
+            Ok(())
+        };
+        let mut stopping = tokio::spawn(async move {
+            crate::shutdown_remaining_steps(
+                listener,
+                &handler,
+                world.workers,
+                tokio::time::Instant::now() + Duration::from_secs(10),
+            )
+            .await
+        });
+        cancelled.notified().await;
+        first_drain_done.notified().await;
+        allow_cancel.send(()).unwrap();
+        release_started.notified().await;
+        tokio::select! {
+            _ = drain_started.notified() => {},
+            result = &mut stopping => panic!("shutdown returned before the final drain: {result:?}"),
+        }
+        allow_release.send(()).unwrap();
+        stopping.await.unwrap().unwrap();
+
+        sink.on_transition(
+            &member,
+            RuntimeMemberState::Active,
+            RuntimeMemberState::Idle,
+        );
+        assert!(
+            tracker.joins.lock().unwrap().is_empty(),
+            "shutdown rejects new transition drains"
+        );
 
         assert!(
             runtime
@@ -839,11 +1056,13 @@ mod tests {
     async fn recovery_sweep_drop_aborts_tracked_handles_when_tracker_lock_is_poisoned() {
         let tracker = TransitionDrainTracker::new(RuntimeHealth::default());
         let (aborted, receiver) = oneshot::channel();
+        let (started, entered) = oneshot::channel();
         tracker.track(tokio::spawn(async move {
             let _notify_on_abort = NotifyOnDrop(Some(aborted));
+            let _ = started.send(());
             std::future::pending::<()>().await;
         }));
-        tokio::task::yield_now().await;
+        entered.await.expect("tracked task entered");
 
         let joins = Arc::clone(&tracker.joins);
         let poisoner = std::thread::spawn(move || {
@@ -896,8 +1115,9 @@ mod tests {
             },
         });
         let health = RuntimeHealth::default();
+        let pump = test_pump(&runtime, selector, &health);
         let blocking_bridge = test_blocking_bridge(&health);
-        run_recovery_sweep_once(&runtime, &selector, &health, &blocking_bridge)
+        run_recovery_sweep_once(&runtime, &pump, &health, &blocking_bridge)
             .await
             .expect("recovery sweep");
         assert_eq!(*seen.lock().expect("recording lock"), vec![message_id]);
@@ -954,9 +1174,10 @@ mod tests {
             },
         });
         let health = RuntimeHealth::default();
+        let pump = test_pump(&runtime, selector, &health);
         let blocking_bridge = test_blocking_bridge(&health);
 
-        run_recovery_sweep_once(&runtime, &selector, &health, &blocking_bridge)
+        run_recovery_sweep_once(&runtime, &pump, &health, &blocking_bridge)
             .await
             .expect("member-isolated recovery sweep");
 
@@ -971,11 +1192,7 @@ mod tests {
                 .expect("pending store")
                 .list_pending_members()
                 .expect("pending members"),
-            vec![
-                failed_member,
-                MemberKey::new(team.clone(), first),
-                MemberKey::new(team, third),
-            ]
+            vec![failed_member]
         );
         assert_ne!(failed_id, first_id);
     }
@@ -1065,6 +1282,68 @@ mod tests {
         }
     }
 
+    struct GraftSelector {
+        seen: Arc<Mutex<Vec<atm_core::schema::AtmMessageId>>>,
+    }
+    impl sealed::Sealed for GraftSelector {}
+    impl MessageReceivedHookSelector for GraftSelector {
+        fn select_emitter(
+            &self,
+            _: &BuiltInPostSendDispatch,
+        ) -> Option<&dyn AsyncMessageReceivedHookEmitter> {
+            Some(self)
+        }
+    }
+    impl AsyncMessageReceivedHookEmitter for GraftSelector {
+        fn emit_received_message(
+            &self,
+            dispatch: BuiltInPostSendDispatch,
+            _: RequestDeadline,
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+        {
+            assert!(matches!(
+                dispatch.target,
+                atm_core::boundary::PostSendBuiltInTarget::Graft(_)
+            ));
+            self.seen.lock().unwrap().push(dispatch.event.message_id);
+            Box::pin(async { Ok(PostSendEmissionPath::GraftPort) })
+        }
+    }
+
+    struct ParkedSelector {
+        emitter: ParkedEmitter,
+    }
+    impl sealed::Sealed for ParkedSelector {}
+    impl MessageReceivedHookSelector for ParkedSelector {
+        fn select_emitter(
+            &self,
+            _: &BuiltInPostSendDispatch,
+        ) -> Option<&dyn AsyncMessageReceivedHookEmitter> {
+            Some(&self.emitter)
+        }
+    }
+    struct ParkedEmitter {
+        seen: Arc<Mutex<Vec<atm_core::schema::AtmMessageId>>>,
+        started: Arc<Notify>,
+        resume: Arc<Notify>,
+    }
+    impl sealed::Sealed for ParkedEmitter {}
+    impl AsyncMessageReceivedHookEmitter for ParkedEmitter {
+        fn emit_received_message(
+            &self,
+            dispatch: BuiltInPostSendDispatch,
+            _: RequestDeadline,
+        ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+        {
+            self.seen.lock().unwrap().push(dispatch.event.message_id);
+            Box::pin(async {
+                self.started.notify_one();
+                self.resume.notified().await;
+                Ok(PostSendEmissionPath::LocalTmux)
+            })
+        }
+    }
+
     struct BlockingSelector {
         emitter: BlockingEmitter,
     }
@@ -1082,19 +1361,37 @@ mod tests {
 
     struct BlockingEmitter {
         started: Arc<Notify>,
+        cancelled: Arc<Notify>,
+        cancel_receiver: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+    struct CancelBarrier {
+        cancelled: Arc<Notify>,
+        receiver: std::sync::mpsc::Receiver<()>,
+    }
+    impl Drop for CancelBarrier {
+        fn drop(&mut self) {
+            self.cancelled.notify_one();
+            let _ = self.receiver.recv();
+        }
     }
 
     impl sealed::Sealed for BlockingEmitter {}
-
     impl AsyncMessageReceivedHookEmitter for BlockingEmitter {
         fn emit_received_message(
             &self,
-            _dispatch: BuiltInPostSendDispatch,
-            _deadline: RequestDeadline,
+            _: BuiltInPostSendDispatch,
+            _: RequestDeadline,
         ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
         {
-            self.started.notify_one();
-            Box::pin(std::future::pending())
+            let receiver = self.cancel_receiver.lock().unwrap().take().unwrap();
+            Box::pin(async move {
+                let _barrier = CancelBarrier {
+                    cancelled: Arc::clone(&self.cancelled),
+                    receiver,
+                };
+                self.started.notify_one();
+                std::future::pending().await
+            })
         }
     }
 
@@ -1131,9 +1428,22 @@ mod tests {
         )
         .expect("write request")
         .with_nudge_mode(NudgeMode::Deferred);
-        write_mail_with_runtime(request, &NullObservability, runtime)
+        let message = write_mail_with_runtime(request, &NullObservability, runtime)
             .expect("queue write")
-            .persisted_message_id()
+            .persisted_message_id();
+        use std::str::FromStr;
+        runtime.apply_roster_runtime_observations(
+            team,
+            &[
+                atm_core::protocol::RosterRuntimeObservationUpdate::observed(
+                    recipient.parse().expect("recipient"),
+                    RuntimeMemberState::Idle,
+                    atm_core::protocol::RuntimeObservationSource::Heartbeat,
+                    atm_core::types::IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap(),
+                ),
+            ],
+        );
+        message
     }
 
     fn entry(

@@ -587,8 +587,8 @@ fn assert_one_shutdown_deadline(steps: &[ShutdownStep]) -> Instant {
 
 /// Proves the shared shutdown deadline is fixed at entry and passed through to
 /// every top-level step except cron, which receives the earlier of that
-/// deadline and its bounded grace. Each step starts after the prior one
-/// returned, and logger/exporter waits compute bounds no later than the shared
+/// deadline and its bounded grace. Listener and recovery may overlap; later
+/// steps wait for both. Logger/exporter waits compute bounds no later than the shared
 /// deadline and their own 1 s bound. It does not prove a step returned in time.
 /// Only a shutdown whose stalled step is ended by the shared deadline itself
 /// calls it alone, since that step returns after the deadline by timer wake
@@ -602,10 +602,11 @@ fn assert_shutdown_deadline_passed_through(steps: &[ShutdownStep]) -> Instant {
         entry.started + super::REPLACEMENT_DRAIN_DEADLINE,
         "{steps:#?}"
     );
-    let called: Vec<&ShutdownStep> = steps
+    let mut called: Vec<&ShutdownStep> = steps
         .iter()
         .filter(|step| SHUTDOWN_STEPS.contains(&step.step))
         .collect();
+    called.sort_by_key(|step| step.start_sequence);
     assert_eq!(
         called.iter().map(|step| step.step).collect::<Vec<_>>(),
         SHUTDOWN_STEPS,
@@ -624,7 +625,24 @@ fn assert_shutdown_deadline_passed_through(steps: &[ShutdownStep]) -> Instant {
         } else {
             assert_eq!(pair[1].deadline, expected_deadline, "{steps:#?}");
         }
-        assert!(pair[1].started >= pair[0].returned, "{steps:#?}");
+        if pair[0].step == "listener" && pair[1].step == "recovery_sweep" {
+            assert!(
+                pair[1].start_sequence > pair[0].start_sequence,
+                "{steps:#?}"
+            );
+            assert!(
+                pair[0].started < pair[0].deadline && pair[1].started < pair[1].deadline,
+                "{steps:#?}"
+            );
+        } else if pair[0].step == "recovery_sweep" {
+            let listener = called.iter().find(|step| step.step == "listener").unwrap();
+            assert!(
+                pair[1].start_sequence > pair[0].end_sequence.max(listener.end_sequence),
+                "{steps:#?}"
+            );
+        } else {
+            assert!(pair[1].start_sequence > pair[0].end_sequence, "{steps:#?}");
+        }
     }
     for inner in steps
         .iter()
@@ -654,7 +672,8 @@ fn steps_meeting_the_deadline() -> Vec<ShutdownStep> {
     let mut at = entry;
     SHUTDOWN_STEPS
         .iter()
-        .map(|&step| {
+        .enumerate()
+        .map(|(index, &step)| {
             let started = at;
             at = started + Duration::from_millis(1);
             let step_deadline = if step == "cron_worker" {
@@ -667,6 +686,8 @@ fn steps_meeting_the_deadline() -> Vec<ShutdownStep> {
                 started,
                 deadline: step_deadline,
                 returned: if step == "entry" { started } else { at },
+                start_sequence: (index * 2) as u64,
+                end_sequence: (index * 2 + 1) as u64,
             }
         })
         .collect()
