@@ -66,67 +66,68 @@ async fn daemon_task_mail_count(
 }
 
 #[tokio::test]
-async fn task_prompt_waits_while_queue_item_open_across_ticks() {
+async fn task_reminders_resume_after_inbox_handoff() {
     let (root, runtime, fake, _old_pump, health, key) = build_test_pump();
     clear_pending_markers(root.path(), &runtime, &key);
-    let queue_message_id = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
-    let task_id: TaskId = "BA5-OPEN-TASK".parse().expect("task id");
+    let message_id = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
+    let task_id: TaskId = "BA5-OPEN-TASK".parse().unwrap();
     let task_message_id = queue_task_message(
         root.path(),
         &runtime,
         key.team(),
         key.agent().as_str(),
-        task_id,
+        task_id.clone(),
     );
     close_message(root.path(), &runtime, &key, task_message_id);
     add_roster_member(&runtime, key.team(), "sender");
     let now = Arc::new(Mutex::new(
-        IsoTimestamp::from_str("2030-01-01T00:00:00Z").expect("test timestamp"),
+        IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap(),
     ));
     let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
-
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
-    assert_eq!(
-        pump.stats().prompted,
-        1,
-        "the unread queue item is prompted at t0"
-    );
+    assert_eq!(pump.stats().prompted, 1);
     assert_eq!(
         pump.stats().task_reminders,
         0,
-        "a queue prompt does not record a reminder against a task"
+        "no task reminder shares the inbox tick"
     );
-
-    for seconds in [5, 10, 55] {
-        *now.lock().expect("test clock lock") =
-            IsoTimestamp::from_str(&format!("2030-01-01T00:00:{seconds:02}Z"))
-                .expect("test timestamp");
-        queue_idle_result(&fake, &key);
-        pump.tick_once().await;
-        assert_eq!(
-            pump.stats().task_reminders,
-            0,
-            "open queue item holds at +{seconds}s"
-        );
-    }
-
-    *now.lock().expect("test clock lock") =
-        IsoTimestamp::from_str("2030-01-01T00:00:58Z").expect("test timestamp");
-    close_message(root.path(), &runtime, &key, queue_message_id);
-    *now.lock().expect("test clock lock") =
-        IsoTimestamp::from_str("2030-01-01T00:01:00Z").expect("test timestamp");
+    assert!(pending_state(root.path(), &key, message_id).0.is_none());
+    *now.lock().unwrap() = IsoTimestamp::from_str("2030-01-01T00:00:05Z").unwrap();
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
     assert_eq!(
         pump.stats().task_reminders,
         1,
-        "the open task is prompted at +60s"
+        "task cadence resumes even while mail is unread"
     );
     assert!(
         prompt_texts(&fake)
             .last()
-            .is_some_and(|text| text.contains("BA5-OPEN-TASK"))
+            .unwrap()
+            .contains(task_id.as_str())
+    );
+    *now.lock().unwrap() = IsoTimestamp::from_str("2030-01-01T00:00:10Z").unwrap();
+    queue_idle_result(&fake, &key);
+    pump.tick_once().await;
+    assert_eq!(
+        pump.stats().task_reminders,
+        0,
+        "task reminder interval still applies"
+    );
+    *now.lock().unwrap() = IsoTimestamp::from_str("2030-01-01T00:01:05Z").unwrap();
+    queue_idle_result(&fake, &key);
+    pump.tick_once().await;
+    assert_eq!(
+        pump.stats().task_reminders,
+        1,
+        "next task reminder is due after the interval"
+    );
+    assert!(
+        prompt_texts(&fake)
+            .last()
+            .unwrap()
+            .contains(task_id.as_str())
     );
 }
 
@@ -176,127 +177,77 @@ async fn open_mail_set_is_read_each_tick_not_cached() {
 }
 
 #[tokio::test]
-async fn unread_queue_item_is_reprompted_every_interval() {
+async fn unread_queue_item_is_prompted_once_per_episode() {
     let (root, runtime, fake, _old_pump, health, key) = build_test_pump();
     clear_pending_markers(root.path(), &runtime, &key);
     let message_id = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
     let now = Arc::new(Mutex::new(
-        IsoTimestamp::from_str("2030-01-01T00:00:00Z").expect("test timestamp"),
+        IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap(),
     ));
     let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
-    let pending_store = runtime.pending_nudge_store().expect("pending store");
-
-    for (tick, (timestamp, next_due)) in [
-        ("2030-01-01T00:00:00Z", "2030-01-01T00:01:00+00:00"),
-        ("2030-01-01T00:01:00Z", "2030-01-01T00:02:00+00:00"),
-        ("2030-01-01T00:02:00Z", "2030-01-01T00:03:00+00:00"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if tick > 0 {
-            make_failed_attempt_due(pending_store.as_ref(), &key, &message_id);
-        }
-        *now.lock().expect("test clock lock") = timestamp.parse().expect("test timestamp");
+    for timestamp in [
+        "2030-01-01T00:00:00Z",
+        "2030-01-01T00:01:00Z",
+        "2030-01-01T00:02:00Z",
+    ] {
+        *now.lock().unwrap() = IsoTimestamp::from_str(timestamp).unwrap();
         queue_idle_result(&fake, &key);
         pump.tick_once().await;
         assert_eq!(
             prompt_texts(&fake).len(),
-            tick + 1,
-            "one prompt at tick {tick}"
+            1,
+            "the unread item produces one inbox prompt"
         );
-        let (marker, attempts) = pending_state(root.path(), &key, message_id);
-        assert_eq!(marker.as_deref(), Some(next_due));
-        assert_eq!(
-            attempts, 0,
-            "successful reminders do not consume retry attempts"
-        );
+        assert_eq!(pending_state(root.path(), &key, message_id), (None, 0));
     }
-
-    *now.lock().expect("test clock lock") =
-        IsoTimestamp::from_str("2030-01-01T00:02:10Z").expect("test timestamp");
     close_message(root.path(), &runtime, &key, message_id);
     assert_eq!(pending_state(root.path(), &key, message_id), (None, 0));
-    for _ in 0..100 {
-        queue_idle_result(&fake, &key);
-        pump.tick_once().await;
-    }
-    assert_eq!(
-        prompt_texts(&fake).len(),
-        3,
-        "reading stops all later reminders"
-    );
-    assert!(
-        pending_store
-            .list_pending_members()
-            .expect("pending members")
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn requires_ack_message_reminded_until_acked() {
-    let (root, runtime, fake, _old_pump, health, key) = build_test_pump();
-    clear_pending_markers(root.path(), &runtime, &key);
-    let message_id =
-        queue_requires_ack_message(root.path(), &runtime, key.team(), key.agent().as_str());
-    let now = Arc::new(Mutex::new(
-        IsoTimestamp::from_str("2030-01-01T00:00:00Z").expect("test timestamp"),
-    ));
-    let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
-
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
     assert_eq!(
         prompt_texts(&fake).len(),
         1,
-        "the requires-ack item is initially prompted"
+        "reading never causes another prompt"
     );
-    assert!(acknowledgement_is_pending(root.path(), &key, message_id));
-    close_message(root.path(), &runtime, &key, message_id);
-    assert!(pending_state(root.path(), &key, message_id).0.is_some());
+}
 
-    assert_eq!(
-        pending_state(root.path(), &key, message_id).0.as_deref(),
-        Some("2030-01-01T00:01:00+00:00")
+#[tokio::test]
+async fn requires_ack_remains_owed_after_single_inbox_prompt() {
+    let (root, runtime, fake, _old_pump, health, key) = build_test_pump();
+    clear_pending_markers(root.path(), &runtime, &key);
+    let message_id =
+        queue_requires_ack_message(root.path(), &runtime, key.team(), key.agent().as_str());
+    let now = Arc::new(Mutex::new(
+        IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap(),
+    ));
+    let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
+    queue_idle_result(&fake, &key);
+    pump.tick_once().await;
+    assert_eq!(prompt_texts(&fake).len(), 1);
+    assert!(
+        acknowledgement_is_pending(root.path(), &key, message_id),
+        "a nudge does not acknowledge mail"
     );
-    make_failed_attempt_due(
-        runtime
-            .pending_nudge_store()
-            .expect("pending store")
-            .as_ref(),
-        &key,
-        &message_id,
+    assert!(
+        pending_state(root.path(), &key, message_id).0.is_none(),
+        "the notified marker is settled"
     );
-    *now.lock().expect("test clock lock") =
-        IsoTimestamp::from_str("2030-01-01T00:01:00Z").expect("test timestamp");
+    close_message(root.path(), &runtime, &key, message_id);
+    assert!(
+        acknowledgement_is_pending(root.path(), &key, message_id),
+        "reading still leaves acknowledgement due"
+    );
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
     assert_eq!(
         prompt_texts(&fake).len(),
-        2,
-        "read-but-unacked item is rediscovered"
+        1,
+        "read-but-unacked mail does not flood the same episode"
     );
-    assert_eq!(
-        pending_state(root.path(), &key, message_id).0.as_deref(),
-        Some("2030-01-01T00:02:00+00:00")
-    );
-
     add_roster_member(&runtime, key.team(), "sender");
     ack_message(root.path(), &runtime, key.team(), message_id);
     assert_eq!(pending_state(root.path(), &key, message_id), (None, 0));
-    for seconds in 0..100 {
-        *now.lock().expect("test clock lock") =
-            IsoTimestamp::from_str(&format!("2030-01-01T00:01:{:02}Z", seconds.min(59)))
-                .expect("test timestamp");
-        queue_idle_result(&fake, &key);
-        pump.tick_once().await;
-    }
-    assert_eq!(
-        prompt_texts(&fake).len(),
-        2,
-        "acknowledgement stops reminders"
-    );
+    assert!(!acknowledgement_is_pending(root.path(), &key, message_id));
 }
 
 #[tokio::test]
@@ -693,6 +644,7 @@ async fn failed_dispatch_backs_off_after_max_attempts_and_still_closes_on_read()
     ));
     let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
     let pending_store = runtime.pending_nudge_store().expect("pending store");
+    make_failed_attempt_due(pending_store.as_ref(), &key, &message_id);
 
     for failure in 0..atm_storage::MAX_NUDGE_ATTEMPTS {
         fake.queue_prompt_result(Err(atm_herdr::HerdrError::AgentPromptStalled));

@@ -979,6 +979,23 @@ pub struct NudgeClaim {
     pub attempt: u32,
 }
 
+/// An ordinary inbox notification lease, bounded to the markers observed at admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueClaimBatch {
+    pub claims: Vec<NudgeClaim>,
+    pub lease_until: IsoTimestamp,
+    pub unread_count: usize,
+    pub pending_ack_count: usize,
+}
+
+/// Resolution of an ordinary inbox notification lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueBatchResolution {
+    Settled,
+    Released,
+    Requeued,
+}
+
 /// Durable at-most-once delivery state for deferred (`atm queue`) nudges.
 ///
 /// The store owns one marker column pair on `mail_message_states`; no caller
@@ -1011,6 +1028,30 @@ pub trait PendingNudgeStore: sealed::Sealed + Send + Sync {
     ///
     /// Returns [`Error`] if the underlying storage operation fails.
     fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, Error>;
+
+    /// Claims one task or terminal notification using the observation clock.
+    fn claim_special_pending(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+    ) -> Result<Option<NudgeClaim>, Error>;
+
+    /// Leases the claimed ordinary item and all other due ordinary markers atomically.
+    fn lease_ordinary_batch(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+        lease_until: IsoTimestamp,
+    ) -> Result<Option<QueueClaimBatch>, Error>;
+
+    /// Resolves only markers that still carry this batch's exact lease and attempt.
+    fn resolve_ordinary_batch(
+        &self,
+        member: &MemberKey,
+        batch: &QueueClaimBatch,
+        resolution: QueueBatchResolution,
+        now: IsoTimestamp,
+    ) -> Result<(), Error>;
 
     /// Restores the marker after a failed dispatch.
     ///
@@ -1090,6 +1131,38 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
 
     fn claim_next_pending(&self, member: &MemberKey) -> Result<Option<NudgeClaim>, Error> {
         self.claim(member)
+    }
+
+    fn claim_special_pending(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+    ) -> Result<Option<NudgeClaim>, Error> {
+        self.inner()
+            .map_or(Ok(None), |inner| inner.claim_special_pending(member, now))
+    }
+
+    fn lease_ordinary_batch(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+        lease_until: IsoTimestamp,
+    ) -> Result<Option<QueueClaimBatch>, Error> {
+        self.inner().map_or(Ok(None), |inner| {
+            inner.lease_ordinary_batch(member, now, lease_until)
+        })
+    }
+
+    fn resolve_ordinary_batch(
+        &self,
+        member: &MemberKey,
+        batch: &QueueClaimBatch,
+        resolution: QueueBatchResolution,
+        now: IsoTimestamp,
+    ) -> Result<(), Error> {
+        self.inner().map_or(Ok(()), |inner| {
+            inner.resolve_ordinary_batch(member, batch, resolution, now)
+        })
     }
 
     fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {

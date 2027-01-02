@@ -76,6 +76,20 @@ pub(super) struct PreparedTaskPass {
 }
 
 impl HerdrQueueWakePump {
+    pub(super) fn observe_queue_activity(&self, candidates: &[MemberObservation]) {
+        let mut episodes = self
+            .notified_episodes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for candidate in candidates {
+            if candidate.state == RuntimeMemberState::Active {
+                let episode = episodes.entry(candidate.member.clone()).or_default();
+                episode.generation = episode.generation.saturating_add(1);
+                episode.notified = false;
+            }
+        }
+    }
+
     pub(super) async fn prepare_task_pass(
         &self,
         stats: &mut HerdrQueueWakeStats,
@@ -612,6 +626,10 @@ impl HerdrQueueWakePump {
 }
 
 impl PreparedTaskPass {
+    pub(super) fn task_count(&self, member: &MemberKey) -> usize {
+        self.open.get(member).map_or(0, Vec::len)
+    }
+
     /// Whether queue draining may proceed this tick for `member`'s pending
     /// mail. This mirrors [`dispose`]'s `EscalateStalled` trigger: draining is
     /// held only in the tick where a stall escalation is about to fire, not

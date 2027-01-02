@@ -26,7 +26,9 @@ use sc_error::Error;
 /// Re-exported from `atm_storage::contract`; see that crate for the
 /// canonical trait, error, and claim-tracking documentation.
 #[doc(inline)]
-pub use atm_storage::contract::{MAX_NUDGE_ATTEMPTS, NudgeClaim, PendingNudgeStore};
+pub use atm_storage::contract::{
+    MAX_NUDGE_ATTEMPTS, NudgeClaim, PendingNudgeStore, QueueBatchResolution, QueueClaimBatch,
+};
 /// The canonical durable-mailbox member key for nudge and queue surfaces.
 ///
 /// Re-exported from `atm_storage::types`; see that crate for the canonical

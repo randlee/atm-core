@@ -4,15 +4,22 @@ use std::sync::{Arc, Mutex};
 
 use crate::router_support::BoundedBlockingBridge;
 use atm_core::LocalServiceRuntime;
-use atm_core::boundary::{MemberKey, PendingNudgeStore};
+use atm_core::boundary::{MemberKey, PendingNudgeStore, QueueBatchResolution, QueueClaimBatch};
+use atm_core::types::IsoTimestamp;
 use tokio::task::JoinHandle;
 
 use super::{HERDR_MAX_CONSECUTIVE_RELEASES, herdr_request_deadline};
+
+pub(crate) enum PendingClaim {
+    Single(atm_core::boundary::NudgeClaim),
+    Batch(atm_core::boundary::NudgeClaim, QueueClaimBatch),
+}
 
 pub(crate) struct ReleasePendingOnDrop {
     store: Arc<dyn PendingNudgeStore + Send + Sync>,
     member: MemberKey,
     claim: atm_core::boundary::NudgeClaim,
+    batch: Option<QueueClaimBatch>,
     release_streaks: Arc<Mutex<HashMap<MemberKey, u32>>>,
     release_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
     blocking_bridge: BoundedBlockingBridge,
@@ -34,16 +41,21 @@ impl ReleasePendingOnDrop {
     pub(crate) fn new(
         store: Arc<dyn PendingNudgeStore + Send + Sync>,
         member: MemberKey,
-        claim: atm_core::boundary::NudgeClaim,
+        pending: PendingClaim,
         release_streaks: Arc<Mutex<HashMap<MemberKey, u32>>>,
         service_runtime: LocalServiceRuntime,
         release_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
         blocking_bridge: BoundedBlockingBridge,
     ) -> Self {
+        let (claim, batch) = match pending {
+            PendingClaim::Single(claim) => (claim, None),
+            PendingClaim::Batch(claim, batch) => (claim, Some(batch)),
+        };
         Self {
             store,
             member,
             claim,
+            batch,
             release_streaks,
             release_handles,
             blocking_bridge,
@@ -75,38 +87,63 @@ impl ReleasePendingOnDrop {
     }
 
     pub(crate) async fn release_without_input(&mut self) {
-        self.resolve(false).await;
+        self.resolve(QueueBatchResolution::Released, None).await;
     }
 
     pub(crate) async fn requeue(&mut self) {
-        self.resolve(true).await;
+        self.resolve(QueueBatchResolution::Requeued, None).await;
     }
 
-    async fn resolve(&mut self, force_requeue: bool) {
+    pub(crate) async fn requeue_after_lease(&mut self) {
+        let due = self.batch.as_ref().map(|batch| batch.lease_until);
+        self.resolve(QueueBatchResolution::Requeued, due).await;
+    }
+
+    pub(crate) fn batch(&self) -> Option<&QueueClaimBatch> {
+        self.batch.as_ref()
+    }
+
+    pub(crate) async fn settle(&mut self) {
+        self.resolve(QueueBatchResolution::Settled, None).await;
+    }
+
+    async fn resolve(&mut self, resolution: QueueBatchResolution, due: Option<IsoTimestamp>) {
         if !self.armed {
             return;
         }
-        let should_requeue = if force_requeue {
+        if resolution == QueueBatchResolution::Requeued {
             self.release_streaks
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(|p| p.into_inner())
                 .remove(&self.member);
-            true
-        } else {
-            self.claim_release_action()
-        };
+        }
+        let resolution =
+            if resolution == QueueBatchResolution::Released && self.claim_release_action() {
+                QueueBatchResolution::Requeued
+            } else {
+                resolution
+            };
         self.armed = false;
         let store = Arc::clone(&self.store);
         let member = self.member.clone();
         let claim = self.claim.clone();
+        let batch = self.batch.clone();
+        let now = due.unwrap_or_else(IsoTimestamp::now);
         if let Err(error) = self
             .blocking_bridge
             .run(herdr_request_deadline(), move || {
-                resolve_claim(store.as_ref(), &member, &claim, should_requeue)
+                resolve_claim(
+                    store.as_ref(),
+                    &member,
+                    &claim,
+                    batch.as_ref(),
+                    resolution,
+                    now,
+                )
             })
             .await
         {
-            let (action, reason) = if force_requeue {
+            let (action, reason) = if resolution == QueueBatchResolution::Requeued {
                 ("queue_claim_requeue", "failed to requeue Herdr queue claim")
             } else {
                 ("queue_claim_release", "failed to resolve Herdr queue claim")
@@ -130,15 +167,25 @@ impl ReleasePendingOnDrop {
         }
     }
 
+    fn release_resolution(&self) -> QueueBatchResolution {
+        if self.claim_release_action() {
+            QueueBatchResolution::Requeued
+        } else {
+            QueueBatchResolution::Released
+        }
+    }
+
     fn release_in_drop(&mut self) {
         if !self.armed {
             return;
         }
-        let should_requeue = self.claim_release_action();
+        let resolution = self.release_resolution();
         self.armed = false;
         let store = Arc::clone(&self.store);
         let member = self.member.clone();
         let claim = self.claim.clone();
+        let batch = self.batch.clone();
+        let now = IsoTimestamp::now();
         #[cfg(test)]
         let test_gate = self.release_test_gate.clone();
         #[cfg(test)]
@@ -150,7 +197,14 @@ impl ReleasePendingOnDrop {
             if let Some(gate) = test_gate {
                 gate.enter_and_wait();
             }
-            resolve_claim(store.as_ref(), &member, &claim, should_requeue)
+            resolve_claim(
+                store.as_ref(),
+                &member,
+                &claim,
+                batch.as_ref(),
+                resolution,
+                now,
+            )
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let bridge = self.blocking_bridge.clone();
@@ -218,11 +272,16 @@ fn resolve_claim(
     store: &dyn PendingNudgeStore,
     member: &MemberKey,
     claim: &atm_core::boundary::NudgeClaim,
-    requeue: bool,
+    batch: Option<&QueueClaimBatch>,
+    resolution: QueueBatchResolution,
+    now: IsoTimestamp,
 ) -> Result<(), Error> {
-    if requeue {
-        store.requeue_pending(member, claim)
-    } else {
-        store.release_pending(member, claim)
+    if let Some(batch) = batch {
+        return store.resolve_ordinary_batch(member, batch, resolution, now);
+    }
+    match resolution {
+        QueueBatchResolution::Requeued => store.requeue_pending(member, claim),
+        QueueBatchResolution::Released => store.release_pending(member, claim),
+        QueueBatchResolution::Settled => Ok(()),
     }
 }
