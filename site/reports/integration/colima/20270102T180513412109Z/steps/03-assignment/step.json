@@ -1,0 +1,45 @@
+{
+  "feature": "colima-assignment",
+  "generated_at": "2027-01-02T18:13:29Z",
+  "source_revision": "417aff2caca87d8bfa069b4c230f0a6e1db446c9",
+  "container": "hermes-testbed",
+  "atm_version": "1.7.6",
+  "status": "PASS",
+  "cases": [
+    {
+      "name": "three-queued-then-one-ready",
+      "status": "pass",
+      "detail": "Tasks at10-c1-t{1,2,3}-1798913496. `atm list --pending-ack --json` as beta after each assign: run1 {\"agent\":\"fx-at10-beta\",\"selection_mode\":\"pending_ack\",\"count\":0,\"rows\":[],\"bucket_counts\":{\"unread\":1,\"pending_ack\":0,\"history\":0}}; run2 {\"agent\":\"fx-at10-beta\",\"selection_mode\":\"pending_ack\",\"count\":0,\"rows\":[],\"bucket_counts\":{\"unread\":2,\"pending_ack\":0,\"history\":0}}; run3 {\"agent\":\"fx-at10-beta\",\"selection_mode\":\"pending_ack\",\"count\":0,\"rows\":[],\"bucket_counts\":{\"unread\":3,\"pending_ack\":0,\"history\":0}}. `atm task events <id> --json`: t1 handoffs kind \"task_queued\" (18:11:36.846Z) then \"task_ready\" (18:11:41.471Z); t2 handoffs only \"task_queued\"; t3 handoffs only \"task_queued\". Events carry no position number; `atm task list --json` as beta: t1 \"position\":1, t2 \"position\":2, t3 \"position\":3."
+    },
+    {
+      "name": "close-releases-next",
+      "status": "pass",
+      "detail": "`atm task start at10-c1-t1-1798913496 --json` -> \"summary\":\"started at10-c1-t1-1798913496\"; `atm task close at10-c1-t1-1798913496 completed done --json` -> \"outcome\":\"sent\" at 18:11:44Z. t1 events: {\"event\":\"started\",\"to_state\":\"active\"}, {\"event\":\"completed\",\"close_outcome\":\"completed\",\"to_state\":\"complete\"}. t2 events within the bounded poll (4th one-second poll): {\"agent\":\"fx-at10-beta\",\"at\":\"2027-01-02T18:11:46.471360156Z\",\"kind\":\"task_ready\",\"trigger\":\"task_pass\"}. `atm task list --json`: t2 \"position\":1, t3 \"position\":2."
+    },
+    {
+      "name": "reassign-notifies-both",
+      "status": "pass",
+      "detail": "`atm task assign fx-at10-gamma \"AT10 c3 reassigned\" --task-id at10-c3-re-1798913514 --json` as alpha (task was position 2 for beta) -> {\"task_id\":\"at10-c3-re-1798913514\"}. events: {\"event\":\"reassigned\",\"assignee\":\"fx-at10-gamma\",\"actor\":{\"member\":\"fx-at10-alpha\"}}; handoffs: {\"agent\":\"fx-at10-gamma\",\"kind\":\"task_queued\"}, {\"agent\":\"fx-at10-beta\",\"kind\":\"task_closed\"}, then {\"agent\":\"fx-at10-gamma\",\"kind\":\"task_ready\"}. `atm peek --json` as beta: {\"summary\":\"task_closed:at10-c3-re-1798913514\",\"text\":\"task at10-c3-re-1798913514 was reassigned to fx-at10-gamma\"}. `atm list --all --task at10-c3-re-1798913514 --json` as gamma: {\"summary\":\"AT10 c3 reassigned\",\"from\":\"fx-at10-alpha\"}."
+    },
+    {
+      "name": "move-head-readies-once",
+      "status": "pass",
+      "detail": "A=at10-c4-a-1798913531, B=at10-c4-b-1798913531. After A showed task_ready, `atm task move B --head --json` as beta -> {\"task_id\":\"at10-c4-b-1798913531\",\"from\":2,\"to\":1}. 20s later, A handoffs: task_queued (18:12:11.493Z), task_ready (18:12:16.471Z) - exactly one task_ready. B events include {\"event\":\"moved\",\"detail\":\"2\u21921\"}; B handoffs: task_queued (18:12:11.501Z), task_ready (18:12:21.472Z) - exactly one task_ready."
+    },
+    {
+      "name": "cancel-notifies-assignee",
+      "status": "pass",
+      "detail": "at10-c5-1798913560 assigned to beta and immediately `atm task close at10-c5-1798913560 cancelled \"c5 cancel by alpha\" --json` as alpha (no task_ready yet). `atm task events --json` as beta: {\"event\":\"cancelled\",\"close_outcome\":\"cancelled\",\"from_state\":\"assigned\",\"assignee\":\"fx-at10-beta\"}; handoffs: {\"agent\":\"fx-at10-beta\",\"kind\":\"task_closed\",\"message_key\":\"atm:01MBBSN3SDPSP535EDGR859W0C\"}. `atm list --all --task` as beta: {\"message_id\":\"01MBBSN3SDPSP535EDGR859W0C\",\"summary\":\"c5 cancel by alpha\",\"from\":\"fx-at10-alpha\"}."
+    },
+    {
+      "name": "busy-assigner-sees-terminal-lines",
+      "status": "pass",
+      "detail": "`atm task start at10-c6-alpha-1798913600 --json` as alpha, then `atm task list --json` as alpha before beta work: {\"task_id\":\"at10-c6-alpha-1798913600\",\"assignee\":\"fx-at10-alpha\",\"state\":\"active\",\"position\":1}. Beta then started and completed at10-c6-beta-1798913600. `atm list --unread --task at10-c6-beta-1798913600 --json` as alpha (newest first): {\"summary\":\"c6 beta done\",\"timestamp\":\"2027-01-02T18:13:21.619467221Z\",\"read\":false}, {\"summary\":\"started at10-c6-beta-1798913600\",\"timestamp\":\"2027-01-02T18:13:21.610385593Z\",\"read\":false}. events: \"started\" seq 3, \"completed\" seq 4; handoffs to fx-at10-alpha: task_started then task_complete."
+    },
+    {
+      "name": "cleanup",
+      "status": "pass",
+      "detail": "Every case closed its tasks before the next. Last: `atm task close at10-c6-alpha-1798913600 completed cleanup --json` -> {\"outcome\":\"sent\",\"summary\":\"cleanup\"}. `atm task list --all --json` -> []; `atm task list --json` as alpha, beta, gamma -> [], [], []."
+    }
+  ]
+}

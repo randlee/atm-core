@@ -1,0 +1,8 @@
+prompt: /opt/testbed/prompts/atm-team/AT10-assignment.md (agent=claude-code model=sonnet timeout=900s)
+All six AT10 cases and cleanup passed, and the report is written and parses as JSON.
+
+- `atm` is 1.7.6. The CLI didn't report versions for `hermes_atm` or `atm_graft`, so the report says so.
+- In case 1, `atm task events` showed the queued and ready events but no position numbers. Positions 1, 2 and 3 come from `atm task list --json`, and the report says that.
+
+SMOKE-REPORT-WRITTEN /opt/testbed/results/prompt-AT10.json
+VERDICT AT10: pass (/opt/testbed/results/prompt-AT10.json)

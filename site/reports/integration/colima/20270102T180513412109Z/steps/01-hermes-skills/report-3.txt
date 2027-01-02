@@ -1,0 +1,17 @@
+ATM TEST REPORT
+skill: atm-smoke
+fixture: hermes-testbed
+agent: hermes@testbed  tools: native+cli
+atm: client 1.7.6 daemon 1.7.6
+result: PASS   (9/9 steps)
+steps:
+  0 PASS Self round trip — 01MBBSA4W5EY5WCG5BSB4DPGXP, count 1, mutation_applied true, gone from unread
+  1 PASS Send — 01MBBSA71HBS33R8VV177TTTP5
+  2 PASS Partner message arrives — 14s, 01MBBSA7E03BEA7RCS420M2ZHA, read false
+  3 PASS Peek does not mutate — mutation_applied false, read false
+  4 PASS Read by id — count 1, mutation_applied true
+  5 PASS Read marked it — read true
+  6 PASS Stale-connection probe — list succeeded after 5s, no error
+  7 PASS Ack — sent, reply 01MBBSB296612HQ5MQFEVNW5VZ
+  8 PASS Own message acked — 01MBBSANX1EV7R7NTB03ETEGV2, 17s after send
+elapsed: 35s
