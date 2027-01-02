@@ -3,8 +3,8 @@
 
 This module is intentionally data-only: it parses registries and frontmatter but
 never imports or executes an agent definition.  A caller resolves once, passes
-the returned immutable descriptor to the harness Agent tool (Cursor: Task), validates the
-single fenced response, then writes a credential-safe attestation.
+the returned immutable descriptor to the harness Agent tool (Cursor: Task) and
+validates the single fenced response.
 
 Expected contract failures are returned as ``Err(ToolError)`` values (see
 ``result.py``) rather than raised; only ``main`` renders them, and it alone
@@ -30,12 +30,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,12 +55,6 @@ FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL)
 
 class _DuplicateKey(Exception):
     """Raised only inside the json object_pairs_hook, which cannot return a Result."""
-
-
-def canonical_json(value: Any) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode("utf-8")
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -88,7 +80,7 @@ def _confined(root: Path, candidate: Path) -> bool:
 def _frontmatter(text: str) -> Result[dict[str, Any], ToolError]:
     # Git may materialize checked-in Markdown with CRLF on Windows. Parse the
     # frontmatter by logical lines while retaining the raw bytes for the
-    # runtime attestation hash.
+    # runtime descriptor hash.
     lines = text.splitlines()
     if not lines or lines[0] != "---":
         return err("RUNTIME.FRONTMATTER", "agent definition lacks YAML frontmatter")
@@ -332,59 +324,6 @@ def parse_result(text: str, correlation_id: str) -> Result[dict[str, Any], ToolE
     if isinstance(parsed, Err):
         return parsed
     return validate_result(parsed.value, correlation_id)
-
-
-def build_attestation(
-    runtime: dict[str, Any], operation: str, correlation_id: str, *,
-    started_at_ms: int, finished_at_ms: int, outcome: str,
-    source_sha256: str | None = None, error_code: str | None = None,
-) -> Result[dict[str, Any], ToolError]:
-    checked = validate_runtime(runtime)
-    if isinstance(checked, Err):
-        return checked
-    if operation not in OPERATIONS:
-        return err("ATTESTATION.OPERATION", "attestation operation is unsupported")
-    if not CORRELATION_RE.fullmatch(correlation_id):
-        return err("ATTESTATION.CORRELATION", "attestation correlation_id is invalid")
-    if outcome not in {"success", "failure", "timeout", "canceled"}:
-        return err("ATTESTATION.OUTCOME", "attestation outcome is invalid")
-    if not isinstance(started_at_ms, int) or not isinstance(finished_at_ms, int) or finished_at_ms < started_at_ms:
-        return err("ATTESTATION.TIMING", "attestation timing is invalid")
-    if source_sha256 is not None and not SHA256_RE.fullmatch(source_sha256):
-        return err("ATTESTATION.SOURCE", "attestation source digest is invalid")
-    if error_code is not None and not re.fullmatch(r"[A-Z][A-Z0-9_.-]{0,63}", error_code):
-        return err("ATTESTATION.ERROR", "attestation error code is invalid")
-    return Ok({
-        "schema_version": SCHEMA_VERSION,
-        "runtime": runtime,
-        "operation": operation,
-        "correlation_id": correlation_id,
-        "started_at_ms": started_at_ms,
-        "finished_at_ms": finished_at_ms,
-        "duration_ms": finished_at_ms - started_at_ms,
-        "outcome": outcome,
-        "source_sha256": source_sha256,
-        "error_code": error_code,
-    })
-
-
-def atomic_write_json(path: str | Path, value: dict[str, Any]) -> Result[None, ToolError]:
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(canonical_json(value) + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, destination)
-    except OSError:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        return err("ATTESTATION.WRITE", "atomic attestation write failed")
-    return Ok(None)
 
 
 def _emit(value: dict[str, Any]) -> None:

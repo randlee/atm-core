@@ -2,21 +2,21 @@
 # Paths are relative to the install root (the folder install.py --dest named).
 agents:
   anchor-cleanup-proposer:
-    version: 0.18.1
+    version: 0.18.2
     path: .cursor/agents/anchor-cleanup-proposer.md
   anchor-plan-review:
-    version: 0.18.1
+    version: 0.18.2
     path: .cursor/agents/anchor-plan-review.md
   anchor-sprint-review:
-    version: 0.18.1
+    version: 0.18.2
     path: .cursor/agents/anchor-sprint-review.md
   anchor-tuning:
-    version: 0.18.1
+    version: 0.18.2
     path: .cursor/agents/anchor-tuning.md
 
 skills:
   plan-anchoring:
-    version: 0.18.1
+    version: 0.18.2
     path: .cursor/skills/plan-anchoring/SKILL.md
     depends_on:
       anchor-cleanup-proposer: "0.x"

@@ -1,6 +1,6 @@
 ---
 name: record-trace
-version: 0.18.1
+version: 0.18.2
 description: Judge REQ, ADR and NFR records against the locked anchors with Jev to find over-specification and conflicts; jev_judge.py trace records the matrix, change_report.py --trace renders it.
 ---
 

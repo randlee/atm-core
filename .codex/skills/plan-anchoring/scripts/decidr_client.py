@@ -29,7 +29,7 @@ from sc_agent.decidr import BoxAnswer, ChoiceAnswer, NoulAnswer, ScoreAnswer
 
 SC_DECIDR_VERSION = "0.6.5"
 CLIENT_NAME = "plan-anchor"
-TOOL_VERSION = "0.18.1"
+TOOL_VERSION = "0.18.2"
 Record = dict[str, Any]
 _logger_handle: Any = None
 _logger_lock = threading.Lock()

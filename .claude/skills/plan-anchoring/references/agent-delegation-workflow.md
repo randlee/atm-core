@@ -1,5 +1,5 @@
 ---
-version: 0.18.1
+version: 0.18.2
 ---
 
 # Agent delegation workflow
@@ -10,7 +10,7 @@ Capture (A) and locking (B) stay in the main session. Question tuning (B2) and t
 
 Before invoking any bundled agent except `anchor-cleanup-proposer`, resolve it once and use the single-envelope
 boundary in `references/agent-runner-contract.md`. The proposer runs no scripts, so script trust resolution does not apply to it; it stays registered with a version. The planner owns trust
-resolution and attestation. Leaf agents receive the immutable descriptor; they
+resolution. Leaf agents receive the immutable descriptor; they
 do not search installation paths or repeat registry/frontmatter validation.
 
 | Operation | Agent | Inputs | Returns |
