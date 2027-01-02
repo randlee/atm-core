@@ -1,0 +1,13 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Phase-end integration fix re-review: compare finding state and integration head to completed phase review",
+    "sc-lint totals at same head: atm 10761, atm-core 24180, atm-daemon-bootstrap 6811, atm-herdr 2352, atm-http-runtime 13442, atm-storage 7822, atm-storage-rusqlite 16346; no crate-wide limit configured (1000 is per file)"
+  ],
+  "frozen_head": "961d2ae03b9d6a04e01a0642460b57d177767669",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "No integration fix commits or open phase findings to re-review: integration head is unchanged from phase-end review and audit. No new tests run. Prior just validate failed due package/publish tonic sequencing conflict; architect accepted phase gate with that failure and duplicate-sweep/live-coexistence gaps explicitly recorded. 0 reviewer findings; ceremony and blast not applicable."
+}

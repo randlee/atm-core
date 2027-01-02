@@ -1,0 +1,13 @@
+{
+  "reviewer": "quality-mgr",
+  "mode": "quality",
+  "scope": [
+    "Phase-end review at pinned integration head; phase base f32c390317d2443afb7b2b6eae8c9d4c903f2250",
+    "sc-lint production totals: atm 10761, atm-core 24180, atm-daemon-bootstrap 6811, atm-herdr 2352, atm-http-runtime 13442, atm-storage 7822, atm-storage-rusqlite 16346; no crate-wide limit configured (1000 per file)"
+  ],
+  "frozen_head": "961d2ae03b9d6a04e01a0642460b57d177767669",
+  "crates": [],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "ACCEPTED BY ARCHITECT at 961d2ae (fenix comment on atm-phase-by, 2027-01-02), not a validation PASS. just validate exit 1: lint 100 steps, Python test profile and CLI surface checks passed; ten package/publish dry-runs failed for five crates due published atm-observability 1.7.2 exact tonic 0.14.6 conflicting with locked 0.14.11. Same root cause as previously rejected atm-phase-bx.70; fenix accepts release-sequencing disposition, to validate staged release in order. Initial bootstrap refused local seeds (Python 3.14.11/just 1.60 vs pins); validation used wave-9 Python 3.14.7 venv. Requirements: 8 of 9 anchors source-traced; ANC-007 release pending, 35 of 36 small BX carry items traced and .66 explicitly deferred by plan. Focused arch, boundary, Rust patterns, service-hardening, flaky-test and schema reviews found no confirmed new defect but have coverage limits. 335 added Rust declaration names searched across 489 files; 41 duplicate groups not all inspected, and full sweep is a known accepted gap. Prior-binary/Herdr coexistence and ANC-007 are assigned to post-develop live release testing, not independently verified here. Initial CI read Ubuntu Test passed; macOS/Windows Test in progress. No new findings, ceremony drops or blast triage."
+}
