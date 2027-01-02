@@ -1,6 +1,6 @@
 ---
 name: html-reporting-guidelines
-version: 0.18.1
+version: 0.18.2
 description: The one shared text for every HTML report plan-anchor produces - where it is saved, the sources saved beside it, its stamped name, the reports index, and the wording every report uses.
 ---
 

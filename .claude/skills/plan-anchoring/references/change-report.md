@@ -1,6 +1,6 @@
 ---
 name: change-report
-version: 0.18.1
+version: 0.18.2
 description: The owner's HTML report of one planning round - every anchor and plan-item change with scores before and after, and the drift review as a table - rendered by change_report.py from local files, git and the tracker.
 ---
 

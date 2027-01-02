@@ -1,6 +1,6 @@
 ---
 name: anchor-document
-version: 0.18.1
+version: 0.18.2
 description: The intent document, the anchors.json record of truth and its rendered anchors.md, ID rules, provenance, versioning, promotion, retirement, and the optional repository guidelines file.
 ---
 

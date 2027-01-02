@@ -1,7 +1,7 @@
 ---
 name: agent-runner-contract
-version: 0.18.1
-description: Resolve one trusted harness agent, validate one fenced request and response, and write a credential-safe invocation attestation.
+version: 0.18.2
+description: Resolve one trusted harness agent and validate one fenced request and response.
 ---
 
 # Agent runner contract
@@ -30,11 +30,6 @@ Every result, including a tuning failure, carries top-level
 of the tuning request or tournament protocol version. The tuning result template
 must satisfy both `anchor-tuning-result.schema.json` and
 `agent-runner-result.schema.json` before runner validation.
-
-Write one attestation per invocation with `build_attestation` and
-`atomic_write_json`. Attestations contain only typed identity, hashes, timing,
-outcome, and an optional typed error code. They never contain request bodies,
-result bodies, environment values, credentials, or interpolated commands.
 
 Leaf review and tuning agents consume the already-resolved descriptor. They do
 not search installation paths or repeat registry/frontmatter validation.

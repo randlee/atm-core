@@ -1,5 +1,5 @@
 ---
-version: 0.18.1
+version: 0.18.2
 ---
 
 # Reference catalog
@@ -33,7 +33,7 @@ version: 0.18.1
 - `references/report-format.md` - the provenance-quoting report and what to do with each verdict
 - `references/jev-api.md` - endpoint, request and response, limits, retries, the `allow_remote_judge` setting, every flag and error code
 - `references/installation-and-troubleshooting.md` - installing the plugin (`install.py`), python3, bd, and the API key; tracker selection and switching; PATH; Codex
-- `references/agent-runner-contract.md` - one trusted agent resolution, strict fenced envelopes, and redacted attestation
+- `references/agent-runner-contract.md` - one trusted agent resolution and strict fenced envelopes
 - `scripts/change_report.py`, `templates/change-report.html.j2`, `templates/sprint-panel.xhtml.j2`, `templates/anchor-panel.xhtml.j2`, `templates/drift-panel.xhtml.j2`, `assets/schemas/drift-review.schema.json` - the change report and the drift review it renders
 - `templates/trace-report.html.j2`, `templates/trace-panel.xhtml.j2` - the record trace report (`change_report.py --trace`)
 - `assets/questions/plan.json`, `assets/questions/dev.json`, `assets/questions/testability.json`, `assets/questions/dedupe.json` - the question wording of record

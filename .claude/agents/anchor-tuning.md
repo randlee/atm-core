@@ -1,6 +1,6 @@
 ---
 name: anchor-tuning
-version: 0.18.1
+version: 0.18.2
 description: Calibrates Jev questions from approved authority and adjudicates disputed failures without tuning toward a pass.
 model: opus
 color: purple

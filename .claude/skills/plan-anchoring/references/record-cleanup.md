@@ -1,6 +1,6 @@
 ---
 name: record-cleanup
-version: 0.18.1
+version: 0.18.2
 description: Clean up REQ, ADR and NFR records against the locked anchors in planned waves - trace with git provenance, parallel proposers, harmonized proposals on a Proposed fixes tab the owner approves, then repair checked against the approvals and one stacked PR per wave.
 ---
 
