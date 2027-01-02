@@ -162,6 +162,10 @@ impl BoundedBlockingBridge {
         self.permits.available_permits()
     }
 
+    pub(crate) fn try_reserve(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.permits).try_acquire_owned().ok()
+    }
+
     /// Runs synchronous work without allowing either permit admission or the
     /// caller's response wait to outlive the supplied absolute deadline.
     ///

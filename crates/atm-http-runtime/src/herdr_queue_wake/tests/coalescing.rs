@@ -73,6 +73,142 @@ async fn offline_backlog_coalesces_and_restart_does_not_replay() {
     );
 }
 
+struct SaturatingSelector {
+    bridge: BoundedBlockingBridge,
+    reservation: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    emitter: FakeEmitter,
+}
+
+impl atm_core::boundary::sealed::Sealed for SaturatingSelector {}
+impl MessageReceivedHookSelector for SaturatingSelector {
+    fn select_emitter(
+        &self,
+        _: &BuiltInPostSendDispatch,
+    ) -> Option<&dyn AsyncMessageReceivedHookEmitter> {
+        *self.reservation.lock().unwrap() = Some(
+            self.bridge
+                .try_reserve()
+                .expect("storage permit before handoff"),
+        );
+        Some(&self.emitter)
+    }
+}
+
+#[tokio::test]
+async fn settlement_admission_failure_defers_prompt_until_restart() {
+    let (root, runtime, fake, old, health, key) = build_test_pump();
+    drop(old);
+    let message = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
+    let now = Arc::new(Mutex::new("2030-01-01T00:00:00Z".parse().unwrap()));
+    let bridge = BoundedBlockingBridge::new(std::num::NonZeroUsize::MIN, health.clone());
+    let selector = Arc::new(SaturatingSelector {
+        bridge: bridge.clone(),
+        reservation: Mutex::new(None),
+        emitter: FakeEmitter {
+            process: fake.clone(),
+        },
+    });
+    let mut pump = pump_with_selector(runtime, fake.clone(), health.clone(), now.clone(), selector);
+    pump.blocking_bridge = bridge;
+    pump.tick_once().await;
+
+    assert!(prompt_texts(&fake).is_empty());
+    let (due, attempt) = pending_state(root.path(), &key, message);
+    assert_eq!(attempt, 0);
+    assert_eq!(due.as_deref(), Some("2030-01-01T00:01:00+00:00"));
+    drop(pump);
+
+    *now.lock().unwrap() = "2030-01-01T00:01:00Z".parse().unwrap();
+    for _ in 0..2 {
+        let reopened = open_isolated_sqlite_boundary(root.path())
+            .unwrap()
+            .service_runtime;
+        let restarted = pump_with_clock(reopened, fake.clone(), health.clone(), now.clone());
+        queue_idle_result(&fake, &key);
+        restarted.tick_once().await;
+        assert_eq!(prompt_texts(&fake).len(), 1);
+        assert_eq!(pending_state(root.path(), &key, message), (None, 0));
+    }
+}
+
+#[tokio::test]
+async fn cancelling_the_confirmed_settlement_wait_does_not_replay_after_restart() {
+    use crate::herdr_queue_wake::{CandidateTarget, HerdrCandidate, HerdrQueueWakeStats};
+    use crate::herdr_queue_wake_test_gates::{BlockingGate, BlockingGateReleaseGuard};
+
+    let (root, runtime, fake, pump, health, key) = build_test_pump();
+    let message = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
+    let store = runtime.pending_nudge_store().unwrap();
+    let now = "2030-01-01T00:00:00Z".parse().unwrap();
+    let expiry = atm_core::boundary::next_reminder_due(now);
+    let batch = store
+        .lease_ordinary_batch(&key, now, expiry)
+        .unwrap()
+        .unwrap();
+    let claim = batch.claims[0].clone();
+    let gate = Arc::new(BlockingGate::default());
+    let _unblock_on_panic = BlockingGateReleaseGuard(gate.clone());
+    let mut release = pump
+        .release_guard(&store, &key, &claim, Some(batch))
+        .with_release_test_gate(gate.clone());
+    let member = HerdrCandidate {
+        key: key.clone(),
+        pending: true,
+        target: CandidateTarget::RosterOnly,
+    };
+    let dispatch = pump
+        .rebuild_dispatch(&member, claim.msg)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stats = HerdrQueueWakeStats::default();
+    {
+        let mut settled = std::pin::pin!(pump.emit_claim(
+            dispatch,
+            &member,
+            claim,
+            &mut release,
+            &mut stats,
+            Some(0),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(
+                settled.as_mut().poll(cx).is_pending(),
+                "SQLite write is gated"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(
+            prompt_texts(&fake).len(),
+            1,
+            "Herdr accepted before cancellation"
+        );
+        assert_eq!(
+            pump.blocking_bridge.available_permits(),
+            HERDR_MAX_PROMPTS_PER_TICK - 1
+        );
+    }
+    drop(release);
+    assert_eq!(
+        pending_state(root.path(), &key, message).0,
+        Some(expiry.to_string())
+    );
+    gate.release();
+    pump.await_release_handles(RequestDeadline::after(atm_core::test_support::HANG_GUARD))
+        .await;
+    assert_eq!(pending_state(root.path(), &key, message), (None, 0));
+    drop((pump, store, runtime));
+
+    let reopened = open_isolated_sqlite_boundary(root.path())
+        .unwrap()
+        .service_runtime;
+    let restarted = pump_with_clock(reopened, fake.clone(), health, Arc::new(Mutex::new(expiry)));
+    queue_idle_result(&fake, &key);
+    restarted.tick_once().await;
+    assert_eq!(prompt_texts(&fake).len(), 1);
+}
+
 #[tokio::test]
 async fn new_mail_waits_for_an_observed_working_idle_cycle() {
     let (root, runtime, fake, _old, health, key) = build_test_pump();
@@ -213,7 +349,9 @@ async fn activity_observed_during_handoff_is_not_lost() {
         let pump = Arc::clone(&pump);
         async move { pump.tick_once().await }
     });
-    started.notified().await;
+    tokio::time::timeout(atm_core::test_support::HANG_GUARD, started.notified())
+        .await
+        .expect("pump reaches the controlled prompt handoff");
     let later = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
     *clock.lock().unwrap() = IsoTimestamp::from_str("2030-01-01T00:00:01Z").unwrap();
     queue_status_result(&fake, std::slice::from_ref(&key), HerdrAgentStatus::Working);
@@ -226,7 +364,10 @@ async fn activity_observed_during_handoff_is_not_lost() {
         "no concurrent handoff for one member"
     );
     gate.notify_one();
-    running.await.unwrap();
+    tokio::time::timeout(atm_core::test_support::HANG_GUARD, running)
+        .await
+        .expect("pump completes after the prompt gate opens")
+        .expect("pump task joins");
     *clock.lock().unwrap() = IsoTimestamp::from_str("2030-01-01T00:00:03Z").unwrap();
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
