@@ -86,15 +86,3 @@ impl StorageAndNudgeRouter {
         Ok(session)
     }
 }
-
-pub(super) fn unregistered_host(
-    configured: Option<String>,
-    hostname: Option<String>,
-    computername: Option<String>,
-) -> String {
-    [configured, hostname, computername]
-        .into_iter()
-        .flatten()
-        .find(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "unknown".to_owned())
-}

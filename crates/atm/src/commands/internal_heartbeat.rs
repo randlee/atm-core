@@ -69,7 +69,7 @@ impl InternalHeartbeatCommand {
             chat_id_override: None,
             team_override: self.team.as_deref().map(CallerTeamOverride),
         });
-        let report = super::register::hook_invocation()?;
+        let report = super::register::hook_invocation()?.map(super::register::os_enrich);
         let (team, member) = match caller {
             Ok(caller) => (Some(caller.caller_team), Some(caller.caller_identity)),
             Err(error)

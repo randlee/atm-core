@@ -493,6 +493,14 @@ herdr agent list
 - `atm doctor`'s presence probe calls `get` with `BreakerPolicy::Bypass`
   (PLAN-CRIT-108); see D10.1 carve-out.
 
+#### D9.2 Phase BY diagnostic comparison
+
+For `atm members` and `atm doctor` comparison only, the adapter may read
+Herdr `agent_session` and `pane.process_info` foreground-process observations.
+They are separate from the ATM harness identity and do not drive delivery or
+liveness. This diagnostic exception does not widen the D9/D9.1 fields used
+for `get`, `prompt`, or queue delivery (ADR-071).
+
 ### D10. Child-process bound (external timeout, independent of Herdr)
 
 Herdr's own client applies **no** read/connect timeout on `send_request`

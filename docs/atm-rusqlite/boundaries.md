@@ -143,8 +143,8 @@ Notes:
   - `metadata_json`
 - Durable roster truth must not carry daemon-owned `pid` continuity.
 - Schema `3.1.0` adds nullable `team_roster.harness_session_json` for the
-  ADR-071 harness routing data. Roster saves preserve it; restores clear it.
-  It stores no pid or separate Claude session ID.
+  ADR-071 App session ID binding for the member. Roster saves preserve it and
+  restores clear it. Session observations and socket data live in daemon memory.
 
 ## SqliteRosterStoreDoctorAdapter
 

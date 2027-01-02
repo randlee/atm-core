@@ -345,10 +345,12 @@ fn render_harness_identities(
     for entry in sessions {
         let state = if entry.session_state == SessionState::Ended {
             "ended"
-        } else if entry.launch == LaunchKind::App && entry.pid.is_none() {
-            "no process (resumes on next message)"
-        } else if entry.launch == LaunchKind::App {
-            "running"
+        } else if !entry.process_checked() {
+            if entry.pid.is_none() {
+                "no process (resumes on next message)"
+            } else {
+                "running"
+            }
         } else {
             match process_status(entry) {
                 HarnessProcessStatus::Alive => "running",

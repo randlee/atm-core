@@ -71,9 +71,10 @@ If no daemon answers, registration returns a daemon-unavailable error. If the
 daemon is older than HTTP API 1.19.0, or the member has no roster row,
 registration prints a warning and exits successfully. If Claude supplies no
 socket, registration is a no-op. Missing `ATM_IDENTITY` or `ATM_TEAM` is an
-error; the hook still allows the session to continue. The socket path, inbound
-setting, or Codex thread is stored as routing data; a separate session ID,
-socket process ID, and messaging token are not.
+error, and the hook still allows the session to continue. The roster persists
+only the App session ID binding for the member. Live session observations,
+including the process ID, Claude socket path, and inbound setting, stay in
+daemon memory.
 
 ## Configure direct delivery
 

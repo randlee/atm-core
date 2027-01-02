@@ -14,7 +14,7 @@ use atm_storage::{
 };
 
 use crate::boundary::{
-    CronScheduleStore, CronTransitionStore, HookRegistrationStore, TemplateComposer,
+    CronScheduleStore, CronTransitionStore, HookRegistrationStore, RosterEntry, TemplateComposer,
 };
 use crate::config::AtmConfig;
 use crate::delivery_policy::DeliveryRecipientSnapshot;
@@ -287,14 +287,12 @@ impl GraftReceiverLeaseCache {
 }
 
 pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
-    fn process_probe(&self) -> &dyn crate::process::ProcessProbe {
-        &crate::process::OsProcessProbe
-    }
-    fn harness_identity(
+    fn direct_session_target(
         &self,
         _team: &TeamName,
         _agent: &AgentName,
-    ) -> Option<atm_storage::contract::HarnessIdentity> {
+        _member: &RosterEntry,
+    ) -> Option<crate::boundary::DirectSessionTarget> {
         None
     }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error>;
@@ -1087,19 +1085,18 @@ pub(crate) fn append_notification_log_at_path(
 }
 
 impl RetainedServiceRuntime for LocalServiceRuntime {
-    fn process_probe(&self) -> &dyn crate::process::ProcessProbe {
-        self.process_probe.as_ref()
-    }
-    fn harness_identity(
+    fn direct_session_target(
         &self,
         team: &TeamName,
         agent: &AgentName,
-    ) -> Option<atm_storage::contract::HarnessIdentity> {
-        self.roster_ephemeral_state(team, agent)?
-            .runtime
-            .harness_sessions
-            .primary()
-            .cloned()
+        member: &RosterEntry,
+    ) -> Option<crate::boundary::DirectSessionTarget> {
+        let state = self.roster_ephemeral_state(team, agent)?;
+        crate::delivery_policy::direct_session_target(
+            member,
+            state.runtime.harness_sessions.primary(),
+            self.process_probe(),
+        )
     }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
         load_workspace_config(self.workspace_config_access, current_dir)

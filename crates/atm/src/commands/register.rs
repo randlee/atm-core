@@ -45,6 +45,29 @@ pub(super) fn hook_invocation() -> Result<Option<HarnessHookReport>> {
         .transpose()
 }
 
+fn enrich(
+    mut report: HarnessHookReport,
+    walked: Option<u32>,
+    is_cli: impl Fn(u32) -> bool,
+) -> HarnessHookReport {
+    if let Some(pid) = walked {
+        report.pid = Some(pid).filter(|&pid| report.launch == LaunchKind::Herdr || is_cli(pid));
+        if report.launch != LaunchKind::Herdr {
+            report.launch = if report.pid.is_some() {
+                LaunchKind::Cli
+            } else {
+                LaunchKind::App
+            };
+        }
+    }
+    report
+}
+
+pub(super) fn os_enrich(report: HarnessHookReport) -> HarnessHookReport {
+    let walked = atm_core::process::harness_pid(None, Some(report.harness));
+    enrich(report, walked, |pid| OsProcessProbe.is_cli_harness(pid))
+}
+
 fn read_claude_socket() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET")
         .filter(|value| !value.is_empty())
@@ -130,17 +153,7 @@ impl RegisterCommand {
         }
         let socket = read_claude_socket();
         let (harness, session, identity) = if let Some(harness) = self.harness {
-            let hook = hook_invocation()?.map(|mut report| {
-                report.pid = atm_core::process::harness_pid(None, Some(report.harness));
-                if report.launch != LaunchKind::Herdr
-                    && report
-                        .pid
-                        .is_some_and(|pid| OsProcessProbe.is_cli_harness(pid))
-                {
-                    report.launch = LaunchKind::Cli;
-                }
-                report
-            });
+            let hook = hook_invocation()?.map(os_enrich);
             if matches!(harness, RegisterHarness::Claude) && hook.is_none() && socket.is_none() {
                 return Ok(());
             }
@@ -177,13 +190,13 @@ impl RegisterCommand {
                     session_id: session_id.clone(),
                     cwd: None,
                 },
-                Some(HarnessHookReport {
+                Some(os_enrich(HarnessHookReport {
                     session_id: SessionId::new(&session_id)?,
                     harness: harness.roster(),
                     launch: LaunchKind::App,
-                    pid: atm_core::process::harness_pid(None, Some(harness.roster())),
+                    pid: None,
                     product,
-                }),
+                })),
             )
         };
         let request = build_registration(caller, socket, session, identity, harness)?;
@@ -271,6 +284,48 @@ impl RegisterCommand {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn hook_report_enriches_cli_and_preserves_pidless_app() {
+        let report: HarnessHookReport = serde_json::from_value(serde_json::json!({
+            "harness": "claude-code", "session_id": "session-a", "launch": "app"
+        }))
+        .unwrap();
+        let processes = std::collections::BTreeMap::from([(41, true), (42, false)]);
+        let cli = enrich(report.clone(), Some(41), |pid| processes[&pid]);
+        assert_eq!(cli.pid, Some(41));
+        assert_eq!(cli.launch, LaunchKind::Cli);
+        let registration = build_registration(
+            atm_core::caller_context::CallerContext {
+                caller_identity: "member".parse().unwrap(),
+                caller_chat_id: None,
+                caller_team: "team".parse().unwrap(),
+                activity_observation: None,
+            },
+            None,
+            SessionStart {
+                session_id: "session-a".into(),
+                cwd: None,
+            },
+            Some(cli),
+            RegisterHarness::Claude,
+        )
+        .unwrap();
+        assert_eq!(registration.report.pid, Some(41));
+        assert_eq!(registration.report.launch, LaunchKind::Cli);
+        let app = enrich(report.clone(), Some(42), |pid| processes[&pid]);
+        assert_eq!(app.pid, None);
+        assert_eq!(app.launch, LaunchKind::App);
+        let mut original = report.clone();
+        original.pid = Some(123);
+        let missing = enrich(original.clone(), None, |_| panic!("no process"));
+        assert_eq!(missing, original);
+        let mut herdr = report;
+        herdr.launch = LaunchKind::Herdr;
+        let herdr = enrich(herdr, Some(41), |pid| processes[&pid]);
+        assert_eq!(herdr.pid, Some(41));
+        assert_eq!(herdr.launch, LaunchKind::Herdr);
+    }
 
     #[test]
     fn settings_resolution_obeys_precedence_and_handles_bad_files() {

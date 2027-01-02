@@ -60,7 +60,6 @@ mod router_cron_admission;
 mod session_register;
 mod unregistered_send;
 use session_register::heartbeat_caller;
-use unregistered_send::unregistered_host;
 
 const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
     "request deadline expired before graft receiver lease lookup";
@@ -1612,7 +1611,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// The router's `with_local_host` value is the caller host every hook request
+    /// The router's configured local host is the caller host every hook request
     /// the filter sees carries, so the request's `caller.host` is the router's host.
     #[tokio::test]
     async fn local_host_is_stamped_into_the_hook_caller_host() {
@@ -1626,7 +1625,10 @@ pub(crate) mod tests {
             crate::hook_filter::ActiveHookSnapshot::load(store.clone()).expect("snapshot"),
         );
         let router = crate::hook_filter::test_support::install_filter(
-            fixture.router.clone().with_local_host(host.clone()),
+            fixture
+                .router
+                .clone()
+                .with_host_context(Some(host.clone()), "unknown".into()),
             snapshot,
             runner.clone(),
         );

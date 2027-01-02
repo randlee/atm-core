@@ -23,7 +23,7 @@ impl LocalServiceRuntime {
                         state.runtime.harness_sessions.sessions.iter().any(|entry| {
                             &entry.session_id == session_id
                                 && entry.session_state == crate::protocol::SessionState::Running
-                                && (entry.launch == crate::protocol::LaunchKind::App
+                                && (!entry.process_checked()
                                     || self.process_probe.harness_process_status(entry)
                                         != atm_storage::contract::HarnessProcessStatus::Gone)
                         })
@@ -74,7 +74,7 @@ impl LocalServiceRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.verify_session_owner(&report.session_id, team, member)?;
-        if report.launch == crate::protocol::LaunchKind::App {
+        if !report.process_checked() {
             let binding = atm_storage::contract::AppSessionBinding {
                 harness: report.harness,
                 session_id: report.session_id.clone(),

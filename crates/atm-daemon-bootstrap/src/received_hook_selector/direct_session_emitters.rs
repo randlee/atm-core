@@ -112,7 +112,7 @@ mod claude_socket {
         pid: Option<u32>,
         text: &str,
         deadline: RequestDeadline,
-        pid_presence: fn(u32) -> atm_storage::contract::HarnessProcessStatus,
+        probe: &dyn atm_core::process::ProcessProbe,
         daemon_uid: fn() -> u32,
         write_socket: SocketWrite,
     ) -> Result<(), DirectSessionError> {
@@ -132,7 +132,7 @@ mod claude_socket {
                 ));
             }
             if pid.is_some_and(|pid| {
-                pid_presence(pid) == atm_storage::contract::HarnessProcessStatus::Gone
+                probe.pid_presence(pid) == atm_storage::contract::HarnessProcessStatus::Gone
             }) {
                 return Err(DirectSessionError::SessionProcessDead);
             }
@@ -207,8 +207,6 @@ pub(crate) struct DirectSessionReceivedHook {
     pub(super) graft: PublishedGraftReceivedHook,
     pub(super) queue_pull: PullPendingReceivedHook,
     #[cfg(unix)]
-    pid_presence: fn(u32) -> atm_storage::contract::HarnessProcessStatus,
-    #[cfg(unix)]
     daemon_uid: fn() -> u32,
     #[cfg(unix)]
     write_socket: SocketWrite,
@@ -268,13 +266,6 @@ impl DirectSessionReceivedHook {
             herdr,
             graft,
             queue_pull,
-            #[cfg(unix)]
-            pid_presence: |pid| {
-                atm_core::process::ProcessProbe::pid_presence(
-                    &atm_core::process::OsProcessProbe,
-                    pid,
-                )
-            },
             #[cfg(unix)]
             daemon_uid,
             #[cfg(unix)]
@@ -390,7 +381,7 @@ impl DirectSessionReceivedHook {
                     *pid,
                     text,
                     deadline,
-                    self.pid_presence,
+                    self.queue_pull.service_runtime.process_probe(),
                     self.daemon_uid,
                     self.write_socket,
                 )
@@ -539,6 +530,20 @@ mod tests {
         (selector, fake, path)
     }
 
+    #[cfg(unix)]
+    fn set_presence(
+        selector: &mut ReplacementReceivedHookSelector,
+        presence: atm_storage::contract::HarnessProcessStatus,
+    ) {
+        let runtime = &mut selector.direct.queue_pull.service_runtime;
+        *runtime = runtime.clone().with_process_probe(Arc::new(
+            atm_core::test_support::FixedProcessProbe {
+                presence,
+                identity: None,
+            },
+        ));
+    }
+
     fn codex_target() -> DirectSessionTarget {
         DirectSessionTarget::CodexQueue {
             thread: CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap(),
@@ -662,8 +667,10 @@ mod tests {
             let socket_path = root.path().join("123.sock");
             #[cfg(unix)]
             let _listener = if mode == "dead-session" {
-                selector.direct.pid_presence =
-                    |_| atm_storage::contract::HarnessProcessStatus::Gone;
+                set_presence(
+                    &mut selector,
+                    atm_storage::contract::HarnessProcessStatus::Gone,
+                );
                 Some(tokio::net::UnixListener::bind(&socket_path).unwrap())
             } else {
                 None
@@ -965,11 +972,7 @@ mod tests {
             },
         );
         for status in [Alive, Unknown] {
-            selector.direct.pid_presence = match status {
-                Alive => |_| Alive,
-                Unknown => |_| Unknown,
-                Gone => unreachable!(),
-            };
+            set_presence(&mut selector, status);
             let (delivery, accepted) = bounded(async {
                 tokio::join!(send(&selector, request.clone()), listener.accept())
             })
@@ -977,7 +980,7 @@ mod tests {
             assert_eq!(delivery.unwrap(), PostSendEmissionPath::ClaudeSocket);
             drop(accepted.unwrap());
         }
-        selector.direct.pid_presence = |_| Gone;
+        set_presence(&mut selector, Gone);
         assert_eq!(
             send(&selector, request).await.unwrap(),
             PostSendEmissionPath::LocalHerdr
@@ -1012,7 +1015,10 @@ mod tests {
                 PostSendEmissionPath::LocalHerdr
             );
         }
-        selector.direct.pid_presence = |_| atm_storage::contract::HarnessProcessStatus::Gone;
+        set_presence(
+            &mut selector,
+            atm_storage::contract::HarnessProcessStatus::Gone,
+        );
         let live_dispatch = dispatch(
             NudgeKind::Queue,
             DirectSessionTarget::ClaudeSocket {
@@ -1024,9 +1030,10 @@ mod tests {
             send(&selector, live_dispatch.clone()).await.unwrap(),
             PostSendEmissionPath::LocalHerdr
         );
-        selector.direct.pid_presence = |pid| {
-            atm_core::process::ProcessProbe::pid_presence(&atm_core::process::OsProcessProbe, pid)
-        };
+        set_presence(
+            &mut selector,
+            atm_storage::contract::HarnessProcessStatus::Unknown,
+        );
         selector.direct.daemon_uid = || daemon_uid().wrapping_add(1);
         assert_eq!(
             send(&selector, live_dispatch.clone()).await.unwrap(),

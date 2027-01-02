@@ -8,12 +8,10 @@ use crate::schema::{AtmMessageId, ThreadMode};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, PaneId, TeamName};
 use crate::{HerdrAgentName, HerdrSession};
-use atm_storage::contract::{
-    CodexThreadId, HarnessIdentity, HarnessProcessStatus, LaunchKind, SessionState,
-};
+use atm_storage::contract::{CodexThreadId, HarnessIdentity, HarnessProcessStatus, SessionState};
 use sc_error::Error;
 
-fn direct_session_target(
+pub(crate) fn direct_session_target(
     member: &RosterEntry,
     identity: Option<&HarnessIdentity>,
     probe: &dyn crate::process::ProcessProbe,
@@ -25,7 +23,7 @@ fn direct_session_target(
     ) {
         return None;
     }
-    let check_process = identity.launch != LaunchKind::App;
+    let check_process = identity.process_checked();
     if check_process && probe.harness_process_status(identity) == HarnessProcessStatus::Gone {
         return None;
     }
@@ -119,8 +117,7 @@ impl DeliveryRecipientSnapshot {
     fn from_roster(
         member: RosterEntry,
         graft_lease: GraftLeaseState,
-        identity: Option<HarnessIdentity>,
-        probe: &dyn crate::process::ProcessProbe,
+        direct_target: impl FnOnce(&RosterEntry) -> Option<DirectSessionTarget>,
     ) -> Self {
         let local_backend = local_message_received_backend(&member);
         let delivery_channel = classify_delivery_channel(local_backend.as_ref(), graft_lease);
@@ -138,7 +135,7 @@ impl DeliveryRecipientSnapshot {
         let direct = if graft_post_send {
             None
         } else {
-            direct_session_target(&member, identity.as_ref(), probe)
+            direct_target(&member)
         };
         Self {
             agent: member.agent_name,
@@ -270,8 +267,7 @@ impl DeliveryPolicyCoordinator {
         Ok(DeliveryRecipientSnapshot::from_roster(
             member,
             graft_lease_state(lease.as_ref()),
-            runtime.harness_identity(team, agent),
-            runtime.process_probe(),
+            |member| runtime.direct_session_target(team, agent, member),
         ))
     }
 
@@ -362,6 +358,7 @@ pub(crate) fn persisted_success_transition_names(
 mod tests {
     use super::{DeliveryEventFamily, DeliveryHarnessPath, DeliveryPolicyCoordinator};
     use crate::schema::ThreadMode;
+    use atm_storage::contract::LaunchKind;
 
     #[test]
     fn direct_targets_require_a_running_harness_identity() {
@@ -432,34 +429,9 @@ mod tests {
     #[test]
     fn process_probe_controls_delivery_without_real_pids() {
         use super::*;
-        use crate::process::{ProcessIdentity, ProcessProbe};
-        use std::collections::BTreeMap;
-        struct FakeProbe(BTreeMap<u32, ProcessIdentity>);
-        impl crate::process::sealed::Sealed for FakeProbe {}
-        impl ProcessProbe for FakeProbe {
-            fn pid_presence(&self, pid: u32) -> HarnessProcessStatus {
-                if self.0.contains_key(&pid) {
-                    HarnessProcessStatus::Alive
-                } else {
-                    HarnessProcessStatus::Unknown
-                }
-            }
-            fn process_identity(&self, pid: u32) -> Option<ProcessIdentity> {
-                self.0.get(&pid).cloned()
-            }
-            fn harness_process_status(&self, entry: &HarnessIdentity) -> HarnessProcessStatus {
-                match entry.pid.and_then(|pid| self.process_identity(pid)) {
-                    Some(current)
-                        if Some(current.started_at) == entry.process_started_at
-                            && Some(&current.name) == entry.process_name.as_ref() =>
-                    {
-                        HarnessProcessStatus::Alive
-                    }
-                    Some(_) => HarnessProcessStatus::Gone,
-                    None => HarnessProcessStatus::Unknown,
-                }
-            }
-        }
+        use crate::process::ProcessIdentity;
+        use crate::test_support::FixedProcessProbe;
+
         let member: RosterEntry = serde_json::from_value(serde_json::json!({"team_name":"example","agent_name":"agent","member_kind":"permanent","harness":"claude-code"})).unwrap();
         let at = "2026-12-01T00:00:00Z".parse().unwrap();
         let mut identity = HarnessIdentity {
@@ -479,23 +451,20 @@ mod tests {
                 cross_session_inbound: Some("accept".into()),
             },
         };
-        let probe = FakeProbe(
-            [(
-                47,
-                ProcessIdentity {
-                    name: "claude".into(),
-                    started_at: 7,
-                    parent: None,
-                },
-            )]
-            .into(),
-        );
+        let mut probe = FixedProcessProbe {
+            presence: HarnessProcessStatus::Alive,
+            identity: Some(ProcessIdentity {
+                name: "claude".into(),
+                started_at: 7,
+                parent: None,
+            }),
+        };
         assert!(direct_session_target(&member, Some(&identity), &probe).is_some());
         identity.process_started_at = Some(6);
         assert!(direct_session_target(&member, Some(&identity), &probe).is_none());
-        assert!(
-            direct_session_target(&member, Some(&identity), &FakeProbe(BTreeMap::new())).is_some()
-        );
+        probe.identity = None;
+        probe.presence = HarnessProcessStatus::Unknown;
+        assert!(direct_session_target(&member, Some(&identity), &probe).is_some());
     }
 
     #[test]

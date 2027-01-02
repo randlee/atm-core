@@ -28,7 +28,7 @@ async fn lead_only_limit_and_registration_reset() {
     fixture.router = fixture
         .router
         .clone()
-        .with_local_host("fixture-host".parse().unwrap());
+        .with_host_context(Some("fixture-host".parse().unwrap()), "fallback".into());
     seed_fixture_roster_with_members(
         &fixture.router.service_runtime.shared_roster_store_arc(),
         &"test-team".parse().unwrap(),
@@ -146,27 +146,6 @@ async fn lead_only_limit_and_registration_reset() {
         .expect("registration cleared the old count");
 }
 
-#[test]
-fn absent_host_sources_are_reported_as_unknown() {
-    assert_eq!(
-        super::super::unregistered_host(
-            Some("configured".into()),
-            Some("hostname".into()),
-            Some("computer".into())
-        ),
-        "configured"
-    );
-    assert_eq!(
-        super::super::unregistered_host(None, Some("hostname".into()), Some("computer".into())),
-        "hostname"
-    );
-    assert_eq!(super::super::unregistered_host(None, None, None), "unknown");
-    assert_eq!(
-        super::super::unregistered_host(None, Some(String::new()), Some("computer".into())),
-        "computer"
-    );
-}
-
 #[tokio::test]
 async fn failed_precommit_write_releases_the_reserved_slot() {
     let fixture = fixture(true, None, None);
@@ -216,7 +195,7 @@ async fn file_and_template_bodies_include_the_daemon_header() {
     fixture.router = fixture
         .router
         .clone()
-        .with_local_host("fixture-host".parse().unwrap());
+        .with_host_context(Some("fixture-host".parse().unwrap()), "fallback".into());
     seed_fixture_roster_with_members(
         &fixture.router.service_runtime.shared_roster_store_arc(),
         &"test-team".parse().unwrap(),

@@ -25,7 +25,6 @@ use crate::observability::{
     AtmLogQuery, AtmLogSnapshot, AtmObservabilityHealth, AtmObservabilityHealthState, CommandEvent,
     LogTailSession, ObservabilityPort,
 };
-use crate::process::process_is_alive;
 use crate::roles::ROLE_TEAM_LEAD;
 use crate::schema::{AckIntentFields, AtmMessageId, InboxMessage, ThreadMode};
 use crate::send::{SendCommandOutcome, SendMessageSource, SendOutcome, SendRequest};
@@ -1472,11 +1471,6 @@ fn self_addressed_dry_run_is_rejected_before_reporting_success() {
             .expect("non-claude deliveries lock")
             .is_empty()
     );
-}
-
-#[test]
-fn process_is_alive_reports_current_process() {
-    assert!(process_is_alive(std::process::id()));
 }
 
 #[test]
