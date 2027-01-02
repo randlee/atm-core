@@ -29,6 +29,7 @@ async fn seeded_member_answers_a_heartbeat_at_the_real_endpoint() {
         atm_http_runtime::loopback_tcp_client(fixture.endpoint(), HANG_GUARD).unwrap(),
     ];
     let heartbeat = TeamMemberHeartbeatRequest {
+        observed_pid: None,
         report: Some(atm_core::protocol::HarnessHookReport {
             pid: Some(std::process::id()),
             session_id: atm_core::types::SessionId::new("fixture-session").unwrap(),

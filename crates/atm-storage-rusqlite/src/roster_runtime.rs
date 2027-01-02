@@ -25,10 +25,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use atm_storage::contract::{
-    AppSessionBinding, HarnessIdentity, HarnessProcessStatus, RosterMember,
-    RosterMemberEphemeralState, RosterRuntimeMirror, RosterRuntimeMutationOutcome,
-    RosterRuntimeObservation, RosterRuntimeObservationUpdate, RuntimeMemberState,
-    StoredAppSessionBindings,
+    AppSessionBinding, CallerPidObservation, HarnessIdentity, HarnessProcessStatus,
+    HarnessReportOutcome, RosterMember, RosterMemberEphemeralState, RosterRuntimeMirror,
+    RosterRuntimeMutationOutcome, RosterRuntimeObservation, RosterRuntimeObservationUpdate,
+    RuntimeMemberState, StoredAppSessionBindings,
 };
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{RosterSnapshot, RosterStore, WriteThroughRosterStore};
@@ -368,7 +368,7 @@ impl RosterStore for WriteThroughRosterView {
         &self,
         team: &TeamName,
         member: &AgentName,
-        registration: Option<AppSessionBinding>,
+        registration: AppSessionBinding,
     ) -> Result<bool, Error> {
         let lock = self.state.write_lock(team);
         let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -381,7 +381,7 @@ impl RosterStore for WriteThroughRosterView {
                 .iter_mut()
                 .find(|entry| entry.agent_name == *member)
             {
-                entry.harness_session = registration;
+                entry.harness_session = Some(registration);
             }
         }
         Ok(updated)
@@ -444,7 +444,7 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         member: &AgentName,
         report: HarnessIdentity,
         previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
-    ) -> Option<bool> {
+    ) -> Option<HarnessReportOutcome> {
         let teams = self
             .state
             .teams
@@ -459,7 +459,7 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
         let (old_pid, old_session) = sessions.primary().map_or((None, None), |entry| {
             (entry.pid, Some(entry.session_id.clone()))
         });
-        let duplicate = sessions.apply(report, previous_process);
+        let outcome = sessions.apply(report, previous_process);
         let (pid, session) = sessions
             .primary()
             .map_or((None, None), |entry| (entry.pid, Some(&entry.session_id)));
@@ -470,7 +470,38 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
                 pid_mutated = old_pid != pid, session_mutated = old_session.as_ref() != session,
                 "canonical roster runtime identity metadata changed");
         }
-        Some(duplicate)
+        Some(outcome)
+    }
+
+    fn observe_caller_pid(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        observation: CallerPidObservation,
+    ) {
+        let Some(lock) = self.state.team_lock(team) else {
+            return;
+        };
+        let mut roster = lock.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = Arc::make_mut(&mut roster.ephemeral).get_mut(member)
+            && state
+                .runtime
+                .caller_pid_observation
+                .is_none_or(|last| last.observed_at <= observation.observed_at)
+        {
+            state.runtime.caller_pid_observation = Some(observation);
+            if let Some(session) = state
+                .runtime
+                .harness_sessions
+                .sessions
+                .iter_mut()
+                .find(|entry| entry.session_state == atm_storage::contract::SessionState::Running)
+                && session.pid.is_some()
+                && session.pid == observation.pid
+            {
+                session.observed_at = session.observed_at.max(observation.observed_at);
+            }
+        }
     }
 
     fn with_member_runtime_admission(
@@ -765,7 +796,7 @@ mod tests {
             &self,
             team: &TeamName,
             member: &AgentName,
-            registration: Option<AppSessionBinding>,
+            registration: AppSessionBinding,
         ) -> Result<bool, Error> {
             let mut rosters = self.rosters.lock().unwrap();
             let Some(entry) = rosters
@@ -774,7 +805,7 @@ mod tests {
             else {
                 return Ok(false);
             };
-            entry.harness_session = registration;
+            entry.harness_session = Some(registration);
             Ok(true)
         }
 
@@ -843,7 +874,7 @@ mod tests {
         let (about_to_set, starting) = oneshot::channel();
         let registering = spawn_blocking(move || {
             about_to_set.send(()).expect("signal registration start");
-            registering_store.set_app_session_binding(&registering_team, &agent, Some(registration))
+            registering_store.set_app_session_binding(&registering_team, &agent, registration)
         });
         timeout(HANG_GUARD, starting)
             .await

@@ -1,3 +1,5 @@
+/// Sender identity used for restricted sends without a registered caller.
+pub const UNREGISTERED_SENDER: &str = "unregistered";
 use std::env;
 use std::sync::OnceLock;
 
@@ -62,6 +64,8 @@ pub struct ActivityObservation {
         deserialize_with = "deserialize_optional_session_id"
     )]
     pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +266,7 @@ pub fn activity_observation_for_resolved_caller(
         team: team.clone(),
         member: member.clone(),
         session_id: harness_session_from_env(),
+        pid: crate::process::harness_pid(None, None),
     })
 }
 
@@ -418,14 +423,12 @@ mod tests {
 
         assert_eq!(context.caller_identity.as_str(), TEST_SENDER);
         assert_eq!(context.caller_team.as_str(), TEST_TEAM);
-        assert_eq!(
-            context.activity_observation,
-            Some(super::ActivityObservation {
-                team: TEST_TEAM.parse().expect("team"),
-                member: TEST_SENDER.parse().expect("member"),
-                session_id: None,
-            })
-        );
+        let observation = context
+            .activity_observation
+            .expect("environment-attested activity");
+        assert_eq!(observation.team.as_str(), TEST_TEAM);
+        assert_eq!(observation.member.as_str(), TEST_SENDER);
+        assert_eq!(observation.session_id, None);
     }
 
     #[test]

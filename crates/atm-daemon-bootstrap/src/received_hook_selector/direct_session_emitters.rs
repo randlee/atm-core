@@ -93,23 +93,13 @@ impl DirectSessionError {
 }
 
 #[cfg(unix)]
-use claude_socket::{SocketWrite, daemon_uid, pid_gone, post_claude_socket};
+use claude_socket::{SocketWrite, daemon_uid, post_claude_socket};
 
 #[cfg(unix)]
 mod claude_socket {
     use super::DirectSessionError;
     use atm_core::RequestDeadline;
     use std::{io, path::Path};
-
-    pub(super) fn pid_gone(pid: u32) -> bool {
-        let Some(pid) = i32::try_from(pid)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        else {
-            return false;
-        };
-        rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
-    }
 
     pub(super) fn daemon_uid() -> u32 {
         rustix::process::geteuid().as_raw()
@@ -122,7 +112,7 @@ mod claude_socket {
         pid: Option<u32>,
         text: &str,
         deadline: RequestDeadline,
-        pid_gone: fn(u32) -> bool,
+        pid_presence: fn(u32) -> atm_storage::contract::HarnessProcessStatus,
         daemon_uid: fn() -> u32,
         write_socket: SocketWrite,
     ) -> Result<(), DirectSessionError> {
@@ -141,7 +131,9 @@ mod claude_socket {
                     "expected a socket owned by the daemon user".to_owned(),
                 ));
             }
-            if pid.is_some_and(pid_gone) {
+            if pid.is_some_and(|pid| {
+                pid_presence(pid) == atm_storage::contract::HarnessProcessStatus::Gone
+            }) {
                 return Err(DirectSessionError::SessionProcessDead);
             }
             let stream = tokio::net::UnixStream::connect(socket_path)
@@ -215,7 +207,7 @@ pub(crate) struct DirectSessionReceivedHook {
     pub(super) graft: PublishedGraftReceivedHook,
     pub(super) queue_pull: PullPendingReceivedHook,
     #[cfg(unix)]
-    pid_gone: fn(u32) -> bool,
+    pid_presence: fn(u32) -> atm_storage::contract::HarnessProcessStatus,
     #[cfg(unix)]
     daemon_uid: fn() -> u32,
     #[cfg(unix)]
@@ -277,7 +269,12 @@ impl DirectSessionReceivedHook {
             graft,
             queue_pull,
             #[cfg(unix)]
-            pid_gone,
+            pid_presence: |pid| {
+                atm_core::process::ProcessProbe::pid_presence(
+                    &atm_core::process::OsProcessProbe,
+                    pid,
+                )
+            },
             #[cfg(unix)]
             daemon_uid,
             #[cfg(unix)]
@@ -393,7 +390,7 @@ impl DirectSessionReceivedHook {
                     *pid,
                     text,
                     deadline,
-                    self.pid_gone,
+                    self.pid_presence,
                     self.daemon_uid,
                     self.write_socket,
                 )
@@ -665,7 +662,8 @@ mod tests {
             let socket_path = root.path().join("123.sock");
             #[cfg(unix)]
             let _listener = if mode == "dead-session" {
-                selector.direct.pid_gone = |_| true;
+                selector.direct.pid_presence =
+                    |_| atm_storage::contract::HarnessProcessStatus::Gone;
                 Some(tokio::net::UnixListener::bind(&socket_path).unwrap())
             } else {
                 None
@@ -782,24 +780,26 @@ mod tests {
             };
             let observed_at = "2026-01-01T00:00:00Z".parse().unwrap();
             assert_eq!(
-                runtime.report_harness_session(
-                    &team,
-                    &recipient,
-                    HarnessIdentity {
-                        harness: boundary::RosterHarness::CodexCli,
-                        pid: None,
-                        process_started_at: None,
-                        process_name: None,
-                        session_id: atm_core::types::SessionId::new(thread.as_str()).unwrap(),
-                        session_state: SessionState::Running,
-                        launch: LaunchKind::Herdr,
-                        product: None,
-                        host: None,
-                        observed_at,
-                        changed_at: observed_at,
-                        delivery: Default::default(),
-                    }
-                ),
+                runtime
+                    .report_harness_session(
+                        &team,
+                        &recipient,
+                        HarnessIdentity {
+                            harness: boundary::RosterHarness::CodexCli,
+                            pid: None,
+                            process_started_at: None,
+                            process_name: None,
+                            session_id: atm_core::types::SessionId::new(thread.as_str()).unwrap(),
+                            session_state: SessionState::Running,
+                            launch: LaunchKind::Herdr,
+                            product: None,
+                            host: None,
+                            observed_at,
+                            changed_at: observed_at,
+                            delivery: Default::default(),
+                        }
+                    )
+                    .map(|outcome| outcome.duplicate),
                 Some(false),
             );
 
@@ -951,6 +951,41 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn claude_process_presence_only_rejects_confirmed_dead_pid() {
+        use atm_storage::contract::HarnessProcessStatus::{Alive, Gone, Unknown};
+        let root = tempfile::tempdir().unwrap();
+        let (mut selector, _, _) = fixture(&root, "ok");
+        let path = root.path().join("probe.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let request = dispatch(
+            NudgeKind::Queue,
+            DirectSessionTarget::ClaudeSocket {
+                socket_path: path,
+                pid: Some(47),
+            },
+        );
+        for status in [Alive, Unknown] {
+            selector.direct.pid_presence = match status {
+                Alive => |_| Alive,
+                Unknown => |_| Unknown,
+                Gone => unreachable!(),
+            };
+            let (delivery, accepted) = bounded(async {
+                tokio::join!(send(&selector, request.clone()), listener.accept())
+            })
+            .await;
+            assert_eq!(delivery.unwrap(), PostSendEmissionPath::ClaudeSocket);
+            drop(accepted.unwrap());
+        }
+        selector.direct.pid_presence = |_| Gone;
+        assert_eq!(
+            send(&selector, request).await.unwrap(),
+            PostSendEmissionPath::LocalHerdr
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn claude_rejects_unusable_paths_before_handoff_and_uses_fallback() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -977,7 +1012,7 @@ mod tests {
                 PostSendEmissionPath::LocalHerdr
             );
         }
-        selector.direct.pid_gone = |_| true;
+        selector.direct.pid_presence = |_| atm_storage::contract::HarnessProcessStatus::Gone;
         let live_dispatch = dispatch(
             NudgeKind::Queue,
             DirectSessionTarget::ClaudeSocket {
@@ -989,7 +1024,9 @@ mod tests {
             send(&selector, live_dispatch.clone()).await.unwrap(),
             PostSendEmissionPath::LocalHerdr
         );
-        selector.direct.pid_gone = pid_gone;
+        selector.direct.pid_presence = |pid| {
+            atm_core::process::ProcessProbe::pid_presence(&atm_core::process::OsProcessProbe, pid)
+        };
         selector.direct.daemon_uid = || daemon_uid().wrapping_add(1);
         assert_eq!(
             send(&selector, live_dispatch.clone()).await.unwrap(),

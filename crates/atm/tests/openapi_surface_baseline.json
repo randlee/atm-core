@@ -790,7 +790,7 @@
         "activity",
         "member",
         "observed_at",
-        "pid",
+        "observed_pid",
         "report",
         "team"
       ],
@@ -1120,6 +1120,7 @@
         "last_observed_at",
         "last_observed_by",
         "member",
+        "observed_pid",
         "pid",
         "revision",
         "session_changed_at",

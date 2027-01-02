@@ -31,19 +31,17 @@ pub(super) fn runtime_state(status: HerdrAgentStatus) -> RuntimeMemberState {
 }
 
 pub(crate) fn member_escalation_activity(
-    runtime: &atm_core::LocalServiceRuntime,
-    member: &MemberKey,
     observation: &atm_core::protocol::RosterRuntimeObservation,
 ) -> (RuntimeMemberState, Option<IsoTimestamp>) {
-    if observation
-        .harness_sessions
-        .primary()
-        .is_none_or(|session| session.launch == atm_core::protocol::LaunchKind::Herdr)
+    if atm_core::protocol::member_launch(
+        &observation.harness_sessions.sessions,
+        observation.herdr_status.is_some(),
+    ) == atm_core::protocol::LaunchKind::Herdr
         && let Some(since) = atm_core::doctor::herdr_absence_episode(observation.herdr_status)
     {
         (RuntimeMemberState::Offline, Some(since))
     } else {
-        super::member_activity(runtime, member, observation)
+        super::member_activity(observation)
     }
 }
 
@@ -148,10 +146,10 @@ impl HerdrQueueWakePump {
                 let Some(record) = accepted.get(&member.key) else {
                     continue;
                 };
-                let herdr_launch = record
-                    .harness_sessions
-                    .primary()
-                    .is_none_or(|session| session.launch == atm_core::protocol::LaunchKind::Herdr);
+                let herdr_launch = atm_core::protocol::member_launch(
+                    &record.harness_sessions.sessions,
+                    record.herdr_status.is_some(),
+                ) == atm_core::protocol::LaunchKind::Herdr;
                 let changed_at = herdr_launch
                     .then(|| atm_core::doctor::herdr_absence_episode(record.herdr_status))
                     .flatten();
@@ -160,7 +158,7 @@ impl HerdrQueueWakePump {
                 } else if herdr_launch {
                     (RuntimeMemberState::Unknown, None)
                 } else {
-                    super::member_activity(&self.service_runtime, &member.key, record)
+                    super::member_activity(record)
                 };
                 task_candidates.push(MemberObservation {
                     member: member.key.clone(),
@@ -172,8 +170,7 @@ impl HerdrQueueWakePump {
             let Some(observation) = accepted.get(&member.key) else {
                 continue;
             };
-            let (state, changed_at) =
-                super::member_activity(&self.service_runtime, &member.key, observation);
+            let (state, changed_at) = super::member_activity(observation);
             let observation = MemberObservation {
                 member: member.key.clone(),
                 state,

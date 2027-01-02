@@ -3140,7 +3140,7 @@ impl atm_storage::contract::RosterStore for CountingRosterStore {
         &self,
         _team: &atm_storage::TeamName,
         _member: &atm_storage::AgentName,
-        _registration: Option<atm_storage::contract::AppSessionBinding>,
+        _registration: atm_storage::contract::AppSessionBinding,
     ) -> Result<bool, Error> {
         Ok(false)
     }

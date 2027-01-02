@@ -208,6 +208,7 @@ async fn codex_app_persists_the_thread_and_resolves_only_while_running() {
         "recipient"
     );
     let request = TeamMemberHeartbeatRequest {
+        observed_pid: None,
         team: None,
         member: None,
         observed_at: "2030-01-01T00:00:00Z".parse().unwrap(),
@@ -273,6 +274,7 @@ async fn consumption_observer_sees_own_read_ack_and_not_heartbeat_or_cross_read(
         team: team.clone(),
         member: recipient.clone(),
         session_id: None,
+        pid: None,
     };
     let query =
         |target: Option<&str>,
@@ -320,6 +322,7 @@ async fn consumption_observer_sees_own_read_ack_and_not_heartbeat_or_cross_read(
     assert!(cross_read.is(atm_error::ATM_MESSAGE_VALIDATION_FAILED));
     dispatch(&router, ApiRequest::Receive(query(None, None))).await;
     let heartbeat = TeamMemberHeartbeatRequest {
+        observed_pid: None,
         report: None,
         team: Some(team.clone()),
         member: Some(recipient.clone()),
@@ -345,4 +348,92 @@ async fn consumption_observer_sees_own_read_ack_and_not_heartbeat_or_cross_read(
         ResponseEnvelope::Send(SendResponseEnvelope::Acknowledged(_))
     ));
     assert_eq!(*observer.0.lock().unwrap(), vec![(team, recipient)]);
+}
+
+#[tokio::test]
+async fn ancestry_observations_confirm_or_mismatch_without_replacing_the_registered_pid() {
+    let fixture = fixture(true, None, None);
+    let runtime = &fixture.router.service_runtime;
+    let v118: TeamMemberHeartbeatRequest = serde_json::from_value(serde_json::json!({
+        "team": "test-team", "member": "recipient", "pid": 999, "session_id": "v118",
+        "observed_at": "2027-01-01T00:00:00Z", "activity": "idle",
+    }))
+    .unwrap();
+    let team = v118.team.clone().unwrap();
+    let member = v118.member.clone().unwrap();
+    assert!(
+        matches!(dispatch(&fixture.router, ApiRequest::Heartbeat(v118.clone())).await,
+        ResponseEnvelope::Heartbeat(response) if response.pid == 0 && response.session_id.is_none())
+    );
+    let member_state = || {
+        runtime
+            .roster_ephemeral_state(&team, &member)
+            .unwrap()
+            .runtime
+    };
+    assert!(member_state().caller_pid_observation.is_none());
+
+    let observed_at = "2027-01-01T00:00:01Z".parse().unwrap();
+    let report = HarnessHookReport {
+        harness: atm_core::boundary::RosterHarness::ClaudeCode,
+        launch: LaunchKind::App,
+        session_id: atm_core::types::SessionId::new("app-session").unwrap(),
+        pid: Some(421),
+        product: None,
+    };
+    runtime
+        .register_harness_session(
+            &team,
+            &member,
+            super::super::session_register::runtime_record(
+                report.clone(),
+                None,
+                observed_at,
+                atm_core::protocol::SessionState::Running,
+                Default::default(),
+            ),
+        )
+        .unwrap();
+    let mismatch = TeamMemberHeartbeatRequest {
+        observed_pid: Some(987),
+        observed_at: "2027-01-01T00:00:02Z".parse().unwrap(),
+        ..v118.clone()
+    };
+    assert!(
+        matches!(dispatch(&fixture.router, ApiRequest::Heartbeat(mismatch)).await,
+        ResponseEnvelope::Heartbeat(response) if response.pid == 421)
+    );
+    let state = member_state();
+    assert_eq!(state.caller_pid_observation.unwrap().pid, Some(987));
+    assert_eq!(
+        state.harness_sessions.primary().unwrap().observed_at,
+        observed_at
+    );
+    let snapshot = fixture
+        .router
+        .runtime_health
+        .snapshot_with_member_observations(&team, &[(member.clone(), state)]);
+    assert_eq!(snapshot.members[0].pid_confirmed(), Some(false));
+    assert!(
+        atm_core::doctor::runtime_condition_findings(&snapshot)
+            .iter()
+            .any(
+                |finding| finding.code == atm_error::ATM_WARNING_IDENTITY_DRIFT
+                    && finding.message.contains("observed 987")
+            )
+    );
+
+    let at = "2027-01-01T00:00:03Z".parse().unwrap();
+    dispatch(
+        &fixture.router,
+        ApiRequest::Heartbeat(TeamMemberHeartbeatRequest {
+            observed_pid: Some(421),
+            observed_at: at,
+            ..v118
+        }),
+    )
+    .await;
+    let state = member_state();
+    assert_eq!(state.caller_pid_observation.unwrap().pid, Some(421));
+    assert_eq!(state.harness_sessions.primary().unwrap().observed_at, at);
 }

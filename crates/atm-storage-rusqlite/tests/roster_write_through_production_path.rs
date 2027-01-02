@@ -148,7 +148,7 @@ fn production_factory_open_hydrates_ram_from_durable_state() {
 }
 
 #[test]
-fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
+fn registration_survives_saving_a_stale_roster() {
     let root = tempfile::tempdir().expect("temp storage");
     let handles = SqliteStorageFactory::host_scoped()
         .open(root.path())
@@ -165,7 +165,7 @@ fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
     };
     assert!(
         !store
-            .set_app_session_binding(team, agent, Some(registration.clone()))
+            .set_app_session_binding(team, agent, registration.clone())
             .expect("missing member")
     );
     store
@@ -176,7 +176,7 @@ fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
         .expect("snapshot before registration");
     assert!(
         store
-            .set_app_session_binding(team, agent, Some(registration.clone()))
+            .set_app_session_binding(team, agent, registration.clone())
             .expect("register")
     );
     assert_eq!(
@@ -203,21 +203,5 @@ fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
     assert_eq!(
         current.members[0].harness_session.as_ref(),
         Some(&registration)
-    );
-
-    assert!(
-        store
-            .set_app_session_binding(team, agent, None)
-            .expect("clear registration")
-    );
-    assert!(
-        roster.mirror().load_team_roster(team)[0]
-            .harness_session
-            .is_none()
-    );
-    assert!(
-        persisted.load_roster(team).unwrap().members[0]
-            .harness_session
-            .is_none()
     );
 }

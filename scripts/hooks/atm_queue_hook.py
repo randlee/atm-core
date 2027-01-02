@@ -135,27 +135,6 @@ def queue_pull(harness: str) -> list[dict[str, object]]:
     return messages
 
 
-def process_parent(pid: int) -> tuple[int, str, bool] | None:
-    try:
-        result = subprocess.run(["ps", "-p", str(pid), "-o", "ppid=,tty=,comm="],
-                                capture_output=True, text=True, timeout=1, check=False)
-        parent, tty, name = result.stdout.strip().split(maxsplit=2)
-        return int(parent), name, tty not in ("?", "??", "-")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
-def harness_ancestor(harness: str, pid: int, read_process=process_parent) -> tuple[int, str, bool] | None:
-    for _ in range(12):
-        if pid <= 1 or (row := read_process(pid)) is None:
-            return None
-        parent, command, has_terminal = row
-        if Path(command).name in (harness, f"{harness}.exe"):
-            return pid, command, has_terminal
-        pid = parent
-    return None
-
-
 def set_hook_report(harness: str, data: dict) -> None:
     claude = harness == "claude"
     session = (os.environ.get("CLAUDE_CODE_SESSION_ID") if claude else None) or data.get("session_id")
@@ -163,27 +142,20 @@ def set_hook_report(harness: str, data: dict) -> None:
         os.environ.pop("ATM_HOOK_REPORT", None)
         return
     os.environ.setdefault("CLAUDE_CODE_SESSION_ID" if claude else "CODEX_THREAD_ID", session)
-    ancestor = harness_ancestor(harness, os.getppid())
-    reported_pid = os.environ.get("CLAUDE_PID", "") if claude else ""
-    pid = ancestor[0] if ancestor else int(reported_pid) if reported_pid.isdecimal() else None
-    launch = "app"
-    if os.environ.get("HERDR_PANE_ID"):
-        launch = "herdr"
-    elif ancestor and (ancestor[2] or Path(ancestor[1]).is_absolute()) and not any(
-        part.endswith(".app") for part in Path(ancestor[1]).parts
-    ):
-        launch = "cli"
+    launch = "herdr" if os.environ.get("HERDR_PANE_ID") else "app"
     product = os.environ.get("CLAUDE_CODE_ENTRYPOINT" if claude else "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
     os.environ["ATM_HOOK_REPORT"] = json.dumps({
         "harness": "claude-code" if claude else "codex-cli",
-        "session_id": session, "launch": launch, "pid": pid, "product": product or None,
+        "session_id": session, "launch": launch, "product": product or None,
     })
 
 
-def send_heartbeat(activity: str) -> None:
+def send_heartbeat(activity: str, ancestry_from: int | None = None) -> None:
     args = ["_internal-heartbeat", "--activity", activity]
     if actor := os.environ.get("ATM_IDENTITY"):
         args.extend(("--as", actor))
+    if ancestry_from is not None:
+        args.extend(("--ancestry-from", str(ancestry_from)))
     run_atm(args)
 
 
@@ -203,7 +175,7 @@ def schedule_idle(harness: str) -> None:
         expire_idle(token)
         return
     child = subprocess.Popen(  # noqa: S603 - ATM_BIN is an explicit operator override
-        [sys.executable, __file__, "--event", "idle-expired", "--harness", harness, "--token", token],
+        [sys.executable, __file__, "--event", "idle-expired", "--harness", harness, "--token", token, "--ancestry-from", str(os.getppid())],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -222,7 +194,7 @@ def schedule_idle(harness: str) -> None:
         Path(pidfile).write_text(str(child.pid), encoding="utf-8")
 
 
-def expire_idle(token: str) -> None:
+def expire_idle(token: str, ancestry_from: int | None = None) -> None:
     delay = max(0.0, float(os.environ.get("ATM_HOOK_DEBOUNCE_SECONDS", "2")))
     if delay:
         time.sleep(delay)
@@ -235,7 +207,7 @@ def expire_idle(token: str) -> None:
         path.unlink()
     except FileNotFoundError:
         return
-    send_heartbeat("idle")
+    send_heartbeat("idle", ancestry_from)
 
 
 def main() -> int:
@@ -243,9 +215,10 @@ def main() -> int:
     parser.add_argument("--event", choices=("pre-tool-use", "stop", "session-start", "session-end", "idle-expired"), required=True)
     parser.add_argument("--harness", choices=("claude", "codex"), default="claude")
     parser.add_argument("--token")
+    parser.add_argument("--ancestry-from", type=int)
     args = parser.parse_args()
     if args.event == "idle-expired":
-        expire_idle(args.token or "")
+        expire_idle(args.token or "", args.ancestry_from)
         return 0
     payload = "" if sys.stdin.isatty() else sys.stdin.read()
     try:

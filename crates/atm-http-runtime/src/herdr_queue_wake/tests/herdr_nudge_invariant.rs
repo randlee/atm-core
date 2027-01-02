@@ -693,6 +693,7 @@ async fn offline_member_gets_one_message_zero_nudges_per_episode() {
         .dispatch(
             atm_core::api::ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(
                 atm_core::protocol::TeamMemberHeartbeatRequest {
+                    observed_pid: None,
                     report: None,
                     team: Some(keys[0].team().clone()),
                     member: Some(keys[0].agent().clone()),
@@ -803,7 +804,8 @@ async fn sustained_listing_absence_becomes_offline_after_two_reminder_intervals_
             observation.state,
             observation.state_changed_at,
             observation.herdr_status
-        ),
+        )
+        .0,
         RuntimeMemberState::Active
     );
     assert!(atm_core::doctor::herdr_absence_episode(observation.herdr_status).is_some());

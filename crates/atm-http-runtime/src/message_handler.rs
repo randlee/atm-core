@@ -1429,6 +1429,21 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_decoder_discards_released_cli_pid_and_session() {
+        let decoded = decode_framework_request(HttpRequest {
+            method: "POST".to_owned(),
+            path: "/v1/atm/heartbeat".to_owned(),
+            headers: Vec::new(),
+            body: br#"{"team":"test-team","member":"recipient","pid":421,"session_id":"legacy","observed_at":"2027-01-01T00:00:00Z","activity":"idle"}"#.to_vec(),
+        }, 1024).unwrap();
+        let atm_core::api::ApiRequest::Heartbeat(heartbeat) = decoded else {
+            panic!("expected local heartbeat");
+        };
+        assert!(heartbeat.report.is_none());
+        assert_eq!(heartbeat.observed_pid, None);
+    }
+
+    #[test]
     fn search_route_decodes_the_shared_core_request_contract() {
         let expected = SearchRequest {
             query: atm_core::search::SearchInput::default(),

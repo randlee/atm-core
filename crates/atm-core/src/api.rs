@@ -501,16 +501,7 @@ fn encode_request_body(request: &RequestEnvelope) -> Result<Vec<u8>, Error> {
         RequestEnvelope::Write(value) => serde_json::to_vec(value),
         RequestEnvelope::TaskMove(value) => serde_json::to_vec(value),
         RequestEnvelope::CompatibilityPreflight(value) => serde_json::to_vec(value),
-        RequestEnvelope::Heartbeat(value) => serde_json::to_value(value).and_then(|mut wire| {
-            // The 1.18 request decoder requires a top-level PID.
-            wire["pid"] = value
-                .report
-                .as_ref()
-                .and_then(|report| report.pid)
-                .unwrap_or_default()
-                .into();
-            serde_json::to_vec(&wire)
-        }),
+        RequestEnvelope::Heartbeat(value) => serde_json::to_vec(value),
         RequestEnvelope::SessionRegister(value) => serde_json::to_vec(value),
         RequestEnvelope::QueueGetNext(value) => serde_json::to_vec(value),
         RequestEnvelope::GraftReceiverRegister(value) => serde_json::to_vec(value),
@@ -1016,15 +1007,17 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_forwards_the_required_pid_to_the_released_decoder() {
+    fn heartbeat_only_sends_ancestry_as_an_observation() {
         let request = RequestEnvelope::Heartbeat(serde_json::from_value(serde_json::json!({
             "team": "test-team", "member": "test-agent",
             "observed_at": "2026-01-01T00:00:00Z", "activity": "idle",
+            "observed_pid": 421,
             "report": {"harness": "codex-cli", "launch": "cli", "session_id": "thread", "pid": 421}
         })).unwrap());
         let wire = encode_http_request(&request, &[]).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&wire.body).unwrap();
-        assert_eq!(value["pid"], 421);
+        assert!(value.get("pid").is_none());
+        assert_eq!(value["observed_pid"], 421);
         assert_eq!(value["report"]["session_id"], "thread");
     }
 

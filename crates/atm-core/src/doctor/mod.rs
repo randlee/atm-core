@@ -10,9 +10,7 @@ mod team_scope;
 
 pub use harness_session::CodexBinaryProbe;
 
-pub use crate::protocol::{
-    effective_activity, effective_activity_changed_at, herdr_absence_episode,
-};
+pub use crate::protocol::{effective_activity, herdr_absence_episode};
 
 #[cfg(test)]
 #[test]
@@ -31,7 +29,8 @@ fn effective_activity_uses_herdr_only_for_herdr_launches() {
             RuntimeMemberState::Active,
             Some(at),
             herdr
-        ),
+        )
+        .0,
         RuntimeMemberState::Blocked
     );
     assert_eq!(
@@ -40,15 +39,16 @@ fn effective_activity_uses_herdr_only_for_herdr_launches() {
             RuntimeMemberState::Active,
             Some(at),
             None
-        ),
+        )
+        .0,
         RuntimeMemberState::Active
     );
     assert_eq!(
-        effective_activity(LaunchKind::Cli, RuntimeMemberState::Active, Some(at), herdr),
+        effective_activity(LaunchKind::Cli, RuntimeMemberState::Active, Some(at), herdr).0,
         RuntimeMemberState::Active
     );
     assert_eq!(
-        effective_activity(LaunchKind::App, RuntimeMemberState::Active, Some(at), herdr),
+        effective_activity(LaunchKind::App, RuntimeMemberState::Active, Some(at), herdr).0,
         RuntimeMemberState::Active
     );
     let later = "2027-01-01T00:00:01Z".parse().unwrap();
@@ -58,7 +58,8 @@ fn effective_activity_uses_herdr_only_for_herdr_launches() {
             RuntimeMemberState::Active,
             Some(later),
             herdr
-        ),
+        )
+        .0,
         RuntimeMemberState::Active
     );
     let newer_poll = herdr.map(|mut status| {
@@ -71,7 +72,8 @@ fn effective_activity_uses_herdr_only_for_herdr_launches() {
             RuntimeMemberState::Active,
             Some(at),
             newer_poll
-        ),
+        )
+        .0,
         RuntimeMemberState::Blocked
     );
     assert_eq!(
@@ -80,7 +82,8 @@ fn effective_activity_uses_herdr_only_for_herdr_launches() {
             RuntimeMemberState::Idle,
             Some(later),
             herdr
-        ),
+        )
+        .0,
         RuntimeMemberState::Blocked
     );
 }
@@ -797,21 +800,16 @@ pub fn runtime_condition_findings(
     snapshot: &crate::protocol::RuntimeStatusSnapshot,
 ) -> Vec<DoctorFinding> {
     let now = crate::types::IsoTimestamp::now();
-    let mut findings: Vec<_> = snapshot
-        .members
-        .iter()
-        .filter(|observation| observation.state == crate::protocol::RuntimeMemberState::Blocked)
-        .map(|observation| {
-            let observed_at = observation
-                .state_changed_at
-                .or(observation.last_active_at)
-                .unwrap_or(now);
+    let mut findings: Vec<_> = snapshot.members.iter().filter_map(|observation| {
+            let (state, changed_at) = observation.effective_activity();
+            if state != crate::protocol::RuntimeMemberState::Blocked { return None; }
+            let observed_at = changed_at.or(observation.last_active_at).unwrap_or(now);
             let age = now
                 .into_inner()
                 .signed_duration_since(observed_at.into_inner())
                 .num_seconds()
                 .max(0);
-            DoctorFinding {
+            Some(DoctorFinding {
                 severity: DoctorSeverity::Warning,
                 code: atm_error::ATM_MEMBER_BLOCKED,
                 message: format!(
@@ -822,9 +820,18 @@ pub fn runtime_condition_findings(
                     "<member> is waiting for interactive input; attach to its Herdr agent and answer the prompt"
                         .to_owned(),
                 ),
-            }
+            })
         })
         .collect();
+    findings.extend(snapshot.members.iter().filter_map(|member| {
+        let (registered, observed) = member.pid.zip(member.observed_pid)?;
+        (registered != observed).then(|| DoctorFinding {
+            severity: DoctorSeverity::Warning,
+            code: atm_error::ATM_WARNING_IDENTITY_DRIFT,
+            message: format!("member {}@{} has a harness PID mismatch (registered {registered}, observed {observed})", member.member, member.team),
+            remediation: None,
+        })
+    }));
     if snapshot.write_source_preflight_stalls_total > 0 {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
@@ -1488,7 +1495,7 @@ mod tests {
             &self,
             _team: &atm_storage::TeamName,
             _member: &atm_storage::AgentName,
-            _registration: Option<atm_storage::contract::AppSessionBinding>,
+            _registration: atm_storage::contract::AppSessionBinding,
         ) -> Result<bool, Error> {
             Ok(false)
         }
@@ -3156,7 +3163,7 @@ mod tests {
 
     #[test]
     fn ax6_doctor_projects_blocked_runtime_code_with_age() {
-        let now = crate::types::IsoTimestamp::now();
+        let now = "2027-01-01T00:00:00Z".parse().unwrap();
         let snapshot = crate::protocol::RuntimeStatusSnapshot {
             liveness: crate::protocol::RuntimeLivenessState::Running,
             readiness: crate::protocol::RuntimeReadinessState::Ready,
@@ -3165,11 +3172,17 @@ mod tests {
             degraded_ingest: false,
             member_counts: Default::default(),
             members: vec![crate::protocol::RuntimeMemberObservation {
-                herdr_status: None,
+                observed_pid: None,
+                herdr_status: Some(atm_storage::contract::HerdrStatusObservation {
+                    status: crate::protocol::RuntimeMemberState::Blocked,
+                    observed_at: now,
+                    changed_at: now,
+                    absent_since: None,
+                }),
                 harness_sessions: Vec::new(),
                 team: "ax6-doctor".parse().expect("team"),
                 member: "blocked".parse().expect("member"),
-                state: crate::protocol::RuntimeMemberState::Blocked,
+                state: crate::protocol::RuntimeMemberState::Unknown,
                 revision: Default::default(),
                 availability: crate::protocol::RuntimeObservationAvailability::Fresh,
                 last_observation_attempt_by: None,
@@ -3180,7 +3193,7 @@ mod tests {
                 pid: None,
                 last_active_at: None,
                 state_changed_by: None,
-                state_changed_at: Some(now),
+                state_changed_at: None,
                 session_changed_by: None,
                 session_changed_at: None,
             }],

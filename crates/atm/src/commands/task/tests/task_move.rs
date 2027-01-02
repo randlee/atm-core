@@ -270,6 +270,7 @@ fn protocol_1_5_0_fixtures_decode_on_1_6_0() {
             http_api_version: HttpApiVersion::parse("1.5.0").unwrap(),
         }),
         RequestEnvelope::Heartbeat(atm_core::protocol::TeamMemberHeartbeatRequest {
+            observed_pid: None,
             report: None,
             team: Some(team.clone()),
             member: Some(sender.clone()),

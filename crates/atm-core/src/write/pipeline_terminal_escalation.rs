@@ -37,7 +37,8 @@ fn herdr_terminal_episode_uses_locked_status_and_timed_absence() {
             runtime.state,
             runtime.state_changed_at,
             runtime.herdr_status
-        ),
+        )
+        .0,
         RuntimeMemberState::Active
     );
     runtime.herdr_status.as_mut().unwrap().absent_since = None;
@@ -48,22 +49,16 @@ pub(super) fn terminal_episode(
     runtime: &atm_storage::RosterRuntimeObservation,
 ) -> Result<(&'static str, IsoTimestamp), Error> {
     use crate::protocol::LaunchKind;
-    let launch = runtime
-        .harness_sessions
-        .primary()
-        .map_or(LaunchKind::Herdr, |session| session.launch);
+    let launch = crate::protocol::member_launch(
+        &runtime.harness_sessions.sessions,
+        runtime.herdr_status.is_some(),
+    );
     if launch == LaunchKind::Herdr
         && let Some(since) = crate::doctor::herdr_absence_episode(runtime.herdr_status)
     {
         return Ok(("offline", since));
     }
-    let state = crate::doctor::effective_activity(
-        launch,
-        runtime.state,
-        runtime.state_changed_at,
-        runtime.herdr_status,
-    );
-    let changed_at = crate::doctor::effective_activity_changed_at(
+    let (state, changed_at) = crate::doctor::effective_activity(
         launch,
         runtime.state,
         runtime.state_changed_at,

@@ -16,6 +16,7 @@ use sc_error::Error;
 fn direct_session_target(
     member: &RosterEntry,
     identity: Option<&HarnessIdentity>,
+    probe: &dyn crate::process::ProcessProbe,
 ) -> Option<DirectSessionTarget> {
     let identity = identity.filter(|value| value.session_state == SessionState::Running)?;
     if matches!(
@@ -25,9 +26,7 @@ fn direct_session_target(
         return None;
     }
     let check_process = identity.launch != LaunchKind::App;
-    if check_process
-        && crate::process::harness_process_status(identity) == HarnessProcessStatus::Gone
-    {
+    if check_process && probe.harness_process_status(identity) == HarnessProcessStatus::Gone {
         return None;
     }
     match identity.harness {
@@ -121,6 +120,7 @@ impl DeliveryRecipientSnapshot {
         member: RosterEntry,
         graft_lease: GraftLeaseState,
         identity: Option<HarnessIdentity>,
+        probe: &dyn crate::process::ProcessProbe,
     ) -> Self {
         let local_backend = local_message_received_backend(&member);
         let delivery_channel = classify_delivery_channel(local_backend.as_ref(), graft_lease);
@@ -138,7 +138,7 @@ impl DeliveryRecipientSnapshot {
         let direct = if graft_post_send {
             None
         } else {
-            direct_session_target(&member, identity.as_ref())
+            direct_session_target(&member, identity.as_ref(), probe)
         };
         Self {
             agent: member.agent_name,
@@ -271,6 +271,7 @@ impl DeliveryPolicyCoordinator {
             member,
             graft_lease_state(lease.as_ref()),
             runtime.harness_identity(team, agent),
+            runtime.process_probe(),
         ))
     }
 
@@ -373,7 +374,10 @@ mod tests {
             "member_kind": "permanent", "harness": "claude-code",
         }))
         .unwrap();
-        assert_eq!(direct_session_target(&member, None), None);
+        assert_eq!(
+            direct_session_target(&member, None, &crate::process::OsProcessProbe),
+            None
+        );
         let now = "2026-12-01T00:00:00Z".parse().unwrap();
         let thread = CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap();
         let mut identity = HarnessIdentity {
@@ -393,10 +397,13 @@ mod tests {
                 cross_session_inbound: None,
             },
         };
-        assert_eq!(direct_session_target(&member, Some(&identity)), None);
+        assert_eq!(
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+            None
+        );
         identity.delivery.cross_session_inbound = Some("accept".to_owned());
         assert_eq!(
-            direct_session_target(&member, Some(&identity)),
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
             Some(DirectSessionTarget::ClaudeSocket {
                 socket_path: "123.sock".into(),
                 pid: None
@@ -404,16 +411,91 @@ mod tests {
         );
         identity.harness = RosterHarness::CodexCli;
         assert_eq!(
-            direct_session_target(&member, Some(&identity)),
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
             Some(DirectSessionTarget::CodexQueue { thread })
         );
         identity.session_state = SessionState::Ended;
-        assert_eq!(direct_session_target(&member, Some(&identity)), None);
+        assert_eq!(
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+            None
+        );
         identity.session_state = SessionState::Running;
         for harness in [RosterHarness::Hermes, RosterHarness::PythonGraft] {
             member.harness = harness;
-            assert_eq!(direct_session_target(&member, Some(&identity)), None);
+            assert_eq!(
+                direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+                None
+            );
         }
+    }
+
+    #[test]
+    fn process_probe_controls_delivery_without_real_pids() {
+        use super::*;
+        use crate::process::{ProcessIdentity, ProcessProbe};
+        use std::collections::BTreeMap;
+        struct FakeProbe(BTreeMap<u32, ProcessIdentity>);
+        impl crate::process::sealed::Sealed for FakeProbe {}
+        impl ProcessProbe for FakeProbe {
+            fn pid_presence(&self, pid: u32) -> HarnessProcessStatus {
+                if self.0.contains_key(&pid) {
+                    HarnessProcessStatus::Alive
+                } else {
+                    HarnessProcessStatus::Unknown
+                }
+            }
+            fn process_identity(&self, pid: u32) -> Option<ProcessIdentity> {
+                self.0.get(&pid).cloned()
+            }
+            fn harness_process_status(&self, entry: &HarnessIdentity) -> HarnessProcessStatus {
+                match entry.pid.and_then(|pid| self.process_identity(pid)) {
+                    Some(current)
+                        if Some(current.started_at) == entry.process_started_at
+                            && Some(&current.name) == entry.process_name.as_ref() =>
+                    {
+                        HarnessProcessStatus::Alive
+                    }
+                    Some(_) => HarnessProcessStatus::Gone,
+                    None => HarnessProcessStatus::Unknown,
+                }
+            }
+        }
+        let member: RosterEntry = serde_json::from_value(serde_json::json!({"team_name":"example","agent_name":"agent","member_kind":"permanent","harness":"claude-code"})).unwrap();
+        let at = "2026-12-01T00:00:00Z".parse().unwrap();
+        let mut identity = HarnessIdentity {
+            harness: RosterHarness::ClaudeCode,
+            pid: Some(47),
+            process_started_at: Some(7),
+            process_name: Some("claude".into()),
+            session_id: crate::types::SessionId::new("session-a").unwrap(),
+            session_state: SessionState::Running,
+            launch: LaunchKind::Cli,
+            product: None,
+            host: None,
+            observed_at: at,
+            changed_at: at,
+            delivery: atm_storage::contract::DirectDelivery {
+                claude_socket: Some("47.sock".into()),
+                cross_session_inbound: Some("accept".into()),
+            },
+        };
+        let probe = FakeProbe(
+            [(
+                47,
+                ProcessIdentity {
+                    name: "claude".into(),
+                    started_at: 7,
+                    parent: None,
+                },
+            )]
+            .into(),
+        );
+        assert!(direct_session_target(&member, Some(&identity), &probe).is_some());
+        identity.process_started_at = Some(6);
+        assert!(direct_session_target(&member, Some(&identity), &probe).is_none());
+        assert!(
+            direct_session_target(&member, Some(&identity), &FakeProbe(BTreeMap::new())).is_some()
+        );
     }
 
     #[test]
