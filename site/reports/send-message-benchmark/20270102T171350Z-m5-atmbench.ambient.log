@@ -1,0 +1,142 @@
+17:10:28 wait family_sum=37.2
+17:10:39 wait family_sum=0.9
+17:10:49 wait family_sum=30.7
+17:10:59 wait family_sum=1.5
+17:11:09 wait family_sum=0.6
+17:11:19 wait family_sum=7.4
+17:11:29 wait family_sum=0.9
+17:11:39 wait family_sum=3.2
+17:11:49 wait family_sum=0.2
+17:11:59 wait family_sum=0.3
+17:12:09 wait family_sum=1.9
+17:12:19 wait family_sum=22.3
+17:12:29 wait family_sum=1.5
+17:12:40 wait family_sum=0.0
+17:12:50 wait family_sum=2.1
+17:13:00 wait family_sum=10.5
+17:13:10 wait family_sum=1.1
+17:13:20 wait family_sum=0.7
+17:13:30 wait family_sum=0.6
+17:13:40 wait family_sum=0.0
+17:13:50 wait family_sum=0.0
+17:13:50 quiet; starting
+17:13:50 run family_sum=0.0 load={ 2.56 4.60 4.44 }
+ 38.2 /usr/libexec/syspolicyd
+ 19.1 /opt/homebrew/Cellar/bun/1.4.4/bin/bun
+ 10.2 /opt/homebrew/bin/claude
+  6.1 /opt/homebrew/bin/claude
+  4.5 /opt/homebrew/opt/herdr/bin/herdr
+17:13:55 run family_sum=1.7 load={ 2.59 4.57 4.43 }
+150.1 /Users/atmbench/github/atm-core/target/release/atm-daemon-benchmark
+ 62.7 /usr/sbin/spindump
+ 27.2 /usr/libexec/syspolicyd
+  4.7 btop
+  3.8 /opt/homebrew/opt/herdr/bin/herdr
+17:14:00 run family_sum=1.4 load={ 2.54 4.53 4.42 }
+151.1 /Users/atmbench/github/atm-core/target/release/atm-daemon-benchmark
+ 32.8 /opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+ 32.4 /opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+ 20.5 /usr/libexec/syspolicyd
+  5.1 /opt/homebrew/Cellar/bun/1.4.4/bin/bun
+17:14:05 run family_sum=1.4 load={ 2.66 4.52 4.41 }
+147.4 /Users/atmbench/github/atm-core/target/release/atm-daemon-benchmark
+ 17.0 /usr/libexec/syspolicyd
+  7.8 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  6.3 /opt/homebrew/Cellar/bun/1.4.4/bin/bun
+  2.4 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+17:14:11 run family_sum=1.7 load={ 2.53 4.46 4.39 }
+149.1 /Users/atmbench/github/atm-core/target/release/atm-daemon-benchmark
+ 18.0 /usr/libexec/syspolicyd
+  7.5 /opt/homebrew/bin/claude
+  4.0 /opt/homebrew/bin/claude
+  3.9 btop
+17:14:16 run family_sum=0.9 load={ 2.41 4.40 4.37 }
+132.9 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 24.5 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+ 16.4 /usr/libexec/syspolicyd
+ 15.6 /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
+  4.6 /sbin/launchd
+17:14:21 run family_sum=146.8 load={ 2.61 4.41 4.38 }
+404.9 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 95.0 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 48.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 37.8 /usr/libexec/syspolicyd
+ 11.0 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:14:26 run family_sum=143.6 load={ 7.61 5.42 4.73 }
+397.7 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 94.7 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 46.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 21.2 /usr/libexec/syspolicyd
+ 12.0 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:14:31 run family_sum=145.6 load={ 7.56 5.44 4.75 }
+383.3 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 92.8 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 49.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 12.1 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+ 11.2 /usr/libexec/syspolicyd
+17:14:36 run family_sum=140.0 load={ 7.43 5.45 4.75 }
+399.6 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 94.9 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 43.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 15.8 /usr/libexec/syspolicyd
+ 13.0 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:14:41 run family_sum=146.9 load={ 7.32 5.46 4.76 }
+345.1 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 97.5 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 47.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 15.2 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+ 10.7 /usr/libexec/syspolicyd
+17:14:46 run family_sum=145.1 load={ 7.05 5.44 4.75 }
+323.0 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 95.9 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 43.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 16.0 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+  6.4 /opt/homebrew/opt/herdr/bin/herdr
+17:14:51 run family_sum=149.4 load={ 6.73 5.39 4.74 }
+324.7 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 96.6 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 58.7 /usr/libexec/syspolicyd
+ 54.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 13.8 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:14:56 run family_sum=148.4 load={ 6.67 5.40 4.75 }
+328.2 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 98.2 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 48.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 29.6 /usr/libexec/syspolicyd
+ 15.9 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:15:02 run family_sum=148.9 load={ 6.86 5.46 4.78 }
+112.6 /usr/libexec/syspolicyd
+109.1 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 70.9 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 39.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  8.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+17:15:07 run family_sum=148.8 load={ 6.71 5.46 4.78 }
+339.2 /Users/atmbench/github/atm-core/target/release/atm-daemon
+100.1 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 47.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 35.0 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+ 26.6 /usr/libexec/syspolicyd
+17:15:12 run family_sum=143.2 load={ 6.49 5.43 4.77 }
+330.2 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 95.8 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 46.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 26.1 /usr/libexec/syspolicyd
+ 19.6 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:15:17 run family_sum=145.4 load={ 6.69 5.49 4.80 }
+322.5 /Users/atmbench/github/atm-core/target/release/atm-daemon
+ 99.2 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 47.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 37.7 /usr/libexec/syspolicyd
+ 19.3 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:15:22 run family_sum=109.3 load={ 6.88 5.55 4.82 }
+333.3 /Users/atmbench/github/atm-core/target/release/atm-daemon
+103.1 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 84.8 npm install @anthropic-ai/claude-code@2.1.358
+ 21.0 /usr/libexec/syspolicyd
+ 16.6 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+17:15:27 run family_sum=117.8 load={ 7.45 5.69 4.87 }
+115.9 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+ 69.4 /usr/libexec/syspolicyd
+ 20.3 /opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+  6.6 /opt/homebrew/bin/claude
+  4.1 /System/Library/DriverExtensions/AppleCentauriAlpha.dext/AppleCentauriAlpha
