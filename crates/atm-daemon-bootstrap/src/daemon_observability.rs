@@ -179,6 +179,23 @@ impl std::fmt::Debug for DaemonObservability {
 }
 
 impl DaemonObservability {
+    #[cfg(test)]
+    pub(crate) fn start_test_export(&self) {
+        use opentelemetry::trace::{Span, Tracer, TracerProvider};
+        let tracer = self
+            .export
+            .providers
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        tracer.tracer("shutdown-test").start("held-export").end();
+        tokio::task::spawn_blocking(move || {
+            let _ = tracer.force_flush();
+        });
+    }
     /// Resolves export configuration, constructs the standard SDK providers on
     /// the current Tokio runtime, then builds the routed retained logger on the
     /// blocking pool. Invalid export configuration never fails the daemon: it

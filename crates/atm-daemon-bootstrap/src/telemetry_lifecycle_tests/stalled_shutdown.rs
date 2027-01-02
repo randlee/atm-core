@@ -8,11 +8,9 @@
 //! until the test ends, a `$ATM_TEMP` sweep pass blocked in its
 //! observability emit, an OTLP export to a collector that never answers
 //! (exporter shutdown), and a retained-logger flush held on the blocking
-//! pool (both logger flush steps). The clock stays real: the exporter step shuts
-//! the SDK providers down in `spawn_blocking`, which stops a paused clock from
-//! advancing while their exports wait on its timers. Exact virtual-time
-//! deadline tests of the recovery sweep and the peer pool live beside those
-//! types.
+//! pool (both logger flush steps). The test pauses Tokio time before the held
+//! request starts and advances it explicitly through the request and shutdown
+//! deadlines; a blocking guard prevents implicit clock advancement.
 #![cfg(test)]
 
 use std::sync::{Arc, Mutex};
@@ -147,7 +145,7 @@ async fn hook_started(started: &mut UnboundedReceiver<()>, what: &str) {
 /// neither logger flush is attempted.
 /// Negative: no elapsed time is compared; the recorded deadlines prove the
 /// bound by construction.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     let stalled = Receiver::start(true).await;
     let (root, observability) = Daemon::bootstrap(endpoint_env(&stalled.endpoint)).await;
@@ -156,9 +154,19 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
         Arc::new(StallingSelector(StallingHook(started_tx)));
     let mut daemon = Daemon::compose_with_selector(root, observability, None, selector).await;
 
+    let (clock_release, clock_guard) = std::sync::mpsc::channel::<()>();
+    let (guard_started, guard_ready) = tokio::sync::oneshot::channel();
+    let guard = tokio::task::spawn_blocking(move || {
+        let _ = guard_started.send(());
+        clock_guard.recv_timeout(atm_core::test_support::HANG_GUARD)
+    });
+    guard_ready.await.expect("clock guard started");
+    tokio::time::pause();
+
     for seq in 1..=64 {
         daemon.workers.task_telemetry.try_emit(task_record(seq));
     }
+    daemon.observability.start_test_export();
     stalled
         .capture
         .wait(EXPORT_WAIT, "a stalled export", || {
@@ -185,14 +193,6 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
         .await
         .expect("a peer write is acknowledged before its detached hook");
     hook_started(&mut started, "detached peer").await;
-    let client = Arc::clone(&daemon.client);
-    let request = daemon.request("sender", "recipient", "BD6-F1-LOCAL", None);
-    let in_flight = tokio::spawn(async move {
-        client
-            .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
-            .await
-    });
-    hook_started(&mut started, "in-flight local").await;
 
     // Recovery sweep: the sweep and one transition drain never finish. The
     // composed handle it replaces aborts on drop.
@@ -204,7 +204,22 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     // replaces stops at once.
     let (sink_tx, mut sink_entered) = unbounded_channel();
     let (sink, _sink_release) = reporting_stalled_sink(sink_tx);
-    let task_telemetry = TaskTelemetryRuntime::start(Arc::new(sink));
+    let (runtime_tx, runtime_rx) = tokio::sync::oneshot::channel();
+    let (runtime_stop, runtime_stopped) = std::sync::mpsc::channel::<()>();
+    let telemetry_thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("telemetry runtime");
+        let _entered = runtime.enter();
+        let _ = runtime_tx.send((
+            TaskTelemetryRuntime::start(Arc::new(sink)),
+            runtime.handle().clone(),
+        ));
+        let _ = runtime_stopped.recv();
+    });
+    let (task_telemetry, background_runtime) = runtime_rx.await.expect("telemetry runtime started");
     task_telemetry.try_emit(task_record(65));
     hook_started(&mut sink_entered, "task telemetry sink").await;
     std::mem::replace(&mut daemon.workers.task_telemetry, task_telemetry)
@@ -219,21 +234,24 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     let blocked: Blocked = Arc::new(Mutex::new(blocked));
     let sweep_root = daemon.root.path().join("atm-temp-stalled");
     std::fs::create_dir_all(&sweep_root).expect("sweep root");
-    daemon.workers.atm_temp_sweeper = AtmTempSweeperRuntime::start(
-        sweep_root,
-        SweepConfig {
-            interval: Duration::from_secs(3600),
-            ttl: Duration::from_secs(3600),
-        },
-        Arc::new(BlockingEmit {
-            entered,
-            release: Arc::clone(&blocked),
-        }),
-        DaemonLaunchIdentity {
-            team: Some(super::TEAM.parse().expect("team")),
-            identity: Some("atm-daemon".parse().expect("identity")),
-        },
-    );
+    daemon.workers.atm_temp_sweeper = {
+        let _entered = background_runtime.enter();
+        AtmTempSweeperRuntime::start(
+            sweep_root,
+            SweepConfig {
+                interval: Duration::from_secs(3600),
+                ttl: Duration::from_secs(3600),
+            },
+            Arc::new(BlockingEmit {
+                entered,
+                release: Arc::clone(&blocked),
+            }),
+            DaemonLaunchIdentity {
+                team: Some(super::TEAM.parse().expect("team")),
+                identity: Some("atm-daemon".parse().expect("identity")),
+            },
+        )
+    };
     hook_started(&mut emit_entered, "temp sweep emit").await;
 
     // Retained logger: every flush blocks until released. Earlier steps use
@@ -241,7 +259,47 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     let probe = Probe::new();
     probe.stall_logger_flush(move || block_until_released(&blocked));
 
-    let stopped = observe(&probe, daemon.shutdown()).await;
+    let client = Arc::clone(&daemon.client);
+    let request = daemon.request("sender", "recipient", "BD6-F1-LOCAL", None);
+    let in_flight = tokio::spawn(async move {
+        client
+            .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
+            .await
+    });
+    hook_started(&mut started, "in-flight local").await;
+
+    let observed_probe = Arc::clone(&probe);
+    let stopping = tokio::spawn(async move { observe(&observed_probe, daemon.shutdown()).await });
+    tokio::time::timeout(
+        atm_core::test_support::HANG_GUARD,
+        probe.wait_for_start("listener"),
+    )
+    .await
+    .expect("listener started");
+    tokio::time::timeout(
+        atm_core::test_support::HANG_GUARD,
+        probe.wait_for_start("recovery_sweep"),
+    )
+    .await
+    .expect("recovery started");
+    let hook_budget = atm_storage::request_budget::SERVER_REQUEST_BUDGET
+        - atm_storage::request_budget::RESPONSE_HANDOFF_GRACE;
+    tokio::time::advance(hook_budget).await;
+    tokio::time::timeout(
+        atm_core::test_support::HANG_GUARD,
+        probe.wait_for_completion("listener"),
+    )
+    .await
+    .expect("listener completed");
+    // Keep time fixed until the client receives the listener's response.
+    let held_request = in_flight.await.expect("held request client task joins");
+    tokio::time::advance(super::super::REPLACEMENT_DRAIN_DEADLINE - hook_budget).await;
+    clock_release.send(()).expect("release clock guard");
+    guard
+        .await
+        .expect("clock guard joined")
+        .expect("clock guard held until release");
+    let stopped = stopping.await.expect("shutdown task joined");
 
     let steps = probe.steps();
     // The one exemption from `assert_one_shutdown_deadline`: the stalled
@@ -265,14 +323,12 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     // The held request ends at its own server budget, inside the drain; the
     // detached hook then gets only what the listener left.
     stopped.expect("the listener drained the held request within its budget");
-    // The client task may not have been polled yet on a busy runtime, so await
-    // it under a failure-only bound instead of sampling `is_finished()`.
-    tokio::time::timeout(Duration::from_secs(60), in_flight)
-        .await
-        .expect("the listener drain never ended the held request")
-        .expect("the held request's client task joins without panicking")
-        .expect("the held local write completes once the drain releases it");
-    stalled.stop().await;
+    held_request.expect("the held local write completes once the drain releases it");
+    stalled.abort().await;
+    drop(_sink_release);
+    drop(_release);
+    drop(runtime_stop);
+    telemetry_thread.join().expect("telemetry runtime stopped");
 }
 
 /// Positive: a stalled retained-logger flush waits until the caller's

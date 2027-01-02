@@ -142,6 +142,8 @@ impl MemberStateTransitionSink for DrainOnTransitionSink {
 #[derive(Clone)]
 pub(crate) struct TransitionDrainTracker {
     cancel: watch::Sender<bool>,
+    #[cfg(test)]
+    cancel_gate: Arc<Mutex<Option<TestCancelGate>>>,
     // MUTEX: transition callbacks can add handles while shutdown or Drop
     // consumes them. The lock protects only this short ownership transfer and
     // is never held across an await; a poisoned guard still owns handles that
@@ -150,11 +152,16 @@ pub(crate) struct TransitionDrainTracker {
     blocking_bridge: BoundedBlockingBridge,
 }
 
+#[cfg(test)]
+type TestCancelGate = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
 impl TransitionDrainTracker {
     fn new(runtime_health: RuntimeHealth) -> Self {
         let (cancel, _) = watch::channel(false);
         Self {
             cancel,
+            #[cfg(test)]
+            cancel_gate: Arc::new(Mutex::new(None)),
             joins: Arc::new(Mutex::new(Vec::new())),
             blocking_bridge: BoundedBlockingBridge::new(
                 NonZeroUsize::new(HERDR_MAX_PROMPTS_PER_TICK)
@@ -362,6 +369,14 @@ async fn drain_one(
 
 impl RecoverySweepHandle {
     pub(crate) async fn shutdown(mut self, deadline_at: tokio::time::Instant) {
+        #[cfg(test)]
+        {
+            let gate = self.tracker.cancel_gate.lock().unwrap().take();
+            if let Some((entered, resume)) = gate {
+                entered.notify_one();
+                resume.notified().await;
+            }
+        }
         self.tracker.cancel.send_replace(true);
         if let Some(mut join) = self.join.take()
             && tokio::time::timeout(
@@ -908,7 +923,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn daemon_shutdown_releases_cancelled_transition_claim() {
         let root = tempfile::tempdir().expect("queue drain fixture root");
         let assembly = open_isolated_sqlite_boundary(root.path()).expect("runtime");
@@ -937,12 +952,10 @@ mod tests {
         let member = MemberKey::new(team, recipient);
         let started = Arc::new(Notify::new());
         let cancelled = Arc::new(Notify::new());
-        let (allow_cancel, cancel_receiver) = std::sync::mpsc::channel();
+        let allow_cancel = Arc::new(Notify::new());
         let selector: Arc<dyn MessageReceivedHookSelector> = Arc::new(BlockingSelector {
             emitter: BlockingEmitter {
                 started: Arc::clone(&started),
-                cancelled: Arc::clone(&cancelled),
-                cancel_receiver: Mutex::new(Some(cancel_receiver)),
             },
         });
         let health = RuntimeHealth::default();
@@ -967,6 +980,16 @@ mod tests {
         world.workers.recovery_sweep =
             super::spawn_recovery_sweep(runtime.clone(), Arc::clone(&pump), health.clone());
         let tracker = world.workers.recovery_sweep.transition_tracker();
+        *tracker.cancel_gate.lock().unwrap() =
+            Some((Arc::clone(&cancelled), Arc::clone(&allow_cancel)));
+        let (clock_release, clock_guard) = std::sync::mpsc::channel::<()>();
+        let (guard_started, guard_ready) = tokio::sync::oneshot::channel();
+        let guard = tokio::task::spawn_blocking(move || {
+            let _ = guard_started.send(());
+            clock_guard.recv_timeout(atm_core::test_support::HANG_GUARD)
+        });
+        guard_ready.await.expect("clock guard started");
+        tokio::time::pause();
         let sink =
             DrainOnTransitionSink::new(runtime.clone(), Arc::clone(&pump), health, tracker.clone());
 
@@ -1007,7 +1030,7 @@ mod tests {
         });
         cancelled.notified().await;
         first_drain_done.notified().await;
-        allow_cancel.send(()).unwrap();
+        allow_cancel.notify_one();
         release_started.notified().await;
         tokio::select! {
             _ = drain_started.notified() => {},
@@ -1015,6 +1038,11 @@ mod tests {
         }
         allow_release.send(()).unwrap();
         stopping.await.unwrap().unwrap();
+        clock_release.send(()).expect("release clock guard");
+        guard
+            .await
+            .expect("clock guard joined")
+            .expect("clock guard released");
 
         sink.on_transition(
             &member,
@@ -1361,18 +1389,6 @@ mod tests {
 
     struct BlockingEmitter {
         started: Arc<Notify>,
-        cancelled: Arc<Notify>,
-        cancel_receiver: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    }
-    struct CancelBarrier {
-        cancelled: Arc<Notify>,
-        receiver: std::sync::mpsc::Receiver<()>,
-    }
-    impl Drop for CancelBarrier {
-        fn drop(&mut self) {
-            self.cancelled.notify_one();
-            let _ = self.receiver.recv();
-        }
     }
 
     impl sealed::Sealed for BlockingEmitter {}
@@ -1383,12 +1399,7 @@ mod tests {
             _: RequestDeadline,
         ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
         {
-            let receiver = self.cancel_receiver.lock().unwrap().take().unwrap();
             Box::pin(async move {
-                let _barrier = CancelBarrier {
-                    cancelled: Arc::clone(&self.cancelled),
-                    receiver,
-                };
                 self.started.notify_one();
                 std::future::pending().await
             })

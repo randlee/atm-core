@@ -147,6 +147,23 @@ mod test_probe {
             }
         }
 
+        /// Waits for a named step to complete without sampling scheduler state.
+        pub(crate) async fn wait_for_completion(&self, name: &'static str) {
+            loop {
+                let notified = self.started.notified();
+                if self
+                    .steps
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .any(|step| step.step == name)
+                {
+                    return;
+                }
+                notified.await;
+            }
+        }
+
         /// Runs `stall` on the blocking pool before every observed logger
         /// flush. First install wins.
         pub(crate) fn stall_logger_flush(&self, stall: impl Fn() + Send + Sync + 'static) {
@@ -185,6 +202,7 @@ mod test_probe {
                     start_sequence,
                     end_sequence,
                 });
+            self.started.notify_one();
         }
 
         pub(super) fn push_start(&self, step: &'static str) -> u64 {
