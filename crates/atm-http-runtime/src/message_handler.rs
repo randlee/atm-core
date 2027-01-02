@@ -13,18 +13,13 @@ use atm_core::api::{
     ApiRequest, ApiResponse, AuthenticatedIngress, CLEAR_OUTCOME_HEADER, HttpRequest,
     HttpRouteKind, RequestDeadline, UntrustedSmokeProvenance, http_route_kind, http_route_surface,
 };
-use atm_core::clear::ClearQuery;
 use atm_core::doctor::DoctorQuery;
 
 use atm_core::peer_wire::PeerWireSecurity;
 use atm_core::protocol::{
-    CompatibilityPreflight, GraftReceiverLookupRequest, GraftReceiverRefreshRequest,
-    GraftReceiverRegistration, GraftReceiverUnregistration, HttpApiVersion, QueueGetNextRequest,
-    RequestId, ResponseEnvelope, SendResponseEnvelope, TaskMoveRequest, TeamMemberHeartbeatRequest,
+    GraftReceiverLookupRequest, HttpApiVersion, RequestId, ResponseEnvelope, SendResponseEnvelope,
     next_request_id,
 };
-use atm_core::read::{PeekQuery, ReadQuery};
-use atm_core::search::SearchRequest;
 use atm_core::send::WriteRequest;
 use atm_core::types::HostName;
 use axum::Router;
@@ -36,7 +31,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use base64::Engine as _;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use std::net::SocketAddr;
 use tower::BoxError;
 use tower::ServiceBuilder;
@@ -46,7 +41,7 @@ use tracing::{Instrument, info, info_span, warn};
 
 use crate::{RuntimeLimits, RuntimeTimeouts};
 
-const REQUEST_ID_HEADER: &str = "X-ATM-Request-Id";
+pub(crate) const REQUEST_ID_HEADER: &str = "X-ATM-Request-Id";
 
 /// Async replacement-owned application operation for the canonical write
 /// route. Implementations may isolate synchronous storage or hook adapters in
@@ -86,24 +81,6 @@ pub enum AuthenticatedConnector {
 }
 
 impl AuthenticatedConnector {
-    /// Returns local connector provenance.
-    #[must_use]
-    pub const fn local() -> Self {
-        Self::Local
-    }
-
-    /// Returns peer provenance from the adapter-owned configured identity.
-    #[must_use]
-    pub fn peer(source_host: HostName) -> Self {
-        Self::Peer { source_host }
-    }
-
-    /// Returns direct peer provenance from the accepted connection.
-    #[must_use]
-    pub const fn peer_socket() -> Self {
-        Self::PeerSocket
-    }
-
     fn normalize_write(
         &self,
         request: &mut WriteRequest,
@@ -391,43 +368,62 @@ fn decode_framework_request(
     let body = request.body.as_slice();
     let method = request.method.to_ascii_uppercase();
     match http_route_kind(&method, &request.path) {
-        Some(
-            kind @ (HttpRouteKind::Write
-            | HttpRouteKind::List
-            | HttpRouteKind::Inspect
-            | HttpRouteKind::Receive
-            | HttpRouteKind::Clear
-            | HttpRouteKind::Doctor
-            | HttpRouteKind::Search),
-        ) => decode_framework_message_request(kind, body, &request.path)
-            .expect("message route kind must decode to a message request"),
-        Some(
-            kind @ (HttpRouteKind::Compatibility
-            | HttpRouteKind::Heartbeat
-            | HttpRouteKind::QueueGetNext
-            | HttpRouteKind::TaskMove),
-        ) => decode_framework_control_request(kind, body)
-            .expect("control route kind must decode to a control request"),
-        Some(
-            kind @ (HttpRouteKind::GraftReceiverRegister
-            | HttpRouteKind::GraftReceiverRefresh
-            | HttpRouteKind::GraftReceiverUnregister
-            | HttpRouteKind::GraftReceiverLookup),
-        ) => decode_graft_receiver_request(kind, body)
-            .expect("graft receiver route kind must decode to a graft receiver request"),
-        Some(HttpRouteKind::RuntimeReload) => serde_json::from_slice::<()>(body)
-            .map(|()| ApiRequest::ReloadRuntimeView)
-            .map_err(|source| invalid_framework_body("runtime reload", source)),
-        Some(
-            kind @ (HttpRouteKind::HookRegister
-            | HttpRouteKind::HookDisable
-            | HttpRouteKind::HookList
-            | HttpRouteKind::CronStart
-            | HttpRouteKind::CronTrigger
-            | HttpRouteKind::CronEnd
-            | HttpRouteKind::CronList),
-        ) => decode_hook_cron_request(kind, body)
-            .expect("hook and cron route kind must decode to a hook or cron request"),
+        Some(kind) => match kind {
+            HttpRouteKind::Write => json("write", body, |value| ApiRequest::Write(Box::new(value))),
+            HttpRouteKind::List => json("messages list", body, ApiRequest::List),
+            HttpRouteKind::Inspect => json("message inspect", body, ApiRequest::Peek),
+            HttpRouteKind::Receive => json("message read", body, ApiRequest::Receive),
+            HttpRouteKind::Clear => json("messages clear", body, ApiRequest::Clear),
+            HttpRouteKind::Doctor => json("doctor", body, ApiRequest::Doctor),
+            HttpRouteKind::Search => decode_get_query(&request.path)
+                .map(Box::new)
+                .map(ApiRequest::Search),
+            HttpRouteKind::Compatibility => {
+                json("compatibility", body, ApiRequest::CompatibilityPreflight)
+            }
+            HttpRouteKind::Heartbeat => json("heartbeat", body, ApiRequest::Heartbeat),
+            HttpRouteKind::SessionResolve => {
+                decode_get_query(&request.path).map(ApiRequest::SessionResolve)
+            }
+            HttpRouteKind::SessionRegister => {
+                json("session register", body, ApiRequest::SessionRegister)
+            }
+            HttpRouteKind::QueueGetNext => json("queue get next", body, ApiRequest::QueueGetNext),
+            HttpRouteKind::TaskMove => json("task move", body, ApiRequest::TaskMove),
+            HttpRouteKind::GraftReceiverRegister => json(
+                "graft receiver register",
+                body,
+                ApiRequest::GraftReceiverRegister,
+            ),
+            HttpRouteKind::GraftReceiverRefresh => json(
+                "graft receiver refresh",
+                body,
+                ApiRequest::GraftReceiverRefresh,
+            ),
+            HttpRouteKind::GraftReceiverUnregister => json(
+                "graft receiver unregister",
+                body,
+                ApiRequest::GraftReceiverUnregister,
+            ),
+            HttpRouteKind::GraftReceiverLookup => json(
+                "graft receiver lookup",
+                body,
+                |value: GraftReceiverLookupRequest| ApiRequest::GraftReceiverLookup {
+                    team: value.team,
+                    agent: value.agent,
+                },
+            ),
+            HttpRouteKind::RuntimeReload => {
+                json("runtime reload", body, |()| ApiRequest::ReloadRuntimeView)
+            }
+            HttpRouteKind::HookRegister => json("hook register", body, ApiRequest::HookRegister),
+            HttpRouteKind::HookDisable => json("hook disable", body, ApiRequest::HookDisable),
+            HttpRouteKind::HookList => json("hook list", body, ApiRequest::HookList),
+            HttpRouteKind::CronStart => json("cron start", body, ApiRequest::CronStart),
+            HttpRouteKind::CronTrigger => json("cron trigger", body, ApiRequest::CronTrigger),
+            HttpRouteKind::CronEnd => json("cron end", body, ApiRequest::CronEnd),
+            HttpRouteKind::CronList => json("cron list", body, ApiRequest::CronList),
+        },
         None => Err(atm_error::atm_message_validation_failed(format!(
             "unsupported daemon HTTP route {method} {}",
             request.path
@@ -436,150 +432,25 @@ fn decode_framework_request(
     }
 }
 
-fn decode_framework_message_request(
-    kind: HttpRouteKind,
+fn json<T: DeserializeOwned>(
+    label: &'static str,
     body: &[u8],
-    path: &str,
-) -> Option<Result<ApiRequest, Error>> {
-    Some(match kind {
-        HttpRouteKind::Write => serde_json::from_slice::<WriteRequest>(body)
-            .map(|value| ApiRequest::Write(Box::new(value)))
-            .map_err(|source| invalid_framework_body("write", source)),
-        HttpRouteKind::List => serde_json::from_slice(body)
-            .map(ApiRequest::List)
-            .map_err(|source| invalid_framework_body("messages list", source)),
-        HttpRouteKind::Inspect => serde_json::from_slice::<PeekQuery>(body)
-            .map(ApiRequest::Peek)
-            .map_err(|source| invalid_framework_body("message inspect", source)),
-        HttpRouteKind::Receive => serde_json::from_slice::<ReadQuery>(body)
-            .map(ApiRequest::Receive)
-            .map_err(|source| invalid_framework_body("message read", source)),
-        HttpRouteKind::Clear => serde_json::from_slice::<ClearQuery>(body)
-            .map(ApiRequest::Clear)
-            .map_err(|source| invalid_framework_body("messages clear", source)),
-        HttpRouteKind::Doctor => serde_json::from_slice::<DoctorQuery>(body)
-            .map(ApiRequest::Doctor)
-            .map_err(|source| invalid_framework_body("doctor", source)),
-        HttpRouteKind::Search => decode_search_query(path)
-            .map(Box::new)
-            .map(ApiRequest::Search),
-        _ => return None,
-    })
-}
-
-fn decode_framework_control_request(
-    kind: HttpRouteKind,
-    body: &[u8],
-) -> Option<Result<ApiRequest, Error>> {
-    Some(match kind {
-        HttpRouteKind::Compatibility => serde_json::from_slice::<CompatibilityPreflight>(body)
-            .map(ApiRequest::CompatibilityPreflight)
-            .map_err(|source| invalid_framework_body("compatibility", source)),
-        HttpRouteKind::Heartbeat => serde_json::from_slice::<TeamMemberHeartbeatRequest>(body)
-            .map(ApiRequest::Heartbeat)
-            .map_err(|source| invalid_framework_body("heartbeat", source)),
-        HttpRouteKind::QueueGetNext => serde_json::from_slice::<QueueGetNextRequest>(body)
-            .map(ApiRequest::QueueGetNext)
-            .map_err(|source| invalid_framework_body("queue get next", source)),
-        HttpRouteKind::TaskMove => serde_json::from_slice::<TaskMoveRequest>(body)
-            .map(ApiRequest::TaskMove)
-            .map_err(|source| invalid_framework_body("task move", source)),
-        _ => return None,
-    })
-}
-
-/// Decodes one of the six hook and cron routes added in HTTP API 1.13.0.
-///
-/// Returns `None` for any other route kind so the caller's route dispatch
-/// stays exhaustive over `HttpRouteKind` without duplicating these arms.
-fn decode_hook_cron_request(kind: HttpRouteKind, body: &[u8]) -> Option<Result<ApiRequest, Error>> {
-    Some(match kind {
-        HttpRouteKind::HookRegister => {
-            serde_json::from_slice::<atm_core::hook::HookRegisterRequest>(body)
-                .map(ApiRequest::HookRegister)
-                .map_err(|source| invalid_framework_body("hook register", source))
-        }
-        HttpRouteKind::HookDisable => {
-            serde_json::from_slice::<atm_core::hook::HookDisableRequest>(body)
-                .map(ApiRequest::HookDisable)
-                .map_err(|source| invalid_framework_body("hook disable", source))
-        }
-        HttpRouteKind::HookList => serde_json::from_slice::<atm_core::hook::HookListQuery>(body)
-            .map(ApiRequest::HookList)
-            .map_err(|source| invalid_framework_body("hook list", source)),
-        HttpRouteKind::CronStart => {
-            serde_json::from_slice::<atm_core::hook::CronStartRequest>(body)
-                .map(ApiRequest::CronStart)
-                .map_err(|source| invalid_framework_body("cron start", source))
-        }
-        HttpRouteKind::CronTrigger => {
-            serde_json::from_slice::<atm_core::hook::CronTriggerRequest>(body)
-                .map(ApiRequest::CronTrigger)
-                .map_err(|source| invalid_framework_body("cron trigger", source))
-        }
-        HttpRouteKind::CronEnd => serde_json::from_slice::<atm_core::hook::CronEndRequest>(body)
-            .map(ApiRequest::CronEnd)
-            .map_err(|source| invalid_framework_body("cron end", source)),
-        HttpRouteKind::CronList => serde_json::from_slice::<atm_core::hook::CronListQuery>(body)
-            .map(ApiRequest::CronList)
-            .map_err(|source| invalid_framework_body("cron list", source)),
-        _ => return None,
-    })
-}
-
-/// Decodes one of the four local-ingress-only graft receiver routes.
-///
-/// Returns `None` for any other route kind so the caller's route dispatch
-/// stays exhaustive over `HttpRouteKind` without duplicating this match arm
-/// group inline (kept `decode_framework_request` under the repository's
-/// function-length gate).
-fn decode_graft_receiver_request(
-    kind: HttpRouteKind,
-    body: &[u8],
-) -> Option<Result<ApiRequest, Error>> {
-    let invalid = |request_kind: &str, source: serde_json::Error| {
-        atm_error::atm_message_validation_failed(format!(
-            "invalid {request_kind} HTTP request body: {source}"
-        ))
-        .with_hint("ensure the client sends the documented JSON request body and retry")
-    };
-    match kind {
-        HttpRouteKind::GraftReceiverRegister => Some(
-            serde_json::from_slice::<GraftReceiverRegistration>(body)
-                .map(ApiRequest::GraftReceiverRegister)
-                .map_err(|source| invalid("graft receiver register", source)),
-        ),
-        HttpRouteKind::GraftReceiverRefresh => Some(
-            serde_json::from_slice::<GraftReceiverRefreshRequest>(body)
-                .map(ApiRequest::GraftReceiverRefresh)
-                .map_err(|source| invalid("graft receiver refresh", source)),
-        ),
-        HttpRouteKind::GraftReceiverUnregister => Some(
-            serde_json::from_slice::<GraftReceiverUnregistration>(body)
-                .map(ApiRequest::GraftReceiverUnregister)
-                .map_err(|source| invalid("graft receiver unregister", source)),
-        ),
-        HttpRouteKind::GraftReceiverLookup => Some(
-            serde_json::from_slice::<GraftReceiverLookupRequest>(body)
-                .map(|value| ApiRequest::GraftReceiverLookup {
-                    team: value.team,
-                    agent: value.agent,
-                })
-                .map_err(|source| invalid("graft receiver lookup", source)),
-        ),
-        _ => None,
-    }
+    wrap: fn(T) -> ApiRequest,
+) -> Result<ApiRequest, Error> {
+    serde_json::from_slice(body)
+        .map(wrap)
+        .map_err(|source| invalid_framework_body(label, source))
 }
 
 /// Decodes the canonical bodyless GET representation for search.  The value
 /// is URL-safe base64 JSON so a complete typed `SearchRequest` remains one
 /// stable HTTP query parameter without inventing a second filter grammar.
-fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
+fn decode_get_query<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
     let (_, query) = path.split_once('?').ok_or_else(|| {
         atm_error::atm_message_validation_failed(
-            "message search HTTP request is missing its request query parameter",
+            "GET request is missing its request query parameter",
         )
-        .with_hint("send GET /v1/atm/messages/search?request=<base64url-json> and retry")
+        .with_hint("send one request=<base64url-json> query parameter")
     })?;
     let mut request_values = query
         .split('&')
@@ -588,13 +459,13 @@ fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
         .map(|(_, value)| value);
     let encoded = request_values.next().ok_or_else(|| {
         atm_error::atm_message_validation_failed(
-            "message search HTTP request is missing its request query parameter",
+            "GET request is missing its request query parameter",
         )
-        .with_hint("send GET /v1/atm/messages/search?request=<base64url-json> and retry")
+        .with_hint("send one request=<base64url-json> query parameter")
     })?;
     if request_values.next().is_some() {
         return Err(atm_error::atm_message_validation_failed(
-            "message search HTTP request repeats its request query parameter",
+            "GET request repeats its request query parameter",
         )
         .with_hint("send exactly one request query parameter and retry"));
     }
@@ -602,18 +473,16 @@ fn decode_search_query(path: &str) -> Result<SearchRequest, Error> {
         .decode(encoded)
         .map_err(|source| {
             atm_error::atm_message_validation_failed(
-                "message search HTTP request query parameter is not valid base64url",
+                "GET request query parameter is not valid base64url",
             )
             .with_hint("encode the JSON SearchRequest as unpadded URL-safe base64 and retry")
             .with_source(source)
         })?;
     serde_json::from_slice(&bytes).map_err(|source| {
-        atm_error::atm_message_validation_failed(format!(
-            "message search HTTP request JSON is invalid: {source}"
-        ))
-        .with_hint(
-            "encode the documented SearchRequest JSON in the request query parameter and retry",
-        )
+        atm_error::atm_message_validation_failed(format!("GET request JSON is invalid: {source}"))
+            .with_hint(
+                "encode the documented SearchRequest JSON in the request query parameter and retry",
+            )
     })
 }
 
@@ -672,6 +541,8 @@ pub(crate) fn map_api_response(response: ApiResponse) -> Result<Response, Error>
             json_response(StatusCode::OK, &value, None)
         }
         ResponseEnvelope::Heartbeat(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::SessionResolve(value) => json_response(StatusCode::OK, &value, None),
+        ResponseEnvelope::SessionRegister(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::QueueGetNext(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::TaskMove(value) => json_response(StatusCode::OK, &value, None),
         ResponseEnvelope::GraftReceiverRegister => json_response(StatusCode::OK, &(), None),
@@ -749,15 +620,9 @@ impl From<&Error> for HttpErrorBody {
 pub(crate) fn error_response(error: Error) -> Response {
     let status = StatusCode::from_u16(sc_error_http::status_or(&error, atm_error::ATM_STATUS, 503))
         .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-    if [
-        atm_error::ATM_MAILBOX_LOCK_TIMEOUT,
-        atm_error::ATM_MAILBOX_READ_FAILED,
-        atm_error::ATM_DAEMON_CONNECTION_SATURATED,
-        atm_error::ATM_DAEMON_UNAVAILABLE,
-    ]
-    .iter()
-    .any(|code| error.is(*code))
-        && atm_error::render(&error).starts_with("bounded mailbox reader request failed:")
+    if std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<atm_core::boundary::ReadLaneError>())
+        .is_some()
     {
         // `ReadLaneError` has already reduced this to a stable, safe detail.
         // Record every reader-lane outcome before HTTP redacts its diagnostic
@@ -879,6 +744,57 @@ mod tests {
     }
 
     impl atm_core::boundary::sealed::Sealed for BlockingRouter {}
+
+    #[tokio::test]
+    async fn read_lane_errors_preserve_wire_codes_and_status() {
+        use atm_core::boundary::ReadLaneError;
+        let cases = [
+            (ReadLaneError::UnauthorizedScope, "ATM_MAILBOX_READ_FAILED"),
+            (
+                ReadLaneError::Saturated { reason: "queue" },
+                "ATM_DAEMON_CONNECTION_SATURATED",
+            ),
+            (
+                ReadLaneError::DeadlineExpired {
+                    stage: "queue",
+                    budget_ms: 1,
+                    elapsed_ms: 1,
+                },
+                "ATM_MAILBOX_LOCK_TIMEOUT",
+            ),
+            (
+                ReadLaneError::Unavailable {
+                    message: "unavailable".into(),
+                },
+                "ATM_DAEMON_UNAVAILABLE",
+            ),
+            (
+                ReadLaneError::Storage {
+                    code: atm_error::ATM_MAILBOX_READ_FAILED,
+                    message: "storage".into(),
+                    cause: None,
+                },
+                "ATM_MAILBOX_READ_FAILED",
+            ),
+        ];
+        for (lane_error, expected_code) in cases {
+            let error: sc_error::Error = lane_error.into();
+            assert!(
+                std::error::Error::source(&error)
+                    .and_then(|source| source.downcast_ref::<ReadLaneError>())
+                    .is_some()
+            );
+            let response = super::error_response(error);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let bytes =
+                tokio::time::timeout(Duration::from_secs(1), to_bytes(response.into_body(), 4096))
+                    .await
+                    .expect("body deadline")
+                    .expect("body");
+            let body: Value = serde_json::from_slice(&bytes).expect("HTTP error JSON");
+            assert_eq!(body["code"], expected_code);
+        }
+    }
 
     struct FailingSerialize;
 
@@ -1144,7 +1060,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 2),
             timeouts(),
         );
@@ -1189,7 +1105,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 2),
             timeouts(),
         );
@@ -1220,7 +1136,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 2),
             timeouts(),
         );
@@ -1312,7 +1228,7 @@ mod tests {
                 response: response.clone(),
                 calls: Arc::clone(&local_calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 2),
             timeouts(),
         );
@@ -1326,7 +1242,9 @@ mod tests {
                 response,
                 calls: Arc::clone(&peer_calls),
             }),
-            AuthenticatedConnector::peer("trusted.example.test".parse().expect("host")),
+            AuthenticatedConnector::Peer {
+                source_host: "trusted.example.test".parse().expect("host"),
+            },
             limits(4096, 2),
             timeouts(),
         );
@@ -1376,7 +1294,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 2),
             timeouts(),
         );
@@ -1411,7 +1329,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::peer_socket(),
+            AuthenticatedConnector::PeerSocket,
             limits(4096, 2),
             timeouts(),
         );
@@ -1449,7 +1367,7 @@ mod tests {
                 response: sent_response(),
                 calls,
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 2),
             timeouts(),
         );
@@ -1508,6 +1426,21 @@ mod tests {
                 route.method, route.path_template
             );
         }
+    }
+
+    #[test]
+    fn heartbeat_decoder_discards_released_cli_pid_and_session() {
+        let decoded = decode_framework_request(HttpRequest {
+            method: "POST".to_owned(),
+            path: "/v1/atm/heartbeat".to_owned(),
+            headers: Vec::new(),
+            body: br#"{"team":"test-team","member":"recipient","pid":421,"session_id":"legacy","observed_at":"2027-01-01T00:00:00Z","activity":"idle"}"#.to_vec(),
+        }, 1024).unwrap();
+        let atm_core::api::ApiRequest::Heartbeat(heartbeat) = decoded else {
+            panic!("expected local heartbeat");
+        };
+        assert!(heartbeat.report.is_none());
+        assert_eq!(heartbeat.observed_pid, None);
     }
 
     #[test]
@@ -1706,7 +1639,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(32, 1),
             timeouts(),
         );
@@ -1737,7 +1670,7 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 1),
             timeouts(),
         );
@@ -1756,7 +1689,7 @@ mod tests {
                 response: ResponseEnvelope::Error(expected.clone()),
                 calls: Arc::new(Mutex::new(Vec::new())),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 1),
             timeouts(),
         );
@@ -1832,8 +1765,9 @@ mod tests {
 
     #[test]
     fn authenticated_peer_doctor_requires_matching_compatibility_metadata() {
-        let connector =
-            AuthenticatedConnector::peer("trusted.example.test".parse().expect("source host"));
+        let connector = AuthenticatedConnector::Peer {
+            source_host: "trusted.example.test".parse().expect("source host"),
+        };
         let mut compatible = ApiRequest::Doctor(DoctorQuery {
             peer_http_api_version: Some(
                 HttpApiVersion::parse("1.0.0").expect("same-major minor-skew fixture"),
@@ -1886,7 +1820,7 @@ mod tests {
 
     #[test]
     fn peer_socket_doctor_rejects_incompatible_metadata_before_dispatch() {
-        let socket = AuthenticatedConnector::peer_socket();
+        let socket = AuthenticatedConnector::PeerSocket;
         let mut compatible_smoke = ApiRequest::Doctor(DoctorQuery {
             peer_http_api_version: Some(
                 HttpApiVersion::parse("1.0.0").expect("same-major minor-skew fixture"),
@@ -1945,7 +1879,9 @@ mod tests {
                 response: sent_response(),
                 calls: Arc::clone(&calls),
             }),
-            AuthenticatedConnector::peer("trusted.example.test".parse().expect("host")),
+            AuthenticatedConnector::Peer {
+                source_host: "trusted.example.test".parse().expect("host"),
+            },
             limits(4096, 2),
             timeouts(),
         );
@@ -1980,7 +1916,7 @@ mod tests {
                 gate: Arc::clone(&gate),
                 response: sent_response(),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 1),
             timeouts(),
         );
@@ -2023,7 +1959,7 @@ mod tests {
                 gate: Arc::clone(&gate),
                 response: sent_response(),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 1),
             timeouts(),
         );
@@ -2068,7 +2004,7 @@ mod tests {
                 gate: Arc::clone(&gate),
                 response: sent_response(),
             }),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             limits(4096, 1),
             timeouts_with_request(Duration::from_millis(10)),
         );

@@ -37,6 +37,7 @@ pub(crate) fn runtime_doctor_ports(
     config_doctor: Arc<dyn ConfigDoctor + Send + Sync>,
 ) -> RuntimeDoctorPorts {
     RuntimeDoctorPorts {
+        codex_binary_probe: atm_core::doctor::CodexBinaryProbe::NotProbed,
         config_doctor,
         mail_store_doctor: Arc::new(DefaultMailStoreDoctor),
         roster_store_doctor: Arc::new(DefaultRosterStoreDoctor),

@@ -38,7 +38,7 @@ tracing.workspace = true
 ulid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory"] }
 
 [dev-dependencies]
 atm-core = { workspace = true, features = ["test-utils"] }
@@ -46,5 +46,6 @@ atm-herdr = { workspace = true, features = ["test-utils"] }
 atm-observability.workspace = true
 atm-runtime-test-support.workspace = true
 noyalib.workspace = true
-tempfile = "3.27.0"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

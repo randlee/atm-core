@@ -153,6 +153,9 @@ pub struct WriteRequest {
     pub caller_team: TeamName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_observation: Option<ActivityObservation>,
+    /// Harness session for the restricted unregistered sender only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unregistered_session_id: Option<crate::types::SessionId>,
     /// Set only by the authenticated HTTPS ingress before the shared writer
     /// persists an inbound record. It is not trusted from wire JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,6 +259,7 @@ impl WriteRequest {
             caller_chat_id: None,
             caller_team,
             activity_observation: None,
+            unregistered_session_id: None,
             authenticated_source_host: None,
             peer_http_api_version: None,
             peer_wire_security: None,

@@ -2,9 +2,10 @@ use tracing::warn;
 
 use super::{ResolvedRecipient, nudge_template};
 use crate::boundary::{
-    BuiltInPostSendDispatch, GraftNudgeTarget, HerdrNudgeTarget, LocalSteerTarget,
-    LocalTmuxNudgeTarget, NudgeKind, PostSendBuiltInTarget, PostSendHookEvent, QueuePullTarget,
-    TaskClosedOutcome, TaskTransition, built_in_nudge_template_kind_from_post_send_event,
+    BuiltInPostSendDispatch, DirectSessionTarget, GraftNudgeTarget, HerdrNudgeTarget,
+    LocalSteerTarget, LocalTmuxNudgeTarget, NudgeKind, PostSendBuiltInTarget, PostSendHookEvent,
+    QueuePullTarget, TaskClosedOutcome, TaskTransition,
+    built_in_nudge_template_kind_from_post_send_event,
 };
 use crate::delivery_policy::DeliveryRecipientSnapshot;
 use crate::send::NudgeMode;
@@ -21,12 +22,20 @@ pub(crate) fn build_built_in_dispatch<R>(
     runtime: &R,
     delivery_snapshot: &DeliveryRecipientSnapshot,
     event: &PostSendHookEvent,
+    destination_chat_bound: bool,
     nudge_mode: NudgeMode,
 ) -> Result<Option<BuiltInPostSendDispatch>, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
 {
-    build_built_in_dispatch_with_open_tasks(runtime, delivery_snapshot, event, nudge_mode, &[])
+    build_built_in_dispatch_with_open_tasks(
+        runtime,
+        delivery_snapshot,
+        event,
+        destination_chat_bound,
+        nudge_mode,
+        &[],
+    )
 }
 
 /// Same as [`build_built_in_dispatch`], with the recipient's open tasks made
@@ -35,6 +44,7 @@ pub(crate) fn build_built_in_dispatch_with_open_tasks<R>(
     runtime: &R,
     delivery_snapshot: &DeliveryRecipientSnapshot,
     event: &PostSendHookEvent,
+    destination_chat_bound: bool,
     nudge_mode: NudgeMode,
     open_tasks: &[TaskId],
 ) -> Result<Option<BuiltInPostSendDispatch>, Error>
@@ -42,6 +52,8 @@ where
     R: RetainedServiceRuntime + ?Sized,
 {
     let kind = nudge_kind_for_mode(nudge_mode);
+    let direct = delivery_snapshot.direct.as_ref();
+    let direct = direct.filter(|_| !destination_chat_bound).cloned();
     if delivery_snapshot.local_tmux_post_send {
         let pane_id = tmux_pane_id(event, delivery_snapshot);
         let Some(pane_id) = pane_id else {
@@ -61,10 +73,11 @@ where
                 },
             )),
             kind,
+            direct,
         }));
     }
     if delivery_snapshot.local_herdr_post_send {
-        return build_herdr_dispatch(runtime, delivery_snapshot, event, kind, open_tasks);
+        return build_herdr_dispatch(runtime, delivery_snapshot, event, kind, open_tasks, direct);
     }
     if delivery_snapshot.graft_post_send {
         let Some(rendered_nudge) =
@@ -80,6 +93,7 @@ where
                 rendered_nudge,
             }),
             kind,
+            direct,
         }));
     }
     if delivery_snapshot.bare_cli_post_send {
@@ -98,6 +112,7 @@ where
                 body: rendered_nudge,
             }),
             kind,
+            direct,
         }));
     }
     Ok(None)
@@ -109,6 +124,7 @@ fn build_herdr_dispatch<R>(
     event: &PostSendHookEvent,
     kind: NudgeKind,
     open_tasks: &[TaskId],
+    direct: Option<DirectSessionTarget>,
 ) -> Result<Option<BuiltInPostSendDispatch>, Error>
 where
     R: RetainedServiceRuntime + ?Sized,
@@ -133,6 +149,7 @@ where
             rendered_nudge,
         })),
         kind,
+        direct,
     }))
 }
 

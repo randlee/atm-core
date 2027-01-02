@@ -24,6 +24,7 @@ pub mod peek;
 pub mod peer;
 pub mod queue;
 pub mod read;
+pub mod register;
 pub(crate) mod retained_roster;
 pub mod search;
 pub mod send;
@@ -52,6 +53,7 @@ pub use peek::PeekCommand;
 pub use peer::PeerCommand;
 pub use queue::QueueCommand;
 pub use read::ReadCommand;
+pub use register::RegisterCommand;
 pub use search::SearchCommand;
 pub use send::SendCommand;
 pub use task::TaskCommand;
@@ -113,7 +115,43 @@ impl Cli {
 
     /// Run the selected ATM subcommand.
     pub async fn run(self, observability: &CliObservability) -> Result<()> {
+        if matches!(
+            self.command,
+            Command::Send(_)
+                | Command::Queue(_)
+                | Command::Read(_)
+                | Command::Peek(_)
+                | Command::List(_)
+                | Command::Search(_)
+                | Command::Ack(_)
+                | Command::Clear(_)
+                | Command::Task(_)
+                | Command::Members(_)
+                | Command::Doctor(_)
+                | Command::Cron(_)
+                | Command::Hook(_)
+                | Command::InternalQueueGet(_)
+        ) {
+            allow_unregistered_send(
+                matches!(self.command, Command::Send(_)),
+                crate::composition::resolve_registered_cli_caller().await,
+            )?;
+        }
         self.command.run(observability).await
+    }
+}
+
+fn allow_unregistered_send(is_send: bool, result: Result<()>) -> Result<()> {
+    match result {
+        Err(error)
+            if is_send
+                && error
+                    .downcast_ref::<sc_error::Error>()
+                    .is_some_and(|error| error.is(atm_error::ATM_IDENTITY_UNAVAILABLE)) =>
+        {
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -129,6 +167,7 @@ enum Command {
     Peek(PeekCommand),
     Peer(PeerCommand),
     Read(ReadCommand),
+    Register(RegisterCommand),
     Search(Box<SearchCommand>),
     Ack(AckCommand),
     Clear(ClearCommand),
@@ -167,6 +206,7 @@ impl Command {
             Self::Peek(command) => command.run(observability).await,
             Self::Peer(command) => command.run(observability).await,
             Self::Read(command) => command.run(observability).await,
+            Self::Register(command) => command.run(observability).await,
             Self::Search(command) => command.run(observability).await,
             Self::Ack(command) => command.run(observability).await,
             Self::Clear(command) => command.run(observability).await,
@@ -184,5 +224,29 @@ impl Command {
             Self::Templates(command) => command.run(observability).await,
             Self::Task(command) => command.run(observability).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod unregistered_resolution_tests {
+    use super::allow_unregistered_send;
+
+    #[test]
+    fn only_send_continues_for_an_unavailable_identity() {
+        assert!(
+            allow_unregistered_send(true, Err(atm_error::atm_identity_unavailable().into()))
+                .is_ok()
+        );
+        assert!(
+            allow_unregistered_send(false, Err(atm_error::atm_identity_unavailable().into()))
+                .is_err()
+        );
+        assert!(
+            allow_unregistered_send(
+                true,
+                Err(atm_error::atm_identity_conflict("different member").into())
+            )
+            .is_err()
+        );
     }
 }

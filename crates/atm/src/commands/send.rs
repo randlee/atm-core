@@ -248,10 +248,7 @@ impl SendCommand {
         observability: &CliObservability,
         nudge_mode: NudgeMode,
     ) -> Result<()> {
-        let command_name = match nudge_mode {
-            NudgeMode::Immediate => "send",
-            NudgeMode::Deferred => "queue",
-        };
+        let command_name = self.validate_send_shape(nudge_mode)?;
         let (home_dir, current_dir) = resolve_command_runtime_context(command_name)?;
         if self.from_json {
             return self
@@ -323,6 +320,25 @@ impl SendCommand {
         }
     }
 
+    fn validate_send_shape(&self, nudge_mode: NudgeMode) -> Result<&'static str> {
+        let caller = self.resolve_caller_context()?;
+        if caller.caller_identity.as_str() == atm_core::caller_context::UNREGISTERED_SENDER {
+            if nudge_mode != NudgeMode::Immediate {
+                return Err(atm_error::atm_identity_unavailable().into());
+            }
+            if self.from_json || !self.attach.is_empty() {
+                return Err(atm_error::atm_message_validation_failed(
+                    "unregistered sends cannot use attachments or multiple recipients",
+                )
+                .into());
+            }
+        }
+        Ok(match nudge_mode {
+            NudgeMode::Immediate => "send",
+            NudgeMode::Deferred => "queue",
+        })
+    }
+
     fn render_task_alias_error(error: anyhow::Error) -> anyhow::Error {
         anyhow::anyhow!(
             error
@@ -385,6 +401,12 @@ impl SendCommand {
             .transpose()?
             .unwrap_or(input::default_message_max_bytes());
         let caller_context = self.resolve_caller_context()?;
+        let unregistered_session_id = (caller_context.caller_identity.as_str()
+            == atm_core::caller_context::UNREGISTERED_SENDER
+            && atm_core::caller_context::read_cli_identity_from_env()?.is_none()
+            && !atm_core::caller_context::has_registered_cli_caller())
+        .then(atm_core::caller_context::harness_session_from_env)
+        .flatten();
         let target = self.target_with_explicit_host(&caller_context.caller_team)?;
         let classification = self.build_classification()?;
         let message_source =
@@ -402,6 +424,7 @@ impl SendCommand {
             self.dry_run,
         )
         .map(|mut request| {
+            request.unregistered_session_id = unregistered_session_id;
             if self.task_complete {
                 request.task_op = Some(TaskOp::Close {
                     outcome: TaskCloseOutcome::Completed,
@@ -700,7 +723,7 @@ impl SendCommand {
     /// (`send_fan_out.rs`, a sibling module: RULE-003 keeps this file under
     /// the 1000-non-test-line cap).
     pub(super) fn resolve_caller_context(&self) -> Result<atm_core::caller_context::CallerContext> {
-        let caller_context = if self.actor.is_some() || self.chat_id.is_some() {
+        let resolved = if self.actor.is_some() || self.chat_id.is_some() {
             resolve_cli_mutation_caller_context_with_overrides(CallerContextOverrides {
                 identity_override: self.actor.as_deref().map(CallerIdentityOverride),
                 chat_id_override: self.chat_id.as_deref().map(CallerChatIdOverride),
@@ -708,7 +731,42 @@ impl SendCommand {
             })
         } else {
             resolve_cli_mutation_caller_context(self.team.as_deref().map(CallerTeamOverride))
-        }?;
+        };
+        let caller_context = match resolved {
+            Ok(caller) => caller,
+            Err(error)
+                if error.is(atm_error::ATM_IDENTITY_UNAVAILABLE)
+                    && atm_core::caller_context::read_cli_identity_from_env()?.is_none()
+                    && self.actor.is_none()
+                    && self.chat_id.is_none() =>
+            {
+                atm_core::caller_context::harness_session_from_env()
+                    .ok_or_else(atm_error::atm_identity_unavailable)?;
+                let explicit_team = self.team.as_deref().map(str::parse).transpose()?;
+                let target_team = self
+                    .to
+                    .as_deref()
+                    .and_then(|target| target.parse::<AgentAddress>().ok())
+                    .and_then(|address| address.team().cloned());
+                let team = match atm_core::caller_context::read_cli_team_from_env()?
+                    .or(explicit_team)
+                    .or(target_team)
+                {
+                    Some(team) => team,
+                    None => load_atm_config(&std::env::current_dir()?)?
+                        .and_then(|config| config.default_team)
+                        .ok_or_else(atm_error::atm_identity_unavailable)?,
+                };
+                let member = atm_core::caller_context::UNREGISTERED_SENDER.parse()?;
+                atm_core::caller_context::CallerContext {
+                    caller_identity: member,
+                    caller_chat_id: None,
+                    caller_team: team.clone(),
+                    activity_observation: None,
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
         self.validate_from_assertion(&caller_context)?;
         Ok(caller_context)
     }
@@ -1178,6 +1236,64 @@ mod tests {
     use tempfile::TempDir;
 
     const TEST_TEAM: &str = "test-team";
+
+    #[test]
+    #[serial(env)]
+    fn unregistered_send_uses_session_and_team_without_fabricating_identity() {
+        let _env = EnvGuard::set_many([
+            ("ATM_IDENTITY", None),
+            ("ATM_TEAM", None),
+            ("CLAUDE_CODE_SESSION_ID", Some("fixture-session")),
+            ("CODEX_THREAD_ID", None),
+        ]);
+        let mut command = send_command("team-lead@other-team", None);
+        command.team = None;
+        let caller = command.resolve_caller_context().unwrap();
+        assert_eq!(caller.caller_identity.as_str(), "unregistered");
+        assert_eq!(caller.caller_team.as_str(), "other-team");
+        assert!(caller.activity_observation.is_none());
+        let request = command.build_request(".".into(), ".".into()).unwrap();
+        assert_eq!(
+            request.unregistered_session_id.unwrap().as_ref(),
+            "fixture-session"
+        );
+    }
+
+    #[test]
+    #[serial(env)]
+    fn unregistered_send_requires_a_harness_session() {
+        let _env = EnvGuard::set_many([
+            ("ATM_IDENTITY", None),
+            ("ATM_TEAM", None),
+            ("CLAUDE_CODE_SESSION_ID", None),
+            ("CODEX_THREAD_ID", None),
+        ]);
+        let error = send_command("team-lead@test-team", None)
+            .resolve_caller_context()
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<sc_error::Error>()
+                .unwrap()
+                .is(atm_error::ATM_IDENTITY_UNAVAILABLE)
+        );
+    }
+
+    #[test]
+    #[serial(env)]
+    fn unregistered_send_uses_ambient_team_before_other_team_sources() {
+        let _env = EnvGuard::set_many([
+            ("ATM_IDENTITY", None),
+            ("ATM_TEAM", Some("ambient-team")),
+            ("CLAUDE_CODE_SESSION_ID", Some("fixture-session")),
+            ("CODEX_THREAD_ID", None),
+        ]);
+        let caller = send_command("team-lead@other-team", None)
+            .resolve_caller_context()
+            .unwrap();
+        assert_eq!(caller.caller_identity.as_str(), "unregistered");
+        assert_eq!(caller.caller_team.as_str(), "ambient-team");
+    }
 
     fn send_command(to: &str, host: Option<&str>) -> SendCommand {
         SendCommand {
@@ -2697,6 +2813,7 @@ mod tests {
 
         fn roster_entry(team: &TeamName, agent: &str) -> atm_core::boundary::RosterEntry {
             atm_core::boundary::RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent.parse().expect("agent"),
                 member_kind: atm_core::boundary::RosterMemberKind::Permanent,

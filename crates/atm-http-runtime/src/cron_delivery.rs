@@ -92,7 +92,7 @@ impl CronLifecycleNudgerAdapter {
         let Some(rendered_nudge) = render_cron_lifecycle_nudge(&template, name, event)? else {
             return Ok(DeliveryReceipt::Suppressed);
         };
-        let Some(target) = self
+        let Some((target, direct)) = self
             .router
             .service_runtime
             .resolve_cron_lifecycle_nudge_target(team, recipient, rendered_nudge.clone())?
@@ -108,6 +108,7 @@ impl CronLifecycleNudgerAdapter {
                     rendered_nudge,
                 },
                 &target,
+                direct.as_ref(),
             )
             .await
     }
@@ -139,3 +140,97 @@ impl CronModuleMailDelivery for CronModuleMailDeliveryAdapter {
 
 impl sealed::Sealed for CronLifecycleNudgerAdapter {}
 impl sealed::Sealed for CronModuleMailDeliveryAdapter {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atm_core::boundary::{CronLifecycleNudgeTarget, DirectSessionTarget, RosterHarness};
+    use atm_core::test_support as atm_storage;
+    use atm_runtime_test_support::RecordingCronLifecycleNudgeEmitter;
+    use atm_storage::contract::CodexThreadId;
+
+    #[tokio::test]
+    async fn bare_cron_creator_can_receive_a_notice_over_the_registered_session() {
+        let fixture = crate::storage_and_nudge_router::tests::fixture(true, None, None);
+        let team = "test-team".parse().unwrap();
+        let recipient: atm_core::types::AgentName = "bare-creator".parse().unwrap();
+        let roster = fixture.router.service_runtime.shared_roster_store_arc();
+        let mut snapshot = roster.load_roster(&team).unwrap();
+        let mut member = snapshot
+            .members
+            .iter()
+            .find(|row| row.agent_name.as_str() == "recipient")
+            .unwrap()
+            .clone();
+        member.agent_name = recipient.clone();
+        member.harness = RosterHarness::CodexCli;
+        member.recipient_pane_id = None;
+        member.metadata_json.clear();
+        snapshot.members.push(member);
+        roster.save_roster(&snapshot).unwrap();
+        let thread = CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap();
+        let observed_at = "2027-01-01T00:00:00Z".parse().unwrap();
+        assert_eq!(
+            fixture
+                .router
+                .service_runtime
+                .report_harness_session(
+                    &team,
+                    &recipient,
+                    atm_core::protocol::HarnessIdentity {
+                        harness: RosterHarness::CodexCli,
+                        pid: None,
+                        process_started_at: None,
+                        process_name: None,
+                        session_id: atm_core::types::SessionId::new(thread.as_str()).unwrap(),
+                        session_state: atm_core::protocol::SessionState::Running,
+                        launch: atm_core::protocol::LaunchKind::Cli,
+                        product: None,
+                        host: None,
+                        observed_at,
+                        changed_at: observed_at,
+                        delivery: Default::default(),
+                    },
+                )
+                .map(|outcome| outcome.duplicate),
+            Some(false),
+        );
+
+        let emitter = Arc::new(RecordingCronLifecycleNudgeEmitter::default());
+        let accepted = DeliveryReceipt::Accepted {
+            receipt_id: "recorded-direct".to_owned(),
+        };
+        emitter
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Ok(accepted.clone()));
+        let adapter = CronLifecycleNudgerAdapter::new(fixture.router, emitter.clone());
+        let key = CronNoticeKey {
+            schedule_id: atm_storage::CronScheduleId::new(7),
+            generation: atm_storage::CronGeneration::FIRST,
+            transition_seq: 1,
+        };
+        let name = CronName::parse("example").unwrap();
+        let event = CronLifecycleEvent::Stopped {
+            message: atm_storage::CronDiagnosticDetail::parse("stop condition met".to_owned())
+                .unwrap(),
+        };
+        let receipt = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            adapter.deliver_event(key, &team, &recipient, &name, &event),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt, accepted);
+        let emitted = emitter.emitted.lock().unwrap();
+        let [(notice, fallback, direct)] = emitted.as_slice() else {
+            panic!("expected one typed cron notice");
+        };
+        assert_eq!(notice.key, key);
+        assert_eq!(notice.recipient, recipient);
+        assert!(matches!(fallback, CronLifecycleNudgeTarget::Unconfigured));
+        assert_eq!(direct, &Some(DirectSessionTarget::CodexQueue { thread }));
+    }
+}

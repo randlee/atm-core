@@ -133,6 +133,12 @@ fn load_member_roster(
             roster
         });
     push_mixed_local_backend_warning(team, &roster, findings);
+    super::harness_session::push_harness_session_warnings(
+        team,
+        &runtime.roster_runtime_observations(team),
+        runtime.process_probe(),
+        findings,
+    );
     roster_names::push_duplicate_effective_name_warnings(
         team,
         &roster,

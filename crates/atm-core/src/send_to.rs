@@ -524,6 +524,7 @@ mod tests {
             metadata_json.insert(ROSTER_HOST_METADATA_KEY.to_string(), json!(host));
         }
         RosterEntry {
+            harness_session: None,
             team_name: team_name(team),
             agent_name: agent_name(agent),
             member_kind: RosterMemberKind::Permanent,
@@ -555,8 +556,20 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             unimplemented!("not exercised by these tests")
+        }
+
+        fn set_app_session_binding(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: atm_storage::contract::AppSessionBinding,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

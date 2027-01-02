@@ -41,6 +41,8 @@ pub struct InternalHeartbeatCommand {
     pub team: Option<String>,
     #[arg(long = "as")]
     pub actor: Option<String>,
+    #[arg(long, hide = true)]
+    pub ancestry_from: Option<u32>,
 }
 
 impl InternalHeartbeatCommand {
@@ -66,16 +68,29 @@ impl InternalHeartbeatCommand {
             identity_override: self.actor.as_deref().map(CallerIdentityOverride),
             chat_id_override: None,
             team_override: self.team.as_deref().map(CallerTeamOverride),
-        })?;
+        });
+        let report = super::register::hook_invocation()?.map(super::register::os_enrich);
+        let (team, member) = match caller {
+            Ok(caller) => (Some(caller.caller_team), Some(caller.caller_identity)),
+            Err(error)
+                if error.is(atm_error::ATM_IDENTITY_UNAVAILABLE)
+                    && self.actor.is_none()
+                    && self.team.is_none()
+                    && atm_core::caller_context::read_cli_team_from_env()?.is_none()
+                    && atm_core::caller_context::read_cli_identity_from_env()?.is_none()
+                    && report.is_some() =>
+            {
+                (None, None)
+            }
+            Err(error) => return Err(error.into()),
+        };
         let request = RequestEnvelope::Heartbeat(TeamMemberHeartbeatRequest {
-            team: caller.caller_team,
-            member: caller.caller_identity,
-            pid: std::process::id(),
+            observed_pid: atm_core::process::harness_pid(self.ancestry_from, None),
+            team,
+            member,
             observed_at: IsoTimestamp::now(),
             activity: self.activity.into(),
-            session_id: caller
-                .activity_observation
-                .and_then(|observation| observation.session_id),
+            report,
         });
         let endpoint = match endpoint {
             Ok(endpoint) => endpoint,
@@ -166,6 +181,7 @@ mod tests {
             activity: InternalHeartbeatActivity::Idle,
             team: Some("aq25-ac8-team".to_owned()),
             actor: None,
+            ancestry_from: None,
         };
 
         let started = std::time::Instant::now();

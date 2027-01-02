@@ -316,6 +316,7 @@ mod tests {
 
     fn roster_entry() -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: TEST_TEAM.parse::<TeamName>().expect("team"),
             agent_name: TEST_ARCH_CTM.parse::<AgentName>().expect("agent"),
             member_kind: RosterMemberKind::Permanent,

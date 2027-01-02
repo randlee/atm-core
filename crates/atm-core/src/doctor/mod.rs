@@ -1,11 +1,92 @@
 use sc_error::Error;
 mod ax6;
+mod harness_session;
 pub mod health;
 mod herdr_state;
 pub mod hooks;
 pub mod report;
 mod roster_names;
 mod team_scope;
+
+pub use harness_session::CodexBinaryProbe;
+
+pub use crate::protocol::{effective_activity, herdr_absence_episode};
+
+#[cfg(test)]
+#[test]
+fn effective_activity_uses_herdr_only_for_herdr_launches() {
+    use crate::protocol::{LaunchKind, RuntimeMemberState};
+    let at = "2027-01-01T00:00:00Z".parse().unwrap();
+    let herdr = Some(atm_storage::contract::HerdrStatusObservation {
+        status: RuntimeMemberState::Blocked,
+        observed_at: at,
+        changed_at: at,
+        absent_since: None,
+    });
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(at),
+            herdr
+        )
+        .0,
+        RuntimeMemberState::Blocked
+    );
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(at),
+            None
+        )
+        .0,
+        RuntimeMemberState::Active
+    );
+    assert_eq!(
+        effective_activity(LaunchKind::Cli, RuntimeMemberState::Active, Some(at), herdr).0,
+        RuntimeMemberState::Active
+    );
+    assert_eq!(
+        effective_activity(LaunchKind::App, RuntimeMemberState::Active, Some(at), herdr).0,
+        RuntimeMemberState::Active
+    );
+    let later = "2027-01-01T00:00:01Z".parse().unwrap();
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(later),
+            herdr
+        )
+        .0,
+        RuntimeMemberState::Active
+    );
+    let newer_poll = herdr.map(|mut status| {
+        status.observed_at = later;
+        status
+    });
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Active,
+            Some(at),
+            newer_poll
+        )
+        .0,
+        RuntimeMemberState::Blocked
+    );
+    assert_eq!(
+        effective_activity(
+            LaunchKind::Herdr,
+            RuntimeMemberState::Idle,
+            Some(later),
+            herdr
+        )
+        .0,
+        RuntimeMemberState::Blocked
+    );
+}
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -117,6 +198,7 @@ impl DoctorQuery {
 
 #[derive(Clone)]
 pub struct RuntimeDoctorPorts {
+    pub codex_binary_probe: CodexBinaryProbe,
     pub config_doctor: Arc<dyn ConfigDoctor + Send + Sync>,
     pub mail_store_doctor: Arc<dyn MailStoreDoctor + Send + Sync>,
     pub roster_store_doctor: Arc<dyn RosterStoreDoctor + Send + Sync>,
@@ -127,6 +209,7 @@ pub struct RuntimeDoctorPorts {
 impl std::fmt::Debug for RuntimeDoctorPorts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RuntimeDoctorPorts")
+            .field("codex_binary_probe", &self.codex_binary_probe)
             .field("config_doctor", &"dyn ConfigDoctor")
             .field("mail_store_doctor", &"dyn MailStoreDoctor")
             .field("roster_store_doctor", &"dyn RosterStoreDoctor")
@@ -201,6 +284,11 @@ pub fn run_doctor_with_runtime_ports(
     push_obsolete_identity_finding(config.as_ref(), &mut reports.config);
     push_retired_hook_warning(config.as_ref(), &mut reports.config.findings);
     let teams = teams_for_scope(runtime, &doctor_context.team_scope, &mut general_findings);
+    harness_session::push_codex_binary_warning(
+        &runtime_doctors.codex_binary_probe,
+        harness_session::has_registered_codex(runtime, &teams),
+        &mut general_findings,
+    );
     let (member_roster, team_rosters) = load_scoped_rosters(
         runtime,
         &teams,
@@ -712,21 +800,16 @@ pub fn runtime_condition_findings(
     snapshot: &crate::protocol::RuntimeStatusSnapshot,
 ) -> Vec<DoctorFinding> {
     let now = crate::types::IsoTimestamp::now();
-    let mut findings: Vec<_> = snapshot
-        .members
-        .iter()
-        .filter(|observation| observation.state == crate::protocol::RuntimeMemberState::Blocked)
-        .map(|observation| {
-            let observed_at = observation
-                .state_changed_at
-                .or(observation.last_active_at)
-                .unwrap_or(now);
+    let mut findings: Vec<_> = snapshot.members.iter().filter_map(|observation| {
+            let (state, changed_at) = observation.effective_activity();
+            if state != crate::protocol::RuntimeMemberState::Blocked { return None; }
+            let observed_at = changed_at.or(observation.last_active_at).unwrap_or(now);
             let age = now
                 .into_inner()
                 .signed_duration_since(observed_at.into_inner())
                 .num_seconds()
                 .max(0);
-            DoctorFinding {
+            Some(DoctorFinding {
                 severity: DoctorSeverity::Warning,
                 code: atm_error::ATM_MEMBER_BLOCKED,
                 message: format!(
@@ -737,9 +820,21 @@ pub fn runtime_condition_findings(
                     "<member> is waiting for interactive input; attach to its Herdr agent and answer the prompt"
                         .to_owned(),
                 ),
-            }
+            })
         })
         .collect();
+    findings.extend(snapshot.members.iter().filter_map(|member| {
+        if member.pid_confirmed() != Some(false) {
+            return None;
+        }
+        let (registered, observed) = member.pid.zip(member.observed_pid)?;
+        Some(DoctorFinding {
+            severity: DoctorSeverity::Warning,
+            code: atm_error::ATM_WARNING_IDENTITY_DRIFT,
+            message: format!("member {}@{} has a harness PID mismatch (registered {registered}, observed {observed})", member.member, member.team),
+            remediation: None,
+        })
+    }));
     if snapshot.write_source_preflight_stalls_total > 0 {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
@@ -922,6 +1017,7 @@ pub(crate) mod testing {
 
     pub(crate) fn runtime_doctor_ports() -> RuntimeDoctorPorts {
         RuntimeDoctorPorts {
+            codex_binary_probe: super::CodexBinaryProbe::NotProbed,
             config_doctor: Arc::new(NoopRuntimeDoctor),
             mail_store_doctor: Arc::new(NoopRuntimeDoctor),
             roster_store_doctor: Arc::new(NoopRuntimeDoctor),
@@ -1017,6 +1113,8 @@ mod tests {
             ordinal,
             name: AgentName::from_validated(name.to_owned()),
             herdr_agent: Some(crate::HerdrAgentName::new(name).expect("valid Herdr test name")),
+            agent_session: None,
+            foreground_pids: Vec::new(),
             outcome,
         };
         let observation = |members| HerdrEndpointObservation {
@@ -1108,6 +1206,8 @@ mod tests {
             ordinal: 0,
             name: AgentName::from_validated("canonical-member"),
             herdr_agent: Some(crate::HerdrAgentName::new("herdr-alias").expect("valid alias")),
+            agent_session: None,
+            foreground_pids: Vec::new(),
             outcome: HerdrPresenceOutcome::Visible,
         };
 
@@ -1387,8 +1487,20 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             unreachable!("doctor tests do not mutate the roster store boundary")
+        }
+
+        fn set_app_session_binding(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: atm_storage::contract::AppSessionBinding,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -1547,6 +1659,7 @@ mod tests {
 
     fn roster_member(team: &str, member: &str) -> atm_storage::RosterMember {
         atm_storage::RosterMember {
+            harness_session: None,
             team_name: team.parse().expect("team"),
             agent_name: AgentName::from_validated(member),
             member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -2515,6 +2628,7 @@ mod tests {
             r#"{{"members":[{{"name":"{TEST_SENDER}","home_dir":"/repo/config"}}]}}"#
         ));
         let mut roster_member = atm_storage::RosterMember {
+            harness_session: None,
             team_name: TEST_TEAM.parse().expect("team"),
             agent_name: AgentName::from_validated(TEST_SENDER),
             member_kind: atm_storage::RosterMemberKind::Permanent,
@@ -2924,6 +3038,7 @@ mod tests {
             team_name: team.clone(),
             members: vec![
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "lead-one".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2934,6 +3049,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "lead-two".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2944,6 +3060,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: "atm-daemon".parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -2954,6 +3071,7 @@ mod tests {
                     metadata_json: Default::default(),
                 },
                 atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: worker.clone(),
                     member_kind: RosterMemberKind::Permanent,
@@ -3020,6 +3138,7 @@ mod tests {
             members: ["worker-one", "worker-two"]
                 .into_iter()
                 .map(|agent| atm_storage::RosterMember {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: agent.parse().expect("agent"),
                     member_kind: RosterMemberKind::Permanent,
@@ -3047,7 +3166,7 @@ mod tests {
 
     #[test]
     fn ax6_doctor_projects_blocked_runtime_code_with_age() {
-        let now = crate::types::IsoTimestamp::now();
+        let now = "2027-01-01T00:00:00Z".parse().unwrap();
         let snapshot = crate::protocol::RuntimeStatusSnapshot {
             liveness: crate::protocol::RuntimeLivenessState::Running,
             readiness: crate::protocol::RuntimeReadinessState::Ready,
@@ -3056,9 +3175,17 @@ mod tests {
             degraded_ingest: false,
             member_counts: Default::default(),
             members: vec![crate::protocol::RuntimeMemberObservation {
+                observed_pid: None,
+                herdr_status: Some(atm_storage::contract::HerdrStatusObservation {
+                    status: crate::protocol::RuntimeMemberState::Blocked,
+                    observed_at: now,
+                    changed_at: now,
+                    absent_since: None,
+                }),
+                harness_sessions: Vec::new(),
                 team: "ax6-doctor".parse().expect("team"),
                 member: "blocked".parse().expect("member"),
-                state: crate::protocol::RuntimeMemberState::Blocked,
+                state: crate::protocol::RuntimeMemberState::Unknown,
                 revision: Default::default(),
                 availability: crate::protocol::RuntimeObservationAvailability::Fresh,
                 last_observation_attempt_by: None,
@@ -3069,7 +3196,7 @@ mod tests {
                 pid: None,
                 last_active_at: None,
                 state_changed_by: None,
-                state_changed_at: Some(now),
+                state_changed_at: None,
                 session_changed_by: None,
                 session_changed_at: None,
             }],

@@ -42,6 +42,7 @@ mod bare_cli_runtime;
 mod cron_composition;
 mod daemon_observability;
 mod diagnostic_timeline;
+mod direct_session_config;
 mod herdr_config;
 #[cfg(test)]
 mod hook_cron_composition_tests;
@@ -234,13 +235,14 @@ pub async fn run_replacement_daemon() -> Result<(), sc_error::Error> {
     observability.report_export_config();
     run_replacement_daemon_with_selector(
         Some(observability),
-        |service_runtime, herdr_process, runtime_health, bare_cli| {
+        |service_runtime, herdr_process, runtime_health, bare_cli, direct_session| {
             received_hook_selector::active_received_hook_transports_with_health_and_fifo(
                 service_runtime,
                 herdr_process,
                 runtime_health,
                 bare_cli.fifo(),
                 bare_cli.queue_full_drops(),
+                direct_session,
             )
         },
         None,
@@ -257,7 +259,7 @@ pub async fn run_replacement_daemon() -> Result<(), sc_error::Error> {
 pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), sc_error::Error> {
     run_replacement_daemon_with_selector(
         None,
-        move |service_runtime, herdr_process, runtime_health, bare_cli| {
+        move |service_runtime, herdr_process, runtime_health, bare_cli, direct_session| {
             received_hook_selector::benchmark_received_hook_selector_with_health_and_fifo(
                 service_runtime,
                 hook_mode,
@@ -265,6 +267,7 @@ pub async fn run_benchmark_daemon(hook_mode: BenchmarkHookMode) -> Result<(), sc
                 runtime_health,
                 bare_cli.fifo(),
                 bare_cli.queue_full_drops(),
+                direct_session,
             )
         },
         Some(Arc::new(
@@ -401,6 +404,7 @@ async fn run_replacement_daemon_with_selector(
         Arc<dyn HerdrProcessAdapter>,
         RuntimeHealth,
         BareCliRuntime,
+        atm_core::DirectSessionConfig,
     ) -> received_hook_selector::ReceivedHookTransports,
     herdr_process: Option<Arc<dyn HerdrProcessAdapter>>,
 ) -> Result<(), sc_error::Error> {
@@ -414,6 +418,7 @@ async fn run_replacement_daemon_with_selector(
     let atm_temp_sweeper =
         start_atm_temp_sweeper(Arc::clone(&observability), daemon_launch_identity.clone())?;
     let herdr_config = daemon_herdr_config(&ProcessEnvSource)?;
+    let direct_session = direct_session_config::daemon_direct_session_config(&ProcessEnvSource)?;
     let assembly = assemble_daemon_runtime(obs_owner.as_ref())?;
     let direct_peer_tcp = DirectPeerTcpConfig::configured(configured_direct_peer_port(
         assembly.peer_config_store().as_ref(),
@@ -425,7 +430,9 @@ async fn run_replacement_daemon_with_selector(
     let runtime = assembly.service_runtime.clone();
     let handler_config = replacement_handler_config(
         &observability,
-        selector_factory,
+        move |runtime, herdr, health, bare_cli| {
+            selector_factory(runtime, herdr, health, bare_cli, direct_session)
+        },
         daemon_launch_identity.clone(),
         peer_wire_mode,
         peer_stream_adapter.clone(),
@@ -1258,6 +1265,7 @@ mod replacement_runtime_tests {
                 members: ["recipient", "sender"]
                     .into_iter()
                     .map(|agent_name| RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
                         member_kind: RosterMemberKind::Permanent,
@@ -1399,6 +1407,7 @@ mod replacement_runtime_tests {
                 team_name: team.clone(),
                 members: vec![
                     RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: "recipient".parse().expect("recipient"),
                         member_kind: RosterMemberKind::Permanent,
@@ -1409,6 +1418,7 @@ mod replacement_runtime_tests {
                         metadata_json: recipient_metadata,
                     },
                     RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: "no-task".parse().expect("no-task"),
                         member_kind: RosterMemberKind::Permanent,
@@ -1495,6 +1505,7 @@ mod replacement_runtime_tests {
                             health,
                             Default::default(),
                             Default::default(),
+                            atm_core::DirectSessionConfig::parse("").unwrap(),
                         )
                     },
                     daemon_launch_identity: DaemonLaunchIdentity::default(),

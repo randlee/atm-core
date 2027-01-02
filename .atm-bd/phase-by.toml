@@ -1,0 +1,10 @@
+# Copied from atm-bd docs/atm-bd/phase-template.toml at da9ee97.
+phase = "by"
+team = "atm-dev"
+phase-lead = "team-lead"
+root = "atm-phase-by"
+plan = "plans/phase-by/phase-by.jsonl"
+integration_branch = "integrate/phase-by"
+
+[plugin]
+profile = "hexide-bd-lite"

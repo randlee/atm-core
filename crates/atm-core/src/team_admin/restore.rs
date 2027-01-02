@@ -618,12 +618,32 @@ mod tests {
                 refreshed_at: None,
             })
         }
-        fn save_roster(&self, roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             self.teams
                 .lock()
                 .expect("roster store lock")
                 .insert(roster.team_name.clone(), roster.members.clone());
-            Ok(())
+            Ok(Default::default())
+        }
+
+        fn set_app_session_binding(
+            &self,
+            team: &atm_storage::TeamName,
+            member: &atm_storage::AgentName,
+            registration: atm_storage::contract::AppSessionBinding,
+        ) -> Result<bool, Error> {
+            let mut teams = self.teams.lock().expect("roster store lock");
+            if let Some(entry) = teams
+                .get_mut(team)
+                .and_then(|members| members.iter_mut().find(|entry| entry.agent_name == *member))
+            {
+                entry.harness_session = Some(registration);
+                return Ok(true);
+            }
+            Ok(false)
         }
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
             Ok(self
@@ -638,6 +658,7 @@ mod tests {
 
     fn roster_member(team: &str, agent: &str) -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: team.parse().expect("team"),
             agent_name: agent.parse().expect("agent"),
             member_kind: RosterMemberKind::Permanent,
@@ -1309,14 +1330,38 @@ mod tests {
         recipient
             .metadata_json
             .insert("home_dir".to_string(), json!("/repo/recipient"));
-        roster_store.seed_team(
-            TEST_TEAM,
-            vec![
-                roster_member(TEST_TEAM, ROLE_TEAM_LEAD),
-                roster_member(TEST_TEAM, TEST_SENDER),
-                recipient,
-            ],
-        );
+        let team: TeamName = TEST_TEAM.parse().unwrap();
+        let mut members = vec![
+            roster_member(TEST_TEAM, ROLE_TEAM_LEAD),
+            roster_member(TEST_TEAM, TEST_SENDER),
+            recipient,
+        ];
+        let registration = atm_storage::contract::AppSessionBinding {
+            harness: atm_storage::contract::RosterHarness::CodexCli,
+            session_id: crate::types::SessionId::new("12345678-1234-1234-1234-123456789abc")
+                .unwrap(),
+        };
+        for member in &mut members {
+            member.harness_session = Some(registration.clone());
+        }
+        roster_store.seed_team(TEST_TEAM, members.clone());
+
+        let sqlite_root = tempdir.path().join("sqlite");
+        let sqlite = atm_runtime_test_support::open_isolated_sqlite_boundary(&sqlite_root).unwrap();
+        let live_roster = sqlite.service_runtime.shared_roster_store_arc();
+        let roster = atm_storage::RosterSnapshot {
+            team_name: team.clone(),
+            members,
+            refreshed_at: None,
+        };
+        live_roster.save_roster(&roster).unwrap();
+        for member in &roster.members {
+            assert!(
+                live_roster
+                    .set_app_session_binding(&team, &member.agent_name, registration.clone(),)
+                    .unwrap()
+            );
+        }
         write_team_config(
             tempdir.path(),
             TEST_TEAM,
@@ -1349,24 +1394,38 @@ mod tests {
             &json!({"id":"80"}),
         );
 
-        let outcome = restore_team_with_roster_store(
-            &roster_store,
-            RestoreRequest {
-                home_dir: tempdir.path().to_path_buf(),
-                team: TEST_TEAM.parse().expect("team"),
-                from: Some(backup_dir),
-                dry_run: false,
-            },
-        )
-        .expect("restore succeeds without backup config");
+        let restore = || RestoreRequest {
+            home_dir: tempdir.path().to_path_buf(),
+            team: team.clone(),
+            from: Some(backup_dir.clone()),
+            dry_run: false,
+        };
+        for store in [&roster_store as &dyn RosterStore, live_roster.as_ref()] {
+            let RestoreResult::Applied(outcome) =
+                restore_team_with_roster_store(store, restore()).unwrap()
+            else {
+                panic!("expected applied restore");
+            };
+            assert_eq!(outcome.members_restored, 2);
+            assert_eq!(outcome.inboxes_restored, 2);
+            assert_eq!(outcome.tasks_restored, 1);
+        }
 
-        match outcome {
-            RestoreResult::Applied(outcome) => {
-                assert_eq!(outcome.members_restored, 2);
-                assert_eq!(outcome.inboxes_restored, 2);
-                assert_eq!(outcome.tasks_restored, 1);
+        let from_ram = live_roster.load_roster(&team).unwrap();
+        drop(live_roster);
+        drop(sqlite);
+        let reopened =
+            atm_runtime_test_support::open_isolated_sqlite_boundary(&sqlite_root).unwrap();
+        let rehydrated = reopened
+            .service_runtime
+            .shared_roster_store_arc()
+            .load_roster(&team)
+            .unwrap();
+        for snapshot in [from_ram, rehydrated] {
+            assert_eq!(snapshot.members.len(), 3);
+            for member in snapshot.members {
+                assert_eq!(member.harness_session.as_ref(), Some(&registration));
             }
-            RestoreResult::DryRun(_) => panic!("expected applied restore"),
         }
 
         let team_dir = tempdir.path().join(".claude").join("teams").join(TEST_TEAM);

@@ -33,6 +33,7 @@ pub(crate) struct HookWiring {
     pub chains: Arc<ChainTracker>,
     /// Stamped as the caller host of every hook request this router filters.
     pub local_host: Option<HostName>,
+    pub unregistered_host: String,
 }
 
 impl Default for HookWiring {
@@ -44,11 +45,22 @@ impl Default for HookWiring {
             cron: Arc::new(OnceLock::new()),
             chains: Arc::new(ChainTracker::new()),
             local_host: None,
+            unregistered_host: "unknown".to_owned(),
         }
     }
 }
 
 impl StorageAndNudgeRouter {
+    pub(super) fn member_consumed(
+        &self,
+        team: &atm_core::types::TeamName,
+        member: &atm_core::types::AgentName,
+    ) {
+        if let Some(observer) = self.received_hook_selector.mailbox_consumption_observer() {
+            observer.member_consumed(team, member);
+        }
+    }
+
     pub fn compose_hook_filter(
         &self,
         snapshot: Arc<ActiveHookSnapshot>,
@@ -91,8 +103,9 @@ impl StorageAndNudgeRouter {
     }
 
     #[must_use]
-    pub fn with_local_host(mut self, host: HostName) -> Self {
-        self.hooks.local_host = Some(host);
+    pub fn with_host_context(mut self, host: Option<HostName>, fallback: String) -> Self {
+        self.hooks.unregistered_host = host.as_ref().map_or(fallback, ToString::to_string);
+        self.hooks.local_host = host;
         self
     }
 

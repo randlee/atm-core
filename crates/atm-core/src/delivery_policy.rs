@@ -1,4 +1,4 @@
-use crate::boundary::{RosterEntry, RosterHarness};
+use crate::boundary::{DirectSessionTarget, RosterEntry, RosterHarness};
 use crate::delivery_channel::{
     DeliveryChannel, GraftLeaseState, classify_delivery_channel, graft_lease_state,
     local_message_received_backend,
@@ -8,7 +8,40 @@ use crate::schema::{AtmMessageId, ThreadMode};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, PaneId, TeamName};
 use crate::{HerdrAgentName, HerdrSession};
+use atm_storage::contract::{CodexThreadId, HarnessIdentity, HarnessProcessStatus, SessionState};
 use sc_error::Error;
+
+pub(crate) fn direct_session_target(
+    member: &RosterEntry,
+    identity: Option<&HarnessIdentity>,
+    probe: &dyn crate::process::ProcessProbe,
+) -> Option<DirectSessionTarget> {
+    let identity = identity.filter(|value| value.session_state == SessionState::Running)?;
+    if matches!(
+        member.harness,
+        RosterHarness::Hermes | RosterHarness::PythonGraft
+    ) {
+        return None;
+    }
+    let check_process = identity.process_checked();
+    if check_process && probe.harness_process_status(identity) == HarnessProcessStatus::Gone {
+        return None;
+    }
+    match identity.harness {
+        RosterHarness::ClaudeCode
+            if identity.delivery.cross_session_inbound.as_deref() == Some("accept") =>
+        {
+            Some(DirectSessionTarget::ClaudeSocket {
+                socket_path: identity.delivery.claude_socket.clone()?,
+                pid: identity.pid.filter(|_| check_process),
+            })
+        }
+        RosterHarness::CodexCli => Some(DirectSessionTarget::CodexQueue {
+            thread: CodexThreadId::parse(identity.session_id.as_ref()).ok()?,
+        }),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeliveryEventFamily {
@@ -57,6 +90,7 @@ pub(crate) struct DeliveryRecipientSnapshot {
     pub(crate) graft_post_send: bool,
     pub(crate) bare_cli_post_send: bool,
     pub(crate) roster_backed: bool,
+    pub(crate) direct: Option<DirectSessionTarget>,
 }
 
 impl DeliveryRecipientSnapshot {
@@ -73,13 +107,18 @@ impl DeliveryRecipientSnapshot {
             graft_post_send: false,
             bare_cli_post_send: false,
             roster_backed: false,
+            direct: None,
         }
     }
 
     /// Historical AQ0-era backend-selection flags kept for existing send/nudge
     /// callers. They are projected from the canonical AQ1 delivery-channel
     /// classifier so immediate and deferred routing cannot diverge.
-    fn from_roster(member: RosterEntry, graft_lease: GraftLeaseState) -> Self {
+    fn from_roster(
+        member: RosterEntry,
+        graft_lease: GraftLeaseState,
+        direct_target: impl FnOnce(&RosterEntry) -> Option<DirectSessionTarget>,
+    ) -> Self {
         let local_backend = local_message_received_backend(&member);
         let delivery_channel = classify_delivery_channel(local_backend.as_ref(), graft_lease);
         let local_tmux_post_send = delivery_channel == DeliveryChannel::TmuxSteer;
@@ -93,6 +132,11 @@ impl DeliveryRecipientSnapshot {
         };
         let graft_post_send = delivery_channel == DeliveryChannel::Graft;
         let bare_cli_post_send = delivery_channel == DeliveryChannel::BareCli;
+        let direct = if graft_post_send {
+            None
+        } else {
+            direct_target(&member)
+        };
         Self {
             agent: member.agent_name,
             team: member.team_name,
@@ -105,6 +149,7 @@ impl DeliveryRecipientSnapshot {
             graft_post_send,
             bare_cli_post_send,
             roster_backed: true,
+            direct,
         }
     }
 }
@@ -222,6 +267,7 @@ impl DeliveryPolicyCoordinator {
         Ok(DeliveryRecipientSnapshot::from_roster(
             member,
             graft_lease_state(lease.as_ref()),
+            |member| runtime.direct_session_target(team, agent, member),
         ))
     }
 
@@ -312,6 +358,114 @@ pub(crate) fn persisted_success_transition_names(
 mod tests {
     use super::{DeliveryEventFamily, DeliveryHarnessPath, DeliveryPolicyCoordinator};
     use crate::schema::ThreadMode;
+    use atm_storage::contract::LaunchKind;
+
+    #[test]
+    fn direct_targets_require_a_running_harness_identity() {
+        use super::*;
+        use crate::types::SessionId;
+        use atm_storage::contract::DirectDelivery;
+        use serde_json::json;
+        let mut member: RosterEntry = serde_json::from_value(json!({
+            "team_name": "example", "agent_name": "agent",
+            "member_kind": "permanent", "harness": "claude-code",
+        }))
+        .unwrap();
+        assert_eq!(
+            direct_session_target(&member, None, &crate::process::OsProcessProbe),
+            None
+        );
+        let now = "2026-12-01T00:00:00Z".parse().unwrap();
+        let thread = CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap();
+        let mut identity = HarnessIdentity {
+            harness: RosterHarness::ClaudeCode,
+            pid: Some(123),
+            process_started_at: None,
+            process_name: None,
+            session_id: SessionId::new(thread.as_str()).unwrap(),
+            session_state: SessionState::Running,
+            launch: LaunchKind::App,
+            product: None,
+            host: None,
+            observed_at: now,
+            changed_at: now,
+            delivery: DirectDelivery {
+                claude_socket: Some("123.sock".into()),
+                cross_session_inbound: None,
+            },
+        };
+        assert_eq!(
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+            None
+        );
+        identity.delivery.cross_session_inbound = Some("accept".to_owned());
+        assert_eq!(
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+            Some(DirectSessionTarget::ClaudeSocket {
+                socket_path: "123.sock".into(),
+                pid: None
+            })
+        );
+        identity.harness = RosterHarness::CodexCli;
+        assert_eq!(
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+            Some(DirectSessionTarget::CodexQueue { thread })
+        );
+        identity.session_state = SessionState::Ended;
+        assert_eq!(
+            direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+            None
+        );
+        identity.session_state = SessionState::Running;
+        for harness in [RosterHarness::Hermes, RosterHarness::PythonGraft] {
+            member.harness = harness;
+            assert_eq!(
+                direct_session_target(&member, Some(&identity), &crate::process::OsProcessProbe),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn process_probe_controls_delivery_without_real_pids() {
+        use super::*;
+        use crate::process::ProcessIdentity;
+        use crate::test_support::FixedProcessProbe;
+
+        let member: RosterEntry = serde_json::from_value(serde_json::json!({"team_name":"example","agent_name":"agent","member_kind":"permanent","harness":"claude-code"})).unwrap();
+        let at = "2026-12-01T00:00:00Z".parse().unwrap();
+        let mut identity = HarnessIdentity {
+            harness: RosterHarness::ClaudeCode,
+            pid: Some(47),
+            process_started_at: Some(7),
+            process_name: Some("claude".into()),
+            session_id: crate::types::SessionId::new("session-a").unwrap(),
+            session_state: SessionState::Running,
+            launch: LaunchKind::Cli,
+            product: None,
+            host: None,
+            observed_at: at,
+            changed_at: at,
+            delivery: atm_storage::contract::DirectDelivery {
+                claude_socket: Some("47.sock".into()),
+                cross_session_inbound: Some("accept".into()),
+            },
+        };
+        let mut probe = FixedProcessProbe {
+            presence: HarnessProcessStatus::Alive,
+            identity: Some(ProcessIdentity {
+                name: "claude".into(),
+                started_at: 7,
+                parent: None,
+            }),
+        };
+        assert!(direct_session_target(&member, Some(&identity), &probe).is_some());
+        identity.process_started_at = Some(6);
+        assert!(direct_session_target(&member, Some(&identity), &probe).is_none());
+        probe.identity = None;
+        probe.presence = HarnessProcessStatus::Unknown;
+        assert!(direct_session_target(&member, Some(&identity), &probe).is_some());
+    }
 
     #[test]
     fn send_family_defaults_to_new_message_without_thread_fields() {

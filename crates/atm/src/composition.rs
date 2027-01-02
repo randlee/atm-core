@@ -31,6 +31,48 @@ use atm_runtime_test_support::{
 
 use crate::observability::CliObservability;
 
+pub(crate) async fn resolve_registered_cli_caller() -> anyhow::Result<()> {
+    use atm_core::caller_context as caller;
+    if caller::read_cli_identity_from_env()?.is_some() {
+        return Ok(());
+    }
+    let Some(session_id) = caller::harness_session_from_env() else {
+        return Ok(());
+    };
+    let endpoint = resolve_daemon_local_ipc_endpoint()?;
+    let client =
+        atm_http_runtime::preferred_local_client(endpoint.as_ref(), SAME_HOST_REQUEST_DEADLINE)?;
+    match client
+        .execute(ApiRequest::new(RequestEnvelope::SessionResolve(session_id)))
+        .await?
+        .into_inner()
+    {
+        ResponseEnvelope::SessionResolve(binding) => {
+            let binding =
+                validate_registered_team(binding, caller::read_cli_team_from_env()?.as_ref())?;
+            caller::install_registered_cli_caller(binding)?
+        }
+        ResponseEnvelope::Error(error) => return Err(error.into()),
+        other => return Err(unexpected_response("session resolution", &other).into()),
+    }
+    Ok(())
+}
+
+fn validate_registered_team(
+    binding: atm_core::protocol::SessionResolveResponse,
+    ambient_team: Option<&atm_core::types::TeamName>,
+) -> Result<atm_core::protocol::SessionResolveResponse, sc_error::Error> {
+    if let Some(team) = ambient_team
+        && team != &binding.team
+    {
+        return Err(atm_error::atm_identity_conflict(format!(
+            "ATM_TEAM {team} conflicts with registered session owner {}@{}",
+            binding.member, binding.team
+        )));
+    }
+    Ok(binding)
+}
+
 #[cfg(not(test))]
 static INSTALL_RETAINED_RUNTIME_FACTORY: Once = Once::new();
 
@@ -272,8 +314,7 @@ impl<'a> CliComposition<'a> {
         &self,
         request: SendRequest,
     ) -> Result<HookableOutcome<SendOutcome>, sc_error::Error> {
-        let transport =
-            atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
+        let transport = &self.async_transport;
         match transport
             .execute(ApiRequest::new(RequestEnvelope::Write(Box::new(request))))
             .await?
@@ -513,6 +554,25 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    #[test]
+    fn registered_session_requires_ambient_team_to_match() {
+        let binding = atm_core::protocol::SessionResolveResponse {
+            team: "registered-team".parse().unwrap(),
+            member: "worker".parse().unwrap(),
+        };
+        let resolved = super::validate_registered_team(
+            binding.clone(),
+            Some(&"registered-team".parse().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(resolved.member.as_str(), "worker");
+        let error = super::validate_registered_team(binding, Some(&"other-team".parse().unwrap()))
+            .unwrap_err();
+        assert!(error.is(atm_error::ATM_IDENTITY_CONFLICT));
+        let detail = atm_error::render(&error);
+        assert!(detail.contains("other-team") && detail.contains("worker@registered-team"));
+    }
+
     use atm_core::ApiRequest;
     use atm_core::ack::AckRequest;
     use atm_core::boundary;
@@ -665,13 +725,19 @@ pub(crate) mod tests {
             let handler_observability = Arc::clone(&transport_observability);
             let doctor_assembly =
                 open_isolated_sqlite_boundary(&self.home_dir).expect("doctor runtime");
+            let doctor_home = self.home_dir.clone();
             let transport = LoopbackClientTransport::with_async_handler(
                 transport_observability,
                 move |request| {
                     let router = Arc::clone(&router);
                     let observability = Arc::clone(&handler_observability);
                     let doctor_runtime = doctor_assembly.service_runtime.clone();
-                    let doctor_ports = doctor_assembly.doctor_ports.clone();
+                    let mut doctor_ports = doctor_assembly.doctor_ports.clone();
+                    doctor_ports.codex_binary_probe = crate::commands::doctor::probe_codex_binary(
+                        &doctor_home,
+                        std::env::var_os("PATH").as_deref(),
+                    )
+                    .expect("Codex binary probe");
                     Box::pin(async move {
                         if let atm_core::api::ApiRequest::Doctor(query) = request {
                             return atm_core::doctor::run_doctor_with_runtime_ports(
@@ -713,6 +779,8 @@ pub(crate) mod tests {
                     Arc::new(atm_core::boundary::NoopMessageReceivedHookSelector),
                     self.home_dir.clone(),
                     atm_http_runtime::RuntimeHealth::default(),
+                    atm_http_runtime::shared_direct_peer_client()
+                        .expect("shared direct peer client"),
                 )
                 .with_async_mailbox_runtime(Arc::new(runtime.async_mailbox_runtime)),
             )
@@ -770,6 +838,7 @@ pub(crate) mod tests {
             let members = [TEST_SENDER, recipient, TEST_LEAD]
                 .into_iter()
                 .map(|agent| boundary::RosterEntry {
+                    harness_session: None,
                     team_name: team.clone(),
                     agent_name: agent.parse().expect("agent"),
                     member_kind: boundary::RosterMemberKind::Permanent,

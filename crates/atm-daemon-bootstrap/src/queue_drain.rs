@@ -1147,6 +1147,7 @@ mod tests {
             atm_core::delivery_channel::test_backend_type_metadata,
         );
         RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: agent.clone(),
             member_kind: RosterMemberKind::Permanent,

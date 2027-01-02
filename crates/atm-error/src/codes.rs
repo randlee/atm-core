@@ -9,9 +9,11 @@ sc_error::error_codes! {
     ATM_CONFIG_RETIRED_LEGACY_HOOK_KEYS(detail) => CONFIG, Error, "{detail}", "Repair the active ATM configuration and retry.";
     ATM_CONFIG_TEAM_PARSE_FAILED(detail) => CONFIG, Error, "{detail}", "Repair the active ATM configuration and retry.";
     ATM_CONFIG_TEAM_MISSING(detail) => CONFIG, Error, "{detail}", "Repair the active ATM configuration and retry.";
-    ATM_IDENTITY_UNAVAILABLE() => ARGUMENT, Error, "identity is not configured", "Set a valid ATM identity before retrying.";
+    ATM_IDENTITY_UNAVAILABLE() => ARGUMENT, Error, "identity is not configured", "Set ATM_IDENTITY and ATM_TEAM, or register this session: ATM_IDENTITY=<name> ATM_TEAM=<team> atm register";
     ATM_IDENTITY_INVALID(detail) => ARGUMENT, Error, "caller identity is invalid: {detail}", "Set a valid ATM identity before retrying.";
     ATM_IDENTITY_CONFLICT(detail) => CONFLICT, Error, "{detail}", "Set a valid ATM identity before retrying.";
+    ATM_UNREGISTERED_RECIPIENT_FORBIDDEN() => PERMISSION, Error, "an unregistered session may send only to its team lead", "Send to the team lead and ask to be added to the roster.";
+    ATM_UNREGISTERED_LIMIT_REACHED() => CONFLICT, Error, "unregistered session message limit reached", "Ask the team lead to register your session before sending again.";
     ATM_MEMBER_ALREADY_EXISTS(member, team) => CONFLICT, Error, "member '{member}' already exists in team '{team}'", "Confirm the target team and member before retrying.";
     ATM_MEMBER_NOT_FOUND(member, team) => NOT_FOUND, Error, "member '{member}' was not found in team '{team}'", "Confirm the target team and member before retrying.";
     ATM_DAEMON_UNAVAILABLE(detail) => RUNTIME, Error, "{detail}", "";
@@ -113,6 +115,7 @@ sc_error::error_codes! {
     ATM_WARNING_IDENTITY_DRIFT(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_ROSTER_DRIFT(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET(detail) => ADVISORY, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
+    ATM_WARNING_HERDR_MISMATCH(detail) => ADVISORY, Error, "{detail}", "Inspect the ATM and Herdr observations; delivery remains available.";
     ATM_WARNING_BASELINE_MEMBER_MISSING(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_RESTORE_IN_PROGRESS(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
     ATM_WARNING_STALE_MAILBOX_LOCK(detail) => ADVISORY, Error, "{detail}", "Inspect the warning context and correct the reported condition.";
@@ -155,6 +158,17 @@ sc_error::error_codes! {
     ATM_TOOL_GENERATION_CONFLICT(detail) => CONFLICT, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_SIGNATURE_INVALID(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
     ATM_TOOL_REQUEST_EXPIRED(detail) => PERMISSION, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
+    ATM_SESSION_REGISTER_LOCAL_ONLY() => ARGUMENT, Error, "session registration requires authenticated local ingress", "Register on the machine running the harness session.";
+    ATM_SESSION_REGISTER_INVALID_ARGUMENT(detail) => ARGUMENT, Error, "invalid harness session announcement: {detail}", "Check the harness session ID and socket path, then retry registration.";
+    ATM_CLAUDE_SOCKET_UNAVAILABLE(detail) => DEPENDENCY, Error, "Claude Code inbox socket is unavailable: {detail}", "Check that the registered socket is a live local socket owned by the daemon user.";
+    ATM_CLAUDE_SOCKET_WRITE_FAILED(detail) => OUTCOME_UNKNOWN, Error, "Claude Code inbox write failed: {detail}", "Check the session and mailbox before retrying.";
+    ATM_CLAUDE_PID_NOT_ALIVE(detail) => DEPENDENCY, Error, "Claude Code inbox owner is unavailable: {detail}", "Restart the Claude Code session to re-register its socket.";
+    ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM() => DEPENDENCY, Error, "Claude Code inbox sockets are unsupported on this platform", "Use the configured delivery backend on this host.";
+    ATM_CODEX_STALE_SESSION(detail) => NOT_FOUND, Error, "Codex could not find the registered thread: {detail}", "Restart the Codex session to register its current thread.";
+    ATM_CODEX_BINARY_NOT_FOUND(searched) => DEPENDENCY, Error, "Codex binary not found in {searched}", "Install Codex or set codex.binary_path in .atm.toml.";
+    ATM_CODEX_THREAD_ID_INVALID() => CONFIG, Error, "Codex thread ID must be an 8-4-4-4-12 hexadecimal UUID", "Register using the Codex session UUID.";
+    ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT(detail) => ADVISORY, Error, "{detail}", "Set crossSessionInbound to accept in Claude Code settings and restart the session to re-register.";
+    ATM_WARNING_CODEX_BINARY_NOT_FOUND(searched) => ADVISORY, Error, "Codex binary not found in {searched}", "Install Codex or set codex.binary_path in .atm.toml.";
     ATM_TOOL_COMMIT_UNCERTAIN(detail) => OUTCOME_UNKNOWN, Error, "{detail}", "Inspect the logged diagnostic context before retrying.";
 }
 
@@ -168,3 +182,30 @@ pub const DEFAULT_ATM_DAEMON_CONNECTION_SATURATED_HINT: &str =
 /// Default recovery for ATM_MESSAGE_VALIDATION_FAILED.
 pub const DEFAULT_ATM_MESSAGE_VALIDATION_FAILED_HINT: &str =
     "Correct the invalid ATM request or state before retrying.";
+
+#[cfg(test)]
+mod direct_session_tests {
+    use super::*;
+
+    #[test]
+    fn direct_session_codes_keep_their_class_and_documentation() {
+        let docs = include_str!("../../../docs/atm-error-codes.md");
+        for (code, class) in [
+            (ATM_SESSION_REGISTER_LOCAL_ONLY, ARGUMENT),
+            (ATM_SESSION_REGISTER_INVALID_ARGUMENT, ARGUMENT),
+            (ATM_CLAUDE_SOCKET_UNAVAILABLE, DEPENDENCY),
+            (ATM_CLAUDE_SOCKET_WRITE_FAILED, OUTCOME_UNKNOWN),
+            (ATM_CLAUDE_PID_NOT_ALIVE, DEPENDENCY),
+            (ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM, DEPENDENCY),
+            (ATM_CODEX_STALE_SESSION, NOT_FOUND),
+            (ATM_CODEX_BINARY_NOT_FOUND, DEPENDENCY),
+            (ATM_CODEX_THREAD_ID_INVALID, CONFIG),
+            (ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT, ADVISORY),
+            (ATM_WARNING_CODEX_BINARY_NOT_FOUND, ADVISORY),
+        ] {
+            assert_eq!(crate::code_from_wire(code.wire()), Some(code));
+            assert_eq!(code.class(), class);
+            assert!(docs.contains(&format!("| `{}` | {} |", code.wire(), class.name())));
+        }
+    }
+}

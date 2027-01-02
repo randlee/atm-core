@@ -28,8 +28,8 @@ scope = "outside_owner_crate"
 forbidden = []
 
 [contracts]
-request_types = ["TeamName", "RosterSnapshot"]
-response_types = ["RosterSnapshot", "Vec<TeamName>"]
+request_types = ["TeamName", "AgentName", "RosterSnapshot", "Option<HarnessSessionRegistration>"]
+response_types = ["RosterSnapshot", "StoredHarnessSessions", "Vec<TeamName>", "bool"]
 error_types = ["AtmError"]
 
 [testing]

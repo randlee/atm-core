@@ -95,6 +95,9 @@ pub(crate) enum HerdrOp<'a> {
     Get {
         agent: &'a HerdrAgentName,
     },
+    ProcessInfo {
+        pane: &'a str,
+    },
     List,
     StatusServer,
 }

@@ -105,8 +105,12 @@ Within `RosterStore`, the current approved durable shape is:
 - one canonical `team_roster` member table
 - explicit member fields for `member_kind`, `harness`, `agent_type`, `model`,
   optional `recipient_pane_id`, and `metadata_json`
+- the nullable `harness_session_json` column, added in storage schema `3.1.0`
+  under ADR-071, stores only the App session ID binding for the member. Roster
+  saves preserve it and restores clear it. Session observations and socket data
+  live in daemon memory.
 - no whole-roster JSON snapshot table
-- no durable member `pid`
+- no durable member `pid` or separate Claude session ID
 
 Diagnostic timeline storage rule:
 - `diagnostic_events` retains already-redacted, best-effort observability

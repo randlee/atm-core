@@ -24,7 +24,7 @@ fn every_classification_has_its_wire_class_exit_and_status() {
     assert!(atm_message_validation_failed("x").class_is(sc_error::standard::ARGUMENT));
     assert!(atm_internal_error("x").class_is(sc_error::standard::INTERNAL));
     assert_eq!(data.codes.len(), 154);
-    assert_eq!(ALL.len(), 154);
+    assert_eq!(ALL.len(), 154 + 11 + 3);
     for row in data.codes {
         let code = code_from_wire(&row.wire).unwrap();
         assert_eq!(code.class().name(), row.class, "{}", row.wire);
@@ -77,6 +77,26 @@ fn every_classification_has_its_wire_class_exit_and_status() {
             "ATM_HOOK_REFUSED"
         ]
     );
+}
+
+#[test]
+fn unregistered_and_herdr_advisory_codes_are_documented() {
+    let docs = include_str!("../../../docs/atm-error-codes.md");
+    for (code, class) in [
+        (ATM_UNREGISTERED_RECIPIENT_FORBIDDEN, PERMISSION),
+        (ATM_UNREGISTERED_LIMIT_REACHED, CONFLICT),
+        (ATM_WARNING_HERDR_MISMATCH, ADVISORY),
+    ] {
+        assert_eq!(code_from_wire(code.wire()), Some(code));
+        assert_eq!(code.class(), class);
+        assert!(docs.contains(&format!("| `{}` | {} |", code.wire(), class.name())));
+        assert!(
+            !errors::from_code_with_defaults(code, "detail")
+                .fields()
+                .hints
+                .is_empty()
+        );
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

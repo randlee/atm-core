@@ -22,11 +22,13 @@
 //! test-support callers) must use instead of hand-rolling an equivalent type.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use atm_storage::contract::{
-    RosterMember, RosterMemberEphemeralState, RosterRuntimeMirror, RosterRuntimeMutationOutcome,
-    RosterRuntimeObservation, RosterRuntimeObservationUpdate, RuntimeMemberState,
+    AppSessionBinding, CallerPidObservation, HarnessIdentity, HarnessProcessStatus,
+    HarnessReportOutcome, RosterMember, RosterMemberEphemeralState, RosterRuntimeMirror,
+    RosterRuntimeMutationOutcome, RosterRuntimeObservation, RosterRuntimeObservationUpdate,
+    RuntimeMemberState, StoredAppSessionBindings,
 };
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{RosterSnapshot, RosterStore, WriteThroughRosterStore};
@@ -94,9 +96,21 @@ impl TeamRosterRecord {
 #[derive(Default)]
 struct RosterRuntimeState {
     teams: RwLock<BTreeMap<TeamName, Arc<RwLock<TeamRosterRecord>>>>,
+    writes: Mutex<BTreeMap<TeamName, Weak<Mutex<()>>>>,
 }
 
 impl RosterRuntimeState {
+    fn write_lock(&self, team: &TeamName) -> Arc<Mutex<()>> {
+        let mut writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(lock) = writes.get(team).and_then(Weak::upgrade) {
+            return lock;
+        }
+        writes.retain(|_, lock| lock.strong_count() != 0);
+        let lock = Arc::new(Mutex::new(()));
+        writes.insert(team.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
     fn team_lock(&self, team: &TeamName) -> Option<Arc<RwLock<TeamRosterRecord>>> {
         let teams = self
             .teams
@@ -165,13 +179,52 @@ impl RosterRuntimeState {
 }
 
 fn apply_runtime_observation(
-    team: &TeamName,
     update: &RosterRuntimeObservationUpdate,
     runtime: &mut RosterRuntimeObservation,
 ) -> RosterRuntimeMutationOutcome {
+    if update.source() == atm_storage::contract::RuntimeObservationSource::HerdrPoll {
+        let previous_state = runtime
+            .herdr_status
+            .map_or(runtime.state, |value| value.status);
+        let state_changed = update
+            .state()
+            .is_some_and(|status| status != previous_state);
+        if let Some(status) = update.state() {
+            let changed_at = runtime
+                .herdr_status
+                .filter(|previous| previous.status == status)
+                .map_or(update.observed_at(), |previous| previous.changed_at);
+            runtime.herdr_status = Some(atm_storage::contract::HerdrStatusObservation {
+                status,
+                observed_at: update.observed_at(),
+                changed_at,
+                absent_since: None,
+            });
+            runtime.revision = runtime.revision.next();
+        } else if update.is_herdr_absent() {
+            let previous = runtime.herdr_status;
+            runtime.herdr_status = Some(atm_storage::contract::HerdrStatusObservation {
+                status: previous.map_or(RuntimeMemberState::Unknown, |value| value.status),
+                observed_at: update.observed_at(),
+                changed_at: previous.map_or(update.observed_at(), |value| value.changed_at),
+                absent_since: Some(
+                    previous
+                        .and_then(|value| value.absent_since)
+                        .unwrap_or(update.observed_at()),
+                ),
+            });
+            runtime.revision = runtime.revision.next();
+        } else {
+            runtime.herdr_status = None;
+        }
+        return RosterRuntimeMutationOutcome {
+            agent: update.agent().clone(),
+            previous_state,
+            current: runtime.clone(),
+            state_changed,
+        };
+    }
     let previous_state = runtime.state;
-    let previous_pid = runtime.pid;
-    let previous_session = runtime.session_id.clone();
     let state_changed = update.state().is_some_and(|next| next != runtime.state);
 
     runtime.availability = update.availability();
@@ -190,43 +243,72 @@ fn apply_runtime_observation(
             runtime.last_active_at = Some(update.observed_at());
         }
     }
-    if let Some(identity) = update.identity() {
-        runtime.pid = Some(identity.pid);
-        if let Some(session_id) = &identity.session_id
-            && runtime.session_id.as_ref() != Some(session_id)
-        {
-            runtime.session_id = Some(session_id.clone());
-            runtime.session_changed_by = Some(update.source());
-            runtime.session_changed_at = Some(update.observed_at());
-        }
-    }
-
-    let pid_mutated = runtime.pid != previous_pid;
-    let session_mutated = runtime.session_id != previous_session;
-    if pid_mutated || session_mutated {
-        tracing::info!(
-            event = "roster_runtime_identity_changed",
-            team = %team,
-            member = %update.agent(),
-            source = ?update.source(),
-            observed_at = %update.observed_at(),
-            previous_pid = ?previous_pid,
-            new_pid = ?runtime.pid,
-            previous_session_id = ?previous_session,
-            new_session_id = ?runtime.session_id,
-            pid_mutated,
-            session_mutated,
-            "canonical roster runtime identity metadata changed"
-        );
-    }
-
     RosterRuntimeMutationOutcome {
         agent: update.agent().clone(),
         previous_state,
         current: runtime.clone(),
         state_changed,
-        pid_changed: previous_pid.is_some_and(|pid| runtime.pid != Some(pid)),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn herdr_polls_preserve_hook_state_and_track_actual_status_changes() {
+    use atm_storage::contract::{RosterRuntimeObservationUpdate, RuntimeObservationSource};
+    let member: atm_storage::AgentName = "member".parse().unwrap();
+    let first = "2027-01-01T00:00:00Z".parse().unwrap();
+    let second = "2027-01-01T00:00:01Z".parse().unwrap();
+    let third = "2027-01-01T00:00:02Z".parse().unwrap();
+    let mut runtime = RosterRuntimeObservation::default();
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::observed(
+            member.clone(),
+            RuntimeMemberState::Active,
+            RuntimeObservationSource::Heartbeat,
+            first,
+        ),
+        &mut runtime,
+    );
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(
+            member.clone(),
+            RuntimeMemberState::Idle,
+            first,
+        ),
+        &mut runtime,
+    );
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(
+            member.clone(),
+            RuntimeMemberState::Idle,
+            second,
+        ),
+        &mut runtime,
+    );
+    assert_eq!(runtime.state, RuntimeMemberState::Active);
+    assert_eq!(runtime.herdr_status.unwrap().observed_at, second);
+    assert_eq!(runtime.herdr_status.unwrap().changed_at, first);
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(
+            member.clone(),
+            RuntimeMemberState::Blocked,
+            third,
+        ),
+        &mut runtime,
+    );
+    assert_eq!(runtime.herdr_status.unwrap().changed_at, third);
+    assert_eq!(runtime.state, RuntimeMemberState::Active);
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_absent(member.clone(), third),
+        &mut runtime,
+    );
+    assert_eq!(runtime.herdr_status.unwrap().absent_since, Some(third));
+    assert_eq!(runtime.state, RuntimeMemberState::Active);
+    apply_runtime_observation(
+        &RosterRuntimeObservationUpdate::herdr_status(member, RuntimeMemberState::Blocked, third),
+        &mut runtime,
+    );
+    assert_eq!(runtime.herdr_status.unwrap().absent_since, None);
 }
 
 /// Hydrates the RAM roster mirror from the durable roster store.
@@ -270,11 +352,39 @@ impl RosterStore for WriteThroughRosterView {
         })
     }
 
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
-        self.durable.save_roster(roster)?;
-        self.state
-            .replace_roster(&roster.team_name, &roster.members);
-        Ok(())
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredAppSessionBindings, Error> {
+        let lock = self.state.write_lock(&roster.team_name);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = self.durable.save_roster(roster)?;
+        let mut members = roster.members.clone();
+        for member in &mut members {
+            member.harness_session = stored.get(&member.agent_name).cloned();
+        }
+        self.state.replace_roster(&roster.team_name, &members);
+        Ok(stored)
+    }
+
+    fn set_app_session_binding(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        registration: AppSessionBinding,
+    ) -> Result<bool, Error> {
+        let lock = self.state.write_lock(team);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let updated = self
+            .durable
+            .set_app_session_binding(team, member, registration.clone())?;
+        if updated && let Some(lock) = self.state.team_lock(team) {
+            let mut record = lock.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = Arc::make_mut(&mut record.entries)
+                .iter_mut()
+                .find(|entry| entry.agent_name == *member)
+            {
+                entry.harness_session = Some(registration);
+            }
+        }
+        Ok(updated)
     }
 
     fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -326,6 +436,71 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         record.ephemeral.get(agent).cloned()
+    }
+
+    fn report_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        report: HarnessIdentity,
+        previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
+    ) -> Option<HarnessReportOutcome> {
+        let teams = self
+            .state
+            .teams
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut roster = teams
+            .get(team)?
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let state = Arc::make_mut(&mut roster.ephemeral).get_mut(member)?;
+        let sessions = &mut state.runtime.harness_sessions;
+        let (old_pid, old_session) = sessions.primary().map_or((None, None), |entry| {
+            (entry.pid, Some(entry.session_id.clone()))
+        });
+        let outcome = sessions.apply(report, previous_process);
+        let (pid, session) = sessions
+            .primary()
+            .map_or((None, None), |entry| (entry.pid, Some(&entry.session_id)));
+        if old_pid != pid || old_session.as_ref() != session {
+            tracing::info!(event = "roster_runtime_identity_changed", %team, %member,
+                source = "Heartbeat", previous_pid = ?old_pid,
+                new_pid = ?pid, previous_session_id = ?old_session, new_session_id = ?session,
+                pid_mutated = old_pid != pid, session_mutated = old_session.as_ref() != session,
+                "canonical roster runtime identity metadata changed");
+        }
+        Some(outcome)
+    }
+
+    fn observe_caller_pid(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        observation: CallerPidObservation,
+    ) {
+        let Some(lock) = self.state.team_lock(team) else {
+            return;
+        };
+        let mut roster = lock.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = Arc::make_mut(&mut roster.ephemeral).get_mut(member)
+            && state
+                .runtime
+                .caller_pid_observation
+                .is_none_or(|last| last.observed_at <= observation.observed_at)
+        {
+            state.runtime.caller_pid_observation = Some(observation);
+            if let Some(session) = state
+                .runtime
+                .harness_sessions
+                .sessions
+                .iter_mut()
+                .find(|entry| entry.session_state == atm_storage::contract::SessionState::Running)
+                && atm_storage::contract::pid_confirmed(session.pid, observation.pid) == Some(true)
+            {
+                session.observed_at = session.observed_at.max(observation.observed_at);
+            }
+        }
     }
 
     fn with_member_runtime_admission(
@@ -380,7 +555,7 @@ impl RosterRuntimeMirror for WriteThroughRosterView {
                 continue;
             }
             let runtime = &mut ephemeral.entry(update.agent().clone()).or_default().runtime;
-            outcomes.push(apply_runtime_observation(team, update, runtime));
+            outcomes.push(apply_runtime_observation(update, runtime));
         }
 
         record.ephemeral = Arc::new(ephemeral);
@@ -480,8 +655,8 @@ pub fn build_write_through_roster(
 mod tests {
     use super::*;
     use atm_storage::contract::{
-        AgentType, RosterHarness, RosterMemberKind, RosterRuntimeIdentity,
-        RuntimeObservationAvailability, RuntimeObservationSource,
+        AgentType, RosterHarness, RosterMemberKind, RuntimeObservationAvailability,
+        RuntimeObservationSource,
     };
     use atm_storage::types::{IsoTimestamp, SessionId};
     use std::fmt;
@@ -550,9 +725,15 @@ mod tests {
             .any(|(name, value)| name == field_name && value.trim_matches('"') == expected_value)
     }
 
+    struct SavePause {
+        read_done: tokio::sync::oneshot::Sender<()>,
+        resume: tokio::sync::oneshot::Receiver<()>,
+    }
+
     #[derive(Default)]
     struct FakeDurableRoster {
         rosters: Mutex<BTreeMap<TeamName, Vec<RosterMember>>>,
+        save_pause: Mutex<Option<SavePause>>,
         fail_list_teams: std::sync::atomic::AtomicBool,
         fail_load_roster: std::sync::atomic::AtomicBool,
     }
@@ -577,14 +758,54 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, roster: &RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredAppSessionBindings, Error> {
             let mut rosters = self.rosters.lock().unwrap();
-            if roster.members.is_empty() {
-                rosters.remove(&roster.team_name);
-            } else {
-                rosters.insert(roster.team_name.clone(), roster.members.clone());
+            let previous = rosters.remove(&roster.team_name).unwrap_or_default();
+            let mut members = roster.members.clone();
+            for member in &mut members {
+                member.harness_session = previous
+                    .iter()
+                    .find(|prior| prior.agent_name == member.agent_name)
+                    .and_then(|prior| prior.harness_session.clone());
             }
-            Ok(())
+            let stored = members
+                .iter()
+                .filter_map(|member| {
+                    member
+                        .harness_session
+                        .clone()
+                        .map(|registration| (member.agent_name.clone(), registration))
+                })
+                .collect();
+            if !members.is_empty() {
+                rosters.insert(roster.team_name.clone(), members);
+            }
+            drop(rosters);
+            if let Some(pause) = self.save_pause.lock().unwrap().take() {
+                pause
+                    .read_done
+                    .send(())
+                    .expect("signal saved registrations");
+                pause.resume.blocking_recv().expect("resume roster save");
+            }
+            Ok(stored)
+        }
+
+        fn set_app_session_binding(
+            &self,
+            team: &TeamName,
+            member: &AgentName,
+            registration: AppSessionBinding,
+        ) -> Result<bool, Error> {
+            let mut rosters = self.rosters.lock().unwrap();
+            let Some(entry) = rosters
+                .get_mut(team)
+                .and_then(|entries| entries.iter_mut().find(|entry| entry.agent_name == *member))
+            else {
+                return Ok(false);
+            };
+            entry.harness_session = Some(registration);
+            Ok(true)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {
@@ -601,8 +822,88 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn registration_and_roster_save_are_serialized_through_the_ram_update() {
+        use atm_storage::testing::HANG_GUARD;
+        use tokio::{sync::oneshot, task::spawn_blocking, time::timeout};
+
+        let durable = Arc::new(FakeDurableRoster::default());
+        let state = Arc::new(RosterRuntimeState::default());
+        let store = Arc::new(WriteThroughRosterView {
+            durable: durable.clone(),
+            state: Arc::clone(&state),
+        });
+        let member = member(TEST_TEAM, TEST_AGENT);
+        let team = member.team_name.clone();
+        let agent = member.agent_name.clone();
+        let stale = RosterSnapshot {
+            team_name: team.clone(),
+            members: vec![member],
+            refreshed_at: None,
+        };
+        store.save_roster(&stale).expect("seed roster");
+
+        let (read_done, read) = oneshot::channel();
+        let (resume, resume_save) = oneshot::channel();
+        *durable.save_pause.lock().unwrap() = Some(SavePause {
+            read_done,
+            resume: resume_save,
+        });
+        let saving_store = Arc::clone(&store);
+        let saving = spawn_blocking(move || saving_store.save_roster(&stale));
+        timeout(HANG_GUARD, read)
+            .await
+            .expect("save snapshots durable state")
+            .expect("read signal");
+        assert!(
+            matches!(
+                state.write_lock(&team).try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "the save must hold its team write lock before updating RAM"
+        );
+
+        let registration = AppSessionBinding {
+            harness: RosterHarness::ClaudeCode,
+            session_id: SessionId::new("claude-app").unwrap(),
+        };
+        let expected = Some(registration.clone());
+        let registering_store = Arc::clone(&store);
+        let registering_team = team.clone();
+        let (about_to_set, starting) = oneshot::channel();
+        let registering = spawn_blocking(move || {
+            about_to_set.send(()).expect("signal registration start");
+            registering_store.set_app_session_binding(&registering_team, &agent, registration)
+        });
+        timeout(HANG_GUARD, starting)
+            .await
+            .expect("registration starts")
+            .expect("start signal");
+        resume
+            .send(())
+            .expect("release save after registration starts");
+        timeout(HANG_GUARD, saving)
+            .await
+            .expect("save returns")
+            .expect("join save")
+            .expect("save succeeds");
+        assert!(
+            timeout(HANG_GUARD, registering)
+                .await
+                .expect("registration returns")
+                .expect("join registration")
+                .expect("registration succeeds")
+        );
+        assert_eq!(store.load_team_roster(&team)[0].harness_session, expected);
+        assert_eq!(
+            durable.load_roster(&team).unwrap().members[0].harness_session,
+            expected
+        );
+    }
+
     fn member(team: &str, agent: &str) -> RosterMember {
         RosterMember {
+            harness_session: None,
             team_name: TeamName::from_validated(team.to_string()),
             agent_name: AgentName::from_validated(agent.to_string()),
             member_kind: RosterMemberKind::Permanent,
@@ -722,14 +1023,15 @@ mod tests {
                 RuntimeMemberState::Blocked,
                 RuntimeObservationSource::HerdrPoll,
                 blocked_at,
-                None,
             )],
         );
 
         view.with_member_runtime_admission(&team, &agent, &mut |runtime| {
             let runtime = runtime.expect("member remains present");
-            assert_eq!(runtime.runtime.state, RuntimeMemberState::Blocked);
-            assert_eq!(runtime.runtime.state_changed_at, Some(blocked_at));
+            assert_eq!(runtime.runtime.state, RuntimeMemberState::Unknown);
+            let herdr = runtime.runtime.herdr_status.unwrap();
+            assert_eq!(herdr.status, RuntimeMemberState::Blocked);
+            assert_eq!(herdr.changed_at, blocked_at);
             let team_lock = state.team_lock(&team).expect("team lock");
             assert!(
                 team_lock.try_write().is_err(),
@@ -746,8 +1048,26 @@ mod tests {
         );
     }
 
+    fn hook_session(pid: u32, session_id: SessionId, observed_at: IsoTimestamp) -> HarnessIdentity {
+        use atm_storage::contract::{LaunchKind, SessionState};
+        HarnessIdentity {
+            harness: RosterHarness::ClaudeCode,
+            pid: Some(pid),
+            session_id,
+            process_started_at: None,
+            process_name: None,
+            session_state: SessionState::Running,
+            launch: LaunchKind::Cli,
+            product: None,
+            host: None,
+            observed_at,
+            changed_at: observed_at,
+            delivery: Default::default(),
+        }
+    }
+
     #[test]
-    fn heartbeat_and_herdr_mutate_one_canonical_record_in_accepted_order() {
+    fn heartbeat_and_herdr_preserve_separate_state_in_accepted_order() {
         let durable = Arc::new(FakeDurableRoster::default());
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_AGENT);
@@ -762,6 +1082,12 @@ mod tests {
         let heartbeat_at: IsoTimestamp = "2030-01-01T00:00:00Z".parse().unwrap();
         let herdr_at: IsoTimestamp = "2030-01-01T00:00:01Z".parse().unwrap();
         let session = SessionId::new("session-a").unwrap();
+        mirror.report_harness_session(
+            &team,
+            &agent,
+            hook_session(41, session.clone(), heartbeat_at),
+            &mut |_| HarnessProcessStatus::Unknown,
+        );
 
         let first = mirror.apply_runtime_observations(
             &team,
@@ -770,10 +1096,6 @@ mod tests {
                 RuntimeMemberState::Active,
                 RuntimeObservationSource::Heartbeat,
                 heartbeat_at,
-                Some(RosterRuntimeIdentity {
-                    pid: 41,
-                    session_id: Some(session.clone()),
-                }),
             )],
         );
         assert_eq!(first.len(), 1);
@@ -787,25 +1109,33 @@ mod tests {
                 RuntimeMemberState::Idle,
                 RuntimeObservationSource::HerdrPoll,
                 herdr_at,
-                None,
             )],
         );
         let current = &second[0].current;
         assert_eq!(second[0].previous_state, RuntimeMemberState::Active);
-        assert_eq!(current.state, RuntimeMemberState::Idle);
+        assert_eq!(current.state, RuntimeMemberState::Active);
+        assert_eq!(
+            current.herdr_status.unwrap().status,
+            RuntimeMemberState::Idle
+        );
         assert_eq!(current.revision.get(), 2);
         assert_eq!(
             current.last_observed_by,
-            Some(RuntimeObservationSource::HerdrPoll)
+            Some(RuntimeObservationSource::Heartbeat)
         );
-        assert_eq!(current.last_observed_at, Some(herdr_at));
-        assert_eq!(current.state_changed_at, Some(herdr_at));
+        assert_eq!(current.last_observed_at, Some(heartbeat_at));
+        assert_eq!(current.state_changed_at, Some(heartbeat_at));
+        assert_eq!(current.herdr_status.unwrap().observed_at, herdr_at);
+        assert_eq!(current.herdr_status.unwrap().changed_at, herdr_at);
         assert_eq!(
-            current.pid,
+            current.harness_sessions.primary().unwrap().pid,
             Some(41),
             "Herdr cannot erase heartbeat identity"
         );
-        assert_eq!(current.session_id, Some(session));
+        assert_eq!(
+            current.harness_sessions.primary().unwrap().session_id,
+            session
+        );
         assert_eq!(current.last_active_at, Some(heartbeat_at));
         let without_session_at: IsoTimestamp = "2030-01-01T00:00:02Z".parse().unwrap();
         let third = mirror.apply_runtime_observations(
@@ -815,15 +1145,11 @@ mod tests {
                 RuntimeMemberState::Idle,
                 RuntimeObservationSource::Heartbeat,
                 without_session_at,
-                Some(RosterRuntimeIdentity {
-                    pid: 42,
-                    session_id: None,
-                }),
             )],
         );
         assert_eq!(third[0].current.revision.get(), 3);
         assert_eq!(
-            third[0].current.session_id, current.session_id,
+            third[0].current.harness_sessions, current.harness_sessions,
             "absent heartbeat session metadata is a no-op"
         );
         assert_eq!(
@@ -846,19 +1172,11 @@ mod tests {
             .unwrap();
         let mirror = build_write_through_roster(durable).unwrap().mirror();
         let observed_at: IsoTimestamp = "2030-01-01T00:00:00Z".parse().unwrap();
-        let update = RosterRuntimeObservationUpdate::observed(
-            agent,
-            RuntimeMemberState::Active,
-            RuntimeObservationSource::Heartbeat,
-            observed_at,
-            Some(RosterRuntimeIdentity {
-                pid: 41,
-                session_id: Some(SessionId::new("session-a").unwrap()),
-            }),
-        );
-
+        let report = hook_session(41, SessionId::new("session-a").unwrap(), observed_at);
         let (_, changed_events) = capture_fields(|| {
-            mirror.apply_runtime_observations(&team, std::slice::from_ref(&update))
+            mirror.report_harness_session(&team, &agent, report.clone(), &mut |_| {
+                HarnessProcessStatus::Unknown
+            })
         });
         assert_eq!(changed_events.len(), 1, "identity change emits one event");
         let event = &changed_events[0];
@@ -874,7 +1192,9 @@ mod tests {
         assert!(contains_field(event, "session_mutated", "true"));
 
         let (_, unchanged_events) = capture_fields(|| {
-            mirror.apply_runtime_observations(&team, std::slice::from_ref(&update))
+            mirror.report_harness_session(&team, &agent, report, &mut |_| {
+                HarnessProcessStatus::Unknown
+            })
         });
         assert!(
             unchanged_events.is_empty(),
@@ -883,7 +1203,7 @@ mod tests {
     }
 
     #[test]
-    fn same_state_refreshes_observation_metadata_and_failed_poll_preserves_state() {
+    fn same_herdr_state_refreshes_poll_metadata_and_failed_poll_is_unknown() {
         let durable = Arc::new(FakeDurableRoster::default());
         let team = TeamName::from_validated(TEST_TEAM);
         let agent = AgentName::from_validated(TEST_AGENT);
@@ -905,7 +1225,6 @@ mod tests {
                 RuntimeMemberState::Idle,
                 RuntimeObservationSource::HerdrPoll,
                 first_at,
-                None,
             )],
         );
         let refreshed = mirror.apply_runtime_observations(
@@ -915,13 +1234,18 @@ mod tests {
                 RuntimeMemberState::Idle,
                 RuntimeObservationSource::HerdrPoll,
                 refresh_at,
-                None,
             )],
         );
         assert!(!refreshed[0].state_changed);
         assert_eq!(refreshed[0].current.revision.get(), 2);
-        assert_eq!(refreshed[0].current.last_observed_at, Some(refresh_at));
-        assert_eq!(refreshed[0].current.state_changed_at, Some(first_at));
+        assert_eq!(
+            refreshed[0].current.herdr_status.unwrap().observed_at,
+            refresh_at
+        );
+        assert_eq!(
+            refreshed[0].current.herdr_status.unwrap().changed_at,
+            first_at
+        );
         assert_eq!(first[0].current.state, refreshed[0].current.state);
 
         let failed = mirror.apply_runtime_observations(
@@ -932,7 +1256,8 @@ mod tests {
                 failed_at,
             )],
         );
-        assert_eq!(failed[0].current.state, RuntimeMemberState::Idle);
+        assert_eq!(failed[0].current.state, RuntimeMemberState::Unknown);
+        assert_eq!(failed[0].current.herdr_status, None);
         assert_eq!(
             failed[0].current.revision.get(),
             2,
@@ -940,18 +1265,14 @@ mod tests {
         );
         assert_eq!(
             failed[0].current.availability,
-            RuntimeObservationAvailability::Unavailable
+            RuntimeObservationAvailability::Unobserved
         );
         assert_eq!(
-            failed[0].current.last_observed_at,
-            Some(refresh_at),
-            "failed polls preserve the last successful observation"
+            failed[0].current.last_observed_at, None,
+            "failed Herdr polls cannot change hook observations"
         );
-        assert_eq!(
-            failed[0].current.last_observation_attempt_at,
-            Some(failed_at)
-        );
-        assert_eq!(failed[0].current.state_changed_at, Some(first_at));
+        assert_eq!(failed[0].current.last_observation_attempt_at, None);
+        assert_eq!(failed[0].current.state_changed_at, None);
     }
 
     #[test]
@@ -976,7 +1297,6 @@ mod tests {
                 RuntimeMemberState::Active,
                 RuntimeObservationSource::Heartbeat,
                 IsoTimestamp::now(),
-                None,
             )],
         );
 

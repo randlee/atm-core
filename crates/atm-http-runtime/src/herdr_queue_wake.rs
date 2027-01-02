@@ -2,10 +2,10 @@
 
 use sc_error::Error;
 mod release_guard;
-mod task_pass;
+pub(crate) mod task_pass;
 
 use release_guard::ReleasePendingOnDrop;
-use task_pass::runtime_state_with_absence;
+use task_pass::runtime_state;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -76,7 +76,6 @@ pub struct HerdrQueueWakePump {
     pub(crate) herdr_process: Arc<dyn HerdrProcessAdapter>,
     cursor: Arc<Mutex<usize>>,
     release_streaks: Arc<Mutex<HashMap<MemberKey, u32>>>,
-    absence_started_at: Arc<Mutex<HashMap<MemberKey, IsoTimestamp>>>,
     clock: Arc<dyn Fn() -> IsoTimestamp + Send + Sync>,
     pub(crate) escalation_state: EscalationState,
     pub(crate) daemon_home: PathBuf,
@@ -108,7 +107,6 @@ impl HerdrQueueWakePump {
             herdr_process,
             cursor: Arc::new(Mutex::new(0)),
             release_streaks: Arc::new(Mutex::new(HashMap::new())),
-            absence_started_at: Arc::new(Mutex::new(HashMap::new())),
             clock: Arc::new(IsoTimestamp::now),
             escalation_state: EscalationState::default(),
             daemon_home: PathBuf::new(),
@@ -356,10 +354,11 @@ impl HerdrQueueWakePump {
                         .service_runtime
                         .roster_ephemeral_state(candidate.key.team(), candidate.key.agent())
                     {
+                        let (state, state_changed_at) = member_activity(&record.runtime);
                         let observation = MemberObservation {
                             member: candidate.key.clone(),
-                            state: record.runtime.state,
-                            state_changed_at: record.runtime.state_changed_at,
+                            state,
+                            state_changed_at,
                         };
                         let idle = observation.state == RuntimeMemberState::Idle;
                         task_candidates.push(observation);
@@ -411,26 +410,25 @@ impl HerdrQueueWakePump {
             let CandidateTarget::Herdr(target) = &member.target else {
                 return None;
             };
-            let mut absences = self
-                .absence_started_at
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let state = runtime_state_with_absence(
-                &mut absences,
-                &member.key,
-                snapshots
-                    .get(target.agent.as_str())
-                    .map(|snapshot| snapshot.status),
-                observed_at,
-            );
+            let Some(status) = snapshots
+                .get(target.agent.as_str())
+                .map(|snapshot| snapshot.status)
+            else {
+                return Some((
+                    member.key.team().clone(),
+                    RosterRuntimeObservationUpdate::herdr_absent(
+                        member.key.agent().clone(),
+                        observed_at,
+                    ),
+                ));
+            };
+            let state = runtime_state(status);
             Some((
                 member.key.team().clone(),
-                RosterRuntimeObservationUpdate::observed(
+                RosterRuntimeObservationUpdate::herdr_status(
                     member.key.agent().clone(),
                     state,
-                    RuntimeObservationSource::HerdrPoll,
                     observed_at,
-                    None,
                 ),
             ))
         });
@@ -660,42 +658,67 @@ impl HerdrQueueWakePump {
                 Some(message_id)
             }
             Err(error) => {
-                if terminal_after_handoff
-                    && error.code() == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED
-                {
-                    self.restore_terminal_handoff(member, &claim).await;
-                }
-                if error.code() == atm_error::ATM_HERDR_UNAVAILABLE {
-                    stats.breaker_open += 1;
-                }
-                let outcome = if error.code() == atm_error::ATM_HERDR_PROMPT_FAILED {
-                    release.requeue().await;
-                    "dispatch_failed_requeued"
-                } else {
-                    release.release_without_input().await;
-                    match error.code() {
-                        code if code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE => {
-                            "held_target_not_present"
-                        }
-                        code if code == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED => {
-                            "blocked_before_input_released"
-                        }
-                        _ => "dispatch_failed_released",
-                    }
-                };
-                stats.released += 1;
-                tracing::info!(
-                    event = "herdr_queue_poll_outcome",
-                    member = %member.key,
-                    msg_id = %claim.msg,
-                    queue_kind = NudgeKind::Queue.as_str(),
-                    outcome,
-                    error_code = ?error.code(),
-                    "Herdr queue prompt failed"
-                );
+                self.handle_emit_error(
+                    error,
+                    member,
+                    &claim,
+                    terminal_after_handoff,
+                    release,
+                    stats,
+                )
+                .await;
                 None
             }
         }
+    }
+
+    async fn handle_emit_error(
+        &self,
+        error: Error,
+        member: &HerdrCandidate,
+        claim: &atm_core::boundary::NudgeClaim,
+        terminal_after_handoff: bool,
+        release: &mut ReleasePendingOnDrop,
+        stats: &mut HerdrQueueWakeStats,
+    ) {
+        if error.code().class() == atm_error::OUTCOME_UNKNOWN {
+            release.disarm();
+            self.rearm_handoff(member, claim, terminal_after_handoff)
+                .await;
+            self.reset_release_streak(&member.key);
+            tracing::warn!(member = %member.key, msg_id = %claim.msg, code = ?error.code(),
+                "queue handoff outcome unknown; next reminder deferred");
+            return;
+        }
+        if terminal_after_handoff && error.code() == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED {
+            self.restore_terminal_handoff(member, claim).await;
+        }
+        if error.code() == atm_error::ATM_HERDR_UNAVAILABLE {
+            stats.breaker_open += 1;
+        }
+        let outcome = if error.code() == atm_error::ATM_HERDR_PROMPT_FAILED {
+            release.requeue().await;
+            "dispatch_failed_requeued"
+        } else {
+            release.release_without_input().await;
+            match error.code() {
+                code if code == atm_error::ATM_HERDR_AGENT_NOT_VISIBLE => "held_target_not_present",
+                code if code == atm_error::ATM_POST_SEND_HERDR_PROMPT_FAILED => {
+                    "blocked_before_input_released"
+                }
+                _ => "dispatch_failed_released",
+            }
+        };
+        stats.released += 1;
+        tracing::info!(
+            event = "herdr_queue_poll_outcome",
+            member = %member.key,
+            msg_id = %claim.msg,
+            queue_kind = NudgeKind::Queue.as_str(),
+            outcome,
+            error_code = ?error.code(),
+            "Herdr queue prompt failed"
+        );
     }
 
     async fn reserve_terminal_handoff(
@@ -784,6 +807,28 @@ impl HerdrQueueWakePump {
         // Herdr has accepted the prompt. Disarm before any cleanup await so
         // cancellation cannot re-release an already delivered claim.
         release.disarm();
+        self.rearm_handoff(member, &claim, terminal_after_handoff)
+            .await;
+        #[cfg(test)]
+        self.await_handoff_cleanup_test_gate().await;
+        self.reset_release_streak(&member.key);
+        stats.prompted += 1;
+        tracing::info!(
+            event = "herdr_queue_poll_outcome",
+            member = %member.key,
+            msg_id = %claim.msg,
+            queue_kind = NudgeKind::Queue.as_str(),
+            outcome = "prompted",
+            "Herdr queue prompt accepted"
+        );
+    }
+
+    async fn rearm_handoff(
+        &self,
+        member: &HerdrCandidate,
+        claim: &atm_core::boundary::NudgeClaim,
+        terminal_after_handoff: bool,
+    ) {
         let runtime = self.service_runtime.clone();
         let member_key = member.key.clone();
         let message_id = claim.msg;
@@ -805,18 +850,6 @@ impl HerdrQueueWakePump {
                 Ok(())
             })
             .await;
-        #[cfg(test)]
-        self.await_handoff_cleanup_test_gate().await;
-        self.reset_release_streak(&member.key);
-        stats.prompted += 1;
-        tracing::info!(
-            event = "herdr_queue_poll_outcome",
-            member = %member.key,
-            msg_id = %claim.msg,
-            queue_kind = NudgeKind::Queue.as_str(),
-            outcome = "prompted",
-            "Herdr queue prompt accepted"
-        );
     }
 
     #[must_use]
@@ -979,10 +1012,25 @@ fn member_order(left: &MemberKey, right: &MemberKey) -> std::cmp::Ordering {
         .then_with(|| left.agent().as_str().cmp(right.agent().as_str()))
 }
 
+pub(crate) fn member_activity(
+    observation: &RosterRuntimeObservation,
+) -> (RuntimeMemberState, Option<IsoTimestamp>) {
+    let launch = atm_core::protocol::member_launch(
+        &observation.harness_sessions.sessions,
+        observation.herdr_status.is_some(),
+    );
+    atm_core::doctor::effective_activity(
+        launch,
+        observation.state,
+        observation.state_changed_at,
+        observation.herdr_status,
+    )
+}
+
 fn still_idle(runtime: &LocalServiceRuntime, member: &MemberKey) -> bool {
     runtime
         .roster_ephemeral_state(member.team(), member.agent())
-        .is_some_and(|state| state.runtime.state == RuntimeMemberState::Idle)
+        .is_some_and(|state| member_activity(&state.runtime).0 == RuntimeMemberState::Idle)
 }
 
 #[cfg(test)]

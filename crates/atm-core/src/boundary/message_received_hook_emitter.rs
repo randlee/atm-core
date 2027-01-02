@@ -3,6 +3,7 @@ use std::pin::Pin;
 
 use super::{BuiltInPostSendDispatch, PostSendEmissionPath, sealed};
 use crate::api::RequestDeadline;
+use crate::types::{AgentName, TeamName};
 use sc_error::Error;
 
 /// BOUNDARY-MessageReceivedHookEmitter — see docs/atm-core/boundaries.md.
@@ -43,6 +44,11 @@ pub trait AsyncMessageReceivedHookEmitter: sealed::Sealed + Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, Error>> + Send + '_>>;
 }
 
+/// Observes committed mailbox consumption or session re-registration.
+pub trait MailboxConsumptionObserver: sealed::Sealed + Send + Sync {
+    fn member_consumed(&self, team: &TeamName, member: &AgentName);
+}
+
 /// Composition-owned selection of the receiver implementation for one hook.
 ///
 /// The canonical post-commit planner has already selected the recipient's
@@ -58,6 +64,10 @@ pub trait MessageReceivedHookSelector: sealed::Sealed + Send + Sync {
         &self,
         dispatch: &BuiltInPostSendDispatch,
     ) -> Option<&dyn AsyncMessageReceivedHookEmitter>;
+
+    fn mailbox_consumption_observer(&self) -> Option<&dyn MailboxConsumptionObserver> {
+        None
+    }
 }
 
 #[cfg(any(test, feature = "test-utils"))]

@@ -5,20 +5,26 @@
 //! running receiver reached through its already-published endpoint; no daemon
 //! crate imports `atm-graft`.
 
+mod direct_session_emitters;
+
+use std::ffi::{OsStr, OsString};
 use std::future::Future;
+use std::io;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 
 #[cfg(feature = "benchmark-harness")]
 use atm_core::HerdrSession;
-use atm_core::LocalServiceRuntime;
 use atm_core::RequestDeadline;
 use atm_core::boundary::{
     self, AsyncMessageReceivedHookEmitter, BuiltInPostSendDispatch, CronLifecycleNudge,
-    CronLifecycleNudgeEmitter, CronLifecycleNudgeTarget, MessageReceivedHookSelector, NudgeKind,
-    PostSendBuiltInTarget, PostSendEmissionPath, TMUX_DOUBLE_ENTER_DELAY, TMUX_NUDGE_CONFIRM_KEY,
+    CronLifecycleNudgeEmitter, CronLifecycleNudgeTarget, DirectSessionTarget,
+    MailboxConsumptionObserver, MessageReceivedHookSelector, NudgeKind, PostSendBuiltInTarget,
+    PostSendEmissionPath, TMUX_DOUBLE_ENTER_DELAY, TMUX_NUDGE_CONFIRM_KEY,
 };
+use atm_core::{DirectSessionConfig, LocalServiceRuntime};
 
 #[cfg(feature = "benchmark-harness")]
 use atm_herdr::{AgentSnapshot, HerdrAgentStatus, HerdrError};
@@ -27,6 +33,8 @@ use atm_http_runtime::{
     BareCliFifo, BareCliQueueFullDrops, BoundedBlockingBridge, HERDR_MAX_PROMPTS_PER_TICK,
     RuntimeHealth, append_bare_cli_message,
 };
+
+use direct_session_emitters::{DirectAttempt, DirectSessionReceivedHook};
 
 /// The two sealed ports backed by one receiver-selector instance.
 ///
@@ -85,9 +93,15 @@ impl CronLifecycleNudgeEmitter for TestNoopReceivedHookSelector {
     async fn emit(
         &self,
         _nudge: &CronLifecycleNudge,
-        _target: &CronLifecycleNudgeTarget,
+        target: &CronLifecycleNudgeTarget,
+        _direct: Option<&atm_core::boundary::DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
-        Ok(atm_storage::DeliveryReceipt::Suppressed)
+        Ok(match target {
+            CronLifecycleNudgeTarget::Unconfigured => {
+                atm_storage::DeliveryReceipt::RecipientUnavailable
+            }
+            _ => atm_storage::DeliveryReceipt::Suppressed,
+        })
     }
 }
 
@@ -97,6 +111,7 @@ pub(crate) fn active_received_hook_transports_with_health_and_fifo(
     runtime_health: RuntimeHealth,
     bare_cli_fifo: BareCliFifo,
     bare_cli_queue_full_drops: BareCliQueueFullDrops,
+    direct_session: DirectSessionConfig,
 ) -> ReceivedHookTransports {
     ReceivedHookTransports::from_replacement(Arc::new(
         ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
@@ -105,8 +120,30 @@ pub(crate) fn active_received_hook_transports_with_health_and_fifo(
             runtime_health,
             bare_cli_fifo,
             bare_cli_queue_full_drops,
+            direct_session,
         ),
     ))
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn fixture_received_hook_transports(
+    runtime: LocalServiceRuntime,
+    herdr: Arc<dyn HerdrProcessAdapter>,
+    health: RuntimeHealth,
+    bare_cli: crate::bare_cli_runtime::BareCliRuntime,
+    config: DirectSessionConfig,
+    env: Vec<(OsString, OsString)>,
+) -> ReceivedHookTransports {
+    let mut selector = ReplacementReceivedHookSelector::with_herdr_process_and_fifo(
+        runtime,
+        herdr,
+        health,
+        bare_cli.fifo(),
+        bare_cli.queue_full_drops(),
+        config,
+    );
+    selector.direct.set_child_env(env);
+    ReceivedHookTransports::from_replacement(Arc::new(selector))
 }
 
 /// Mode accepted exclusively by the separately compiled benchmark binary.
@@ -139,6 +176,7 @@ pub fn benchmark_received_hook_selector_with_health_and_fifo(
     runtime_health: RuntimeHealth,
     bare_cli_fifo: BareCliFifo,
     bare_cli_queue_full_drops: BareCliQueueFullDrops,
+    direct_session: DirectSessionConfig,
 ) -> ReceivedHookTransports {
     match mode {
         BenchmarkHookMode::Active => ReceivedHookTransports::from_replacement(Arc::new(
@@ -148,6 +186,7 @@ pub fn benchmark_received_hook_selector_with_health_and_fifo(
                 runtime_health,
                 bare_cli_fifo,
                 bare_cli_queue_full_drops,
+                direct_session,
             ),
         )),
         BenchmarkHookMode::Disabled => {
@@ -233,10 +272,7 @@ impl HerdrProcessAdapter for BenchmarkNoopHerdrProcessAdapter {
 /// target already planned by core. It owns no application routing or storage.
 #[derive(Clone)]
 struct ReplacementReceivedHookSelector {
-    tmux: TokioTmuxReceivedHook,
-    herdr: HerdrReceivedHook,
-    graft: PublishedGraftReceivedHook,
-    queue_pull: PullPendingReceivedHook,
+    direct: DirectSessionReceivedHook,
 }
 
 impl ReplacementReceivedHookSelector {
@@ -249,6 +285,7 @@ impl ReplacementReceivedHookSelector {
             RuntimeHealth::default(),
             Default::default(),
             Default::default(),
+            DirectSessionConfig::parse("").unwrap(),
         )
     }
 
@@ -259,6 +296,7 @@ impl ReplacementReceivedHookSelector {
         runtime_health: RuntimeHealth,
         bare_cli_fifo: BareCliFifo,
         bare_cli_queue_full_drops: BareCliQueueFullDrops,
+        direct_session: DirectSessionConfig,
     ) -> Self {
         let blocking_bridge = BoundedBlockingBridge::new(
             NonZeroUsize::new(HERDR_MAX_PROMPTS_PER_TICK)
@@ -266,23 +304,26 @@ impl ReplacementReceivedHookSelector {
             runtime_health.clone(),
         );
         Self {
-            tmux: TokioTmuxReceivedHook,
-            herdr: HerdrReceivedHook {
-                process: herdr_process,
-            },
-            graft: PublishedGraftReceivedHook {
-                service_runtime: service_runtime.clone(),
-                runtime_health: runtime_health.clone(),
-                blocking_bridge: blocking_bridge.clone(),
-                delivery: atm_core::graft::deliver_published_receiver_hook_from_local_runtime,
-            },
-            queue_pull: PullPendingReceivedHook {
-                service_runtime,
-                runtime_health,
-                blocking_bridge,
-                bare_cli_fifo,
-                bare_cli_queue_full_drops,
-            },
+            direct: DirectSessionReceivedHook::new(
+                direct_session,
+                TokioTmuxReceivedHook,
+                HerdrReceivedHook {
+                    process: herdr_process,
+                },
+                PublishedGraftReceivedHook {
+                    service_runtime: service_runtime.clone(),
+                    runtime_health: runtime_health.clone(),
+                    blocking_bridge: blocking_bridge.clone(),
+                    delivery: atm_core::graft::deliver_published_receiver_hook_from_local_runtime,
+                },
+                PullPendingReceivedHook {
+                    service_runtime,
+                    runtime_health,
+                    blocking_bridge,
+                    bare_cli_fifo,
+                    bare_cli_queue_full_drops,
+                },
+            ),
         }
     }
 }
@@ -294,28 +335,80 @@ impl MessageReceivedHookSelector for ReplacementReceivedHookSelector {
         &self,
         dispatch: &BuiltInPostSendDispatch,
     ) -> Option<&dyn AsyncMessageReceivedHookEmitter> {
-        match (dispatch.kind, &dispatch.target) {
-            (
-                NudgeKind::Steer,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(_)),
-            ) => Some(&self.tmux),
-            (
-                NudgeKind::Steer,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(_)),
-            ) => Some(&self.herdr),
-            (NudgeKind::Steer, PostSendBuiltInTarget::Graft(_)) => Some(&self.graft),
-            (NudgeKind::Queue, PostSendBuiltInTarget::Graft(_)) => Some(&self.graft),
-            (NudgeKind::Queue, PostSendBuiltInTarget::QueuePull(_)) => Some(&self.queue_pull),
-            (NudgeKind::Steer, PostSendBuiltInTarget::QueuePull(_)) => Some(&self.queue_pull),
-            (
-                NudgeKind::Queue,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(_)),
-            ) => Some(&self.tmux),
-            (
-                NudgeKind::Queue,
-                PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(_)),
-            ) => Some(&self.herdr),
+        if dispatch
+            .direct
+            .as_ref()
+            .is_some_and(|target| self.direct.enabled(target))
+        {
+            Some(&self.direct)
+        } else {
+            Some(self.direct.existing_emitter(&dispatch.target))
         }
+    }
+
+    fn mailbox_consumption_observer(&self) -> Option<&dyn MailboxConsumptionObserver> {
+        Some(&self.direct)
+    }
+}
+
+impl DirectSessionReceivedHook {
+    fn existing_emitter(
+        &self,
+        target: &PostSendBuiltInTarget,
+    ) -> &dyn AsyncMessageReceivedHookEmitter {
+        match target {
+            PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Tmux(_)) => &self.tmux,
+            PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(_)) => &self.herdr,
+            PostSendBuiltInTarget::Graft(_) => &self.graft,
+            PostSendBuiltInTarget::QueuePull(_) => &self.queue_pull,
+        }
+    }
+}
+
+impl AsyncMessageReceivedHookEmitter for DirectSessionReceivedHook {
+    fn emit_received_message(
+        &self,
+        dispatch: BuiltInPostSendDispatch,
+        deadline: RequestDeadline,
+    ) -> Pin<Box<dyn Future<Output = Result<PostSendEmissionPath, sc_error::Error>> + Send + '_>>
+    {
+        use boundary::LocalSteerTarget;
+        Box::pin(async move {
+            if let Some(direct) = dispatch
+                .direct
+                .as_ref()
+                .filter(|target| self.enabled(target))
+            {
+                let text = match &dispatch.target {
+                    PostSendBuiltInTarget::LocalSteer(LocalSteerTarget::Tmux(target)) => {
+                        &target.rendered_nudge
+                    }
+                    PostSendBuiltInTarget::LocalSteer(LocalSteerTarget::Herdr(target)) => {
+                        &target.rendered_nudge
+                    }
+                    PostSendBuiltInTarget::Graft(target) => &target.rendered_nudge,
+                    PostSendBuiltInTarget::QueuePull(target) => &target.body,
+                };
+                match self
+                    .attempt(
+                        direct,
+                        &dispatch.event.recipient_team,
+                        &dispatch.event.recipient,
+                        text,
+                        deadline,
+                    )
+                    .await
+                {
+                    DirectAttempt::Delivered(path) => return Ok(path),
+                    // Replay releases this typed uncertain handoff without enqueueing again.
+                    DirectAttempt::Unknown(error) => return Err(error),
+                    DirectAttempt::Fallback => {}
+                }
+            }
+            self.existing_emitter(&dispatch.target)
+                .emit_received_message(dispatch, deadline)
+                .await
+        })
     }
 }
 
@@ -325,6 +418,7 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
         &self,
         nudge: &CronLifecycleNudge,
         target: &CronLifecycleNudgeTarget,
+        direct: Option<&DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
         let receipt_id = format!(
             "cron-lifecycle:{}:{}:{}",
@@ -332,24 +426,61 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
             nudge.key.generation.get(),
             nudge.key.transition_seq
         );
-        match target {
-            CronLifecycleNudgeTarget::Tmux(target) => TokioTmuxReceivedHook::emit_nudge(
-                target,
-                RequestDeadline::after(std::time::Duration::from_secs(30)),
-            )
-            .await
-            .map(|()| atm_storage::DeliveryReceipt::Accepted { receipt_id })
-            .or_else(|_| {
-                Ok(unknown_lifecycle_receipt(
-                    "tmux lifecycle handoff result is unknown",
-                ))
-            }),
-            CronLifecycleNudgeTarget::Herdr(target) => self
-                .herdr
-                .emit_nudge(
-                    target,
-                    RequestDeadline::after(std::time::Duration::from_secs(30)),
+        let deadline = RequestDeadline::after(std::time::Duration::from_secs(30));
+        if let Some(direct) = direct.filter(|target| self.direct.enabled(target)) {
+            match self
+                .direct
+                .attempt(
+                    direct,
+                    &nudge.team,
+                    &nudge.recipient,
+                    &nudge.rendered_nudge,
+                    deadline,
                 )
+                .await
+            {
+                DirectAttempt::Delivered(_) => {
+                    return Ok(atm_storage::DeliveryReceipt::Accepted { receipt_id });
+                }
+                DirectAttempt::Unknown(_) => {
+                    return Ok(unknown_lifecycle_receipt(
+                        "direct session handoff result is unknown",
+                    ));
+                }
+                DirectAttempt::Fallback => {}
+            }
+        }
+        self.emit_configured_lifecycle(nudge, target, deadline, receipt_id)
+            .await
+    }
+}
+
+impl ReplacementReceivedHookSelector {
+    async fn emit_configured_lifecycle(
+        &self,
+        nudge: &CronLifecycleNudge,
+        target: &CronLifecycleNudgeTarget,
+        deadline: RequestDeadline,
+        receipt_id: String,
+    ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
+        match target {
+            CronLifecycleNudgeTarget::Unconfigured => {
+                Ok(atm_storage::DeliveryReceipt::RecipientUnavailable)
+            }
+            CronLifecycleNudgeTarget::Tmux(target) => {
+                TokioTmuxReceivedHook::emit_nudge(target, deadline)
+                    .await
+                    .map(|()| atm_storage::DeliveryReceipt::Accepted { receipt_id })
+                    .or_else(|_| {
+                        Ok(unknown_lifecycle_receipt(
+                            "tmux lifecycle handoff result is unknown",
+                        ))
+                    })
+            }
+            CronLifecycleNudgeTarget::Herdr(target) => self
+                .direct
+                .herdr
+                .emit_nudge(target, deadline)
                 .await
                 .map(|()| atm_storage::DeliveryReceipt::Accepted { receipt_id })
                 .or_else(|_| {
@@ -358,25 +489,20 @@ impl CronLifecycleNudgeEmitter for ReplacementReceivedHookSelector {
                     ))
                 }),
             CronLifecycleNudgeTarget::Graft(target) => {
-                let runtime = self.graft.service_runtime.clone();
+                let runtime = self.direct.graft.service_runtime.clone();
                 let key = nudge.key;
                 let target = target.clone();
                 match self
+                    .direct
                     .graft
                     .blocking_bridge
-                    .run(
-                        RequestDeadline::after(std::time::Duration::from_secs(30)),
-                        move || {
-                            Ok::<_, sc_error::Error>(
-                                atm_core::graft::deliver_published_cron_lifecycle_from_local_runtime(
-                                    &runtime,
-                                    key,
-                                    &target,
-                                    RequestDeadline::after(std::time::Duration::from_secs(30)),
-                                ),
-                            )
-                        },
-                    )
+                    .run(deadline, move || {
+                        Ok::<_, sc_error::Error>(
+                            atm_core::graft::deliver_published_cron_lifecycle_from_local_runtime(
+                                &runtime, key, &target, deadline,
+                            ),
+                        )
+                    })
                     .await
                 {
                     Ok(receipt) => Ok(receipt),
@@ -422,9 +548,15 @@ impl CronLifecycleNudgeEmitter for DisabledReceivedHookSelector {
     async fn emit(
         &self,
         _nudge: &CronLifecycleNudge,
-        _target: &CronLifecycleNudgeTarget,
+        target: &CronLifecycleNudgeTarget,
+        _direct: Option<&atm_core::boundary::DirectSessionTarget>,
     ) -> Result<atm_storage::DeliveryReceipt, sc_error::Error> {
-        Ok(atm_storage::DeliveryReceipt::Suppressed)
+        Ok(match target {
+            CronLifecycleNudgeTarget::Unconfigured => {
+                atm_storage::DeliveryReceipt::RecipientUnavailable
+            }
+            _ => atm_storage::DeliveryReceipt::Suppressed,
+        })
     }
 }
 
@@ -555,41 +687,103 @@ async fn run_tmux<const N: usize>(
     arguments: [&str; N],
     deadline: RequestDeadline,
 ) -> Result<(), sc_error::Error> {
-    let remaining = deadline
-        .remaining()
-        .ok_or_else(|| hook_deadline_error("before tmux command start"))?;
-    let mut child = tokio::process::Command::new("tmux")
-        .args(arguments)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|source| {
-            atm_error::from_code_with_defaults(
-                atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
-                "failed to start tmux received-message hook command",
-            )
-            .with_source(source)
-        })?;
-    let status = match tokio::time::timeout(remaining, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(source)) => {
-            return Err(atm_error::from_code_with_defaults(
+    let args = arguments.map(OsStr::new);
+    match run_bounded_process(OsStr::new("tmux"), &args, &[], deadline).await {
+        Ok(exit) if exit.status.success() => Ok(()),
+        Err(ProcessError::Expired(_)) | Err(ProcessError::BeforeStart) => {
+            Err(hook_deadline_error("while executing tmux"))
+        }
+        Err(ProcessError::Spawn(source) | ProcessError::Wait(source)) => {
+            Err(atm_error::from_code_with_defaults(
                 atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
                 "tmux received-message hook command failed",
             )
-            .with_source(source));
+            .with_source(source))
         }
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(hook_deadline_error("while executing tmux"));
+        Ok(_) => Err(atm_error::from_code_with_defaults(
+            atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
+            "tmux received-message hook command exited unsuccessfully",
+        )),
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ProcessExit {
+    pub status: ExitStatus,
+    pub stderr: String,
+}
+
+#[derive(Debug)]
+enum ProcessError {
+    BeforeStart,
+    Spawn(io::Error),
+    Wait(io::Error),
+    Expired(ExitStatus),
+}
+
+async fn run_bounded_process(
+    program: &OsStr,
+    args: &[&OsStr],
+    env: &[(OsString, OsString)],
+    deadline: RequestDeadline,
+) -> Result<ProcessExit, ProcessError> {
+    let remaining = deadline.remaining().ok_or(ProcessError::BeforeStart)?;
+    let expires_at = tokio::time::Instant::now() + remaining;
+    let mut child = spawn_receiver_process(program, args, env)?;
+    // Child::wait closes any stdin handle still attached to Child.
+    let _stdin = child.stdin.take();
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ProcessError::Wait(io::Error::other("missing child stderr")))?;
+    collect_process(&mut child, read_process_stderr(stderr), async {
+        let _ = tokio::time::timeout_at(expires_at, std::future::pending::<()>()).await;
+    })
+    .await
+}
+
+fn spawn_receiver_process(
+    program: &OsStr,
+    args: &[&OsStr],
+    env: &[(OsString, OsString)],
+) -> Result<tokio::process::Child, ProcessError> {
+    tokio::process::Command::new(program)
+        .args(args)
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(ProcessError::Spawn)
+}
+
+async fn collect_process(
+    child: &mut tokio::process::Child,
+    stderr: impl Future<Output = io::Result<String>>,
+    expiry: impl Future<Output = ()>,
+) -> Result<ProcessExit, ProcessError> {
+    let result = tokio::select! {
+        biased;
+        output = async { tokio::try_join!(child.wait(), stderr) } => output,
+        () = expiry => {
+            let _ = child.start_kill();
+            let status = child.wait().await.map_err(ProcessError::Wait)?;
+            return Err(ProcessError::Expired(status));
         }
     };
-    status.success().then_some(()).ok_or_else(|| {
-        atm_error::from_code_with_defaults(
-            atm_error::ATM_POST_SEND_TMUX_SEND_FAILED,
-            "tmux received-message hook command failed",
-        )
-    })
+    let (status, stderr) = result.map_err(ProcessError::Wait)?;
+    Ok(ProcessExit { status, stderr })
+}
+
+async fn read_process_stderr(reader: impl tokio::io::AsyncRead + Unpin) -> io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut reader = reader.take(crate::process_deadline::STDERR_CAP);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await?;
+    // Keep draining after the capture cap so a verbose child can still exit.
+    tokio::io::copy(&mut reader.into_inner(), &mut tokio::io::sink()).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn hook_deadline_error(stage: &'static str) -> sc_error::Error {
@@ -849,6 +1043,7 @@ mod tests {
 
     fn tmux_dispatch() -> BuiltInPostSendDispatch {
         BuiltInPostSendDispatch {
+            direct: None,
             event: PostSendHookEvent {
                 sender: "sender".parse::<AgentName>().expect("agent"),
                 sender_chat_id: None,
@@ -880,7 +1075,7 @@ mod tests {
         dispatch
     }
 
-    fn herdr_dispatch(kind: NudgeKind) -> BuiltInPostSendDispatch {
+    pub(super) fn herdr_dispatch(kind: NudgeKind) -> BuiltInPostSendDispatch {
         let mut dispatch = tmux_dispatch();
         dispatch.kind = kind;
         dispatch.target =
@@ -891,6 +1086,48 @@ mod tests {
                 rendered_nudge: "test".to_owned(),
             }));
         dispatch
+    }
+
+    #[tokio::test]
+    async fn cron_lifecycle_without_a_configured_fallback_reports_unavailable() {
+        use atm_core::boundary::{
+            CronLifecycleNudge, CronLifecycleNudgeEmitter, CronLifecycleNudgeTarget, CronNoticeKey,
+            DirectSessionTarget,
+        };
+        use atm_storage::{CronGeneration, CronScheduleId, DeliveryReceipt};
+
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, _, team, recipient) = queue_graft_runtime(root.path());
+        let mut emitter = ReplacementReceivedHookSelector::new(runtime);
+        emitter.direct.config.codex_queue_enabled = false;
+        let notice = CronLifecycleNudge {
+            key: CronNoticeKey {
+                schedule_id: CronScheduleId::new(7),
+                generation: CronGeneration::FIRST,
+                transition_seq: 1,
+            },
+            team,
+            recipient,
+            rendered_nudge: "cron stopped".to_owned(),
+        };
+        let direct = DirectSessionTarget::CodexQueue {
+            thread: atm_storage::contract::CodexThreadId::parse(
+                "12345678-1234-1234-1234-123456789abc",
+            )
+            .unwrap(),
+        };
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(5),
+            emitter.emit(
+                &notice,
+                &CronLifecycleNudgeTarget::Unconfigured,
+                Some(&direct),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt, DeliveryReceipt::RecipientUnavailable);
     }
 
     #[test]
@@ -919,7 +1156,7 @@ mod tests {
             rendered_nudge: "<atm>queue</atm>".to_owned(),
         });
         let selected = selector.select_emitter(&dispatch).expect("graft emitter");
-        let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.graft;
+        let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.direct.graft;
         assert!(
             std::ptr::addr_eq(selected, graft),
             "queue graft must use the graft emitter"
@@ -928,6 +1165,7 @@ mod tests {
 
     fn graft_roster_entry(team: &TeamName, agent: &str, root: &std::path::Path) -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: agent.parse().expect("agent"),
             member_kind: RosterMemberKind::Permanent,
@@ -1040,6 +1278,7 @@ mod tests {
             RuntimeHealth::default(),
             fifo.clone(),
             drops,
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         );
 
         let path = selector
@@ -1077,6 +1316,7 @@ mod tests {
             RuntimeHealth::default(),
             fifo.clone(),
             drops,
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         );
 
         for (message_id, body) in [
@@ -1190,6 +1430,7 @@ mod tests {
             RuntimeHealth::default(),
             fifo.clone(),
             Default::default(),
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         );
 
         selector
@@ -1253,6 +1494,7 @@ mod tests {
             health.clone(),
             fifo.clone(),
             drops,
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         );
 
         let path = selector
@@ -1340,8 +1582,9 @@ mod tests {
             health,
             Default::default(),
             Default::default(),
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         );
-        selector.graft.delivery = record_graft_delivery;
+        selector.direct.graft.delivery = record_graft_delivery;
         selector
     }
 
@@ -1376,7 +1619,7 @@ mod tests {
             dispatch.target
         );
         let selected = selector.select_emitter(&dispatch).expect("graft emitter");
-        let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.graft;
+        let graft: &dyn AsyncMessageReceivedHookEmitter = &selector.direct.graft;
         assert!(std::ptr::addr_eq(selected, graft));
         assert_eq!(dispatch.kind, NudgeKind::Queue);
         assert_eq!(dispatch.event.message_id, message_id);
@@ -1608,6 +1851,7 @@ mod tests {
             RuntimeHealth::default(),
             Default::default(),
             Default::default(),
+            atm_core::DirectSessionConfig::parse("").unwrap(),
         );
         for kind in [NudgeKind::Steer, NudgeKind::Queue] {
             let emitter = selector

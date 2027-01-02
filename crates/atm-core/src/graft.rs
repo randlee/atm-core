@@ -1345,6 +1345,7 @@ mod tests {
 
     fn roster_entry(team: &TeamName, agent: &AgentName) -> RosterEntry {
         RosterEntry {
+            harness_session: None,
             team_name: team.clone(),
             agent_name: agent.clone(),
             member_kind: RosterMemberKind::Permanent,
@@ -1358,6 +1359,7 @@ mod tests {
 
     fn dispatch_for(event: PostSendHookEvent) -> BuiltInPostSendDispatch {
         BuiltInPostSendDispatch {
+            direct: None,
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: event.recipient.clone(),
                 recipient_team: event.recipient_team.clone(),

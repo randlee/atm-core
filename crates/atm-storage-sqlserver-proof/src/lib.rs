@@ -72,8 +72,22 @@ impl RosterStore for SqlServerRosterStore {
         Err(compile_only_error("SqlServerRosterStore::load_roster"))
     }
 
-    fn save_roster(&self, _roster: &RosterSnapshot) -> Result<(), Error> {
+    fn save_roster(
+        &self,
+        _roster: &RosterSnapshot,
+    ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
         Err(compile_only_error("SqlServerRosterStore::save_roster"))
+    }
+
+    fn set_app_session_binding(
+        &self,
+        _team: &atm_storage::TeamName,
+        _member: &atm_storage::AgentName,
+        _registration: atm_storage::contract::AppSessionBinding,
+    ) -> Result<bool, Error> {
+        Err(compile_only_error(
+            "SqlServerRosterStore::set_app_session_binding",
+        ))
     }
 
     fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

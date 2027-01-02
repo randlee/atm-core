@@ -1568,6 +1568,7 @@ fn seed_sqlite_roster(
                 );
             }
             atm_core::boundary::RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: (*name).parse::<AgentName>().expect("agent"),
                 member_kind: atm_core::boundary::RosterMemberKind::Permanent,

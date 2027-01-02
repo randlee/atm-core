@@ -32,6 +32,7 @@ where
 }
 
 mod analyst_query;
+mod bounded_submit;
 mod cron_schedule_store;
 mod cron_transition_store;
 mod diagnostic_timeline;
@@ -40,10 +41,6 @@ mod graft_receiver_endpoint_store;
 mod hook_registration_store;
 mod hook_schema;
 mod mail_messages_schema;
-#[cfg(test)]
-mod mailbox_metadata;
-#[cfg(test)]
-mod mailbox_metadata_types;
 mod mailbox_reader;
 mod nudge_template_override_store;
 mod observability;
@@ -58,7 +55,6 @@ mod search_reader;
 mod search_schema;
 mod search_store;
 mod shared_db;
-mod shared_db_diagnostics;
 mod shared_db_reader_lanes;
 mod shared_db_support;
 mod sql_filters;
@@ -75,7 +71,7 @@ mod template_override_migration;
 mod test_support;
 mod writer;
 
-pub use reader_pool::{ReaderLaneMetricsSnapshot, ReaderLanesMetricsSnapshot};
+pub use reader_pool::ReaderLaneMetricsSnapshot;
 pub use schema_version::STORAGE_SCHEMA_VERSION;
 
 pub use crate::analyst_query::open_analyst_query_store;
@@ -85,8 +81,6 @@ pub use crate::analyst_query::{
     create_analyst_query_fixture_for_test,
 };
 #[cfg(test)]
-use crate::mailbox_metadata::query_mailbox_metadata_rows;
-#[cfg(test)]
 pub use crate::observability::NullSqliteObservability;
 pub use crate::observability::{
     SqliteObservability, SqliteObservabilityEvent, SqliteObservabilityOutcome,
@@ -95,8 +89,6 @@ use atm_storage::contract::{
     AsyncGraftReceiverEndpointStore, AsyncMailboxReader, AsyncMessageStore, AsyncTaskLedgerReader,
     MessageStore, PeerConfigStore, RosterStore,
 };
-#[cfg(test)]
-use atm_storage::types::{AgentName, TeamName};
 use atm_storage::{
     AsyncMessageSearchStore, CronScheduleStore, CronTransitionStore, HookRegistrationStore,
     MessageSearchStore, TaskStore, TemplateCatalogStore,
@@ -291,9 +283,6 @@ pub fn install_task_update_failure_for_test(path: impl AsRef<Path>) -> Result<()
         })
 }
 
-#[cfg(test)]
-pub(crate) use mailbox_metadata_types::SqliteMailboxMetadataRow;
-
 mod message_store;
 use message_store::{SqliteMessageStore, SqlitePeerConfigStore};
 use nudge_template_override_store::SqliteNudgeTemplateOverrideStore;
@@ -427,23 +416,21 @@ impl StorageFactory for SqliteStorageFactory {
         let metrics_backend = Arc::clone(&backend);
         let reader_pool_metrics: Arc<dyn Fn() -> Option<EffectiveReaderPoolMetrics> + Send + Sync> =
             Arc::new(move || {
-                let snapshot = metrics_backend.reader_lane_metrics();
-                snapshot
-                    .lane("shared")
-                    .map(|lane| EffectiveReaderPoolMetrics {
-                        queue_depth: lane.queue_depth,
-                        saturated: lane.saturated,
-                        in_flight: lane.in_flight,
-                        wait_nanos: lane.wait_nanos,
-                        execution_nanos: lane.execution_nanos,
-                        expired_in_queue: lane.expired_in_queue,
-                        interrupted_while_active: lane.interrupted_while_active,
-                        quarantined: lane.quarantined,
-                        current_quarantined_workers: lane.current_quarantined_workers,
-                        retired_replaced_workers: lane.retired_replaced_workers,
-                        quarantine_exhausted_rejections: lane.quarantine_exhausted_rejections,
-                        pool_size: lane.pool_size,
-                    })
+                let lane = metrics_backend.reader_lane_metrics();
+                Some(EffectiveReaderPoolMetrics {
+                    queue_depth: lane.queue_depth,
+                    saturated: lane.saturated,
+                    in_flight: lane.in_flight,
+                    wait_nanos: lane.wait_nanos,
+                    execution_nanos: lane.execution_nanos,
+                    expired_in_queue: lane.expired_in_queue,
+                    interrupted_while_active: lane.interrupted_while_active,
+                    quarantined: lane.quarantined,
+                    current_quarantined_workers: lane.current_quarantined_workers,
+                    retired_replaced_workers: lane.retired_replaced_workers,
+                    quarantine_exhausted_rejections: lane.quarantine_exhausted_rejections,
+                    pool_size: lane.pool_size,
+                })
             });
         // The write-through roster seam hydrates its RAM mirror here, fail
         // closed: a durable roster read failure at startup aborts backend
@@ -627,18 +614,8 @@ impl SqliteStorageBackend {
     /// Samples mailbox/search reader-lane diagnostics without scheduling a
     /// reader operation. AV.4 records these values with benchmark campaigns.
     #[must_use]
-    pub fn reader_lane_metrics(&self) -> ReaderLanesMetricsSnapshot {
-        self.message_store.db.reader_lane_metrics()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_mailbox_metadata(
-        &self,
-        team: &TeamName,
-        agent: &AgentName,
-        limit: Option<usize>,
-    ) -> Result<Vec<SqliteMailboxMetadataRow>, Error> {
-        query_mailbox_metadata_rows(&self.message_store.db, team, agent, limit)
+    pub fn reader_lane_metrics(&self) -> ReaderLaneMetricsSnapshot {
+        self.message_store.db.read_pool.metrics()
     }
 }
 
@@ -3670,6 +3647,7 @@ mod tests {
             .save_roster(&RosterSnapshot {
                 team_name: team(),
                 members: vec![RosterMember {
+                    harness_session: None,
                     team_name: team(),
                     agent_name: agent(),
                     member_kind: RosterMemberKind::Permanent,
@@ -4464,6 +4442,7 @@ mod tests {
         let roster = RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: agent(),
                 member_kind: RosterMemberKind::Permanent,
@@ -4491,6 +4470,7 @@ mod tests {
         RosterSnapshot {
             team_name: team_name.clone(),
             members: vec![RosterMember {
+                harness_session: None,
                 team_name,
                 agent_name: agent.parse().expect("agent"),
                 member_kind: RosterMemberKind::Permanent,
@@ -4534,7 +4514,7 @@ mod tests {
         let left_handle = std::thread::spawn(move || {
             left_barrier.wait();
             left_sender
-                .send(left_store.save_roster(&left))
+                .send(left_store.save_roster(&left).map(|_| ()))
                 .expect("test receiver is alive");
         });
         let right_store = Arc::clone(&concurrent_store);
@@ -4542,7 +4522,7 @@ mod tests {
         let right_handle = std::thread::spawn(move || {
             barrier.wait();
             right_sender
-                .send(right_store.save_roster(&right))
+                .send(right_store.save_roster(&right).map(|_| ()))
                 .expect("test receiver is alive");
         });
         let results = [
@@ -4610,42 +4590,6 @@ mod tests {
             .load_message(&MessageKey::new("atm:test-invalid-team").expect("key"))
             .expect_err("invalid team should fail");
         assert!(atm_error::render(&error).contains("failed to parse sqlite team"));
-    }
-
-    #[test]
-    fn query_mailbox_metadata_rejects_invalid_task_id() {
-        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
-        let original = message("atm:test-invalid-task", "hello");
-        backend
-            .message_store()
-            .save_message(&original)
-            .expect("save");
-        backend
-            .message_store
-            .db
-            .with_transaction(|transaction| {
-                transaction
-                    .execute(
-                        "UPDATE mail_messages
-                         SET envelope_json = json_set(envelope_json, '$.taskId', '   ')
-                         WHERE team = ?1 AND agent = ?2 AND message_key = ?3;",
-                        params![
-                            original.team.as_str(),
-                            original.agent.as_str(),
-                            original.message_key.as_ref(),
-                        ],
-                    )
-                    .expect("corrupt task id");
-                Ok(())
-            })
-            .expect("update row");
-
-        let error = backend
-            .query_mailbox_metadata(&original.team, &original.agent, Some(10))
-            .expect_err("invalid task id should fail");
-        assert!(
-            atm_error::render(&error).contains("failed to parse sqlite mailbox metadata task_id")
-        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ use atm_storage::{
 };
 
 use crate::boundary::{
-    CronScheduleStore, CronTransitionStore, HookRegistrationStore, TemplateComposer,
+    CronScheduleStore, CronTransitionStore, HookRegistrationStore, RosterEntry, TemplateComposer,
 };
 use crate::config::AtmConfig;
 use crate::delivery_policy::DeliveryRecipientSnapshot;
@@ -28,10 +28,13 @@ use crate::types::IsoTimestamp;
 use crate::types::{AgentName, TeamName};
 use sc_error::Error;
 
+mod harness_sessions;
 mod roster_resolution;
 mod runtime_helpers;
+mod unregistered;
 mod workspace_config;
 pub use runtime_helpers::{graft_store_error, with_default_local_service_runtime};
+use unregistered::UnregisteredCounts;
 use workspace_config::{WorkspaceConfigAccess, load_workspace_config};
 const MAX_NON_CLAUDE_PAYLOAD_BYTES: usize = 1024 * 1024;
 
@@ -284,6 +287,14 @@ impl GraftReceiverLeaseCache {
 }
 
 pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
+    fn direct_session_target(
+        &self,
+        _team: &TeamName,
+        _agent: &AgentName,
+        _member: &RosterEntry,
+    ) -> Option<crate::boundary::DirectSessionTarget> {
+        None
+    }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error>;
     fn load_nudge_template_override(
         &self,
@@ -407,13 +418,27 @@ pub struct LocalServiceRuntime {
     /// same operation. No consumer reads durable roster state on a
     /// per-request or per-tick path.
     roster_runtime: Arc<dyn RosterRuntimeMirror + Send + Sync>,
+    process_probe: Arc<dyn crate::process::ProcessProbe>,
     /// Short-lived receiver endpoint snapshots keep the graft registry's
     /// control-path SQLite lookup out of the local write hot path.
     graft_receiver_lease_cache: Arc<GraftReceiverLeaseCache>,
+    session_registration: Arc<std::sync::Mutex<UnregisteredCounts>>,
     workspace_config_access: WorkspaceConfigAccess,
 }
 
 impl LocalServiceRuntime {
+    /// Replaces the runtime process inspection port.
+    #[must_use]
+    pub fn with_process_probe(mut self, probe: Arc<dyn crate::process::ProcessProbe>) -> Self {
+        self.process_probe = probe;
+        self
+    }
+
+    /// Returns the runtime's process inspection port.
+    pub fn process_probe(&self) -> &dyn crate::process::ProcessProbe {
+        self.process_probe.as_ref()
+    }
+
     /// Loads the team override for a built-in nudge template.
     pub fn load_nudge_template_override(
         &self,
@@ -431,7 +456,13 @@ impl LocalServiceRuntime {
         team: &TeamName,
         recipient: &AgentName,
         rendered_nudge: String,
-    ) -> Result<Option<crate::boundary::CronLifecycleNudgeTarget>, Error> {
+    ) -> Result<
+        Option<(
+            crate::boundary::CronLifecycleNudgeTarget,
+            Option<crate::boundary::DirectSessionTarget>,
+        )>,
+        Error,
+    > {
         use crate::boundary::{
             CronLifecycleNudgeTarget as Target, GraftNudgeTarget, HerdrNudgeTarget,
             LocalTmuxNudgeTarget,
@@ -439,40 +470,37 @@ impl LocalServiceRuntime {
 
         let snapshot = crate::delivery_policy::DeliveryPolicyCoordinator::new()
             .resolve_recipient_snapshot(self, team, recipient)?;
-        if snapshot.local_tmux_post_send {
-            let member = self
-                .load_roster_member(team, recipient)
-                .ok_or_else(|| atm_error::atm_agent_not_found(recipient, team))?;
-            let Some(pane_id) = member.recipient_pane_id.or(snapshot.recipient_pane_id) else {
-                return Ok(None);
-            };
-            return Ok(Some(Target::Tmux(LocalTmuxNudgeTarget {
-                pane_id,
-                rendered_nudge,
-            })));
-        }
-        if snapshot.local_herdr_post_send {
-            let Some(agent) = crate::delivery_channel::resolve_herdr_agent_target(
+        let fallback = if snapshot.local_tmux_post_send {
+            snapshot.recipient_pane_id.map(|pane_id| {
+                Target::Tmux(LocalTmuxNudgeTarget {
+                    pane_id,
+                    rendered_nudge,
+                })
+            })
+        } else if snapshot.local_herdr_post_send {
+            crate::delivery_channel::resolve_herdr_agent_target(
                 recipient,
-                snapshot.herdr_agent.clone(),
+                snapshot.herdr_agent,
                 "cron_lifecycle_herdr_dispatch",
-            ) else {
-                return Ok(None);
-            };
-            return Ok(Some(Target::Herdr(HerdrNudgeTarget {
-                agent,
-                session: snapshot.herdr_session,
-                rendered_nudge,
-            })));
-        }
-        if snapshot.graft_post_send {
-            return Ok(Some(Target::Graft(GraftNudgeTarget {
+            )
+            .map(|agent| {
+                Target::Herdr(HerdrNudgeTarget {
+                    agent,
+                    session: snapshot.herdr_session,
+                    rendered_nudge,
+                })
+            })
+        } else if snapshot.graft_post_send {
+            Some(Target::Graft(GraftNudgeTarget {
                 recipient: recipient.clone(),
                 recipient_team: team.clone(),
                 rendered_nudge,
-            })));
-        }
-        Ok(None)
+            }))
+        } else {
+            None
+        };
+        let target = fallback.or_else(|| snapshot.direct.as_ref().map(|_| Target::Unconfigured));
+        Ok(target.map(|target| (target, snapshot.direct)))
     }
 
     ///
@@ -506,7 +534,9 @@ impl LocalServiceRuntime {
             template_composer: None,
             template_catalog_store: None,
             roster_runtime: roster.mirror(),
+            process_probe: Arc::new(crate::process::OsProcessProbe),
             graft_receiver_lease_cache: Arc::new(GraftReceiverLeaseCache::default()),
+            session_registration: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             workspace_config_access: WorkspaceConfigAccess::Client,
         }
     }
@@ -1055,6 +1085,19 @@ pub(crate) fn append_notification_log_at_path(
 }
 
 impl RetainedServiceRuntime for LocalServiceRuntime {
+    fn direct_session_target(
+        &self,
+        team: &TeamName,
+        agent: &AgentName,
+        member: &RosterEntry,
+    ) -> Option<crate::boundary::DirectSessionTarget> {
+        let state = self.roster_ephemeral_state(team, agent)?;
+        crate::delivery_policy::direct_session_target(
+            member,
+            state.runtime.harness_sessions.primary(),
+            self.process_probe(),
+        )
+    }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
         load_workspace_config(self.workspace_config_access, current_dir)
     }
@@ -1250,8 +1293,20 @@ mod tests {
             unreachable!("task-store absence test does not read rosters")
         }
 
-        fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+        fn save_roster(
+            &self,
+            _roster: &atm_storage::RosterSnapshot,
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             unreachable!("task-store absence test does not write rosters")
+        }
+
+        fn set_app_session_binding(
+            &self,
+            _team: &atm_storage::TeamName,
+            _member: &atm_storage::AgentName,
+            _registration: atm_storage::contract::AppSessionBinding,
+        ) -> Result<bool, Error> {
+            Ok(false)
         }
 
         fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

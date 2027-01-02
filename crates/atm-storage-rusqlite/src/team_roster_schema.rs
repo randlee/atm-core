@@ -28,6 +28,7 @@ CREATE TABLE team_roster_harness_rebuild (
     source TEXT,
     recipient_pane_id TEXT NULL,
     updated_at TEXT NOT NULL,
+    harness_session_json TEXT,
     PRIMARY KEY (team_name, agent_name)
 );
 "#;
@@ -120,12 +121,13 @@ mod tests {
                     source TEXT,
                     recipient_pane_id TEXT NULL,
                     updated_at TEXT NOT NULL,
+                    harness_session_json TEXT,
                     PRIMARY KEY (team_name, agent_name)
                 );
                 CREATE INDEX idx_team_roster_team_name ON team_roster(team_name);
                 INSERT INTO team_roster(
-                    team_name, agent_name, member_kind, harness, updated_at
-                ) VALUES ('{team}', '{agent}', 'permanent', 'claude-code', 'now');", team = TEST_TEAM, agent = TEST_AGENT),
+                    team_name, agent_name, member_kind, harness, updated_at, harness_session_json
+                ) VALUES ('{team}', '{agent}', 'permanent', 'claude-code', 'now', 'registration');", team = TEST_TEAM, agent = TEST_AGENT),
             )
             .expect("create legacy roster table");
 
@@ -141,6 +143,14 @@ mod tests {
                 [],
             )
             .expect("new harness should satisfy migrated check constraint");
+        let registration: String = connection
+            .query_row(
+                "SELECT harness_session_json FROM team_roster WHERE agent_name = ?1",
+                [TEST_AGENT],
+                |row| row.get(0),
+            )
+            .expect("rebuild retains registration bytes");
+        assert_eq!(registration, "registration");
         let harnesses: Vec<String> = connection
             .prepare(&format!(
                 "SELECT harness FROM team_roster
@@ -178,6 +188,7 @@ mod tests {
                     recipient_pane_id TEXT NULL,
                     operator_annotation TEXT NULL,
                     updated_at TEXT NOT NULL,
+                    harness_session_json TEXT,
                     PRIMARY KEY (team_name, agent_name)
                 );
                 INSERT INTO team_roster(

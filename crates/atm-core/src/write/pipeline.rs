@@ -303,6 +303,7 @@ impl PreparedWrite {
                 runtime,
                 &post_write.delivery_snapshot,
                 &event,
+                message.envelope.destination_chat_id.is_some(),
                 self.outbound_request.nudge_mode,
             )?;
             if let Some(dispatch) = dispatch {
@@ -319,6 +320,7 @@ impl PreparedWrite {
                 runtime,
                 &notice.delivery_snapshot,
                 &event,
+                notice.message.envelope.destination_chat_id.is_some(),
                 NudgeMode::Immediate,
             )? {
                 dispatches.push(dispatch);

@@ -131,6 +131,7 @@ fn unique_name_d10_ack_alias_is_canonicalized_before_pending_source_lookup() {
         serde_json::Value::String("recipient-alias".to_owned()),
     );
     let runtime = runtime_with_pending_source(message_id).with_team_roster(vec![RosterEntry {
+        harness_session: None,
         team_name: TeamName::from_validated(TEST_TEAM),
         agent_name: AgentName::from_validated(CALLER),
         member_kind: RosterMemberKind::Permanent,
@@ -401,6 +402,7 @@ impl atm_storage::RosterStore for SingleMemberRoster {
         Ok(atm_storage::RosterSnapshot {
             team_name: team.clone(),
             members: vec![RosterEntry {
+                harness_session: None,
                 team_name: team.clone(),
                 agent_name: AgentName::from_validated(CALLER),
                 member_kind: RosterMemberKind::Permanent,
@@ -414,8 +416,20 @@ impl atm_storage::RosterStore for SingleMemberRoster {
         })
     }
 
-    fn save_roster(&self, _roster: &atm_storage::RosterSnapshot) -> Result<(), Error> {
+    fn save_roster(
+        &self,
+        _roster: &atm_storage::RosterSnapshot,
+    ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
         unreachable!("admission entry tests never mutate the roster")
+    }
+
+    fn set_app_session_binding(
+        &self,
+        _team: &atm_storage::TeamName,
+        _member: &atm_storage::AgentName,
+        _registration: atm_storage::contract::AppSessionBinding,
+    ) -> Result<bool, Error> {
+        Ok(false)
     }
 
     fn list_teams(&self) -> Result<Vec<TeamName>, Error> {

@@ -175,6 +175,7 @@ message.
 | `ATM_WARNING_IDENTITY_DRIFT` | ADVISORY |
 | `ATM_WARNING_ROSTER_DRIFT` | ADVISORY |
 | `ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET` | ADVISORY |
+| `ATM_WARNING_HERDR_MISMATCH` | ADVISORY |
 | `ATM_WARNING_BASELINE_MEMBER_MISSING` | ADVISORY |
 | `ATM_WARNING_RESTORE_IN_PROGRESS` | ADVISORY |
 | `ATM_WARNING_STALE_MAILBOX_LOCK` | ADVISORY |
@@ -218,6 +219,19 @@ message.
 | `ATM_TOOL_SIGNATURE_INVALID` | PERMISSION |
 | `ATM_TOOL_REQUEST_EXPIRED` | PERMISSION |
 | `ATM_TOOL_COMMIT_UNCERTAIN` | OUTCOME_UNKNOWN |
+| `ATM_UNREGISTERED_RECIPIENT_FORBIDDEN` | PERMISSION |
+| `ATM_UNREGISTERED_LIMIT_REACHED` | CONFLICT |
+| `ATM_SESSION_REGISTER_LOCAL_ONLY` | ARGUMENT |
+| `ATM_SESSION_REGISTER_INVALID_ARGUMENT` | ARGUMENT |
+| `ATM_CLAUDE_SOCKET_UNAVAILABLE` | DEPENDENCY |
+| `ATM_CLAUDE_SOCKET_WRITE_FAILED` | OUTCOME_UNKNOWN |
+| `ATM_CLAUDE_PID_NOT_ALIVE` | DEPENDENCY |
+| `ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM` | DEPENDENCY |
+| `ATM_CODEX_STALE_SESSION` | NOT_FOUND |
+| `ATM_CODEX_BINARY_NOT_FOUND` | DEPENDENCY |
+| `ATM_CODEX_THREAD_ID_INVALID` | CONFIG |
+| `ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT` | ADVISORY |
+| `ATM_WARNING_CODEX_BINARY_NOT_FOUND` | ADVISORY |
 
 
 ### 5.1 Config And Identity
@@ -356,6 +370,8 @@ message.
   its Herdr agent and answer the prompt`
 - `ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET` — Herdr exposes an unnamed agent;
   run `herdr agent rename <pane_id> <target>` rather than only labelling its pane
+- `ATM_WARNING_HERDR_MISMATCH` — ATM and Herdr report differing status, session,
+  or foreground process; compare observations without changing liveness or delivery
 - `ATM_HERDR_AGENT_NOT_VISIBLE` — the configured Herdr target does not resolve;
   inspect `atm doctor --json` and rename the Herdr agent or correct the roster alias
 - `ATM_HERDR_UNAVAILABLE` — the Herdr process breaker is open or the endpoint is
@@ -371,6 +387,25 @@ message.
 - `ATM_OBSERVABILITY_FOLLOW_FAILED`
 - `ATM_OBSERVABILITY_HEALTH_FAILED`
 - `ATM_OBSERVABILITY_BOOTSTRAP_FAILED`
+
+### Unregistered sessions
+
+- `ATM_UNREGISTERED_RECIPIENT_FORBIDDEN` — Send to the team lead and ask to be added to the roster.
+- `ATM_UNREGISTERED_LIMIT_REACHED` — Ask the team lead to register your session before sending again.
+
+### Direct harness sessions
+
+- `ATM_SESSION_REGISTER_LOCAL_ONLY` — Register on the machine running the harness session.
+- `ATM_SESSION_REGISTER_INVALID_ARGUMENT` — Check the harness session ID and socket path, then retry registration.
+- `ATM_CLAUDE_SOCKET_UNAVAILABLE` — Check that the registered socket is a live local socket owned by the daemon user.
+- `ATM_CLAUDE_SOCKET_WRITE_FAILED` — Check the session and mailbox before retrying.
+- `ATM_CLAUDE_PID_NOT_ALIVE` — Restart the Claude Code session to re-register its socket.
+- `ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM` — Use the configured delivery backend on this host.
+- `ATM_CODEX_STALE_SESSION` — Restart the Codex session to register its current thread.
+- `ATM_CODEX_BINARY_NOT_FOUND` — Install Codex or set codex.binary_path in .atm.toml.
+- `ATM_CODEX_THREAD_ID_INVALID` — Register using the Codex session UUID.
+- `ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT` — Set crossSessionInbound to accept in Claude Code settings and restart the session to re-register.
+- `ATM_WARNING_CODEX_BINARY_NOT_FOUND` — Install Codex or set codex.binary_path in .atm.toml.
 
 ### 5.7 Recovery / Degradation Warnings
 
@@ -899,6 +934,7 @@ Classification rules:
 | `ATM_WARNING_SQLITE_HEALTH_DEGRADED` | `warning_only` |
 | `ATM_WARNING_ROSTER_DRIFT` | `warning_only` |
 | `ATM_WARNING_HERDR_UNNAMED_AGENT_TARGET` | `warning_only` |
+| `ATM_WARNING_HERDR_MISMATCH` | `warning_only` |
 | `ATM_HERDR_AGENT_NOT_VISIBLE` | `operator_actionable` |
 | `ATM_HERDR_UNAVAILABLE` | `retryable` |
 | `ATM_HERDR_PROMPT_FAILED` | `retryable` |

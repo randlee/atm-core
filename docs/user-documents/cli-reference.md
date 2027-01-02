@@ -779,6 +779,21 @@ Usage: atm read [OPTIONS] [MESSAGE_ID]
 | `--timeout` | `` | `TIMEOUT` | no | `` |  | Wait up to this many seconds for matching messages |
 | `--stderr-logs` | `` | `STDERR_LOGS` | no | `false` |  | Route retained observability console logs to stderr.  ATM owns normal command stdout output; this flag opts the shared console sink into stderr so retained diagnostics do not pollute stdout. |
 
+### `atm register`
+
+Register the current harness session for direct delivery
+
+**Usage:**
+
+```text
+Usage: atm register [OPTIONS]
+```
+
+| Flag | Short | Value | Required | Default | Allowed values | Description |
+|------|-------|-------|----------|---------|----------------|-------------|
+| `--harness` | `` | `HARNESS` | no | `` | claude, codex | Harness that owns this session |
+| `--stderr-logs` | `` | `STDERR_LOGS` | no | `false` |  | Route retained observability console logs to stderr.  ATM owns normal command stdout output; this flag opts the shared console sink into stderr so retained diagnostics do not pollute stdout. |
+
 ### `atm search`
 
 Search locally indexed ATM messages through the daemon's typed query API

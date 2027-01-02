@@ -95,6 +95,12 @@ pub(crate) fn command_args(op: HerdrOp<'_>) -> Vec<String> {
             args
         }
         HerdrOp::Get { agent } => vec!["agent".to_owned(), "get".to_owned(), agent.to_string()],
+        HerdrOp::ProcessInfo { pane } => vec![
+            "pane".to_owned(),
+            "process-info".to_owned(),
+            "--pane".to_owned(),
+            pane.to_owned(),
+        ],
         HerdrOp::List => vec!["agent".to_owned(), "list".to_owned()],
         HerdrOp::StatusServer => vec![
             "status".to_owned(),

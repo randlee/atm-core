@@ -82,6 +82,7 @@ impl atm_storage::AsyncMessageStore for InMemoryAsyncStore {
 
 fn roster_member(team: &TeamName, agent: &str, pane_id: Option<PaneId>) -> RosterEntry {
     RosterEntry {
+        harness_session: None,
         team_name: team.clone(),
         agent_name: agent.parse().expect("agent"),
         member_kind: RosterMemberKind::Permanent,

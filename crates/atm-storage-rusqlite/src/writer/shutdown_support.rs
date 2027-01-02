@@ -7,6 +7,9 @@ use crate::observability::{
 };
 use crate::shared_db::{SharedDbTarget, SqliteConnection, sqlite_error};
 use sc_error::Error;
+use tokio::sync::mpsc::{Receiver, error::TryRecvError};
+
+use crate::bounded_submit::DequeueSignal;
 
 use super::{WriterMessage, WriterMessage::Submit};
 
@@ -36,9 +39,19 @@ pub(super) fn writer_unavailable_reply_error() -> Error {
     atm_error::atm_daemon_unavailable_default("sqlite writer is unavailable during shutdown")
 }
 
-pub(super) fn drain_submit_replies(receiver: &mut tokio::sync::mpsc::Receiver<WriterMessage>) {
+pub(super) fn try_receive_primary(
+    receiver: &mut Receiver<WriterMessage>,
+    dequeue: &DequeueSignal,
+) -> Result<WriterMessage, TryRecvError> {
+    receiver.try_recv().inspect(|_| dequeue.notify())
+}
+
+pub(super) fn drain_submit_replies(
+    receiver: &mut Receiver<WriterMessage>,
+    dequeue: &DequeueSignal,
+) {
     loop {
-        match receiver.try_recv() {
+        match try_receive_primary(receiver, dequeue) {
             Ok(Submit { reply, .. }) => reply.send(Err(writer_unavailable_reply_error())),
             Ok(WriterMessage::Shutdown) => continue,
             Err(

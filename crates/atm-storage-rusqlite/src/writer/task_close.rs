@@ -1,6 +1,5 @@
 //! Task-close mutations in the serial SQLite writer lane.
 
-use super::stmt_cache::WriterStatementCache;
 use super::task_ops::{
     TaskEventDraft, TaskMessageResult, acknowledge_assignment, append_task_event, load_task_row,
     queue_order, renumber_queue,
@@ -23,7 +22,6 @@ pub(super) fn apply_task_close(
     outcome: TaskCloseOutcome,
     reason: Option<&str>,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<TaskMessageResult, Error> {
     let Some(row) = load_task_row(connection, target, &record.team, task_id)? else {
@@ -74,7 +72,7 @@ pub(super) fn apply_task_close(
         return deliver_rejected_close_report(record, task_id, &row, error, connection, target);
     }
     let event = persist_task_close(
-        record, task_id, outcome, reason, &row, next_state, connection, cache, target,
+        record, task_id, outcome, reason, &row, next_state, connection, target,
     )?;
     Ok(TaskMessageResult::Applied {
         already_closed: None,
@@ -132,10 +130,9 @@ fn persist_task_close(
     row: &TaskRow,
     next_state: TaskState,
     connection: &Connection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<atm_storage::TaskEventRow, Error> {
-    acknowledge_assignment(connection, cache, target, record, row)?;
+    acknowledge_assignment(connection, target, record, row)?;
     connection
         .execute(
             "UPDATE tasks SET state=?3, close_outcome=?4, position=NULL, updated_at=?5

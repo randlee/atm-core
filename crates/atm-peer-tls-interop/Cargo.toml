@@ -19,5 +19,5 @@ rustls.workspace = true
 
 [dev-dependencies]
 atm-core.workspace = true
-rcgen = "0.14.12"
-tempfile = "3.27.0"
+rcgen.workspace = true
+tempfile.workspace = true

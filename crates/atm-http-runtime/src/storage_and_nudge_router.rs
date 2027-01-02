@@ -24,14 +24,18 @@ use atm_core::graft_store_error;
 use atm_core::observability::ObservabilityPort;
 use atm_core::observability_counters::{DiagnosticCounters, DiagnosticCountersSource};
 use atm_core::protocol::{
-    CompatibilityVerdict, GraftReceiverRegistration, GraftReceiverUnregistration, ReleaseVersion,
-    RequestEnvelope, RequestId, ResponseEnvelope, SendResponseEnvelope, TaskMoveOutcome,
+    CompatibilityVerdict, DirectDelivery, GraftReceiverRegistration, GraftReceiverUnregistration,
+    HeartbeatActivity, ReleaseVersion, RequestEnvelope, RequestId, ResponseEnvelope,
+    RosterRuntimeObservationUpdate, RuntimeMemberState, RuntimeObservationSource,
+    SendResponseEnvelope, SessionState, TaskMoveOutcome, TeamMemberHeartbeatRequest,
+    TeamMemberHeartbeatResponse,
 };
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
     prepare_write_with_preflight_async_runtime,
 };
+use atm_core::types::HostName;
 use atm_runtime::{
     AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext, PeerPortResolver,
 };
@@ -53,6 +57,9 @@ mod peer_port;
 mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
+mod session_register;
+mod unregistered_send;
+use session_register::heartbeat_caller;
 
 const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
     "request deadline expired before graft receiver lease lookup";
@@ -79,7 +86,7 @@ pub struct StorageAndNudgeRouter {
     #[cfg(test)]
     direct_peer_port: NonZeroU16,
     peer_connection_pool: Option<PeerConnectionPool>,
-    shared_direct_peer_client: Option<reqwest::Client>,
+    shared_direct_peer_client: reqwest::Client,
     maintenance: Option<Arc<dyn crate::RuntimeMaintenance>>,
     bare_cli_fifo: BareCliFifo,
     bare_cli_queue_full_drops: BareCliQueueFullDrops,
@@ -115,10 +122,25 @@ impl StorageAndNudgeRouter {
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
     ) -> Result<CommittedWrite, Error> {
-        let source_preflight = self
+        let unregistered_session = (!request.dry_run)
+            .then(|| request.unregistered_session_id.clone())
+            .flatten();
+        validate_activity(&self.service_runtime, request.activity_observation.as_ref())?;
+        let mut source_preflight = self
             .write_source_preflight_bridge
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
+        if request.caller_identity.as_str() == atm_core::caller_context::UNREGISTERED_SENDER {
+            let session = request
+                .unregistered_session_id
+                .as_ref()
+                .ok_or_else(atm_error::atm_identity_unavailable)?;
+            source_preflight.prefix_unregistered(
+                session,
+                &self.hooks.unregistered_host,
+                request.max_message_bytes,
+            )?;
+        }
         let execution = if let Some(permit) = cron_permit {
             match stable_message_id {
                 Some(message_id) => {
@@ -154,7 +176,11 @@ impl StorageAndNudgeRouter {
             .await?
         };
         crate::task_telemetry::project_task_events(&self.task_telemetry, &execution.task_events);
-        self.commit_write(execution.operation?, deadline).await
+        let operation = execution.operation?;
+        if let Some(session) = unregistered_session {
+            self.service_runtime.reserve_unregistered_send(&session)?;
+        }
+        self.commit_write(operation, deadline).await
     }
 
     async fn commit_write(
@@ -174,6 +200,20 @@ impl StorageAndNudgeRouter {
             Ok(Vec::new())
         };
         let outcome = prepared.finish(&self.service_runtime, self.observability.as_ref())?;
+        if let WriteOutcome::Acknowledged(ack) = &outcome {
+            let caller_matches = match &canonical_request.activity_observation {
+                Some(observation) => {
+                    observation.team == ack.team && observation.member == ack.agent
+                }
+                None => {
+                    canonical_request.caller_team == ack.team
+                        && canonical_request.caller_identity == ack.agent
+                }
+            };
+            if caller_matches {
+                self.member_consumed(&ack.team, &ack.agent);
+            }
+        }
         if newly_persisted && canonical_request.nudge_mode == NudgeMode::Deferred {
             let runtime = self.service_runtime.clone();
             let health = self.runtime_health.clone();
@@ -244,13 +284,14 @@ impl StorageAndNudgeRouter {
                 remaining,
                 pool.clone(),
             ),
-            None => match self.shared_direct_peer_client.as_ref() {
-                Some(client) => crate::client::peer_write_client(
-                    crate::client::DirectPeerTcpConnector::new(client.clone(), host.clone(), port),
-                    remaining,
+            None => crate::client::peer_write_client(
+                crate::client::DirectPeerTcpConnector::new(
+                    self.shared_direct_peer_client.clone(),
+                    host.clone(),
+                    port,
                 ),
-                None => crate::client::direct_peer_tcp_client(host.clone(), port, remaining)?,
-            },
+                remaining,
+            ),
         };
         let security = if self.peer_connection_pool.is_some() {
             atm_core::peer_wire::PeerWireSecurity::Mtls
@@ -487,12 +528,8 @@ impl StorageAndNudgeRouter {
         );
         runtime_status.bare_cli_queue_full_drops_total =
             bare_cli_queue_full_drops.load(std::sync::atomic::Ordering::Relaxed);
-        report.runtime_status = Some(runtime_status);
-        let runtime_status = report
-            .runtime_status
-            .as_ref()
-            .expect("projection retains runtime status");
         report.herdr_queue_pump.last_tick_at = runtime_status.herdr_queue_last_tick_at;
+        report.runtime_status = Some(runtime_status);
         report.herdr_queue_pump.breaker = report.herdr_breaker.clone();
         project_counter_health(&mut report.observability, diagnostic_counters);
         append_counter_finding(&mut report.findings, diagnostic_counters);
@@ -537,54 +574,10 @@ impl StorageAndNudgeRouter {
             "heartbeats are available only through authenticated local HTTP adapters",
         )?;
         let runtime = self.service_runtime.clone();
+        let host = self.hooks.local_host.clone();
         let sink = self.member_state_transition_sink.clone();
         self.control_path_sync_bridge
-            .run(deadline, move || {
-                let next_state = match request.activity {
-                    atm_core::protocol::HeartbeatActivity::ActiveToolUse => {
-                        atm_core::protocol::RuntimeMemberState::Active
-                    }
-                    atm_core::protocol::HeartbeatActivity::Idle => {
-                        atm_core::protocol::RuntimeMemberState::Idle
-                    }
-                    atm_core::protocol::HeartbeatActivity::SessionEnded => {
-                        atm_core::protocol::RuntimeMemberState::Offline
-                    }
-                };
-                let update = atm_core::protocol::RosterRuntimeObservationUpdate::observed(
-                    request.member.clone(),
-                    next_state,
-                    atm_core::protocol::RuntimeObservationSource::Heartbeat,
-                    request.observed_at,
-                    Some(atm_core::protocol::RosterRuntimeIdentity {
-                        pid: request.pid,
-                        session_id: request.session_id.clone(),
-                    }),
-                );
-                let outcome = runtime
-                    .apply_roster_runtime_observations(&request.team, &[update])
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        atm_error::atm_agent_not_found(
-                            request.member.as_str(),
-                            request.team.as_str(),
-                        )
-                    })?;
-                let transition = (outcome.state_changed
-                    && outcome.current.state == atm_core::protocol::RuntimeMemberState::Idle)
-                    .then_some(outcome.previous_state);
-                let response = atm_core::protocol::TeamMemberHeartbeatResponse {
-                    team: request.team.clone(),
-                    member: request.member.clone(),
-                    pid: request.pid,
-                    pid_changed: outcome.pid_changed,
-                    state: outcome.current.state,
-                    last_active_at: outcome.current.last_active_at,
-                    session_id: outcome.current.session_id,
-                };
-                Ok((response, transition))
-            })
+            .run(deadline, move || apply_heartbeat(&runtime, host, request))
             .await
             .map(|(response, transition)| {
                 let member = atm_core::boundary::MemberKey::new(
@@ -819,33 +812,6 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
 }
 
 impl StorageAndNudgeRouter {
-    pub(crate) fn write_with_request_id(
-        &self,
-        request: atm_core::send::WriteRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
-        Box::pin(async move {
-            let Some(commands) = self.hooks.task_commands.clone() else {
-                return self
-                    .write_unhooked(request, ingress, deadline, request_id)
-                    .await;
-            };
-            match atm_core::boundary::TaskCommand::classify(ApiRequest::Write(Box::new(request))) {
-                Ok(command) => {
-                    self.call_task_command(&*commands, command, ingress, deadline, request_id)
-                        .await
-                }
-                Err(ApiRequest::Write(request)) => {
-                    self.write_unhooked(*request, ingress, deadline, request_id)
-                        .await
-                }
-                Err(_) => unreachable!("classify returns a write request unchanged"),
-            }
-        })
-    }
-
     /// The un-hooked write body: the single owner of the write path that
     /// `NormalTaskCommands` and an un-hooked router both call.
     pub(crate) fn write_unhooked(
@@ -987,11 +953,103 @@ pub(crate) fn compatibility_verdict(
     }
 }
 
+fn apply_heartbeat(
+    runtime: &LocalServiceRuntime,
+    host: Option<HostName>,
+    request: TeamMemberHeartbeatRequest,
+) -> Result<(TeamMemberHeartbeatResponse, Option<RuntimeMemberState>), Error> {
+    let report = request.report;
+    let (team, member) = heartbeat_caller(runtime, request.team, request.member, report.as_ref())?;
+    let load = || {
+        runtime
+            .roster_ephemeral_state(&team, &member)
+            .map(|entry| entry.runtime)
+            .ok_or_else(|| atm_error::atm_agent_not_found(member.as_str(), team.as_str()))
+    };
+    let prior_pid = load()?
+        .harness_sessions
+        .primary()
+        .and_then(|entry| entry.pid);
+    let has_report = report.is_some();
+    let accept_state = report.is_none_or(|report| {
+        let ending = request.activity == HeartbeatActivity::SessionEnded;
+        let outcome = runtime.report_harness_session(
+            &team,
+            &member,
+            session_register::runtime_record(
+                report,
+                host,
+                request.observed_at,
+                if ending {
+                    SessionState::Ended
+                } else {
+                    SessionState::Running
+                },
+                DirectDelivery::default(),
+            ),
+        );
+        outcome.is_some_and(|applied| applied.accepts_activity)
+    });
+    if has_report || request.observed_pid.is_some() {
+        runtime.observe_caller_pid(&team, &member, request.observed_pid, request.observed_at);
+    }
+    let mut current = load()?;
+    let mut transition = None;
+    if accept_state {
+        let state = match request.activity {
+            HeartbeatActivity::ActiveToolUse => RuntimeMemberState::Active,
+            HeartbeatActivity::Idle => RuntimeMemberState::Idle,
+            HeartbeatActivity::SessionEnded => RuntimeMemberState::Offline,
+        };
+        let update = RosterRuntimeObservationUpdate::observed(
+            member.clone(),
+            state,
+            RuntimeObservationSource::Heartbeat,
+            request.observed_at,
+        );
+        if let Some(outcome) = runtime
+            .apply_roster_runtime_observations(&team, &[update])
+            .pop()
+        {
+            transition = (outcome.state_changed && state == RuntimeMemberState::Idle)
+                .then_some(outcome.previous_state);
+            current = outcome.current;
+        }
+    }
+    Ok((
+        session_register::heartbeat_response(team, member, &current, prior_pid),
+        transition,
+    ))
+}
+
+fn validate_activity(
+    runtime: &LocalServiceRuntime,
+    observation: Option<&atm_core::caller_context::ActivityObservation>,
+) -> Result<(), Error> {
+    if let Some(observation) = observation {
+        let (team, member) = runtime
+            .resolve_roster_member_at_ingress(&observation.team, &observation.member, false)
+            .unwrap_or_else(|| (observation.team.clone(), observation.member.clone()));
+        if let Some(session) = &observation.session_id {
+            runtime.verify_session_owner(session, &team, &member)?;
+        }
+        runtime.observe_caller_pid(
+            &team,
+            &member,
+            observation.pid,
+            atm_core::types::IsoTimestamp::now(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use sc_error::Error;
     mod bd3_task_telemetry;
     mod self_task_assignment;
+    mod session_registration;
+    mod unregistered_send;
 
     use std::fs;
     use std::future::Future;
@@ -1553,7 +1611,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// The router's `with_local_host` value is the caller host every hook request
+    /// The router's configured local host is the caller host every hook request
     /// the filter sees carries, so the request's `caller.host` is the router's host.
     #[tokio::test]
     async fn local_host_is_stamped_into_the_hook_caller_host() {
@@ -1567,7 +1625,10 @@ pub(crate) mod tests {
             crate::hook_filter::ActiveHookSnapshot::load(store.clone()).expect("snapshot"),
         );
         let router = crate::hook_filter::test_support::install_filter(
-            fixture.router.clone().with_local_host(host.clone()),
+            fixture
+                .router
+                .clone()
+                .with_host_context(Some(host.clone()), "unknown".into()),
             snapshot,
             runner.clone(),
         );
@@ -1762,6 +1823,7 @@ pub(crate) mod tests {
             select(received_hook.clone()),
             home_dir.clone(),
             health.clone(),
+            shared_direct_peer_client().expect("shared direct peer client"),
         );
         Fixture {
             _temporary_root: temporary_root,
@@ -1904,6 +1966,7 @@ pub(crate) mod tests {
                     .iter()
                     .copied()
                     .map(|agent_name| RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
                         member_kind: RosterMemberKind::Permanent,
@@ -2287,6 +2350,7 @@ pub(crate) mod tests {
             }),
             fixture.home_dir.clone(),
             RuntimeHealth::default(),
+            shared_direct_peer_client().expect("shared direct peer client"),
         )
         .with_async_mailbox_runtime(Arc::new(mailbox_runtime));
         let endpoint_record = fixture
@@ -2729,6 +2793,7 @@ pub(crate) mod tests {
         event.task_id = task_id.map(|value| value.parse().expect("task id"));
         event.task_transition = Some(atm_core::boundary::TaskTransition::Ready);
         BuiltInPostSendDispatch {
+            direct: None,
             event,
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: "recipient".parse().expect("recipient"),
@@ -2817,6 +2882,7 @@ pub(crate) mod tests {
             graft: Arc::clone(&graft),
         };
         let tmux_dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event: hook_event(),
             target: PostSendBuiltInTarget::LocalSteer(LocalSteerTarget::Tmux(
                 LocalTmuxNudgeTarget {
@@ -2827,6 +2893,7 @@ pub(crate) mod tests {
             kind: NudgeKind::Steer,
         };
         let graft_dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event: hook_event(),
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: "recipient".parse().expect("recipient"),
@@ -2906,16 +2973,37 @@ pub(crate) mod tests {
         );
     }
 
+    async fn dispatch_heartbeat(
+        router: &StorageAndNudgeRouter,
+        heartbeat: TeamMemberHeartbeatRequest,
+    ) -> ResponseEnvelope {
+        router
+            .dispatch(
+                ApiRequest::Heartbeat(heartbeat),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .unwrap()
+            .into_inner()
+    }
+
     #[tokio::test]
     async fn authenticated_heartbeat_is_retained_without_affecting_runtime_readiness() {
         let fixture = fixture(true, None, None);
-        let first = TeamMemberHeartbeatRequest {
-            team: "test-team".parse().expect("team"),
-            member: "recipient".parse().expect("agent"),
-            pid: 41,
-            observed_at: atm_core::types::IsoTimestamp::now(),
+        let mut first = TeamMemberHeartbeatRequest {
+            observed_pid: None,
+            report: Some(atm_core::protocol::HarnessHookReport {
+                pid: Some(41),
+                session_id: atm_core::types::SessionId::new("fixture-session").unwrap(),
+                harness: atm_core::boundary::RosterHarness::CodexCli,
+                launch: atm_core::protocol::LaunchKind::App,
+                product: None,
+            }),
+            team: Some("test-team".parse().expect("team")),
+            member: Some("recipient".parse().expect("agent")),
+            observed_at: "2026-01-01T00:00:00Z".parse().unwrap(),
             activity: HeartbeatActivity::ActiveToolUse,
-            session_id: None,
         };
         let first_response = fixture
             .router
@@ -2931,30 +3019,34 @@ pub(crate) mod tests {
         assert!(matches!(
             first_response.into_inner(),
             ResponseEnvelope::Heartbeat(response)
-                if !response.pid_changed
+                if response.pid == 41 && !response.pid_changed
                     && response.state == atm_core::protocol::RuntimeMemberState::Active
         ));
 
-        let second = TeamMemberHeartbeatRequest {
-            pid: 42,
-            activity: HeartbeatActivity::SessionEnded,
-            ..first
-        };
-        let second_response = fixture
-            .router
-            .dispatch(
-                ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(second)),
-                atm_core::AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
-            )
-            .await
-            .expect("second authorized heartbeat");
-        assert!(matches!(
-            second_response.into_inner(),
-            ResponseEnvelope::Heartbeat(response)
-                if response.pid_changed
-                    && response.state == atm_core::protocol::RuntimeMemberState::Offline
-        ));
+        first.report.as_mut().unwrap().pid = Some(42);
+        let resumed = dispatch_heartbeat(
+            &fixture.router,
+            TeamMemberHeartbeatRequest {
+                observed_pid: None,
+                observed_at: "2026-01-01T00:00:01Z".parse().unwrap(),
+                ..first.clone()
+            },
+        )
+        .await;
+        assert!(matches!(resumed, ResponseEnvelope::Heartbeat(response)
+            if response.pid == 42 && response.pid_changed && response.state == atm_core::protocol::RuntimeMemberState::Active));
+        let ended = dispatch_heartbeat(
+            &fixture.router,
+            TeamMemberHeartbeatRequest {
+                observed_pid: None,
+                activity: HeartbeatActivity::SessionEnded,
+                observed_at: "2026-01-01T00:00:02Z".parse().unwrap(),
+                ..first
+            },
+        )
+        .await;
+        assert!(matches!(ended, ResponseEnvelope::Heartbeat(response)
+            if response.pid == 42 && response.state == atm_core::protocol::RuntimeMemberState::Offline));
         // Health remains listener-owned. A member becoming offline does not
         // make a process that is still serving local adapters become NotReady.
         assert_eq!(
@@ -2973,12 +3065,13 @@ pub(crate) mod tests {
             .parse()
             .expect("deterministic fixed timestamp, not wall-clock `now()`");
         let request = TeamMemberHeartbeatRequest {
-            team: "test-team".parse().expect("team"),
-            member: "recipient".parse().expect("agent"),
-            pid: 7,
+            observed_pid: None,
+            report: None,
+            team: Some("test-team".parse().expect("team")),
+            member: Some("recipient".parse().expect("agent")),
+
             observed_at,
             activity: HeartbeatActivity::ActiveToolUse,
-            session_id: None,
         };
         fixture
             .router
@@ -3011,12 +3104,13 @@ pub(crate) mod tests {
         );
 
         let idle_request = TeamMemberHeartbeatRequest {
-            team: "test-team".parse().expect("team"),
-            member: "recipient".parse().expect("agent"),
-            pid: 7,
+            observed_pid: None,
+            report: None,
+            team: Some("test-team".parse().expect("team")),
+            member: Some("recipient".parse().expect("agent")),
+
             observed_at,
             activity: HeartbeatActivity::Idle,
-            session_id: None,
         };
         fixture
             .router
@@ -3220,6 +3314,7 @@ pub(crate) mod tests {
                 members: ["recipient", "sender"]
                     .into_iter()
                     .map(|agent_name| RosterEntry {
+                        harness_session: None,
                         team_name: team.clone(),
                         agent_name: agent_name.parse().expect("agent"),
                         member_kind: RosterMemberKind::Permanent,
@@ -4509,7 +4604,7 @@ pub(crate) mod tests {
         let fixture = fixture(true, None, None);
         let app = canonical_api_router(
             Arc::new(fixture.router.clone()),
-            AuthenticatedConnector::local(),
+            AuthenticatedConnector::Local,
             RuntimeLimits::new(
                 std::num::NonZeroUsize::new(4096).expect("non-zero body limit"),
                 std::num::NonZeroUsize::new(4).expect("non-zero request limit"),
@@ -4857,7 +4952,7 @@ pub(crate) mod tests {
     async fn axum_route_persists_before_emitting_one_received_hook() {
         let fixture = fixture(true, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let location = response
             .headers()
@@ -4910,7 +5005,7 @@ pub(crate) mod tests {
         let fixture = route_task_commands(fixture(true, None, None), through);
         let write = task_write_request(&fixture, "BB6-STEER");
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         let handoffs = prompt_handoffs(&fixture, "BB6-STEER").await;
@@ -4931,7 +5026,7 @@ pub(crate) mod tests {
         let fixture = fixture(true, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(
@@ -5184,7 +5279,7 @@ pub(crate) mod tests {
             .with_origin_metadata(message_id, timestamp)
             .with_nudge_mode(NudgeMode::Deferred);
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let emitted_count = fixture
             .received_hook
@@ -5225,7 +5320,7 @@ pub(crate) mod tests {
         .expect("deferred marker is claimable");
         assert_eq!(first_claim.msg, message_id);
 
-        let duplicate = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let duplicate = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(duplicate.status(), StatusCode::CREATED);
         let second_claim = tokio::task::spawn_blocking({
             let store = fixture.pending_nudge_store.clone();
@@ -5259,7 +5354,7 @@ pub(crate) mod tests {
             .with_origin_metadata(message_id, atm_core::types::IsoTimestamp::now())
             .with_nudge_mode(NudgeMode::Deferred);
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
             fixture
@@ -5301,7 +5396,7 @@ pub(crate) mod tests {
             .with_origin_metadata(message_id, atm_core::types::IsoTimestamp::now())
             .with_nudge_mode(NudgeMode::Deferred);
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
             fixture
@@ -5338,7 +5433,7 @@ pub(crate) mod tests {
             },
         );
         let write = template_write_request(&fixture, body);
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), usize::MAX)
@@ -5398,7 +5493,7 @@ pub(crate) mod tests {
             });
 
         let write = template_write_request(&fixture, body);
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         let status = response.status();
         let error = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6047,10 +6142,7 @@ pub(crate) mod tests {
             .router
             .clone()
             .with_direct_peer_port(different_port(remote_port))
-            .with_peer_port_resolver(local.peer_port_resolver.clone())
-            .with_shared_direct_peer_client(
-                shared_direct_peer_client().expect("shared direct peer client"),
-            );
+            .with_peer_port_resolver(local.peer_port_resolver.clone());
         let mut outbound = write_request(local.home_dir.clone(), local.current_dir.clone());
         outbound.to = Some(
             "recipient@test-team.127.0.0.1"
@@ -6258,10 +6350,7 @@ pub(crate) mod tests {
             .router
             .clone()
             .with_direct_peer_port(different_port(remote_port))
-            .with_peer_port_resolver(local.peer_port_resolver.clone())
-            .with_shared_direct_peer_client(
-                shared_direct_peer_client().expect("shared direct peer client"),
-            );
+            .with_peer_port_resolver(local.peer_port_resolver.clone());
         let local_runtime = HttpRuntimeBuilder::new(
             direct_peer_runtime_config(&local, crate::DirectPeerTcpConfig::ephemeral_for_test()),
             Arc::new(local.router.clone()),
@@ -6689,7 +6778,7 @@ pub(crate) mod tests {
     async fn axum_route_rejected_write_emits_no_hook_and_persists_no_message() {
         let fixture = fixture(false, None, None);
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6728,7 +6817,7 @@ pub(crate) mod tests {
         install_sqlite_message_write_failure(&fixture.database_path)
             .expect("install deterministic SQLite storage failure");
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         // The deterministic SQLite trigger is a constraint rejection, which
         // the shared ADR-032 mapper exposes as a client error.  The contract
         // under test here is that any failed durable admission emits no hook
@@ -6770,12 +6859,14 @@ pub(crate) mod tests {
         // This test isolates idempotency. An unqualified mailbox target
         // avoids exercising AO2.3's separate daemon-owned remote delivery.
 
-        let origin = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let origin = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(origin.status(), StatusCode::CREATED);
         let receipt = post_write(
             router(
                 &fixture,
-                AuthenticatedConnector::peer("localhost".parse().expect("source host")),
+                AuthenticatedConnector::Peer {
+                    source_host: "localhost".parse().expect("source host"),
+                },
             ),
             &write,
         )
@@ -6804,7 +6895,7 @@ pub(crate) mod tests {
             None,
         );
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6851,7 +6942,7 @@ pub(crate) mod tests {
         );
         let write = task_write_request(&fixture, "BB6-FAILED-STEER");
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(
@@ -6872,7 +6963,7 @@ pub(crate) mod tests {
     async fn axum_route_without_a_selected_receiver_hook_keeps_durable_success() {
         let fixture = fixture_with_selector(true, None, None, |_| Arc::new(NoReceivedHookSelector));
         let write = write_request(fixture.home_dir.clone(), fixture.current_dir.clone());
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -6938,7 +7029,7 @@ pub(crate) mod tests {
         )
         .expect("write request");
 
-        let response = post_write(router(&fixture, AuthenticatedConnector::local()), &write).await;
+        let response = post_write(router(&fixture, AuthenticatedConnector::Local), &write).await;
         assert_eq!(response.status(), StatusCode::CREATED);
 
         let daemon_copy = fixture
@@ -6963,7 +7054,7 @@ pub(crate) mod tests {
         let response = post_write(
             router_with_timeout(
                 &fixture,
-                AuthenticatedConnector::local(),
+                AuthenticatedConnector::Local,
                 Duration::from_secs(1),
             ),
             &write,
@@ -7003,6 +7094,7 @@ pub(crate) mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let fixture = fixture(true, None, Some(Arc::clone(&cancelled)));
         let dispatch = BuiltInPostSendDispatch {
+            direct: None,
             event: hook_event(),
             target: PostSendBuiltInTarget::Graft(GraftNudgeTarget {
                 recipient: "recipient".parse().expect("recipient"),

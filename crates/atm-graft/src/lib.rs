@@ -423,9 +423,8 @@ impl GraftClient {
         &self,
         request: SendRequest,
     ) -> Result<WriteOutcome, sc_error::Error> {
-        let transport =
-            atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
-        match Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))
+        let transport = &self.async_transport;
+        match Self::execute_transport_request(transport, RequestEnvelope::Write(Box::new(request)))
             .await?
         {
             ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) => {
@@ -530,9 +529,8 @@ impl GraftReceiverLeaseClient for GraftClient {
 #[async_trait::async_trait]
 impl AtmGraftClient for GraftClient {
     async fn send_message(&self, request: SendRequest) -> Result<SendOutcome, sc_error::Error> {
-        let transport =
-            atm_http_runtime::selected_write_transport(&request, &self.async_transport)?;
-        match Self::execute_transport_request(&transport, RequestEnvelope::Write(Box::new(request)))
+        let transport = &self.async_transport;
+        match Self::execute_transport_request(transport, RequestEnvelope::Write(Box::new(request)))
             .await?
         {
             ResponseEnvelope::Send(SendResponseEnvelope::Sent(outcome)) => Ok(outcome),

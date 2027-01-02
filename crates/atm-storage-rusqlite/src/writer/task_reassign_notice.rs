@@ -5,7 +5,6 @@ use atm_storage::{AgentName, AtmMessageId, TaskId};
 use sc_error::Error;
 
 use super::ops::insert_message_canonical;
-use super::stmt_cache::WriterStatementCache;
 use crate::shared_db::{SharedDbTarget, SqliteConnection};
 
 pub(super) fn insert_reassign_notice(
@@ -13,7 +12,6 @@ pub(super) fn insert_reassign_notice(
     task_id: &TaskId,
     old_assignee: AgentName,
     connection: &SqliteConnection,
-    cache: &mut WriterStatementCache,
     target: &SharedDbTarget,
 ) -> Result<Message, Error> {
     let (message_id, timestamp) = AtmMessageId::new_with_timestamp();
@@ -42,7 +40,7 @@ pub(super) fn insert_reassign_notice(
         message_key: MessageKey::from(message_id),
         envelope,
     };
-    if !insert_message_canonical(&notice, connection, cache, target)? {
+    if !insert_message_canonical(&notice, connection, target)? {
         return Err(atm_error::atm_mailbox_write_failed(
             "fresh task reassignment notice collided with an existing message key",
         ));
