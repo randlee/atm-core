@@ -86,6 +86,10 @@ pub struct HerdrQueueWakePump {
     #[cfg(test)]
     last_stats: Arc<Mutex<HerdrQueueWakeStats>>,
     release_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(feature = "test-support")]
+    release_test_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(feature = "test-support")]
+    drain_test_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) blocking_bridge: BoundedBlockingBridge,
     pub(crate) task_telemetry: atm_runtime::TaskTelemetryRuntime,
     #[cfg(test)]
@@ -119,6 +123,10 @@ impl HerdrQueueWakePump {
             #[cfg(test)]
             last_stats: Arc::new(Mutex::new(HerdrQueueWakeStats::default())),
             release_handles: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(feature = "test-support")]
+            release_test_hook: None,
+            #[cfg(feature = "test-support")]
+            drain_test_hook: None,
             blocking_bridge: BoundedBlockingBridge::new(
                 NonZeroUsize::new(HERDR_MAX_PROMPTS_PER_TICK)
                     .expect("Herdr blocking capacity is non-zero"),
@@ -152,6 +160,19 @@ impl HerdrQueueWakePump {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> IsoTimestamp + Send + Sync>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Installs controlled release and final-drain signals for integration tests.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_release_test_hooks(
+        mut self,
+        release: Arc<dyn Fn() + Send + Sync>,
+        drain: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.release_test_hook = Some(release);
+        self.drain_test_hook = Some(drain);
         self
     }
 
@@ -974,6 +995,20 @@ fn log_herdr_list_failure(session: &Option<HerdrSession>, error: &atm_herdr::Her
 impl crate::RuntimeMaintenance for HerdrQueueWakePump {
     fn start(&self, shutdown: watch::Receiver<()>) -> JoinHandle<()> {
         Arc::new(self.clone()).start(shutdown)
+    }
+
+    fn drain(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        #[cfg(feature = "test-support")]
+        if let Some(hook) = &self.drain_test_hook {
+            hook();
+        }
+        Box::pin(self.await_release_handles(RequestDeadline::after_at(
+            deadline.into_std(),
+            Duration::ZERO,
+        )))
     }
 }
 

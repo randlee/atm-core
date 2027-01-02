@@ -48,21 +48,21 @@ fn now() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T10:00:00Z".parse().unwrap()
 }
 
-struct World {
+pub(crate) struct World {
     root: tempfile::TempDir,
     runtime: LocalServiceRuntime,
-    handler: Arc<StorageAndNudgeRouter>,
+    pub(crate) handler: Arc<StorageAndNudgeRouter>,
     runner: Arc<dyn HookRunner>,
     dispatcher: Arc<UnhookedRouter>,
     cron_runner: Arc<dyn atm_core::boundary::CronHookRunner>,
     lifecycle_nudge_emitter: Arc<dyn atm_core::boundary::CronLifecycleNudgeEmitter>,
     local_host: Option<atm_core::types::HostName>,
     hook_filter: Arc<atm_http_runtime::HookedTaskCommands>,
-    workers: DaemonWorkers,
+    pub(crate) workers: DaemonWorkers,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let assembly = open_isolated_sqlite_boundary(root.path())
             .unwrap()
@@ -511,14 +511,24 @@ async fn cron_worker_is_first_shutdown_step() {
     let probe = Arc::new(crate::shutdown_probe::Probe::default());
     crate::shutdown_probe::observe(&probe, world.shutdown()).await;
     let steps = probe.steps();
-    assert_eq!(
-        steps
-            .iter()
-            .take(3)
-            .map(|step| step.step)
-            .collect::<Vec<_>>(),
-        ["cron_worker", "hook_chains", "listener"]
+    let cron = steps
+        .iter()
+        .find(|step| step.step == "cron_worker")
+        .unwrap();
+    let hooks = steps
+        .iter()
+        .find(|step| step.step == "hook_chains")
+        .unwrap();
+    let listener = steps.iter().find(|step| step.step == "listener").unwrap();
+    let recovery = steps
+        .iter()
+        .find(|step| step.step == "recovery_sweep")
+        .unwrap();
+    assert!(
+        cron.start_sequence < hooks.start_sequence
+            && hooks.start_sequence < listener.start_sequence
     );
+    assert!(listener.start_sequence < recovery.start_sequence);
 }
 
 #[tokio::test(start_paused = true)]

@@ -23,6 +23,8 @@ pub(crate) struct ReleasePendingOnDrop {
     release_streaks: Arc<Mutex<HashMap<MemberKey, u32>>>,
     release_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
     blocking_bridge: BoundedBlockingBridge,
+    #[cfg(feature = "test-support")]
+    release_test_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     release_test_gate: Option<Arc<crate::herdr_queue_wake_test_gates::BlockingGate>>,
     #[cfg(test)]
@@ -59,6 +61,8 @@ impl ReleasePendingOnDrop {
             release_streaks,
             release_handles,
             blocking_bridge,
+            #[cfg(feature = "test-support")]
+            release_test_hook: None,
             #[cfg(test)]
             release_test_gate: None,
             #[cfg(test)]
@@ -66,6 +70,11 @@ impl ReleasePendingOnDrop {
             service_runtime,
             armed: true,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn set_release_test_hook(&mut self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.release_test_hook = hook;
     }
 
     #[cfg(test)]
@@ -192,7 +201,13 @@ impl ReleasePendingOnDrop {
         let signal_gate = test_gate.clone();
         #[cfg(test)]
         let test_deadline = self.release_test_deadline;
+        #[cfg(feature = "test-support")]
+        let release_test_hook = self.release_test_hook.clone();
         let release = move || {
+            #[cfg(feature = "test-support")]
+            if let Some(hook) = release_test_hook {
+                hook();
+            }
             #[cfg(test)]
             if let Some(gate) = test_gate {
                 gate.enter_and_wait();
@@ -232,12 +247,7 @@ impl ReleasePendingOnDrop {
                     );
                 }
             });
-            let mut release_handles = self
-                .release_handles
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            release_handles.retain(|handle| !handle.is_finished());
-            release_handles.push(release_handle);
+            self.track_release(release_handle);
         } else {
             if let Err(error) = release() {
                 tracing::warn!(
@@ -250,6 +260,15 @@ impl ReleasePendingOnDrop {
                 );
             }
         }
+    }
+
+    fn track_release(&self, handle: JoinHandle<()>) {
+        let mut handles = self
+            .release_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        handles.retain(|handle| !handle.is_finished());
+        handles.push(handle);
     }
 
     pub(crate) fn disarm(&mut self) {

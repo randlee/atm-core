@@ -100,7 +100,6 @@ fn compose_queue_workers<F>(
 ) -> (
     Arc<dyn atm_core::boundary::MessageReceivedHookSelector>,
     Arc<dyn atm_core::boundary::CronLifecycleNudgeEmitter>,
-    queue_drain::RecoverySweepHandle,
 )
 where
     F: FnOnce(
@@ -116,13 +115,26 @@ where
         runtime_health.clone(),
         bare_cli,
     );
-    let recovery_sweep =
-        queue_drain::spawn_recovery_sweep(runtime, transports.selector.clone(), runtime_health);
-    (
-        transports.selector,
-        transports.lifecycle_nudge_emitter,
-        recovery_sweep,
-    )
+    (transports.selector, transports.lifecycle_nudge_emitter)
+}
+
+fn spawn_queue_workers(
+    runtime: &atm_core::LocalServiceRuntime,
+    pump: &Arc<HerdrQueueWakePump>,
+    health: &RuntimeHealth,
+) -> (
+    queue_drain::RecoverySweepHandle,
+    Arc<dyn atm_http_runtime::MemberStateTransitionSink>,
+) {
+    let sweep =
+        queue_drain::spawn_recovery_sweep(runtime.clone(), Arc::clone(pump), health.clone());
+    let sink = queue_drain::transition_sink(
+        runtime.clone(),
+        Arc::clone(pump),
+        health.clone(),
+        sweep.transition_tracker(),
+    );
+    (sweep, sink)
 }
 
 struct HerdrBreakerDoctorAdapter {
@@ -264,18 +276,12 @@ pub(crate) fn build_replacement_handler(
     } = config;
     let herdr_process = resolve_herdr_process(&mut assembly, herdr_process, herdr_config.client);
     let queue_wake_process = Arc::clone(&herdr_process);
-    let (selector, lifecycle_nudge_emitter, recovery_sweep) = compose_queue_workers(
+    let (selector, lifecycle_nudge_emitter) = compose_queue_workers(
         assembly.service_runtime.clone(),
         selector_factory,
         herdr_process,
         runtime_health.clone(),
         bare_cli.clone(),
-    );
-    let transition_sink = queue_drain::transition_sink(
-        assembly.service_runtime.clone(),
-        Arc::clone(&selector),
-        runtime_health.clone(),
-        recovery_sweep.transition_tracker(),
     );
     let queue_wake_pump = build_queue_wake_pump(
         &assembly,
@@ -284,6 +290,8 @@ pub(crate) fn build_replacement_handler(
         queue_wake_process,
         daemon_home.clone(),
     )?;
+    let (recovery_sweep, transition_sink) =
+        spawn_queue_workers(&assembly.service_runtime, &queue_wake_pump, &runtime_health);
     let composed = compose_storage_router(
         assembly,
         daemon_home,
