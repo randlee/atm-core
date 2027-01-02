@@ -1,0 +1,8 @@
+prompt: /opt/testbed/prompts/atm-team/AT11-prompt-handoffs.md (agent=claude-code model=sonnet timeout=900s)
+The report is written and all three steps passed. One judgement call in case 2 could change the result:
+
+- **Case 2 "reminded" entry:** with the reminder disabled, there was no `task_reminder` handoff after more than 120 seconds. However, `events[]` has one `reminded` entry with the same timestamp as `task_ready`, and `atm task list` showed `reminder_count: 1`. I read this as the ready notification, since case 1 showed the same pattern. If any `reminded` event counts as a reminder, case 2 fails. The report says this too.
+- **Versions:** `atm` is 1.7.6. The CLI output I saw gave no version for `hermes_atm` or `atm_graft`, and the report says so.
+
+SMOKE-REPORT-WRITTEN /opt/testbed/results/prompt-AT11.json
+VERDICT AT11: pass (/opt/testbed/results/prompt-AT11.json)

@@ -1,0 +1,13 @@
+ATM TEST REPORT
+skill: atm-hermes-ready
+fixture: hermes-testbed
+agent: tester@testbed  tools: cli
+atm: client 1.7.6 daemon 1.7.6
+result: PASS   (5/5 steps)
+steps:
+  0 PASS Start line — 01MBBSBQ0Z134VP07WC7HM0Z5Q
+  1 PASS Roster — hermes listed in testbed roster; missing: none
+  2 PASS Receivers registered — hermes: last_seen_at 2027-01-02T18:07:31.554782416Z; last_seen_age_seconds 0 (under 600)
+  3 PASS Ping — hermes message_id 01MBBSBRNPDK3MB76NSCBKV5KW; requires_ack true
+  4 PASS Pong — hermes count 1 on first poll (~10 s after ping); reply text "ready"; reply message_id 01MBBSBVXGDPFNHHBNM4VFDJRW
+elapsed: ~25s (approximate; not timed precisely)

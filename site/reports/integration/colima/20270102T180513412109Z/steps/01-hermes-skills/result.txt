@@ -1,0 +1,14 @@
+PASS  skills reported 7/7, PASS 7/7 (7 report messages); herdr doctor ok: yes
+atm:    1.7.6 (prerelease/v1.7.6 @ eeebd0283, prerelease-archive run 53286238826, wheels from release assets)
+hermes: randlee/hermes-agent v1.1.3-atm @ f91b1244c799b0e7487c03afc0c9b0e0d2d3e8cf (hermes-agent 1.0.6)
+hermes Hermes Agent vunknown (2026.9.24) | atm-daemon 1.7.6 | herdr 0.8.2
+herdr transport: socket ({'kind': 'ok', 'version': '0.8.2', 'protocol': 20}) (atm doctor --json .herdr.endpoints[].transport; bringup writes [herdr] transport="socket" to /root/.atm.toml)
+skill: atm-setup-environment agent: tester@testbed  tools: cli result: PASS   (5/5 steps) 
+skill: atm-setup-environment agent: hermes@testbed  tools: native+cli result: PASS   (5/5 steps) 
+skill: atm-smoke agent: hermes@testbed  tools: native+cli result: PASS   (9/9 steps) 
+skill: atm-smoke agent: tester@testbed  tools: cli result: PASS   (9/9 steps) 
+skill: atm-hermes-ready agent: tester@testbed  tools: cli result: PASS   (5/5 steps) 
+skill: atm-nudge-roundtrip agent: hermes@testbed  tools: native+cli result: PASS   (5/5 steps) 
+skill: atm-nudge-roundtrip agent: tester@testbed  tools: cli result: PASS   (3/3 steps) 
+reports and logs: /Users/randlee/github/atm-hermes-testbed-worktrees/fix-graft-wheel-tag-order/.cache/results/20270102T180513Z
+the fixture is still running: docker exec hermes-testbed ... ; ./teardown.sh when done

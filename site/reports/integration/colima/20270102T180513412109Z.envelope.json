@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "report_type": "integration",
+  "generated_at": "2027-01-02T18:18:10Z",
+  "host_label": "hermes-testbed",
+  "report_html": "integration/colima/20270102T180513412109Z/index.html",
+  "procedure": "colima-integration",
+  "status": "PASS",
+  "source_revision": "417aff2caca87d8bfa069b4c230f0a6e1db446c9"
+}

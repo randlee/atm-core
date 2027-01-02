@@ -1,0 +1,15 @@
+{
+  "schema": "prompt-report-1",
+  "test_id": "AT9-task-start",
+  "agent": "claude-code",
+  "steps": [
+    {"name": "started-line-at-write-time", "status": "pass", "detail": "ATM_IDENTITY=fx-at9-beta ATM_TEAM=fx-at9 atm task start at9-c1-1798913317 --json -> {\"message_id\": \"01MBBSDPY3HNR4CNZ6TTY33DG9\", \"task_id\": \"at9-c1-1798913317\", \"summary\": \"started at9-c1-1798913317\"}. Before alpha read it, ATM_IDENTITY=fx-at9-alpha ATM_TEAM=fx-at9 atm list --unread --json -> {\"message_id\": \"01MBBSDPY3HNR4CNZ6TTY33DG9\", \"summary\": \"started at9-c1-1798913317\", \"from\": \"fx-at9-beta\", \"read\": false, \"task_id\": \"at9-c1-1798913317\"}. atm task events at9-c1-1798913317 --json -> {\"event\": \"started\", \"from_state\": \"assigned\", \"to_state\": \"active\", \"message_id\": \"01MBBSDPY3HNR4CNZ6TTY33DG9\"}, handoffs {\"agent\": \"fx-at9-alpha\", \"kind\": \"task_started\"}. Then atm read --message-id 01MBBSDPY3HNR4CNZ6TTY33DG9 --json -> {\"text\": \"started at9-c1-1798913317\", \"taskId\": \"at9-c1-1798913317\", \"taskOp\": {\"op\": \"start\"}}"},
+    {"name": "out-of-order-start-reorders-queue", "status": "pass", "detail": "As beta, atm task list --json before: [{\"task_id\": \"at9-c2a-1798913324\", \"state\": \"assigned\", \"position\": 1}, {\"task_id\": \"at9-c2b-1798913324\", \"state\": \"assigned\", \"position\": 2}]. atm task start at9-c2b-1798913324 --json -> {\"outcome\": \"sent\", \"summary\": \"started at9-c2b-1798913324\"}. atm task list --json after: [{\"task_id\": \"at9-c2b-1798913324\", \"state\": \"active\", \"position\": 1}, {\"task_id\": \"at9-c2a-1798913324\", \"state\": \"assigned\", \"position\": 2}]. atm task events at9-c2b-1798913324 --json -> {\"event\": \"started\", \"from_state\": \"assigned\", \"to_state\": \"active\"}"},
+    {"name": "unstarted-task-keeps-reminding", "status": "pass", "detail": "atm task events at9-c3-1798913327 --json (polled every 5s; second reminder seen at t=133s of 150s) -> handoffs: {\"agent\": \"fx-at9-beta\", \"at\": \"2027-01-02T18:09:51.474778448Z\", \"attempt\": 1, \"kind\": \"task_reminder\", \"task_id\": \"at9-c3-1798913327\", \"trigger\": \"task_pass\"} and {\"agent\": \"fx-at9-beta\", \"at\": \"2027-01-02T18:10:56.474395208Z\", \"attempt\": 2, \"kind\": \"task_reminder\", \"task_id\": \"at9-c3-1798913327\", \"trigger\": \"task_pass\"}. atm task list --all --json -> {\"task_id\": \"at9-c3-1798913327\", \"state\": \"assigned\", \"reminder_count\": 3}"},
+    {"name": "cleanup", "status": "pass", "detail": "atm task close: at9-c1-1798913317 completed, at9-c2b-1798913324 completed, at9-c2a-1798913324 cancelled, at9-c3-1798913327 cancelled; each returned {\"action\": \"send\", \"outcome\": \"sent\"} (close rc=0 for c1, c2, c3). Final atm task list --all --json -> []"}
+  ],
+  "verdict": "pass",
+  "atm_versions": {"atm": "1.7.6", "hermes_atm": "unavailable (not reported by the ATM CLI)", "atm_graft": "unavailable (atm doctor --json graft_receivers.receivers is [])"},
+  "started_at": "2027-01-02T18:08:30Z",
+  "finished_at": "2027-01-02T18:11:15Z"
+}
