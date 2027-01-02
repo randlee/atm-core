@@ -94,7 +94,6 @@ mod tests {
             team: "local-team".parse().expect("team"),
             member: "local-agent".parse().expect("agent"),
             session_id: Some(SessionId::new("session-17").expect("session")),
-            pid: Some(17),
         };
         let write = WriteRequest::new(
             PathBuf::from("/tmp"),
@@ -117,8 +116,8 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(write.with_activity_observation(Some(observation.clone())))
-                .expect("json")["activity_observation"]["pid"],
-            17
+                .expect("json")["activity_observation"]["session_id"],
+            "session-17"
         );
         let query = ReadQuery::from_filters(
             PathBuf::from("/tmp"),
@@ -150,7 +149,6 @@ mod tests {
             team: "local-team".parse().expect("team"),
             member: "local-agent".parse().expect("agent"),
             session_id: Some(SessionId::new("session-17").expect("session")),
-            pid: Some(17),
         };
         let temp_dir = std::env::temp_dir();
         let request = AckRequest {

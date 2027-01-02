@@ -93,7 +93,7 @@ mod task_commands;
 mod template_composer;
 
 pub use crate::hook::HookTarget;
-pub use atm_storage::contract::{HarnessSessionRegistration, claude_socket_pid};
+pub use atm_storage::contract::AppSessionBinding;
 pub use atm_storage::request_budget::{
     CRON_TIMEOUT_MAX_MS, HOOK_ACTION_RESERVE_MS, HOOK_TIMEOUT_MAX_MS, SERVER_REQUEST_BUDGET,
 };
@@ -289,6 +289,7 @@ pub enum PostSendBuiltInTarget {
 pub enum DirectSessionTarget {
     ClaudeSocket {
         socket_path: std::path::PathBuf,
+        pid: Option<u32>,
     },
     CodexQueue {
         thread: atm_storage::contract::CodexThreadId,

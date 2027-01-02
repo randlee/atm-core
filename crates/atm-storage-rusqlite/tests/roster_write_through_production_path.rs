@@ -11,8 +11,7 @@ use std::sync::Arc;
 
 use atm_storage::StorageFactory;
 use atm_storage::contract::{
-    AgentType, CodexThreadId, HarnessSessionRegistration, RosterHarness, RosterMember,
-    RosterMemberKind, RosterSnapshot,
+    AgentType, AppSessionBinding, RosterHarness, RosterMember, RosterMemberKind, RosterSnapshot,
 };
 use atm_storage::types::{AgentName, TeamName};
 use atm_storage_rusqlite::{SqliteStorageBackend, SqliteStorageFactory};
@@ -159,13 +158,14 @@ fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
     let entry = member(TEST_TEAM, TEST_AGENT);
     let team = &entry.team_name;
     let agent = &entry.agent_name;
-    let registration = HarnessSessionRegistration::CodexCli {
-        thread: CodexThreadId::parse("01234567-89ab-cdef-0123-456789ABCDEF").expect("thread"),
-        registered_at: "2026-12-31T00:00:00Z".parse().expect("registration time"),
+    let registration = AppSessionBinding {
+        harness: RosterHarness::CodexCli,
+        session_id: atm_storage::types::SessionId::new("01234567-89ab-cdef-0123-456789abcdef")
+            .unwrap(),
     };
     assert!(
         !store
-            .set_harness_session(team, agent, Some(registration.clone()))
+            .set_app_session_binding(team, agent, Some(registration.clone()))
             .expect("missing member")
     );
     store
@@ -176,7 +176,7 @@ fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
         .expect("snapshot before registration");
     assert!(
         store
-            .set_harness_session(team, agent, Some(registration.clone()))
+            .set_app_session_binding(team, agent, Some(registration.clone()))
             .expect("register")
     );
     assert_eq!(
@@ -207,7 +207,7 @@ fn registration_survives_saving_a_stale_roster_and_can_be_cleared() {
 
     assert!(
         store
-            .set_harness_session(team, agent, None)
+            .set_app_session_binding(team, agent, None)
             .expect("clear registration")
     );
     assert!(

@@ -31,6 +31,48 @@ use atm_runtime_test_support::{
 
 use crate::observability::CliObservability;
 
+pub(crate) async fn resolve_registered_cli_caller() -> anyhow::Result<()> {
+    use atm_core::caller_context as caller;
+    if caller::read_cli_identity_from_env()?.is_some() {
+        return Ok(());
+    }
+    let Some(session_id) = caller::harness_session_from_env() else {
+        return Ok(());
+    };
+    let endpoint = resolve_daemon_local_ipc_endpoint()?;
+    let client =
+        atm_http_runtime::preferred_local_client(endpoint.as_ref(), SAME_HOST_REQUEST_DEADLINE)?;
+    match client
+        .execute(ApiRequest::new(RequestEnvelope::SessionResolve(session_id)))
+        .await?
+        .into_inner()
+    {
+        ResponseEnvelope::SessionResolve(binding) => {
+            let binding =
+                validate_registered_team(binding, caller::read_cli_team_from_env()?.as_ref())?;
+            caller::install_registered_cli_caller(binding)?
+        }
+        ResponseEnvelope::Error(error) => return Err(error.into()),
+        other => return Err(unexpected_response("session resolution", &other).into()),
+    }
+    Ok(())
+}
+
+fn validate_registered_team(
+    binding: atm_core::protocol::SessionResolveResponse,
+    ambient_team: Option<&atm_core::types::TeamName>,
+) -> Result<atm_core::protocol::SessionResolveResponse, sc_error::Error> {
+    if let Some(team) = ambient_team
+        && team != &binding.team
+    {
+        return Err(atm_error::atm_identity_conflict(format!(
+            "ATM_TEAM {team} conflicts with registered session owner {}@{}",
+            binding.member, binding.team
+        )));
+    }
+    Ok(binding)
+}
+
 #[cfg(not(test))]
 static INSTALL_RETAINED_RUNTIME_FACTORY: Once = Once::new();
 
@@ -511,6 +553,25 @@ pub(crate) mod tests {
     use std::io::Write;
     use std::sync::Arc;
     use std::sync::Mutex;
+
+    #[test]
+    fn registered_session_requires_ambient_team_to_match() {
+        let binding = atm_core::protocol::SessionResolveResponse {
+            team: "registered-team".parse().unwrap(),
+            member: "worker".parse().unwrap(),
+        };
+        let resolved = super::validate_registered_team(
+            binding.clone(),
+            Some(&"registered-team".parse().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(resolved.member.as_str(), "worker");
+        let error = super::validate_registered_team(binding, Some(&"other-team".parse().unwrap()))
+            .unwrap_err();
+        assert!(error.is(atm_error::ATM_IDENTITY_CONFLICT));
+        let detail = atm_error::render(&error);
+        assert!(detail.contains("other-team") && detail.contains("worker@registered-team"));
+    }
 
     use atm_core::ApiRequest;
     use atm_core::ack::AckRequest;

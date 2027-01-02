@@ -9,8 +9,8 @@ use crate::search_schema::{
 use crate::shared_db::{SharedDbTarget, serialize_json, sqlite_error, sqlite_thread_mode};
 use atm_storage::TaskCloseOutcome;
 use atm_storage::contract::{
-    AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource,
-    HarnessSessionRegistration, MailboxScope, Message, MessageKey,
+    AcknowledgementCommit, AcknowledgementReplyBuilder, AcknowledgementSource, AppSessionBinding,
+    MailboxScope, Message, MessageKey,
 };
 use atm_storage::schema::MessageEnvelope;
 use atm_storage::types::{AgentName, IsoTimestamp, TeamName};
@@ -80,7 +80,7 @@ pub(crate) enum WriteOp {
     SetHarnessSession {
         team: TeamName,
         member: AgentName,
-        registration: Option<HarnessSessionRegistration>,
+        registration: Option<AppSessionBinding>,
     },
     RecordDiagnostics(Vec<DiagnosticEvent>),
     /// Retention shares the lower-priority diagnostic writer lane.
@@ -254,7 +254,7 @@ pub(crate) fn execute(
             team,
             member,
             registration,
-        } => set_harness_session(connection, team, member, registration.as_ref(), target),
+        } => set_app_session_binding(connection, team, member, registration.as_ref(), target),
         WriteOp::RecordDiagnostics(events) => execute_diagnostic_batch(events, connection, target),
         WriteOp::PruneDiagnostics { now_unix_ms } => {
             execute_diagnostic_prune(*now_unix_ms, connection, target)
@@ -262,11 +262,11 @@ pub(crate) fn execute(
     }
 }
 
-fn set_harness_session(
+fn set_app_session_binding(
     connection: &Connection,
     team: &TeamName,
     member: &AgentName,
-    registration: Option<&HarnessSessionRegistration>,
+    registration: Option<&AppSessionBinding>,
     target: &SharedDbTarget,
 ) -> Result<WriteOpResult, Error> {
     let json = registration

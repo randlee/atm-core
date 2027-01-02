@@ -1,4 +1,4 @@
-use crate::types::{AgentName, IsoTimestamp, ModelName, PaneId, TeamName};
+use crate::types::{AgentName, HostName, IsoTimestamp, ModelName, PaneId, SessionId, TeamName};
 use sc_error::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -184,35 +184,142 @@ impl<'de> Deserialize<'de> for CodexThreadId {
     }
 }
 
-/// Parse the process ID from a Claude socket named `<pid>.sock`.
-#[must_use]
-pub fn claude_socket_pid(path: &std::path::Path) -> Option<u32> {
-    if path.extension()? != "sock" {
-        return None;
-    }
-    let stem = path.file_stem()?.to_str()?;
-    if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    stem.parse().ok()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "harness", rename_all = "snake_case")]
-pub enum HarnessSessionRegistration {
-    ClaudeCode {
-        socket_path: std::path::PathBuf,
-        /// Verbatim crossSessionInbound value, empty when unset.
-        cross_session_inbound: String,
-        registered_at: IsoTimestamp,
-    },
-    CodexCli {
-        thread: CodexThreadId,
-        registered_at: IsoTimestamp,
-    },
+pub struct AppSessionBinding {
+    pub harness: RosterHarness,
+    pub session_id: SessionId,
 }
 
-pub type StoredHarnessSessions = BTreeMap<AgentName, HarnessSessionRegistration>;
+/// Hook-owned session data. Vector order preserves the original routing target.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberHarnessSessions {
+    pub sessions: Vec<HarnessIdentity>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchKind {
+    Herdr,
+    Cli,
+    App,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Running,
+    Ended,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectDelivery {
+    pub claude_socket: Option<std::path::PathBuf>,
+    pub cross_session_inbound: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessIdentity {
+    pub harness: RosterHarness,
+    pub pid: Option<u32>,
+    pub process_started_at: Option<u64>,
+    pub process_name: Option<String>,
+    pub session_id: SessionId,
+    pub session_state: SessionState,
+    pub launch: LaunchKind,
+    pub product: Option<String>,
+    pub host: Option<HostName>,
+    pub observed_at: IsoTimestamp,
+    pub changed_at: IsoTimestamp,
+    #[serde(skip)]
+    pub delivery: DirectDelivery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessProcessStatus {
+    Alive,
+    Gone,
+    Unknown,
+}
+
+impl MemberHarnessSessions {
+    pub fn primary(&self) -> Option<&HarnessIdentity> {
+        self.sessions
+            .iter()
+            .find(|session| session.session_state == SessionState::Running)
+    }
+
+    /// Applies one serialized hook report. Returns whether a different live session owns the identity.
+    pub fn apply(
+        &mut self,
+        mut report: HarnessIdentity,
+        previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
+    ) -> bool {
+        let existing = self.sessions.iter().position(|entry| {
+            let same_id = entry.session_id == report.session_id;
+            let same_process = entry.pid.is_some()
+                && entry.pid == report.pid
+                && entry
+                    .process_started_at
+                    .zip(report.process_started_at)
+                    .is_none_or(|(a, b)| a == b);
+            entry.host == report.host
+                && entry.harness == report.harness
+                && (same_process
+                    || same_id
+                        && (entry.launch == LaunchKind::App
+                            || entry.pid.is_none()
+                            || report.pid.is_none()))
+        });
+        if let Some(index) = existing {
+            let (predecessors, slot) = self.sessions.split_at_mut(index);
+            let entry = &mut slot[0];
+            report.pid = report.pid.or(entry.pid);
+            if report.observed_at < entry.observed_at
+                || report.session_state == SessionState::Ended
+                    && (report.session_id != entry.session_id || report.pid != entry.pid)
+            {
+                return false;
+            }
+            if report.pid == entry.pid {
+                report.process_started_at = report.process_started_at.or(entry.process_started_at);
+                report.process_name = report.process_name.or_else(|| entry.process_name.take());
+                if report.delivery == DirectDelivery::default() {
+                    report.delivery = std::mem::take(&mut entry.delivery);
+                }
+                if report.session_id == entry.session_id
+                    && report.session_state == entry.session_state
+                {
+                    report.changed_at = entry.changed_at;
+                }
+            }
+            *entry = report;
+            return entry.session_state == SessionState::Running
+                && predecessors.iter().any(|other| {
+                    other.session_state == SessionState::Running
+                        && other.launch != LaunchKind::App
+                        && previous_process(other) == HarnessProcessStatus::Alive
+                });
+        } else if report.session_state == SessionState::Running {
+            let mut duplicate = false;
+            self.sessions.retain(|entry| {
+                if entry.session_state == SessionState::Ended {
+                    return false;
+                }
+                if entry.launch == LaunchKind::App {
+                    return true;
+                }
+                let status = previous_process(entry);
+                duplicate |= status == HarnessProcessStatus::Alive;
+                status != HarnessProcessStatus::Gone
+            });
+            self.sessions.push(report);
+            return duplicate;
+        }
+        false
+    }
+}
+
+pub type StoredAppSessionBindings = BTreeMap<AgentName, AppSessionBinding>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RosterMember {
@@ -229,7 +336,7 @@ pub struct RosterMember {
     #[serde(default)]
     pub metadata_json: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness_session: Option<HarnessSessionRegistration>,
+    pub harness_session: Option<AppSessionBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -458,24 +565,70 @@ mod codex_thread_id_tests {
 }
 
 #[cfg(test)]
-mod claude_socket_pid_tests {
-    use super::claude_socket_pid;
-    use std::path::Path;
+mod harness_identity_tests {
+    use super::*;
+
+    fn report(pid: u32, session: &str, state: SessionState, at: &str) -> HarnessIdentity {
+        let observed_at = at.parse().unwrap();
+        HarnessIdentity {
+            harness: RosterHarness::CodexCli,
+            pid: Some(pid),
+            process_started_at: Some(u64::from(pid)),
+            process_name: Some("codex".to_owned()),
+            session_id: SessionId::new(session).unwrap(),
+            session_state: state,
+            launch: LaunchKind::Cli,
+            product: None,
+            host: None,
+            observed_at,
+            changed_at: observed_at,
+            delivery: DirectDelivery::default(),
+        }
+    }
 
     #[test]
-    fn parses_only_numeric_socket_names_with_representable_pids() {
-        for (name, expected) in [
-            ("1.sock", Some(1)),
-            ("00042.sock", Some(42)),
-            ("4294967295.sock", Some(u32::MAX)),
-            ("4294967296.sock", None),
-            ("123.txt", None),
-            (".sock", None),
-            ("-1.sock", None),
-            ("１２.sock", None),
-            ("1.sock.extra", None),
-        ] {
-            assert_eq!(claude_socket_pid(Path::new(name)), expected, "{name}");
-        }
+    fn duplicate_keeps_original_and_clear_end_resume_follow_the_hook() {
+        let t0 = "2026-12-01T00:00:00Z";
+        let t1 = "2026-12-01T00:00:01Z";
+        let t2 = "2026-12-01T00:00:02Z";
+        let mut state = MemberHarnessSessions::default();
+        let mut alive = |_: &HarnessIdentity| HarnessProcessStatus::Alive;
+        let mut gone = |_: &HarnessIdentity| HarnessProcessStatus::Gone;
+        assert!(!state.apply(report(41, "initial", SessionState::Running, t0), &mut alive));
+        assert!(state.apply(report(42, "fork", SessionState::Running, t1), &mut alive));
+        assert!(state.apply(report(42, "fork", SessionState::Running, t2), &mut alive));
+        assert_eq!(state.primary().unwrap().pid, Some(41));
+        assert!(!state.apply(report(41, "cleared", SessionState::Running, t2), &mut alive));
+        assert_eq!(state.sessions.len(), 2);
+        assert_eq!(state.primary().unwrap().session_id.as_ref(), "cleared");
+        assert!(!state.apply(report(41, "initial", SessionState::Ended, t2), &mut alive));
+        assert_eq!(state.primary().unwrap().pid, Some(41));
+        assert!(!state.apply(report(41, "cleared", SessionState::Ended, t2), &mut alive));
+        assert_eq!(state.primary().unwrap().pid, Some(42));
+        assert!(!state.apply(report(43, "cleared", SessionState::Running, t2), &mut gone));
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.primary().unwrap().pid, Some(43));
+    }
+
+    #[test]
+    fn app_resume_does_not_probe_pid_and_failed_probe_keeps_original() {
+        let t0 = "2026-12-01T00:00:00Z";
+        let t1 = "2026-12-01T00:00:01Z";
+        let mut state = MemberHarnessSessions::default();
+        let mut first = report(41, "desktop", SessionState::Running, t0);
+        first.launch = LaunchKind::App;
+        let mut resumed = report(42, "desktop", SessionState::Running, t1);
+        resumed.launch = LaunchKind::App;
+        let mut forbidden_probe = |_: &HarnessIdentity| panic!("app PID must not be probed");
+        assert!(!state.apply(first, &mut forbidden_probe));
+        assert!(!state.apply(resumed, &mut forbidden_probe));
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.primary().unwrap().pid, Some(42));
+
+        let mut state = MemberHarnessSessions::default();
+        let mut unknown = |_: &HarnessIdentity| HarnessProcessStatus::Unknown;
+        assert!(!state.apply(report(41, "old", SessionState::Running, t0), &mut unknown));
+        assert!(!state.apply(report(42, "new", SessionState::Running, t1), &mut unknown));
+        assert_eq!(state.primary().unwrap().pid, Some(41));
     }
 }

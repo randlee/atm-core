@@ -3,11 +3,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use atm_core::api::{ApiRequest, DaemonApiClient};
+use atm_core::boundary::RosterHarness;
 use atm_core::caller_context::resolve_cli_mutation_caller_context;
+use atm_core::protocol::LaunchKind;
 use atm_core::protocol::{
-    CLI_SCHEMA_VERSION, CompatibilityPreflight, CompatibilityVerdict, HarnessSessionAnnouncement,
+    CLI_SCHEMA_VERSION, CompatibilityPreflight, CompatibilityVerdict, HarnessHookReport,
     HttpApiVersion, ReleaseVersion, RequestEnvelope, ResponseEnvelope, SessionRegisterRequest,
 };
+use atm_core::types::SessionId;
 use atm_daemon_client::{DaemonLocalIpcEndpoint, resolve_daemon_local_ipc_endpoint};
 use atm_http_runtime::SAME_HOST_REQUEST_DEADLINE;
 use clap::{Args, ValueEnum};
@@ -26,13 +29,19 @@ pub enum RegisterHarness {
 pub struct RegisterCommand {
     /// Harness that owns this session.
     #[arg(long, value_enum)]
-    harness: RegisterHarness,
+    harness: Option<RegisterHarness>,
 }
 
 #[derive(Deserialize)]
 struct SessionStart {
     session_id: String,
     cwd: Option<PathBuf>,
+}
+
+pub(super) fn hook_invocation() -> Result<Option<HarnessHookReport>> {
+    std::env::var_os("ATM_HOOK_REPORT")
+        .map(|raw| serde_json::from_slice(raw.as_encoded_bytes()).map_err(Into::into))
+        .transpose()
 }
 
 fn read_claude_socket() -> Option<PathBuf> {
@@ -70,38 +79,65 @@ fn cross_session_inbound(project_dir: &Path, atm_home: &Path) -> String {
     String::new()
 }
 
-fn prepare_registration(
-    harness: RegisterHarness,
+impl RegisterHarness {
+    fn roster(self) -> RosterHarness {
+        match self {
+            Self::Claude => RosterHarness::ClaudeCode,
+            Self::Codex => RosterHarness::CodexCli,
+        }
+    }
+}
+
+fn build_registration(
     caller: atm_core::caller_context::CallerContext,
     socket: Option<PathBuf>,
-    input: &str,
-    home: &Path,
+    session: SessionStart,
+    report: Option<HarnessHookReport>,
+    harness: RegisterHarness,
 ) -> Result<SessionRegisterRequest> {
-    let session: SessionStart = serde_json::from_str(input)?;
-    let project = match session.cwd {
-        Some(cwd) => cwd,
-        None => std::env::current_dir()?,
-    };
-    let announcement = match (harness, socket) {
-        (RegisterHarness::Claude, Some(socket_path)) => HarnessSessionAnnouncement::ClaudeCode {
-            socket_path,
-            cross_session_inbound: cross_session_inbound(&project, home),
-        },
-        (RegisterHarness::Codex, _) => HarnessSessionAnnouncement::CodexCli {
-            thread: atm_storage::contract::CodexThreadId::parse(&session.session_id)?,
-        },
-        (RegisterHarness::Claude, None) => {
-            return Err(
-                atm_error::atm_session_register_invalid_argument("missing Claude socket").into(),
-            );
-        }
+    let report = report.unwrap_or(HarnessHookReport {
+        pid: None,
+        session_id: SessionId::new(&session.session_id)?,
+        harness: harness.roster(),
+        launch: LaunchKind::Cli,
+        product: None,
+    });
+    let claude = report.harness == RosterHarness::ClaudeCode;
+    let cross_session_inbound = if claude && socket.is_some() {
+        let project = session.cwd.map_or_else(std::env::current_dir, Ok)?;
+        Some(cross_session_inbound(
+            &project,
+            &atm_core::home::atm_home()?,
+        ))
+    } else {
+        None
     };
     Ok(SessionRegisterRequest {
         team: caller.caller_team,
         member: caller.caller_identity,
-        harness_session_id: session.session_id,
-        announcement,
+        report,
+        claude_socket: socket.filter(|_| claude),
+        cross_session_inbound,
     })
+}
+
+fn session_pid(harness: RegisterHarness) -> Option<u32> {
+    if matches!(harness, RegisterHarness::Claude) {
+        return std::env::var("CLAUDE_PID")
+            .ok()?
+            .parse::<u32>()
+            .ok()
+            .filter(|pid| *pid != 0);
+    }
+    let mut pid = std::process::id();
+    for _ in 0..12 {
+        let process = atm_core::process::process_identity(pid)?;
+        if matches!(process.name.as_str(), "codex" | "codex.exe") {
+            return Some(pid);
+        }
+        pid = process.parent.filter(|pid| *pid > 1)?;
+    }
+    None
 }
 
 impl RegisterCommand {
@@ -110,17 +146,55 @@ impl RegisterCommand {
         if caller.caller_chat_id.is_some() {
             tracing::info!("register ignores chat identity and uses the base member");
         }
-        let socket = match self.harness {
-            RegisterHarness::Claude => match read_claude_socket() {
-                Some(socket) => Some(socket),
-                None => return Ok(()),
-            },
-            RegisterHarness::Codex => None,
+        let socket = read_claude_socket();
+        let (harness, session, identity) = if let Some(harness) = self.harness {
+            let hook = hook_invocation()?;
+            if matches!(harness, RegisterHarness::Claude) && hook.is_none() && socket.is_none() {
+                return Ok(());
+            }
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            (harness, serde_json::from_str(&input)?, hook)
+        } else {
+            let (harness, session_id, product) = [
+                (
+                    RegisterHarness::Claude,
+                    "CLAUDE_CODE_SESSION_ID",
+                    "CLAUDE_CODE_ENTRYPOINT",
+                ),
+                (
+                    RegisterHarness::Codex,
+                    "CODEX_THREAD_ID",
+                    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+                ),
+            ]
+            .into_iter()
+            .find_map(|(harness, key, marker)| {
+                std::env::var(key)
+                    .ok()
+                    .map(|id| (harness, id, std::env::var(marker).ok()))
+            })
+            .ok_or_else(|| {
+                atm_error::atm_session_register_invalid_argument(
+                    "no harness session ID in the environment",
+                )
+            })?;
+            (
+                harness,
+                SessionStart {
+                    session_id: session_id.clone(),
+                    cwd: None,
+                },
+                Some(HarnessHookReport {
+                    session_id: SessionId::new(&session_id)?,
+                    harness: harness.roster(),
+                    launch: LaunchKind::App,
+                    pid: session_pid(harness),
+                    product,
+                }),
+            )
         };
-        let mut input = String::new();
-        std::io::stdin().read_to_string(&mut input)?;
-        let home = atm_core::home::atm_home()?;
-        let request = prepare_registration(self.harness, caller, socket, &input, &home)?;
+        let request = build_registration(caller, socket, session, identity, harness)?;
         Self::run_with_endpoint(resolve_daemon_local_ipc_endpoint(), request).await
     }
 
@@ -184,7 +258,11 @@ impl RegisterCommand {
             .into_inner()
         {
             ResponseEnvelope::SessionRegister(response) => {
-                if !response.stored {
+                if response.duplicate {
+                    println!(
+                        "Duplicate ATM identity. Notify the team lead with both identities from atm members, warn the user, and wait before starting work."
+                    );
+                } else if !response.stored {
                     eprintln!("ATM session registration was not stored for {member}");
                 }
                 Ok(())
@@ -252,7 +330,7 @@ mod tests {
                 ("CLAUDE_CODE_MESSAGING_SOCKET", None),
             ]);
             let result = RegisterCommand {
-                harness: RegisterHarness::Claude,
+                harness: Some(RegisterHarness::Claude),
             }
             .run(&CliObservability::fallback())
             .await;
@@ -274,7 +352,6 @@ mod tests {
     #[serial_test::serial(env)]
     fn ambient_chat_qualifiers_do_not_change_registered_member() {
         use atm_core::test_support::EnvGuard;
-        let root = tempfile::tempdir().unwrap();
         for (identity, chat) in [("member:embedded", None), ("member", Some("ambient"))] {
             let _env = EnvGuard::set_many([
                 ("ATM_IDENTITY", Some(identity)),
@@ -283,12 +360,15 @@ mod tests {
             ]);
             let caller = resolve_cli_mutation_caller_context(None).unwrap();
             assert!(caller.caller_chat_id.is_some());
-            let request = prepare_registration(
-                RegisterHarness::Codex,
+            let request = build_registration(
                 caller,
                 None,
-                r#"{"session_id":"12345678-1234-1234-1234-123456789abc"}"#,
-                root.path(),
+                SessionStart {
+                    session_id: "12345678-1234-1234-1234-123456789abc".to_owned(),
+                    cwd: None,
+                },
+                None,
+                RegisterHarness::Codex,
             )
             .unwrap();
             assert_eq!(request.member.as_str(), "member");
@@ -326,7 +406,10 @@ mod tests {
                         })
                     }
                     RequestEnvelope::SessionRegister(_) => ResponseEnvelope::SessionRegister(
-                        atm_core::protocol::SessionRegisterResponse { stored: true },
+                        atm_core::protocol::SessionRegisterResponse {
+                            stored: true,
+                            duplicate: false,
+                        },
                     ),
                     _ => unreachable!(),
                 })
@@ -334,13 +417,15 @@ mod tests {
             let request = SessionRegisterRequest {
                 team: "test-team".parse().unwrap(),
                 member: "member".parse().unwrap(),
-                harness_session_id: "id".to_owned(),
-                announcement: HarnessSessionAnnouncement::CodexCli {
-                    thread: atm_storage::contract::CodexThreadId::parse(
-                        "12345678-1234-1234-1234-123456789abc",
-                    )
-                    .unwrap(),
+                report: HarnessHookReport {
+                    harness: RosterHarness::CodexCli,
+                    session_id: SessionId::new("12345678-1234-1234-1234-123456789abc").unwrap(),
+                    launch: LaunchKind::Cli,
+                    pid: None,
+                    product: None,
                 },
+                claude_socket: None,
+                cross_session_inbound: None,
             };
             RegisterCommand::dispatch_registration(&transport, request)
                 .await

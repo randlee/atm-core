@@ -608,12 +608,12 @@ pub trait AsyncMailboxReader: sealed::Sealed + Send + Sync {
 
 pub trait RosterStore: sealed::Sealed + Send + Sync {
     fn load_roster(&self, team: &TeamName) -> Result<RosterSnapshot, Error>;
-    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error>;
-    fn set_harness_session(
+    fn save_roster(&self, roster: &RosterSnapshot) -> Result<StoredAppSessionBindings, Error>;
+    fn set_app_session_binding(
         &self,
         team: &TeamName,
         member: &AgentName,
-        registration: Option<HarnessSessionRegistration>,
+        registration: Option<AppSessionBinding>,
     ) -> Result<bool, Error>;
     fn list_teams(&self) -> Result<Vec<TeamName>, Error>;
 
@@ -689,38 +689,38 @@ impl RosterStateRevision {
     }
 }
 
-/// Heartbeat-owned process/session metadata. Herdr mutations omit this value
-/// and therefore cannot erase identity learned from an authenticated hook.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RosterRuntimeIdentity {
-    pub pid: u32,
-    pub session_id: Option<crate::types::SessionId>,
-}
-
 /// The single ephemeral lifecycle record attached to a master-roster member.
-/// Source and timestamps describe accepted mutations; they do not grant one
-/// source precedence over another.
+/// Hook state and Herdr observations have independent ownership.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RosterRuntimeObservation {
+    pub harness_sessions: MemberHarnessSessions,
     pub revision: RosterStateRevision,
     pub state: RuntimeMemberState,
+    pub herdr_status: Option<HerdrStatusObservation>,
     pub availability: RuntimeObservationAvailability,
     pub last_observation_attempt_by: Option<RuntimeObservationSource>,
     pub last_observation_attempt_at: Option<IsoTimestamp>,
     pub last_observed_by: Option<RuntimeObservationSource>,
     pub last_observed_at: Option<IsoTimestamp>,
-    pub pid: Option<u32>,
-    pub session_id: Option<crate::types::SessionId>,
+
     pub last_active_at: Option<IsoTimestamp>,
     pub state_changed_by: Option<RuntimeObservationSource>,
     pub state_changed_at: Option<IsoTimestamp>,
-    pub session_changed_by: Option<RuntimeObservationSource>,
-    pub session_changed_at: Option<IsoTimestamp>,
+}
+
+/// Last successful Herdr poll, independent of hook-owned state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerdrStatusObservation {
+    pub status: RuntimeMemberState,
+    pub observed_at: IsoTimestamp,
+    pub changed_at: IsoTimestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent_since: Option<IsoTimestamp>,
 }
 
 /// One accepted-order mutation of a roster member's canonical runtime state.
 /// `state: None` records source unavailability while retaining the last known
-/// state. `identity: None` preserves existing heartbeat identity metadata.
+/// state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterRuntimeObservationUpdate {
     agent: AgentName,
@@ -728,10 +728,37 @@ pub struct RosterRuntimeObservationUpdate {
     availability: RuntimeObservationAvailability,
     source: RuntimeObservationSource,
     observed_at: IsoTimestamp,
-    identity: Option<RosterRuntimeIdentity>,
+    herdr_absent: bool,
 }
 
 impl RosterRuntimeObservationUpdate {
+    /// Records Herdr activity without writing the hook-owned state.
+    #[must_use]
+    pub fn herdr_status(
+        agent: AgentName,
+        status: RuntimeMemberState,
+        observed_at: IsoTimestamp,
+    ) -> Self {
+        Self::observed(
+            agent,
+            status,
+            RuntimeObservationSource::HerdrPoll,
+            observed_at,
+        )
+    }
+
+    /// Records that a successful Herdr listing omitted this member.
+    #[must_use]
+    pub fn herdr_absent(agent: AgentName, observed_at: IsoTimestamp) -> Self {
+        let mut update = Self::unavailable(agent, RuntimeObservationSource::HerdrPoll, observed_at);
+        update.herdr_absent = true;
+        update
+    }
+
+    #[must_use]
+    pub fn is_herdr_absent(&self) -> bool {
+        self.herdr_absent
+    }
     /// Constructs one successful state observation. Successful observations
     /// are always fresh and advance the member revision when accepted.
     #[must_use]
@@ -740,7 +767,6 @@ impl RosterRuntimeObservationUpdate {
         state: RuntimeMemberState,
         source: RuntimeObservationSource,
         observed_at: IsoTimestamp,
-        identity: Option<RosterRuntimeIdentity>,
     ) -> Self {
         Self {
             agent,
@@ -748,7 +774,7 @@ impl RosterRuntimeObservationUpdate {
             availability: RuntimeObservationAvailability::Fresh,
             source,
             observed_at,
-            identity,
+            herdr_absent: false,
         }
     }
 
@@ -766,7 +792,7 @@ impl RosterRuntimeObservationUpdate {
             availability: RuntimeObservationAvailability::Unavailable,
             source,
             observed_at,
-            identity: None,
+            herdr_absent: false,
         }
     }
 
@@ -794,11 +820,6 @@ impl RosterRuntimeObservationUpdate {
     pub fn observed_at(&self) -> IsoTimestamp {
         self.observed_at
     }
-
-    #[must_use]
-    pub fn identity(&self) -> Option<&RosterRuntimeIdentity> {
-        self.identity.as_ref()
-    }
 }
 
 /// Result of applying one canonical state mutation. Missing roster members
@@ -810,7 +831,6 @@ pub struct RosterRuntimeMutationOutcome {
     pub previous_state: RuntimeMemberState,
     pub current: RosterRuntimeObservation,
     pub state_changed: bool,
-    pub pid_changed: bool,
 }
 
 /// Ephemeral per-member roster state that never round-trips through the
@@ -850,6 +870,14 @@ pub trait RosterRuntimeMirror: sealed::Sealed + Send + Sync {
         team: &TeamName,
         agent: &AgentName,
     ) -> Option<RosterMemberEphemeralState>;
+    /// Accepts one local hook report and returns whether an existing live session owns the identity.
+    fn report_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        report: HarnessIdentity,
+        previous_process: &mut dyn FnMut(&HarnessIdentity) -> HarnessProcessStatus,
+    ) -> Option<bool>;
     /// Runs one terminal-admission operation while holding the member team's
     /// roster read guard. Runtime observations and roster replacements take
     /// the paired write guard, so they cannot change an admitted state or
@@ -1105,12 +1133,12 @@ impl PendingNudgeStore for DummyPendingNudgeStore {
 #[cfg(test)]
 mod tests {
     use super::{
-        AckRequirementState, AtmMessageId, BuiltInNudgeTemplateKind, CertificateFingerprint,
-        GraftReceiverEndpointStore, GraftReceiverRegistration, HarnessSessionRegistration, Message,
+        AckRequirementState, AppSessionBinding, AtmMessageId, BuiltInNudgeTemplateKind,
+        CertificateFingerprint, GraftReceiverEndpointStore, GraftReceiverRegistration, Message,
         MessageKey, MessageQuery, MessageStore, NudgeClaim, NudgeTemplateOverrideStore,
         PendingNudgeStore, PrivateKeyRef, RosterHarness, RosterMember, RosterMemberKind,
         RosterSnapshot, RosterStore, RosterUniqueName, StaleNudgeTemplateOverrideKind,
-        StoredHarnessSessions, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow,
+        StoredAppSessionBindings, TeamNudgeTemplateOverrideMode, TeamNudgeTemplateOverrideRow,
         derive_ack_requirement, roster_write_delta, sealed,
     };
     use crate::ROLE_WORKER;
@@ -1202,15 +1230,15 @@ mod tests {
             })
         }
 
-        fn save_roster(&self, _roster: &RosterSnapshot) -> Result<StoredHarnessSessions, Error> {
+        fn save_roster(&self, _roster: &RosterSnapshot) -> Result<StoredAppSessionBindings, Error> {
             Ok(Default::default())
         }
 
-        fn set_harness_session(
+        fn set_app_session_binding(
             &self,
             _team: &TeamName,
             _member: &AgentName,
-            _registration: Option<HarnessSessionRegistration>,
+            _registration: Option<AppSessionBinding>,
         ) -> Result<bool, Error> {
             Ok(false)
         }

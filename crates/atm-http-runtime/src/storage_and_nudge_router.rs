@@ -24,14 +24,18 @@ use atm_core::graft_store_error;
 use atm_core::observability::ObservabilityPort;
 use atm_core::observability_counters::{DiagnosticCounters, DiagnosticCountersSource};
 use atm_core::protocol::{
-    CompatibilityVerdict, GraftReceiverRegistration, GraftReceiverUnregistration, ReleaseVersion,
-    RequestEnvelope, RequestId, ResponseEnvelope, SendResponseEnvelope, TaskMoveOutcome,
+    CompatibilityVerdict, DirectDelivery, GraftReceiverRegistration, GraftReceiverUnregistration,
+    HeartbeatActivity, ReleaseVersion, RequestEnvelope, RequestId, ResponseEnvelope,
+    RosterRuntimeObservationUpdate, RuntimeMemberState, RuntimeObservationSource,
+    SendResponseEnvelope, SessionState, TaskMoveOutcome, TeamMemberHeartbeatRequest,
+    TeamMemberHeartbeatResponse,
 };
 use atm_core::send::{
     NudgeMode, SendMessageSource, WarningEntry, WriteOutcome,
     prepare_cron_module_mail_async_runtime, prepare_write_with_cron_run_permit_async_runtime,
     prepare_write_with_preflight_async_runtime,
 };
+use atm_core::types::HostName;
 use atm_runtime::{
     AsyncMailboxRuntime, DoctorProjection, DoctorProjectionContext, PeerPortResolver,
 };
@@ -54,6 +58,9 @@ mod roster_ingress;
 mod router_configuration;
 mod router_cron_admission;
 mod session_register;
+mod unregistered_send;
+use session_register::{accepts_activity, heartbeat_caller};
+use unregistered_send::unregistered_host;
 
 const GRAFT_RECEIVER_LOOKUP_DEADLINE_EXPIRED: &str =
     "request deadline expired before graft receiver lease lookup";
@@ -116,10 +123,26 @@ impl StorageAndNudgeRouter {
         stable_message_id: Option<atm_core::schema::AtmMessageId>,
         cron_sender: bool,
     ) -> Result<CommittedWrite, Error> {
-        let source_preflight = self
+        let unregistered_session = (!request.dry_run)
+            .then(|| request.unregistered_session_id.clone())
+            .flatten();
+        validate_activity(&self.service_runtime, request.activity_observation.as_ref())?;
+        let mut source_preflight = self
             .write_source_preflight_bridge
             .preflight(deadline, self.service_runtime.clone(), request.clone())
             .await?;
+        if request.caller_identity.as_str() == "unregistered" {
+            let session = request
+                .unregistered_session_id
+                .as_ref()
+                .ok_or_else(atm_error::atm_identity_unavailable)?;
+            let host = unregistered_host(
+                self.hooks.local_host.as_ref().map(ToString::to_string),
+                std::env::var("HOSTNAME").ok(),
+                std::env::var("COMPUTERNAME").ok(),
+            );
+            source_preflight.prefix_unregistered(session, &host, request.max_message_bytes)?;
+        }
         let execution = if let Some(permit) = cron_permit {
             match stable_message_id {
                 Some(message_id) => {
@@ -155,7 +178,11 @@ impl StorageAndNudgeRouter {
             .await?
         };
         crate::task_telemetry::project_task_events(&self.task_telemetry, &execution.task_events);
-        self.commit_write(execution.operation?, deadline).await
+        let operation = execution.operation?;
+        if let Some(session) = unregistered_session {
+            self.service_runtime.reserve_unregistered_send(&session)?;
+        }
+        self.commit_write(operation, deadline).await
     }
 
     async fn commit_write(
@@ -549,54 +576,10 @@ impl StorageAndNudgeRouter {
             "heartbeats are available only through authenticated local HTTP adapters",
         )?;
         let runtime = self.service_runtime.clone();
+        let host = self.hooks.local_host.clone();
         let sink = self.member_state_transition_sink.clone();
         self.control_path_sync_bridge
-            .run(deadline, move || {
-                let next_state = match request.activity {
-                    atm_core::protocol::HeartbeatActivity::ActiveToolUse => {
-                        atm_core::protocol::RuntimeMemberState::Active
-                    }
-                    atm_core::protocol::HeartbeatActivity::Idle => {
-                        atm_core::protocol::RuntimeMemberState::Idle
-                    }
-                    atm_core::protocol::HeartbeatActivity::SessionEnded => {
-                        atm_core::protocol::RuntimeMemberState::Offline
-                    }
-                };
-                let update = atm_core::protocol::RosterRuntimeObservationUpdate::observed(
-                    request.member.clone(),
-                    next_state,
-                    atm_core::protocol::RuntimeObservationSource::Heartbeat,
-                    request.observed_at,
-                    Some(atm_core::protocol::RosterRuntimeIdentity {
-                        pid: request.pid,
-                        session_id: request.session_id.clone(),
-                    }),
-                );
-                let outcome = runtime
-                    .apply_roster_runtime_observations(&request.team, &[update])
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        atm_error::atm_agent_not_found(
-                            request.member.as_str(),
-                            request.team.as_str(),
-                        )
-                    })?;
-                let transition = (outcome.state_changed
-                    && outcome.current.state == atm_core::protocol::RuntimeMemberState::Idle)
-                    .then_some(outcome.previous_state);
-                let response = atm_core::protocol::TeamMemberHeartbeatResponse {
-                    team: request.team.clone(),
-                    member: request.member.clone(),
-                    pid: request.pid,
-                    pid_changed: outcome.pid_changed,
-                    state: outcome.current.state,
-                    last_active_at: outcome.current.last_active_at,
-                    session_id: outcome.current.session_id,
-                };
-                Ok((response, transition))
-            })
+            .run(deadline, move || apply_heartbeat(&runtime, host, request))
             .await
             .map(|(response, transition)| {
                 let member = atm_core::boundary::MemberKey::new(
@@ -831,33 +814,6 @@ impl CanonicalWriteHandler for StorageAndNudgeRouter {
 }
 
 impl StorageAndNudgeRouter {
-    pub(crate) fn write_with_request_id(
-        &self,
-        request: atm_core::send::WriteRequest,
-        ingress: AuthenticatedIngress,
-        deadline: RequestDeadline,
-        request_id: RequestId,
-    ) -> Pin<Box<dyn Future<Output = Result<ApiResponse, Error>> + Send + '_>> {
-        Box::pin(async move {
-            let Some(commands) = self.hooks.task_commands.clone() else {
-                return self
-                    .write_unhooked(request, ingress, deadline, request_id)
-                    .await;
-            };
-            match atm_core::boundary::TaskCommand::classify(ApiRequest::Write(Box::new(request))) {
-                Ok(command) => {
-                    self.call_task_command(&*commands, command, ingress, deadline, request_id)
-                        .await
-                }
-                Err(ApiRequest::Write(request)) => {
-                    self.write_unhooked(*request, ingress, deadline, request_id)
-                        .await
-                }
-                Err(_) => unreachable!("classify returns a write request unchanged"),
-            }
-        })
-    }
-
     /// The un-hooked write body: the single owner of the write path that
     /// `NormalTaskCommands` and an un-hooked router both call.
     pub(crate) fn write_unhooked(
@@ -999,12 +955,108 @@ pub(crate) fn compatibility_verdict(
     }
 }
 
+fn apply_heartbeat(
+    runtime: &LocalServiceRuntime,
+    host: Option<HostName>,
+    request: TeamMemberHeartbeatRequest,
+) -> Result<(TeamMemberHeartbeatResponse, Option<RuntimeMemberState>), Error> {
+    let report = request.report;
+    let (team, member) = heartbeat_caller(runtime, request.team, request.member, report.as_ref())?;
+    let load = || {
+        runtime
+            .roster_ephemeral_state(&team, &member)
+            .map(|entry| entry.runtime)
+            .ok_or_else(|| atm_error::atm_agent_not_found(member.as_str(), team.as_str()))
+    };
+    let prior_pid = load()?
+        .harness_sessions
+        .primary()
+        .and_then(|entry| entry.pid);
+    let ending = request.activity == HeartbeatActivity::SessionEnded;
+    if let Some(report) = &report {
+        runtime.report_harness_session(
+            &team,
+            &member,
+            session_register::runtime_record(
+                report.clone(),
+                host,
+                request.observed_at,
+                if ending {
+                    SessionState::Ended
+                } else {
+                    SessionState::Running
+                },
+                DirectDelivery::default(),
+            ),
+        );
+    }
+    let mut current = load()?;
+    let accept_state = report
+        .as_ref()
+        .is_none_or(|report| accepts_activity(&current, report, ending, request.observed_at));
+    let mut transition = None;
+    if accept_state {
+        let state = match request.activity {
+            HeartbeatActivity::ActiveToolUse => RuntimeMemberState::Active,
+            HeartbeatActivity::Idle => RuntimeMemberState::Idle,
+            HeartbeatActivity::SessionEnded => RuntimeMemberState::Offline,
+        };
+        let update = RosterRuntimeObservationUpdate::observed(
+            member.clone(),
+            state,
+            RuntimeObservationSource::Heartbeat,
+            request.observed_at,
+        );
+        if let Some(outcome) = runtime
+            .apply_roster_runtime_observations(&team, &[update])
+            .pop()
+        {
+            transition = (outcome.state_changed && state == RuntimeMemberState::Idle)
+                .then_some(outcome.previous_state);
+            current = outcome.current;
+        }
+    }
+    let recorded = current
+        .harness_sessions
+        .primary()
+        .or_else(|| current.harness_sessions.sessions.last());
+    let pid = recorded.and_then(|entry| entry.pid);
+    Ok((
+        TeamMemberHeartbeatResponse {
+            team,
+            member,
+            pid: pid.unwrap_or_default(),
+            pid_changed: prior_pid.is_some_and(|previous| pid != Some(previous)),
+            session_id: recorded.map(|entry| entry.session_id.clone()),
+            last_active_at: current.last_active_at,
+            state: current.state,
+        },
+        transition,
+    ))
+}
+
+fn validate_activity(
+    runtime: &LocalServiceRuntime,
+    observation: Option<&atm_core::caller_context::ActivityObservation>,
+) -> Result<(), Error> {
+    if let Some(observation) = observation
+        && let Some(session) = &observation.session_id
+    {
+        let (team, member) = runtime
+            .resolve_roster_member_at_ingress(&observation.team, &observation.member, false)
+            .unwrap_or_else(|| (observation.team.clone(), observation.member.clone()));
+        runtime.verify_session_owner(session, &team, &member)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use sc_error::Error;
     mod bd3_task_telemetry;
     mod self_task_assignment;
     mod session_registration;
+    mod unregistered_send;
 
     use std::fs;
     use std::future::Future;
@@ -2925,16 +2977,36 @@ pub(crate) mod tests {
         );
     }
 
+    async fn dispatch_heartbeat(
+        router: &StorageAndNudgeRouter,
+        heartbeat: TeamMemberHeartbeatRequest,
+    ) -> ResponseEnvelope {
+        router
+            .dispatch(
+                ApiRequest::Heartbeat(heartbeat),
+                AuthenticatedIngress::Local,
+                RequestDeadline::after(Duration::from_secs(1)),
+            )
+            .await
+            .unwrap()
+            .into_inner()
+    }
+
     #[tokio::test]
     async fn authenticated_heartbeat_is_retained_without_affecting_runtime_readiness() {
         let fixture = fixture(true, None, None);
-        let first = TeamMemberHeartbeatRequest {
-            team: "test-team".parse().expect("team"),
-            member: "recipient".parse().expect("agent"),
-            pid: 41,
-            observed_at: atm_core::types::IsoTimestamp::now(),
+        let mut first = TeamMemberHeartbeatRequest {
+            report: Some(atm_core::protocol::HarnessHookReport {
+                pid: Some(41),
+                session_id: atm_core::types::SessionId::new("fixture-session").unwrap(),
+                harness: atm_core::boundary::RosterHarness::CodexCli,
+                launch: atm_core::protocol::LaunchKind::App,
+                product: None,
+            }),
+            team: Some("test-team".parse().expect("team")),
+            member: Some("recipient".parse().expect("agent")),
+            observed_at: "2026-01-01T00:00:00Z".parse().unwrap(),
             activity: HeartbeatActivity::ActiveToolUse,
-            session_id: None,
         };
         let first_response = fixture
             .router
@@ -2950,30 +3022,32 @@ pub(crate) mod tests {
         assert!(matches!(
             first_response.into_inner(),
             ResponseEnvelope::Heartbeat(response)
-                if !response.pid_changed
+                if response.pid == 41 && !response.pid_changed
                     && response.state == atm_core::protocol::RuntimeMemberState::Active
         ));
 
-        let second = TeamMemberHeartbeatRequest {
-            pid: 42,
-            activity: HeartbeatActivity::SessionEnded,
-            ..first
-        };
-        let second_response = fixture
-            .router
-            .dispatch(
-                ApiRequest::new(atm_core::protocol::RequestEnvelope::Heartbeat(second)),
-                atm_core::AuthenticatedIngress::Local,
-                RequestDeadline::after(Duration::from_secs(1)),
-            )
-            .await
-            .expect("second authorized heartbeat");
-        assert!(matches!(
-            second_response.into_inner(),
-            ResponseEnvelope::Heartbeat(response)
-                if response.pid_changed
-                    && response.state == atm_core::protocol::RuntimeMemberState::Offline
-        ));
+        first.report.as_mut().unwrap().pid = Some(42);
+        let resumed = dispatch_heartbeat(
+            &fixture.router,
+            TeamMemberHeartbeatRequest {
+                observed_at: "2026-01-01T00:00:01Z".parse().unwrap(),
+                ..first.clone()
+            },
+        )
+        .await;
+        assert!(matches!(resumed, ResponseEnvelope::Heartbeat(response)
+            if response.pid == 42 && response.pid_changed && response.state == atm_core::protocol::RuntimeMemberState::Active));
+        let ended = dispatch_heartbeat(
+            &fixture.router,
+            TeamMemberHeartbeatRequest {
+                activity: HeartbeatActivity::SessionEnded,
+                observed_at: "2026-01-01T00:00:02Z".parse().unwrap(),
+                ..first
+            },
+        )
+        .await;
+        assert!(matches!(ended, ResponseEnvelope::Heartbeat(response)
+            if response.pid == 42 && response.state == atm_core::protocol::RuntimeMemberState::Offline));
         // Health remains listener-owned. A member becoming offline does not
         // make a process that is still serving local adapters become NotReady.
         assert_eq!(
@@ -2992,12 +3066,12 @@ pub(crate) mod tests {
             .parse()
             .expect("deterministic fixed timestamp, not wall-clock `now()`");
         let request = TeamMemberHeartbeatRequest {
-            team: "test-team".parse().expect("team"),
-            member: "recipient".parse().expect("agent"),
-            pid: 7,
+            report: None,
+            team: Some("test-team".parse().expect("team")),
+            member: Some("recipient".parse().expect("agent")),
+
             observed_at,
             activity: HeartbeatActivity::ActiveToolUse,
-            session_id: None,
         };
         fixture
             .router
@@ -3030,12 +3104,12 @@ pub(crate) mod tests {
         );
 
         let idle_request = TeamMemberHeartbeatRequest {
-            team: "test-team".parse().expect("team"),
-            member: "recipient".parse().expect("agent"),
-            pid: 7,
+            report: None,
+            team: Some("test-team".parse().expect("team")),
+            member: Some("recipient".parse().expect("agent")),
+
             observed_at,
             activity: HeartbeatActivity::Idle,
-            session_id: None,
         };
         fixture
             .router

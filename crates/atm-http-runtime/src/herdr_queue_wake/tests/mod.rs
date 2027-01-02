@@ -2435,8 +2435,9 @@ async fn ac05_fake_adapter_breaker_error_does_not_prompt() {
     assert_eq!(observation.revision.get(), 0);
     assert_eq!(
         observation.availability,
-        RuntimeObservationAvailability::Unavailable
+        RuntimeObservationAvailability::Unobserved
     );
+    assert_eq!(observation.herdr_status, None);
 }
 
 #[tokio::test]
@@ -2572,8 +2573,9 @@ async fn ac07_absent_members_are_not_presented_as_idle() {
     assert_eq!(observation.revision.get(), 1);
     assert_eq!(
         observation.availability,
-        RuntimeObservationAvailability::Fresh
+        RuntimeObservationAvailability::Unobserved
     );
+    assert!(observation.herdr_status.unwrap().absent_since.is_some());
 }
 
 #[tokio::test]
@@ -2640,11 +2642,12 @@ async fn ac10_herdr_statuses_update_canonical_roster_state() {
         .roster_ephemeral_state(key.team(), key.agent())
         .expect("Herdr member canonical observation")
         .runtime;
-    assert_eq!(member.state, RuntimeMemberState::Active);
+    assert_eq!(member.state, RuntimeMemberState::Unknown);
     assert_eq!(
-        member.state_changed_by,
-        Some(atm_core::protocol::RuntimeObservationSource::HerdrPoll)
+        member.herdr_status.unwrap().status,
+        RuntimeMemberState::Active
     );
+    assert_eq!(member.state_changed_by, None);
     assert!(health.snapshot().members.is_empty());
 }
 
@@ -3129,15 +3132,15 @@ impl atm_storage::contract::RosterStore for CountingRosterStore {
     fn save_roster(
         &self,
         _roster: &RosterSnapshot,
-    ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
+    ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
         unreachable!("herdr candidate test never mutates the durable roster")
     }
 
-    fn set_harness_session(
+    fn set_app_session_binding(
         &self,
         _team: &atm_storage::TeamName,
         _member: &atm_storage::AgentName,
-        _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+        _registration: Option<atm_storage::contract::AppSessionBinding>,
     ) -> Result<bool, Error> {
         Ok(false)
     }

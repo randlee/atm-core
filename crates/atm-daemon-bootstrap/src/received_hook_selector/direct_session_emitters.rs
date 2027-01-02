@@ -93,7 +93,7 @@ impl DirectSessionError {
 }
 
 #[cfg(unix)]
-use claude_socket::{SocketWrite, daemon_uid, pid_alive, post_claude_socket};
+use claude_socket::{SocketWrite, daemon_uid, pid_gone, post_claude_socket};
 
 #[cfg(unix)]
 mod claude_socket {
@@ -101,17 +101,14 @@ mod claude_socket {
     use atm_core::RequestDeadline;
     use std::{io, path::Path};
 
-    pub(super) fn pid_alive(pid: u32) -> bool {
+    pub(super) fn pid_gone(pid: u32) -> bool {
         let Some(pid) = i32::try_from(pid)
             .ok()
             .and_then(rustix::process::Pid::from_raw)
         else {
             return false;
         };
-        matches!(
-            rustix::process::test_kill_process(pid),
-            Ok(()) | Err(rustix::io::Errno::PERM)
-        )
+        rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
     }
 
     pub(super) fn daemon_uid() -> u32 {
@@ -122,9 +119,10 @@ mod claude_socket {
 
     pub(super) async fn post_claude_socket(
         socket_path: &Path,
+        pid: Option<u32>,
         text: &str,
         deadline: RequestDeadline,
-        pid_alive: fn(u32) -> bool,
+        pid_gone: fn(u32) -> bool,
         daemon_uid: fn() -> u32,
         write_socket: SocketWrite,
     ) -> Result<(), DirectSessionError> {
@@ -143,8 +141,7 @@ mod claude_socket {
                     "expected a socket owned by the daemon user".to_owned(),
                 ));
             }
-            let pid = atm_storage::contract::claude_socket_pid(socket_path);
-            if !pid.is_some_and(pid_alive) {
+            if pid.is_some_and(pid_gone) {
                 return Err(DirectSessionError::SessionProcessDead);
             }
             let stream = tokio::net::UnixStream::connect(socket_path)
@@ -218,7 +215,7 @@ pub(crate) struct DirectSessionReceivedHook {
     pub(super) graft: PublishedGraftReceivedHook,
     pub(super) queue_pull: PullPendingReceivedHook,
     #[cfg(unix)]
-    pid_alive: fn(u32) -> bool,
+    pid_gone: fn(u32) -> bool,
     #[cfg(unix)]
     daemon_uid: fn() -> u32,
     #[cfg(unix)]
@@ -280,7 +277,7 @@ impl DirectSessionReceivedHook {
             graft,
             queue_pull,
             #[cfg(unix)]
-            pid_alive,
+            pid_gone,
             #[cfg(unix)]
             daemon_uid,
             #[cfg(unix)]
@@ -389,19 +386,23 @@ impl DirectSessionReceivedHook {
         let budget = (remaining / 2).min(Duration::from_secs(5));
         let deadline = deadline.minus(remaining - budget);
         let (harness, path, result, mut reservation) = match target {
-            DirectSessionTarget::ClaudeSocket { socket_path } => {
+            DirectSessionTarget::ClaudeSocket { socket_path, pid } => {
                 #[cfg(unix)]
                 let result = post_claude_socket(
                     socket_path,
+                    *pid,
                     text,
                     deadline,
-                    self.pid_alive,
+                    self.pid_gone,
                     self.daemon_uid,
                     self.write_socket,
                 )
                 .await;
                 #[cfg(not(unix))]
-                let result = claude_socket::post_claude_socket(socket_path);
+                let result = {
+                    let _ = pid;
+                    claude_socket::post_claude_socket(socket_path)
+                };
                 ("claude", PostSendEmissionPath::ClaudeSocket, result, None)
             }
             DirectSessionTarget::CodexQueue { thread } => {
@@ -664,7 +665,7 @@ mod tests {
             let socket_path = root.path().join("123.sock");
             #[cfg(unix)]
             let _listener = if mode == "dead-session" {
-                selector.direct.pid_alive = |_| false;
+                selector.direct.pid_gone = |_| true;
                 Some(tokio::net::UnixListener::bind(&socket_path).unwrap())
             } else {
                 None
@@ -675,7 +676,10 @@ mod tests {
                     codex_target()
                 }
                 "stale" => codex_target(),
-                _ => DirectSessionTarget::ClaudeSocket { socket_path },
+                _ => DirectSessionTarget::ClaudeSocket {
+                    socket_path,
+                    pid: Some(123),
+                },
             };
             let dispatch = dispatch(NudgeKind::Steer, direct.clone());
             let PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(target)) =
@@ -741,9 +745,9 @@ mod tests {
     async fn queue_replay_rearms_the_marker_for_direct_success_and_successful_fallback() {
         use atm_core::delivery_channel::test_backend_type_metadata;
         use atm_core::observability::NullObservability;
+        use atm_core::protocol::{HarnessIdentity, LaunchKind, SessionState};
         use atm_core::send::{NudgeMode, SendMessageSource, WriteRequest, write_mail_with_runtime};
         use atm_herdr::{AgentSnapshot, HerdrListOutcome};
-        use atm_storage::contract::HarnessSessionRegistration;
 
         for (mode, preenqueue, fallback_calls) in
             [("ok", false, 0), ("ok", true, 0), ("stale", false, 1)]
@@ -776,17 +780,27 @@ mod tests {
             let DirectSessionTarget::CodexQueue { thread } = codex_target() else {
                 unreachable!()
             };
-            assert!(
-                roster
-                    .set_harness_session(
-                        &team,
-                        &recipient,
-                        Some(HarnessSessionRegistration::CodexCli {
-                            thread,
-                            registered_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-                        })
-                    )
-                    .unwrap()
+            let observed_at = "2026-01-01T00:00:00Z".parse().unwrap();
+            assert_eq!(
+                runtime.report_harness_session(
+                    &team,
+                    &recipient,
+                    HarnessIdentity {
+                        harness: boundary::RosterHarness::CodexCli,
+                        pid: None,
+                        process_started_at: None,
+                        process_name: None,
+                        session_id: atm_core::types::SessionId::new(thread.as_str()).unwrap(),
+                        session_state: SessionState::Running,
+                        launch: LaunchKind::Herdr,
+                        product: None,
+                        host: None,
+                        observed_at,
+                        changed_at: observed_at,
+                        delivery: Default::default(),
+                    }
+                ),
+                Some(false),
             );
 
             let home = root.path().join("home");
@@ -905,7 +919,10 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let mut dispatch = dispatch(
             NudgeKind::Steer,
-            DirectSessionTarget::ClaudeSocket { socket_path: path },
+            DirectSessionTarget::ClaudeSocket {
+                socket_path: path,
+                pid: Some(std::process::id()),
+            },
         );
         let PostSendBuiltInTarget::LocalSteer(boundary::LocalSteerTarget::Herdr(target)) =
             &mut dispatch.target
@@ -944,39 +961,35 @@ mod tests {
         symlink(&live_path, &link).unwrap();
         let file = root.path().join("2.sock");
         std::fs::write(&file, "regular file").unwrap();
-        let no_pid = root.path().join("agent.sock");
-        let _no_pid_listener = tokio::net::UnixListener::bind(&no_pid).unwrap();
         let refused = root.path().join(format!("0{}.sock", std::process::id()));
         drop(tokio::net::UnixListener::bind(&refused).unwrap());
 
-        for path in [
-            root.path().join("missing.sock"),
-            link,
-            file,
-            no_pid,
-            refused,
-        ] {
+        for path in [root.path().join("missing.sock"), link, file, refused] {
             let dispatch = dispatch(
                 NudgeKind::Queue,
-                DirectSessionTarget::ClaudeSocket { socket_path: path },
+                DirectSessionTarget::ClaudeSocket {
+                    socket_path: path,
+                    pid: Some(std::process::id()),
+                },
             );
             assert_eq!(
                 send(&selector, dispatch).await.unwrap(),
                 PostSendEmissionPath::LocalHerdr
             );
         }
-        selector.direct.pid_alive = |_| false;
+        selector.direct.pid_gone = |_| true;
         let live_dispatch = dispatch(
             NudgeKind::Queue,
             DirectSessionTarget::ClaudeSocket {
                 socket_path: live_path,
+                pid: Some(std::process::id()),
             },
         );
         assert_eq!(
             send(&selector, live_dispatch.clone()).await.unwrap(),
             PostSendEmissionPath::LocalHerdr
         );
-        selector.direct.pid_alive = pid_alive;
+        selector.direct.pid_gone = pid_gone;
         selector.direct.daemon_uid = || daemon_uid().wrapping_add(1);
         assert_eq!(
             send(&selector, live_dispatch.clone()).await.unwrap(),
@@ -995,7 +1008,7 @@ mod tests {
             ))
             .await
         );
-        assert_eq!(fake.calls().len(), 8);
+        assert_eq!(fake.calls().len(), 7);
     }
 
     #[cfg(unix)]
@@ -1014,7 +1027,10 @@ mod tests {
         };
         let dispatch = dispatch(
             NudgeKind::Queue,
-            DirectSessionTarget::ClaudeSocket { socket_path: path },
+            DirectSessionTarget::ClaudeSocket {
+                socket_path: path,
+                pid: Some(std::process::id()),
+            },
         );
         let error = send(&selector, dispatch).await.unwrap_err();
         assert!(error.is(atm_error::ATM_CLAUDE_SOCKET_WRITE_FAILED));
@@ -1028,6 +1044,7 @@ mod tests {
         let (selector, fake, _) = fixture(&root, "ok");
         let target = DirectSessionTarget::ClaudeSocket {
             socket_path: root.path().join("123.sock"),
+            pid: None,
         };
         let (error, possible_handoff) = DirectSessionError::SocketUnsupported.report();
         assert!(error.is(atm_error::ATM_CLAUDE_SOCKET_UNSUPPORTED_PLATFORM));

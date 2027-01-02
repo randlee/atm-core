@@ -58,7 +58,6 @@ fn direct_peer_target_excludes_replay_payload() {
         team: "test-team".parse().expect("team"),
         member: "sender".parse().expect("agent"),
         session_id: Some(SessionId::new("session-17").expect("session")),
-        pid: Some(17),
     });
 
     write_mail_with_runtime_impl(request, &observability, &runtime).expect("origin write");

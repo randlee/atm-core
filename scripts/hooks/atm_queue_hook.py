@@ -65,7 +65,7 @@ def write_hook_trace(
 
 
 def run_atm(
-    args: list[str], *, strict: bool = False, trace: bool = False
+    args: list[str], *, strict: bool = False, trace: bool = False, payload: str | None = None
 ) -> subprocess.CompletedProcess[str] | None:
     command = [*atm_command_parts(), *args]
     try:
@@ -74,6 +74,7 @@ def run_atm(
             check=False,
             capture_output=True,
             text=True,
+            input=payload,
             timeout=float(os.environ.get("ATM_HOOK_TIMEOUT_SECONDS", "2")),
             env=os.environ.copy(),
         )
@@ -96,10 +97,11 @@ def run_atm(
 def stop_hook_context() -> tuple[str, str]:
     identity = os.environ.get("ATM_IDENTITY", "").strip()
     team = os.environ.get("ATM_TEAM", "").strip()
-    if not identity:
-        raise RuntimeError("ATM_IDENTITY is required for a Stop queue pull")
-    if not team:
-        raise RuntimeError("ATM_TEAM is required for a Stop queue pull")
+    if identity or team or not any(os.environ.get(key) for key in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")):
+        if not identity:
+            raise RuntimeError("ATM_IDENTITY is required for a Stop queue pull")
+        if not team:
+            raise RuntimeError("ATM_TEAM is required for a Stop queue pull")
     home = os.environ.get("ATM_HOME") or os.environ.get("HOME")
     if not home:
         raise RuntimeError("ATM_HOME or HOME is required for a Stop queue pull")
@@ -113,18 +115,10 @@ def stop_hook_context() -> tuple[str, str]:
 
 def queue_pull(harness: str) -> list[dict[str, object]]:
     team, identity = stop_hook_context()
-    response = run_atm(
-        [
-            "_internal-queue-get",
-            "--team",
-            team,
-            "--as",
-            identity,
-            "--require-daemon",
-        ],
-        strict=True,
-        trace=True,
-    )
+    args = ["_internal-queue-get"]
+    if team and identity:
+        args.extend(("--team", team, "--as", identity))
+    response = run_atm([*args, "--require-daemon"], strict=True, trace=True)
     if response is None:
         raise RuntimeError("ATM queue pull returned no process result")
     messages: list[dict[str, object]] = []
@@ -141,8 +135,56 @@ def queue_pull(harness: str) -> list[dict[str, object]]:
     return messages
 
 
-def send_heartbeat(activity: str, harness: str) -> None:
-    run_atm(["_internal-heartbeat", "--activity", activity, "--as", os.environ.get("ATM_IDENTITY", "")])
+def process_parent(pid: int) -> tuple[int, str, bool] | None:
+    try:
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "ppid=,tty=,comm="],
+                                capture_output=True, text=True, timeout=1, check=False)
+        parent, tty, name = result.stdout.strip().split(maxsplit=2)
+        return int(parent), name, tty not in ("?", "??", "-")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def harness_ancestor(harness: str, pid: int, read_process=process_parent) -> tuple[int, str, bool] | None:
+    for _ in range(12):
+        if pid <= 1 or (row := read_process(pid)) is None:
+            return None
+        parent, command, has_terminal = row
+        if Path(command).name in (harness, f"{harness}.exe"):
+            return pid, command, has_terminal
+        pid = parent
+    return None
+
+
+def set_hook_report(harness: str, data: dict) -> None:
+    claude = harness == "claude"
+    session = (os.environ.get("CLAUDE_CODE_SESSION_ID") if claude else None) or data.get("session_id")
+    if not isinstance(session, str) or not session:
+        os.environ.pop("ATM_HOOK_REPORT", None)
+        return
+    os.environ.setdefault("CLAUDE_CODE_SESSION_ID" if claude else "CODEX_THREAD_ID", session)
+    ancestor = harness_ancestor(harness, os.getppid())
+    reported_pid = os.environ.get("CLAUDE_PID", "") if claude else ""
+    pid = ancestor[0] if ancestor else int(reported_pid) if reported_pid.isdecimal() else None
+    launch = "app"
+    if os.environ.get("HERDR_PANE_ID"):
+        launch = "herdr"
+    elif ancestor and (ancestor[2] or Path(ancestor[1]).is_absolute()) and not any(
+        part.endswith(".app") for part in Path(ancestor[1]).parts
+    ):
+        launch = "cli"
+    product = os.environ.get("CLAUDE_CODE_ENTRYPOINT" if claude else "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+    os.environ["ATM_HOOK_REPORT"] = json.dumps({
+        "harness": "claude-code" if claude else "codex-cli",
+        "session_id": session, "launch": launch, "pid": pid, "product": product or None,
+    })
+
+
+def send_heartbeat(activity: str) -> None:
+    args = ["_internal-heartbeat", "--activity", activity]
+    if actor := os.environ.get("ATM_IDENTITY"):
+        args.extend(("--as", actor))
+    run_atm(args)
 
 
 def cancel_idle() -> None:
@@ -158,7 +200,7 @@ def schedule_idle(harness: str) -> None:
     path.write_text(token, encoding="utf-8")
     delay = max(0.0, float(os.environ.get("ATM_HOOK_DEBOUNCE_SECONDS", "2")))
     if delay == 0:
-        expire_idle(token, harness)
+        expire_idle(token)
         return
     child = subprocess.Popen(  # noqa: S603 - ATM_BIN is an explicit operator override
         [sys.executable, __file__, "--event", "idle-expired", "--harness", harness, "--token", token],
@@ -180,7 +222,7 @@ def schedule_idle(harness: str) -> None:
         Path(pidfile).write_text(str(child.pid), encoding="utf-8")
 
 
-def expire_idle(token: str, harness: str) -> None:
+def expire_idle(token: str) -> None:
     delay = max(0.0, float(os.environ.get("ATM_HOOK_DEBOUNCE_SECONDS", "2")))
     if delay:
         time.sleep(delay)
@@ -193,7 +235,7 @@ def expire_idle(token: str, harness: str) -> None:
         path.unlink()
     except FileNotFoundError:
         return
-    send_heartbeat("idle", harness)
+    send_heartbeat("idle")
 
 
 def main() -> int:
@@ -203,18 +245,28 @@ def main() -> int:
     parser.add_argument("--token")
     args = parser.parse_args()
     if args.event == "idle-expired":
-        expire_idle(args.token or "", args.harness)
+        expire_idle(args.token or "")
         return 0
+    payload = "" if sys.stdin.isatty() else sys.stdin.read()
+    try:
+        data = json.loads(payload or "{}")
+    except ValueError:
+        data = {}
+    set_hook_report(args.harness, data if isinstance(data, dict) else {})
     if args.event == "pre-tool-use":
         cancel_idle()
-        send_heartbeat("active-tool-use", args.harness)
+        send_heartbeat("active-tool-use")
         return 0
     if args.event == "session-start":
-        run_atm(["register", "--harness", args.harness])
+        if os.environ.get("ATM_IDENTITY") and os.environ.get("ATM_TEAM"):
+            response = run_atm(["register", "--harness", args.harness], payload=payload)
+            if response and response.stdout.strip():
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                    "additionalContext": response.stdout.strip()}}))
         return 0
     if args.event == "session-end":
         cancel_idle()
-        send_heartbeat("session-ended", args.harness)
+        send_heartbeat("session-ended")
         return 0
     try:
         messages = queue_pull(args.harness)

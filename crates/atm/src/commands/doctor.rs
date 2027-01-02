@@ -369,24 +369,37 @@ mod tests {
         let roster: atm_storage::RosterSnapshot = serde_json::from_value(serde_json::json!({
             "team_name": "doctor-test", "members": [{
                 "team_name": "doctor-test", "agent_name": "codex", "member_kind": "permanent",
-                "harness": "codex-cli", "harness_session": {
-                    "harness": "codex_cli", "thread": "01234567-89ab-cdef-0123-456789abcdef",
-                    "registered_at": "2027-01-01T00:00:00Z"
-                }
+                "harness": "codex-cli"
             }]
         }))
         .unwrap();
         let runtime = super::open_sqlite_boundary(home.join(".atm/db/mail.db")).unwrap();
         let store = runtime.shared_roster_store_arc();
         store.save_roster(&roster).unwrap();
-        assert!(
-            store
-                .set_harness_session(
-                    &roster.team_name,
-                    &roster.members[0].agent_name,
-                    roster.members[0].harness_session.clone(),
-                )
-                .unwrap()
+        let observed_at = "2027-01-01T00:00:00Z".parse().unwrap();
+        assert_eq!(
+            runtime.service_runtime.report_harness_session(
+                &roster.team_name,
+                &roster.members[0].agent_name,
+                atm_core::protocol::HarnessIdentity {
+                    harness: atm_core::boundary::RosterHarness::CodexCli,
+                    pid: None,
+                    process_started_at: None,
+                    process_name: None,
+                    session_id: atm_core::types::SessionId::new(
+                        "01234567-89ab-cdef-0123-456789abcdef"
+                    )
+                    .unwrap(),
+                    session_state: atm_core::protocol::SessionState::Running,
+                    launch: atm_core::protocol::LaunchKind::Cli,
+                    product: None,
+                    host: None,
+                    observed_at,
+                    changed_at: observed_at,
+                    delivery: Default::default(),
+                }
+            ),
+            Some(false)
         );
         let command = DoctorCommand {
             team: Some("doctor-test".to_owned()),
@@ -397,15 +410,17 @@ mod tests {
         let empty_path = home.join("empty-path");
         std::fs::create_dir_all(&empty_path).unwrap();
         let report = || {
-            command
-                .execute_direct_local_with_path(
-                    &observability,
-                    home.clone(),
-                    cwd.clone(),
-                    &user_home,
-                    Some(empty_path.as_os_str()),
-                )
-                .unwrap()
+            let mut ports = runtime.doctor_ports.clone();
+            ports.codex_binary_probe =
+                super::probe_codex_binary(&user_home, Some(empty_path.as_os_str())).unwrap();
+            atm_core::doctor::run_doctor_with_runtime_ports(
+                command.build_query(home.clone(), cwd.clone()).unwrap(),
+                &observability,
+                &runtime.service_runtime,
+                &ports,
+                None,
+            )
+            .unwrap()
         };
         let missing = user_home.join("missing-codex");
         std::fs::write(

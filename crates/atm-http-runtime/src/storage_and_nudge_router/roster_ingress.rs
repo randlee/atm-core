@@ -99,6 +99,7 @@ impl StorageAndNudgeRouter {
             },
         );
         let observation = query.activity_observation.clone();
+        super::validate_activity(&self.service_runtime, observation.as_ref())?;
         let command =
             atm_core::read::async_projection::prepare_async_read(&query)?.with_write_origin(origin);
         let outcome = runtime.read_command(command, deadline).await?;

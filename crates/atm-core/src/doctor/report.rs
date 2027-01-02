@@ -407,6 +407,24 @@ pub struct HerdrDoctorReport {
     pub error: Option<DoctorFinding>,
 }
 
+impl HerdrDoctorReport {
+    #[must_use]
+    pub fn disagreements(
+        &self,
+        member: &AgentName,
+        state: crate::protocol::RuntimeMemberState,
+        herdr_status: Option<atm_storage::contract::HerdrStatusObservation>,
+        sessions: &[crate::protocol::HarnessIdentity],
+    ) -> Vec<String> {
+        self.endpoints
+            .iter()
+            .flat_map(|endpoint| &endpoint.members)
+            .filter(|presence| &presence.name == member)
+            .flat_map(|presence| presence.disagreements(state, herdr_status, sessions))
+            .collect()
+    }
+}
+
 /// Live metrics snapshot for the single shared reader pool, surfaced
 /// alongside its effective capacity.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

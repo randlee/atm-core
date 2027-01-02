@@ -8,15 +8,73 @@ use crate::service_runtime::LocalServiceRuntime;
 use crate::types::{AgentName, IsoTimestamp, TeamName};
 use sc_error::Error;
 
+#[cfg(test)]
+#[test]
+fn herdr_terminal_episode_uses_locked_status_and_timed_absence() {
+    use atm_storage::contract::{
+        HerdrStatusObservation, RosterRuntimeObservation, RuntimeMemberState,
+    };
+    let since = "2027-01-01T00:00:00Z".parse().unwrap();
+    let later = "2027-01-01T00:02:00Z".parse().unwrap();
+    let mut runtime = RosterRuntimeObservation {
+        state: RuntimeMemberState::Active,
+        herdr_status: Some(HerdrStatusObservation {
+            status: RuntimeMemberState::Blocked,
+            observed_at: since,
+            changed_at: since,
+            absent_since: None,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(terminal_episode(&runtime).unwrap(), ("blocked", since));
+    let status = runtime.herdr_status.as_mut().unwrap();
+    status.absent_since = Some(since);
+    status.observed_at = later;
+    assert_eq!(terminal_episode(&runtime).unwrap(), ("offline", since));
+    assert_eq!(
+        crate::doctor::effective_activity(
+            crate::protocol::LaunchKind::Herdr,
+            runtime.state,
+            runtime.state_changed_at,
+            runtime.herdr_status
+        ),
+        RuntimeMemberState::Active
+    );
+    runtime.herdr_status.as_mut().unwrap().absent_since = None;
+    assert_eq!(terminal_episode(&runtime).unwrap(), ("blocked", since));
+}
+
 pub(super) fn terminal_episode(
     runtime: &atm_storage::RosterRuntimeObservation,
 ) -> Result<(&'static str, IsoTimestamp), Error> {
-    let started_at = runtime.state_changed_at.ok_or_else(|| {
+    use crate::protocol::LaunchKind;
+    let launch = runtime
+        .harness_sessions
+        .primary()
+        .map_or(LaunchKind::Herdr, |session| session.launch);
+    if launch == LaunchKind::Herdr
+        && let Some(since) = crate::doctor::herdr_absence_episode(runtime.herdr_status)
+    {
+        return Ok(("offline", since));
+    }
+    let state = crate::doctor::effective_activity(
+        launch,
+        runtime.state,
+        runtime.state_changed_at,
+        runtime.herdr_status,
+    );
+    let changed_at = crate::doctor::effective_activity_changed_at(
+        launch,
+        runtime.state,
+        runtime.state_changed_at,
+        runtime.herdr_status,
+    );
+    let started_at = changed_at.ok_or_else(|| {
         atm_error::atm_message_validation_failed_default(
             "Herdr escalation admission requires a runtime episode epoch",
         )
     })?;
-    match runtime.state {
+    match state {
         crate::protocol::RuntimeMemberState::Blocked => Ok(("blocked", started_at)),
         crate::protocol::RuntimeMemberState::Offline => Ok(("offline", started_at)),
         _ => Err(atm_error::atm_message_validation_failed_default(

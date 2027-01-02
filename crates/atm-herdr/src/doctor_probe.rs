@@ -92,7 +92,7 @@ impl HerdrDoctorProbe {
         let mut listed_agents = None;
         for member in members {
             let member_deadline = remaining_member_deadline(deadline);
-            let outcome = match self
+            let response = self
                 .io
                 .call(
                     HerdrOp::Get {
@@ -101,7 +101,23 @@ impl HerdrDoctorProbe {
                     session,
                     member_deadline,
                 )
-                .await
+                .await;
+            let agent = response
+                .as_ref()
+                .ok()
+                .and_then(|envelope| envelope.result.as_ref())
+                .and_then(|result| result.get("agent"));
+            let agent_session = agent
+                .and_then(|value| value.get("agent_session"))
+                .and_then(|session| session.get("value"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let pane = agent
+                .and_then(|value| value.get("pane_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let outcome = match response
                 .and_then(get_from_envelope)
                 .map(|_| HerdrPresenceOutcome::Visible)
             {
@@ -123,14 +139,41 @@ impl HerdrDoctorProbe {
                 }
                 Err(error) => presence_for_error(error),
             };
+            let foreground_pids = self
+                .observe_foreground_pids(pane.as_deref(), session, deadline)
+                .await;
             observations.push(HerdrMemberPresence {
                 ordinal: member.ordinal,
                 name: member.name.clone(),
                 herdr_agent: Some(member.herdr_agent.clone()),
+                agent_session,
+                foreground_pids,
                 outcome,
             });
         }
         observations
+    }
+
+    async fn observe_foreground_pids(
+        &self,
+        pane: Option<&str>,
+        session: Option<&HerdrSession>,
+        deadline: RequestDeadline,
+    ) -> Vec<u32> {
+        let Some(pane) = pane else {
+            return Vec::new();
+        };
+        self.io
+            .call(
+                HerdrOp::ProcessInfo { pane },
+                session,
+                remaining_member_deadline(deadline),
+            )
+            .await
+            .ok()
+            .and_then(|response| response.result)
+            .and_then(|result| foreground_pids(&result))
+            .unwrap_or_default()
     }
 
     fn state_for_error(
@@ -199,6 +242,20 @@ impl HerdrDoctorProbe {
             error => unexpected_response(error),
         }
     }
+}
+
+fn foreground_pids(result: &serde_json::Value) -> Option<Vec<u32>> {
+    result
+        .get("process_info")?
+        .get("foreground_processes")?
+        .as_array()?
+        .iter()
+        .map(|process| {
+            u32::try_from(process.get("pid")?.as_u64()?)
+                .ok()
+                .filter(|pid| *pid > 0)
+        })
+        .collect()
 }
 
 fn presence_for_target_error(
@@ -425,6 +482,82 @@ fn endpoint_provenance(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn member_probe_reads_optional_session_and_foreground_processes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join(format!(
+            "atm-herdr-doctor-diagnostic-{}.sock",
+            std::process::id()
+        ));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            for (method, response) in [
+                (
+                    "agent.get",
+                    serde_json::json!({"result":{"agent":{"name":"alice","agent_status":"idle","pane_id":"pane-a","agent_session":{"value":"session-a"}}}}),
+                ),
+                (
+                    "pane.process_info",
+                    serde_json::json!({"result":{"process_info":{"foreground_processes":[{"pid":42},{"pid":77}]}}}),
+                ),
+            ] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut reader = tokio::io::BufReader::new(read);
+                let mut request = String::new();
+                reader.read_line(&mut request).await.unwrap();
+                let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["method"], method);
+                if method == "pane.process_info" {
+                    assert_eq!(request["params"]["pane_id"], "pane-a");
+                }
+                write
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let probe =
+            super::HerdrDoctorProbe::new(crate::HerdrClientConfig::with_socket_path(path.clone()));
+        let members = [super::tests::roster_member("alice", "alice")];
+        let observations = probe
+            .observe_members(
+                None,
+                &members,
+                atm_core::RequestDeadline::after(std::time::Duration::from_secs(1800)),
+            )
+            .await;
+        server.await.unwrap();
+        assert_eq!(observations[0].agent_session.as_deref(), Some("session-a"));
+        assert_eq!(observations[0].foreground_pids, [42, 77]);
+        assert!(matches!(
+            observations[0].outcome,
+            atm_core::doctor::HerdrPresenceOutcome::Visible
+        ));
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn foreground_pid_diagnostics_reject_missing_or_malformed_values() {
+        use serde_json::json;
+        assert_eq!(
+            super::foreground_pids(
+                &json!({"process_info":{"foreground_processes":[{"pid":42},{"pid":100}]}})
+            ),
+            Some(vec![42, 100])
+        );
+        assert_eq!(
+            super::foreground_pids(
+                &json!({"process_info":{"foreground_processes":[{"pid":42},{"pid":"invalid"}]}})
+            ),
+            None
+        );
+        assert_eq!(super::foreground_pids(&json!({"process_info":{}})), None);
+        assert_eq!(
+            super::foreground_pids(&json!({"process_info":{"foreground_processes":[{"pid":0}]}})),
+            None
+        );
+    }
     use std::path::PathBuf;
     use std::time::Duration;
 

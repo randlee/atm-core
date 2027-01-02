@@ -100,12 +100,6 @@ fn restore_team_with_faults(
         Err(error) => return restore_with_cleanup_failure(&request.team, &plan.team_dir, error),
     };
 
-    for member in &plan.members_to_restore {
-        if let Err(error) = roster_store.set_harness_session(&request.team, member, None) {
-            return restore_with_cleanup_failure(&request.team, &plan.team_dir, error);
-        }
-    }
-
     let marker_cleanup_error = clear_restore_marker(
         &plan.team_dir,
         #[cfg(test)]
@@ -590,15 +584,13 @@ mod tests {
     use crate::schema::TeamConfig;
     use crate::team_admin::{RestoreRequest, RestoreResult};
     use crate::test_support::{TEST_RECIPIENT, TEST_SENDER, TEST_TEAM};
-    use crate::types::{AgentName, TeamName};
+    use crate::types::TeamName;
     use atm_storage::RosterStore;
     use sc_error::Error;
 
     #[derive(Default)]
     struct RecordingRosterStore {
         teams: Mutex<BTreeMap<TeamName, Vec<RosterEntry>>>,
-        restore_root: Option<std::path::PathBuf>,
-        cleared_members: Mutex<Vec<AgentName>>,
     }
 
     impl RecordingRosterStore {
@@ -629,7 +621,7 @@ mod tests {
         fn save_roster(
             &self,
             roster: &atm_storage::RosterSnapshot,
-        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             self.teams
                 .lock()
                 .expect("roster store lock")
@@ -637,23 +629,12 @@ mod tests {
             Ok(Default::default())
         }
 
-        fn set_harness_session(
+        fn set_app_session_binding(
             &self,
             team: &atm_storage::TeamName,
             member: &atm_storage::AgentName,
-            registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+            registration: Option<atm_storage::contract::AppSessionBinding>,
         ) -> Result<bool, Error> {
-            if let Some(root) = &self.restore_root {
-                assert!(registration.is_none());
-                let team_dir = crate::home::team_dir_from_home(root, team).unwrap();
-                let inbox = team_dir.join("inboxes").join(format!("{member}.json"));
-                assert!(fs::read_to_string(inbox).unwrap().contains("restored "));
-                let task_dir = super::super::filesystem::tasks_dir_from_home(root, team).unwrap();
-                let restored_task: serde_json::Value =
-                    serde_json::from_slice(&fs::read(task_dir.join("80.json")).unwrap()).unwrap();
-                assert_eq!(restored_task["id"], "80");
-                self.cleared_members.lock().unwrap().push(member.clone());
-            }
             let mut teams = self.teams.lock().expect("roster store lock");
             if let Some(entry) = teams
                 .get_mut(team)
@@ -1343,10 +1324,7 @@ mod tests {
     #[serial(team_config_write_env)]
     fn restore_team_no_longer_projects_config_from_roster() {
         let tempdir = tempdir().expect("tempdir");
-        let roster_store = RecordingRosterStore {
-            restore_root: Some(tempdir.path().to_path_buf()),
-            ..Default::default()
-        };
+        let roster_store = RecordingRosterStore::default();
         let mut recipient = roster_member(TEST_TEAM, TEST_RECIPIENT);
         recipient.recipient_pane_id = Some(crate::types::PaneId::from_cli("%12").expect("pane"));
         recipient
@@ -1358,12 +1336,10 @@ mod tests {
             roster_member(TEST_TEAM, TEST_SENDER),
             recipient,
         ];
-        let registration = atm_storage::contract::HarnessSessionRegistration::CodexCli {
-            thread: atm_storage::contract::CodexThreadId::parse(
-                "12345678-1234-1234-1234-123456789abc",
-            )
-            .unwrap(),
-            registered_at: "2027-01-01T00:00:00Z".parse().unwrap(),
+        let registration = atm_storage::contract::AppSessionBinding {
+            harness: atm_storage::contract::RosterHarness::CodexCli,
+            session_id: crate::types::SessionId::new("12345678-1234-1234-1234-123456789abc")
+                .unwrap(),
         };
         for member in &mut members {
             member.harness_session = Some(registration.clone());
@@ -1382,7 +1358,7 @@ mod tests {
         for member in &roster.members {
             assert!(
                 live_roster
-                    .set_harness_session(&team, &member.agent_name, Some(registration.clone()),)
+                    .set_app_session_binding(&team, &member.agent_name, Some(registration.clone()),)
                     .unwrap()
             );
         }
@@ -1435,15 +1411,6 @@ mod tests {
             assert_eq!(outcome.tasks_restored, 1);
         }
 
-        let mut cleared = roster_store.cleared_members.lock().unwrap().clone();
-        cleared.sort();
-        let mut expected = [
-            TEST_RECIPIENT.parse::<AgentName>().unwrap(),
-            TEST_SENDER.parse().unwrap(),
-        ];
-        expected.sort();
-        assert_eq!(cleared, expected);
-
         let from_ram = live_roster.load_roster(&team).unwrap();
         drop(live_roster);
         drop(sqlite);
@@ -1457,9 +1424,7 @@ mod tests {
         for snapshot in [from_ram, rehydrated] {
             assert_eq!(snapshot.members.len(), 3);
             for member in snapshot.members {
-                let expected =
-                    (member.agent_name.as_str() == ROLE_TEAM_LEAD).then_some(&registration);
-                assert_eq!(member.harness_session.as_ref(), expected);
+                assert_eq!(member.harness_session.as_ref(), Some(&registration));
             }
         }
 

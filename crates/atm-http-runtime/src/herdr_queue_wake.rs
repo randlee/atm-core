@@ -2,10 +2,10 @@
 
 use sc_error::Error;
 mod release_guard;
-mod task_pass;
+pub(crate) mod task_pass;
 
 use release_guard::ReleasePendingOnDrop;
-use task_pass::runtime_state_with_absence;
+use task_pass::runtime_state;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -76,7 +76,6 @@ pub struct HerdrQueueWakePump {
     pub(crate) herdr_process: Arc<dyn HerdrProcessAdapter>,
     cursor: Arc<Mutex<usize>>,
     release_streaks: Arc<Mutex<HashMap<MemberKey, u32>>>,
-    absence_started_at: Arc<Mutex<HashMap<MemberKey, IsoTimestamp>>>,
     clock: Arc<dyn Fn() -> IsoTimestamp + Send + Sync>,
     pub(crate) escalation_state: EscalationState,
     pub(crate) daemon_home: PathBuf,
@@ -108,7 +107,6 @@ impl HerdrQueueWakePump {
             herdr_process,
             cursor: Arc::new(Mutex::new(0)),
             release_streaks: Arc::new(Mutex::new(HashMap::new())),
-            absence_started_at: Arc::new(Mutex::new(HashMap::new())),
             clock: Arc::new(IsoTimestamp::now),
             escalation_state: EscalationState::default(),
             daemon_home: PathBuf::new(),
@@ -411,26 +409,25 @@ impl HerdrQueueWakePump {
             let CandidateTarget::Herdr(target) = &member.target else {
                 return None;
             };
-            let mut absences = self
-                .absence_started_at
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let state = runtime_state_with_absence(
-                &mut absences,
-                &member.key,
-                snapshots
-                    .get(target.agent.as_str())
-                    .map(|snapshot| snapshot.status),
-                observed_at,
-            );
+            let Some(status) = snapshots
+                .get(target.agent.as_str())
+                .map(|snapshot| snapshot.status)
+            else {
+                return Some((
+                    member.key.team().clone(),
+                    RosterRuntimeObservationUpdate::herdr_absent(
+                        member.key.agent().clone(),
+                        observed_at,
+                    ),
+                ));
+            };
+            let state = runtime_state(status);
             Some((
                 member.key.team().clone(),
-                RosterRuntimeObservationUpdate::observed(
+                RosterRuntimeObservationUpdate::herdr_status(
                     member.key.agent().clone(),
                     state,
-                    RuntimeObservationSource::HerdrPoll,
                     observed_at,
-                    None,
                 ),
             ))
         });
@@ -1014,10 +1011,47 @@ fn member_order(left: &MemberKey, right: &MemberKey) -> std::cmp::Ordering {
         .then_with(|| left.agent().as_str().cmp(right.agent().as_str()))
 }
 
+pub(crate) fn member_activity(
+    runtime: &LocalServiceRuntime,
+    member: &MemberKey,
+    observation: &RosterRuntimeObservation,
+) -> (RuntimeMemberState, Option<IsoTimestamp>) {
+    let launch = observation
+        .harness_sessions
+        .primary()
+        .map(|session| session.launch)
+        .unwrap_or_else(|| {
+            runtime
+                .load_roster_member(member.team(), member.agent())
+                .map(|member| match local_message_received_backend(&member) {
+                    Some(atm_core::delivery_channel::LocalMessageReceivedBackend::Herdr {
+                        ..
+                    }) => atm_core::protocol::LaunchKind::Herdr,
+                    _ => atm_core::protocol::LaunchKind::Cli,
+                })
+                .unwrap_or(atm_core::protocol::LaunchKind::Cli)
+        });
+    let state = atm_core::doctor::effective_activity(
+        launch,
+        observation.state,
+        observation.state_changed_at,
+        observation.herdr_status,
+    );
+    let changed_at = atm_core::doctor::effective_activity_changed_at(
+        launch,
+        observation.state,
+        observation.state_changed_at,
+        observation.herdr_status,
+    );
+    (state, changed_at)
+}
+
 fn still_idle(runtime: &LocalServiceRuntime, member: &MemberKey) -> bool {
     runtime
         .roster_ephemeral_state(member.team(), member.agent())
-        .is_some_and(|state| state.runtime.state == RuntimeMemberState::Idle)
+        .is_some_and(|state| {
+            member_activity(runtime, member, &state.runtime).0 == RuntimeMemberState::Idle
+        })
 }
 
 #[cfg(test)]

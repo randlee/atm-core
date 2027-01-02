@@ -372,6 +372,22 @@
         }
       }
     },
+    "/session/resolve": {
+      "get": {
+        "operation_id": "resolveSession",
+        "request_required": true,
+        "responses": {
+          "200": {
+            "error": false,
+            "schema": "#/components/schemas/SessionResolveResponse"
+          },
+          "default": {
+            "error": true,
+            "schema": "#/components/responses/AtmError"
+          }
+        }
+      }
+    },
     "/tasks/move": {
       "post": {
         "operation_id": "moveTask",
@@ -732,13 +748,73 @@
         "team"
       ]
     },
+    "HarnessHookReport": {
+      "properties": [
+        "harness",
+        "launch",
+        "pid",
+        "product",
+        "session_id"
+      ],
+      "required": [
+        "harness",
+        "launch",
+        "session_id"
+      ]
+    },
+    "HarnessIdentity": {
+      "properties": [
+        "changed_at",
+        "harness",
+        "host",
+        "launch",
+        "observed_at",
+        "pid",
+        "process_name",
+        "process_started_at",
+        "product",
+        "session_id",
+        "session_state"
+      ],
+      "required": [
+        "changed_at",
+        "harness",
+        "launch",
+        "observed_at",
+        "session_id",
+        "session_state"
+      ]
+    },
     "HeartbeatRequest": {
-      "properties": [],
-      "required": []
+      "properties": [
+        "activity",
+        "member",
+        "observed_at",
+        "pid",
+        "report",
+        "team"
+      ],
+      "required": [
+        "activity",
+        "observed_at"
+      ]
     },
     "HeartbeatResponse": {
-      "properties": [],
-      "required": []
+      "properties": [
+        "last_active_at",
+        "member",
+        "pid",
+        "pid_changed",
+        "session_id",
+        "state",
+        "team"
+      ],
+      "required": [
+        "member",
+        "pid",
+        "state",
+        "team"
+      ]
     },
     "HerdrBreakerDoctorReport": {
       "properties": [
@@ -767,6 +843,8 @@
     },
     "HerdrMemberPresence": {
       "properties": [
+        "agent_session",
+        "foreground_pids",
         "herdr_agent",
         "name",
         "outcome"
@@ -1034,6 +1112,8 @@
     "RuntimeMemberObservation": {
       "properties": [
         "availability",
+        "harness_sessions",
+        "herdr_status",
         "last_active_at",
         "last_observation_attempt_at",
         "last_observation_attempt_by",
@@ -1142,24 +1222,35 @@
     },
     "SessionRegisterRequest": {
       "properties": [
-        "announcement",
-        "harness_session_id",
+        "claude_socket",
+        "cross_session_inbound",
         "member",
+        "report",
         "team"
       ],
       "required": [
-        "announcement",
-        "harness_session_id",
         "member",
+        "report",
         "team"
       ]
     },
     "SessionRegisterResponse": {
       "properties": [
+        "duplicate",
         "stored"
       ],
       "required": [
         "stored"
+      ]
+    },
+    "SessionResolveResponse": {
+      "properties": [
+        "member",
+        "team"
+      ],
+      "required": [
+        "member",
+        "team"
       ]
     },
     "TaskEventRow": {
@@ -1377,7 +1468,8 @@
         "requires_ack",
         "to",
         "tool_runtime_proof",
-        "tool_sender_attestation"
+        "tool_sender_attestation",
+        "unregistered_session_id"
       ],
       "required": [
         "body",

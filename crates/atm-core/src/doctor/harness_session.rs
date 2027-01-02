@@ -1,7 +1,8 @@
 use super::{DoctorFinding, DoctorSeverity};
-use crate::boundary::RosterEntry;
-use crate::types::TeamName;
-use atm_storage::contract::HarnessSessionRegistration;
+use crate::types::{AgentName, TeamName};
+use atm_storage::contract::{
+    HarnessProcessStatus, RosterHarness, RosterRuntimeObservation, SessionState,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexBinaryProbe {
@@ -12,38 +13,69 @@ pub enum CodexBinaryProbe {
 
 pub(super) fn push_harness_session_warnings(
     team: &TeamName,
-    roster: &[RosterEntry],
+    observations: &[(AgentName, RosterRuntimeObservation)],
     findings: &mut Vec<DoctorFinding>,
 ) {
-    for member in roster {
-        if let Some(HarnessSessionRegistration::ClaudeCode {
-            cross_session_inbound,
-            ..
-        }) = &member.harness_session
-            && cross_session_inbound != "accept"
+    for (member, observation) in observations {
+        let running = observation
+            .harness_sessions
+            .sessions
+            .iter()
+            .filter(|entry| entry.session_state == SessionState::Running)
+            .collect::<Vec<_>>();
+        if let [original, _, ..] = running.as_slice()
+            && original.launch != crate::protocol::LaunchKind::App
+            && crate::process::harness_process_status(original) == HarnessProcessStatus::Alive
         {
             findings.push(DoctorFinding {
                 severity: DoctorSeverity::Warning,
+                code: atm_error::ATM_IDENTITY_CONFLICT,
+                message: format!(
+                    "DUPLICATE {member}@{team}: harness PIDs {:?}",
+                    running.iter().map(|entry| entry.pid).collect::<Vec<_>>()
+                ),
+                remediation: Some(
+                    "Notify the team lead and resolve the duplicate identity before starting work."
+                        .to_owned(),
+                ),
+            });
+        }
+        if running.iter().any(|entry| {
+            entry.harness == RosterHarness::ClaudeCode
+                && entry.delivery.cross_session_inbound.as_deref() != Some("accept")
+        }) {
+            findings.push(DoctorFinding {
+                severity: DoctorSeverity::Warning,
                 code: atm_error::ATM_WARNING_CLAUDE_INBOUND_NOT_ACCEPT,
-                message: format!("Claude Code session for {}@{team} does not accept cross-session input", member.agent_name),
+                message: format!("Claude Code session for {member}@{team} does not accept cross-session input"),
                 remediation: Some("Set crossSessionInbound to accept in Claude Code settings and restart the session to re-register.".to_owned()),
             });
         }
     }
 }
 
+pub(super) fn has_registered_codex(
+    runtime: &crate::LocalServiceRuntime,
+    teams: &[crate::types::TeamName],
+) -> bool {
+    teams
+        .iter()
+        .flat_map(|team| runtime.roster_runtime_observations(team))
+        .any(|(_, observation)| {
+            observation
+                .harness_sessions
+                .primary()
+                .is_some_and(|entry| entry.harness == RosterHarness::CodexCli)
+        })
+}
+
 pub(super) fn push_codex_binary_warning(
     probe: &CodexBinaryProbe,
-    roster: &[RosterEntry],
+    has_registered_codex: bool,
     findings: &mut Vec<DoctorFinding>,
 ) {
     if let CodexBinaryProbe::NotFound { searched } = probe
-        && roster.iter().any(|member| {
-            matches!(
-                member.harness_session,
-                Some(HarnessSessionRegistration::CodexCli { .. })
-            )
-        })
+        && has_registered_codex
     {
         findings.push(DoctorFinding {
             severity: DoctorSeverity::Warning,
@@ -63,20 +95,27 @@ mod tests {
 
     #[test]
     fn diagnoses_only_claude_sessions_that_do_not_accept_input() {
+        use atm_storage::contract::{HarnessIdentity, MemberHarnessSessions};
         let roster = ["accept", "deny", ""].map(|mode| {
-            serde_json::from_value::<RosterEntry>(json!({
-                "team_name": "example",
-                "agent_name": format!("member-{}", if mode.is_empty() { "unset" } else { mode }),
-                "member_kind": "permanent",
-                "harness": "claude-code",
-                "harness_session": {
-                    "harness": "claude_code",
-                    "socket_path": "/tmp/cc-socks/123.sock",
-                    "cross_session_inbound": mode,
-                    "registered_at": "2027-01-01T00:00:00Z",
-                },
+            let mut entry: HarnessIdentity = serde_json::from_value(json!({
+                "harness": "claude-code", "pid": 123, "session_id": "claude-session",
+                "session_state": "running", "launch": "cli",
+                "observed_at": "2027-01-01T00:00:00Z", "changed_at": "2027-01-01T00:00:00Z",
             }))
-            .unwrap()
+            .unwrap();
+            entry.delivery.cross_session_inbound = Some(mode.to_owned());
+            let name = format!("member-{}", if mode.is_empty() { "unset" } else { mode })
+                .parse()
+                .unwrap();
+            (
+                name,
+                RosterRuntimeObservation {
+                    harness_sessions: MemberHarnessSessions {
+                        sessions: vec![entry],
+                    },
+                    ..Default::default()
+                },
+            )
         });
         let mut findings = Vec::new();
         push_harness_session_warnings(&"example".parse().unwrap(), &roster, &mut findings);
@@ -100,7 +139,7 @@ mod tests {
             &CodexBinaryProbe::NotFound {
                 searched: "PATH".to_owned(),
             },
-            &[],
+            false,
             &mut findings,
         );
         assert!(findings.is_empty());
@@ -109,17 +148,8 @@ mod tests {
     #[test]
     fn diagnoses_a_missing_codex_binary_and_names_the_search_source() {
         let mut findings = Vec::new();
-        let member = serde_json::from_value::<RosterEntry>(json!({
-            "team_name": "example", "agent_name": "codex", "member_kind": "permanent",
-            "harness": "codex-cli", "harness_session": {
-                "harness": "codex_cli", "thread": "01234567-89ab-cdef-0123-456789abcdef",
-                "registered_at": "2027-01-01T00:00:00Z"
-            }
-        }))
-        .unwrap();
-        let roster = [member];
-        push_codex_binary_warning(&CodexBinaryProbe::NotProbed, &roster, &mut findings);
-        push_codex_binary_warning(&CodexBinaryProbe::Found, &roster, &mut findings);
+        push_codex_binary_warning(&CodexBinaryProbe::NotProbed, true, &mut findings);
+        push_codex_binary_warning(&CodexBinaryProbe::Found, true, &mut findings);
         assert!(findings.is_empty());
 
         let searched = "/opt/bin/codex";
@@ -127,7 +157,7 @@ mod tests {
             &CodexBinaryProbe::NotFound {
                 searched: searched.to_owned(),
             },
-            &roster,
+            true,
             &mut findings,
         );
         assert_eq!(findings.len(), 1);

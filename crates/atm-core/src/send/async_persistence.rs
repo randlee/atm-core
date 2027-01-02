@@ -157,6 +157,25 @@ pub fn preflight_write_source_request(
 }
 
 impl WriteSourcePreflight {
+    /// Add the daemon-owned identity header after resolving the message body.
+    pub fn prefix_unregistered(
+        &mut self,
+        session: &crate::types::SessionId,
+        host: &str,
+        max_bytes: usize,
+    ) -> Result<(), Error> {
+        self.body = input::validate_message_text_with_limit(
+            format!(
+                "[unregistered session {} on {}]\n{}",
+                session.as_ref().escape_debug(),
+                host.escape_debug(),
+                self.body
+            ),
+            max_bytes,
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn into_parts(
         self,
         source: &SendMessageSource,

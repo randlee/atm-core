@@ -786,12 +786,12 @@ Register the current harness session for direct delivery
 **Usage:**
 
 ```text
-Usage: atm register [OPTIONS] --harness <HARNESS>
+Usage: atm register [OPTIONS]
 ```
 
 | Flag | Short | Value | Required | Default | Allowed values | Description |
 |------|-------|-------|----------|---------|----------------|-------------|
-| `--harness` | `` | `HARNESS` | yes | `` | claude, codex | Harness that owns this session |
+| `--harness` | `` | `HARNESS` | no | `` | claude, codex | Harness that owns this session |
 | `--stderr-logs` | `` | `STDERR_LOGS` | no | `false` |  | Route retained observability console logs to stderr.  ATM owns normal command stdout output; this flag opts the shared console sink into stderr so retained diagnostics do not pollute stdout. |
 
 ### `atm search`

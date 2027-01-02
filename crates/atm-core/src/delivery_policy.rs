@@ -8,33 +8,40 @@ use crate::schema::{AtmMessageId, ThreadMode};
 use crate::service_runtime::{GRAFT_RECEIVER_LEASE_LOOKUP_DEADLINE, RetainedServiceRuntime};
 use crate::types::{AgentName, PaneId, TeamName};
 use crate::{HerdrAgentName, HerdrSession};
-use atm_storage::contract::HarnessSessionRegistration;
+use atm_storage::contract::{
+    CodexThreadId, HarnessIdentity, HarnessProcessStatus, LaunchKind, SessionState,
+};
 use sc_error::Error;
 
-pub(crate) fn direct_session_target(member: &RosterEntry) -> Option<DirectSessionTarget> {
+fn direct_session_target(
+    member: &RosterEntry,
+    identity: Option<&HarnessIdentity>,
+) -> Option<DirectSessionTarget> {
+    let identity = identity.filter(|value| value.session_state == SessionState::Running)?;
     if matches!(
         member.harness,
         RosterHarness::Hermes | RosterHarness::PythonGraft
     ) {
         return None;
     }
-    match member.harness_session.as_ref()? {
-        HarnessSessionRegistration::ClaudeCode {
-            socket_path,
-            cross_session_inbound,
-            ..
-        } if cross_session_inbound == "accept"
-            && atm_storage::contract::claude_socket_pid(socket_path).is_some() =>
+    let check_process = identity.launch != LaunchKind::App;
+    if check_process
+        && crate::process::harness_process_status(identity) == HarnessProcessStatus::Gone
+    {
+        return None;
+    }
+    match identity.harness {
+        RosterHarness::ClaudeCode
+            if identity.delivery.cross_session_inbound.as_deref() == Some("accept") =>
         {
             Some(DirectSessionTarget::ClaudeSocket {
-                socket_path: socket_path.clone(),
+                socket_path: identity.delivery.claude_socket.clone()?,
+                pid: identity.pid.filter(|_| check_process),
             })
         }
-        HarnessSessionRegistration::CodexCli { thread, .. } => {
-            Some(DirectSessionTarget::CodexQueue {
-                thread: thread.clone(),
-            })
-        }
+        RosterHarness::CodexCli => Some(DirectSessionTarget::CodexQueue {
+            thread: CodexThreadId::parse(identity.session_id.as_ref()).ok()?,
+        }),
         _ => None,
     }
 }
@@ -110,7 +117,11 @@ impl DeliveryRecipientSnapshot {
     /// Historical AQ0-era backend-selection flags kept for existing send/nudge
     /// callers. They are projected from the canonical AQ1 delivery-channel
     /// classifier so immediate and deferred routing cannot diverge.
-    fn from_roster(member: RosterEntry, graft_lease: GraftLeaseState) -> Self {
+    fn from_roster(
+        member: RosterEntry,
+        graft_lease: GraftLeaseState,
+        identity: Option<HarnessIdentity>,
+    ) -> Self {
         let local_backend = local_message_received_backend(&member);
         let delivery_channel = classify_delivery_channel(local_backend.as_ref(), graft_lease);
         let local_tmux_post_send = delivery_channel == DeliveryChannel::TmuxSteer;
@@ -127,7 +138,7 @@ impl DeliveryRecipientSnapshot {
         let direct = if graft_post_send {
             None
         } else {
-            direct_session_target(&member)
+            direct_session_target(&member, identity.as_ref())
         };
         Self {
             agent: member.agent_name,
@@ -259,6 +270,7 @@ impl DeliveryPolicyCoordinator {
         Ok(DeliveryRecipientSnapshot::from_roster(
             member,
             graft_lease_state(lease.as_ref()),
+            runtime.harness_identity(team, agent),
         ))
     }
 
@@ -351,55 +363,56 @@ mod tests {
     use crate::schema::ThreadMode;
 
     #[test]
-    fn direct_targets_require_an_eligible_roster_registration() {
-        use super::{
-            DirectSessionTarget, HarnessSessionRegistration, RosterEntry, RosterHarness,
-            direct_session_target,
-        };
-        use atm_storage::contract::CodexThreadId;
+    fn direct_targets_require_a_running_harness_identity() {
+        use super::*;
+        use crate::types::SessionId;
+        use atm_storage::contract::DirectDelivery;
         use serde_json::json;
-
         let mut member: RosterEntry = serde_json::from_value(json!({
             "team_name": "example", "agent_name": "agent",
             "member_kind": "permanent", "harness": "claude-code",
         }))
         .unwrap();
-        assert_eq!(direct_session_target(&member), None);
-        let registered_at: crate::types::IsoTimestamp = "2027-01-01T00:00:00Z".parse().unwrap();
-        for (path, inbound, allowed) in [
-            ("/tmp/123.sock", "accept", true),
-            ("/tmp/123.sock", "deny", false),
-            ("/tmp/123.sock", "", false),
-            ("/tmp/session.sock", "accept", false),
-            ("/tmp/123.txt", "accept", false),
-            ("/tmp/4294967296.sock", "accept", false),
-        ] {
-            member.harness_session = Some(HarnessSessionRegistration::ClaudeCode {
-                socket_path: path.into(),
-                cross_session_inbound: inbound.to_owned(),
-                registered_at,
-            });
-            assert_eq!(
-                direct_session_target(&member),
-                allowed.then(|| DirectSessionTarget::ClaudeSocket {
-                    socket_path: path.into()
-                }),
-            );
-        }
-
+        assert_eq!(direct_session_target(&member, None), None);
+        let now = "2026-12-01T00:00:00Z".parse().unwrap();
         let thread = CodexThreadId::parse("12345678-1234-1234-1234-123456789abc").unwrap();
-        member.harness = RosterHarness::CodexCli;
-        member.harness_session = Some(HarnessSessionRegistration::CodexCli {
-            thread: thread.clone(),
-            registered_at,
-        });
+        let mut identity = HarnessIdentity {
+            harness: RosterHarness::ClaudeCode,
+            pid: Some(123),
+            process_started_at: None,
+            process_name: None,
+            session_id: SessionId::new(thread.as_str()).unwrap(),
+            session_state: SessionState::Running,
+            launch: LaunchKind::App,
+            product: None,
+            host: None,
+            observed_at: now,
+            changed_at: now,
+            delivery: DirectDelivery {
+                claude_socket: Some("123.sock".into()),
+                cross_session_inbound: None,
+            },
+        };
+        assert_eq!(direct_session_target(&member, Some(&identity)), None);
+        identity.delivery.cross_session_inbound = Some("accept".to_owned());
         assert_eq!(
-            direct_session_target(&member),
+            direct_session_target(&member, Some(&identity)),
+            Some(DirectSessionTarget::ClaudeSocket {
+                socket_path: "123.sock".into(),
+                pid: None
+            })
+        );
+        identity.harness = RosterHarness::CodexCli;
+        assert_eq!(
+            direct_session_target(&member, Some(&identity)),
             Some(DirectSessionTarget::CodexQueue { thread })
         );
+        identity.session_state = SessionState::Ended;
+        assert_eq!(direct_session_target(&member, Some(&identity)), None);
+        identity.session_state = SessionState::Running;
         for harness in [RosterHarness::Hermes, RosterHarness::PythonGraft] {
             member.harness = harness;
-            assert_eq!(direct_session_target(&member), None);
+            assert_eq!(direct_session_target(&member, Some(&identity)), None);
         }
     }
 

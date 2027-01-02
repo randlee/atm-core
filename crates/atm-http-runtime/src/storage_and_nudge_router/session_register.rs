@@ -3,25 +3,86 @@
 use std::path::{Component, Path};
 
 use atm_core::api::{ApiResponse, AuthenticatedIngress, RequestDeadline};
-use atm_core::boundary::HarnessSessionRegistration;
+use atm_core::boundary::RosterHarness;
 use atm_core::protocol::{
-    HarnessSessionAnnouncement, ResponseEnvelope, SessionRegisterRequest, SessionRegisterResponse,
+    DirectDelivery, HarnessHookReport, HarnessIdentity, ResponseEnvelope, SessionRegisterRequest,
+    SessionRegisterResponse, SessionState,
 };
-use atm_core::types::IsoTimestamp;
+use atm_core::types::{HostName, IsoTimestamp};
 use sc_error::Error;
 
 use super::StorageAndNudgeRouter;
 
-fn validate_socket_path(path: &Path) -> Result<(), Error> {
-    if !path.is_absolute()
-        || path.components().any(|part| part == Component::ParentDir)
-        || atm_core::boundary::claude_socket_pid(path).is_none()
-    {
+fn validate_socket_path(path: &Path, pid: Option<u32>) -> Result<(), Error> {
+    let socket_pid = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| stem.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|stem| stem.parse::<u32>().ok());
+    let valid = path.is_absolute()
+        && path.extension().is_some_and(|ext| ext == "sock")
+        && path.components().all(|part| part != Component::ParentDir)
+        && socket_pid.is_some();
+    if !valid || pid.is_some_and(|pid| Some(pid) != socket_pid) {
         return Err(atm_error::atm_session_register_invalid_argument(
-            "socket path must be absolute, contain no parent component, and end in <pid>.sock",
+            "socket path must be absolute, contain no parent component, and end in the hook PID followed by .sock",
         ));
     }
     Ok(())
+}
+
+pub(super) fn runtime_record(
+    report: HarnessHookReport,
+    host: Option<HostName>,
+    observed_at: IsoTimestamp,
+    session_state: SessionState,
+    delivery: DirectDelivery,
+) -> HarnessIdentity {
+    HarnessIdentity {
+        harness: report.harness,
+        pid: report.pid,
+        session_id: report.session_id,
+        launch: report.launch,
+        product: report.product,
+        host,
+        observed_at,
+        changed_at: observed_at,
+        session_state,
+        delivery,
+        process_started_at: None,
+        process_name: None,
+    }
+}
+
+fn session_report(
+    request: SessionRegisterRequest,
+    host: Option<HostName>,
+) -> Result<HarnessIdentity, Error> {
+    match request.report.harness {
+        RosterHarness::ClaudeCode => {
+            if let Some(path) = &request.claude_socket {
+                validate_socket_path(path, request.report.pid)?;
+            }
+        }
+        RosterHarness::CodexCli => {
+            atm_core::protocol::CodexThreadId::parse(request.report.session_id.as_ref())?;
+        }
+        _ => {
+            return Err(atm_error::atm_session_register_invalid_argument(
+                "unsupported harness",
+            ));
+        }
+    }
+    Ok(runtime_record(
+        request.report,
+        host,
+        IsoTimestamp::now(),
+        SessionState::Running,
+        DirectDelivery {
+            claude_socket: request.claude_socket,
+            cross_session_inbound: request.cross_session_inbound,
+        },
+    ))
 }
 
 impl StorageAndNudgeRouter {
@@ -36,26 +97,97 @@ impl StorageAndNudgeRouter {
             "session registration requires local ingress",
         )
         .map_err(|_| atm_error::atm_session_register_local_only())?;
-        if let HarnessSessionAnnouncement::ClaudeCode { socket_path, .. } = &request.announcement {
-            validate_socket_path(socket_path)?;
-        }
         let runtime = self.service_runtime.clone();
-        self.control_path_sync_bridge.run(deadline, move || {
-            let (team, member) = runtime.resolve_roster_member_at_ingress(&request.team, &request.member, false)
-                .ok_or_else(|| atm_error::atm_session_register_invalid_argument("unknown roster member"))?;
-            let registered_at = IsoTimestamp::now();
-            let registration = match request.announcement {
-                HarnessSessionAnnouncement::ClaudeCode { socket_path, cross_session_inbound } =>
-                    HarnessSessionRegistration::ClaudeCode { socket_path, cross_session_inbound, registered_at },
-                HarnessSessionAnnouncement::CodexCli { thread } =>
-                    HarnessSessionRegistration::CodexCli { thread, registered_at },
-            };
-            let stored = runtime.shared_roster_store_arc().set_harness_session(&team, &member, Some(registration))?;
-            tracing::info!(%team, %member, harness_session_id = %request.harness_session_id, stored, "harness session registered");
-            Ok((team, member, stored))
-        }).await.map(|(team, member, stored)| {
-            if stored { self.member_consumed(&team, &member); }
-            ApiResponse::new(ResponseEnvelope::SessionRegister(SessionRegisterResponse { stored }))
-        })
+        let host = self.hooks.local_host.clone();
+        self.control_path_sync_bridge
+            .run(deadline, move || {
+                let (team, member) = runtime
+                    .resolve_roster_member_at_ingress(&request.team, &request.member, false)
+                    .ok_or_else(|| {
+                        atm_error::atm_session_register_invalid_argument("unknown roster member")
+                    })?;
+                let report = session_report(request, host)?;
+                let (stored, duplicate) =
+                    runtime.register_harness_session(&team, &member, report)?;
+                Ok((team, member, stored, duplicate))
+            })
+            .await
+            .map(|(team, member, stored, duplicate)| {
+                if stored {
+                    self.member_consumed(&team, &member);
+                }
+                ApiResponse::new(ResponseEnvelope::SessionRegister(SessionRegisterResponse {
+                    stored,
+                    duplicate,
+                }))
+            })
+    }
+}
+
+pub(super) fn heartbeat_caller(
+    runtime: &atm_core::LocalServiceRuntime,
+    team: Option<atm_core::types::TeamName>,
+    member: Option<atm_core::types::AgentName>,
+    report: Option<&HarnessHookReport>,
+) -> Result<(atm_core::types::TeamName, atm_core::types::AgentName), Error> {
+    match (team, member, report) {
+        (Some(team), Some(member), report) => {
+            if let Some(report) = report {
+                runtime.verify_session_owner(&report.session_id, &team, &member)?;
+            }
+            Ok((team, member))
+        }
+        (None, None, Some(report)) => runtime
+            .session_owner(&report.session_id, true)
+            .map(|owner| (owner.team, owner.member)),
+        _ => Err(atm_error::atm_identity_unavailable()),
+    }
+}
+
+pub(super) fn accepts_activity(
+    current: &atm_core::protocol::RosterRuntimeObservation,
+    report: &HarnessHookReport,
+    ending: bool,
+    observed_at: IsoTimestamp,
+) -> bool {
+    let sessions = &current.harness_sessions;
+    let matches = |entry: &HarnessIdentity| {
+        entry.session_id == report.session_id
+            && report.pid.is_none_or(|pid| entry.pid == Some(pid))
+            && entry.observed_at == observed_at
+    };
+    if ending {
+        sessions.primary().is_none() && sessions.sessions.iter().any(matches)
+    } else {
+        sessions.primary().is_some_and(matches)
+    }
+}
+
+#[cfg(test)]
+mod claude_socket_path_tests {
+    use super::validate_socket_path;
+    use std::path::Path;
+
+    #[test]
+    fn parses_only_numeric_socket_names_with_representable_pids() {
+        for (name, expected) in [
+            ("1.sock", Some(1)),
+            ("00042.sock", Some(42)),
+            ("4294967295.sock", Some(u32::MAX)),
+            ("4294967296.sock", None),
+            ("123.txt", None),
+            (".sock", None),
+            ("-1.sock", None),
+            ("１２.sock", None),
+            ("1.sock.extra", None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(Path::new(name));
+            assert_eq!(
+                validate_socket_path(&path, expected).is_ok(),
+                expected.is_some(),
+                "{name}"
+            );
+        }
     }
 }

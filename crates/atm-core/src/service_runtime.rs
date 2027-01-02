@@ -30,8 +30,10 @@ use sc_error::Error;
 
 mod roster_resolution;
 mod runtime_helpers;
+mod unregistered;
 mod workspace_config;
 pub use runtime_helpers::{graft_store_error, with_default_local_service_runtime};
+use unregistered::UnregisteredCounts;
 use workspace_config::{WorkspaceConfigAccess, load_workspace_config};
 const MAX_NON_CLAUDE_PAYLOAD_BYTES: usize = 1024 * 1024;
 
@@ -284,6 +286,13 @@ impl GraftReceiverLeaseCache {
 }
 
 pub(crate) trait RetainedServiceRuntime: crate::boundary::sealed::Sealed {
+    fn harness_identity(
+        &self,
+        _team: &TeamName,
+        _agent: &AgentName,
+    ) -> Option<atm_storage::contract::HarnessIdentity> {
+        None
+    }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error>;
     fn load_nudge_template_override(
         &self,
@@ -410,6 +419,7 @@ pub struct LocalServiceRuntime {
     /// Short-lived receiver endpoint snapshots keep the graft registry's
     /// control-path SQLite lookup out of the local write hot path.
     graft_receiver_lease_cache: Arc<GraftReceiverLeaseCache>,
+    session_registration: Arc<std::sync::Mutex<UnregisteredCounts>>,
     workspace_config_access: WorkspaceConfigAccess,
 }
 
@@ -510,6 +520,7 @@ impl LocalServiceRuntime {
             template_catalog_store: None,
             roster_runtime: roster.mirror(),
             graft_receiver_lease_cache: Arc::new(GraftReceiverLeaseCache::default()),
+            session_registration: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             workspace_config_access: WorkspaceConfigAccess::Client,
         }
     }
@@ -847,6 +858,114 @@ impl LocalServiceRuntime {
         self.roster_runtime.ephemeral_state(team, agent)
     }
 
+    pub fn session_owner(
+        &self,
+        session_id: &crate::types::SessionId,
+        allow_unconfirmed_app: bool,
+    ) -> Result<crate::protocol::SessionResolveResponse, Error> {
+        let mut found: Option<crate::protocol::SessionResolveResponse> = None;
+        for team in self.roster_runtime.list_teams() {
+            for row in self.roster_runtime.load_team_roster(&team) {
+                let binding_matches = allow_unconfirmed_app
+                    && row
+                        .harness_session
+                        .is_some_and(|binding| &binding.session_id == session_id);
+                let live_matches = self
+                    .roster_ephemeral_state(&team, &row.agent_name)
+                    .is_some_and(|state| {
+                        state.runtime.harness_sessions.sessions.iter().any(|entry| {
+                            &entry.session_id == session_id
+                                && entry.session_state == crate::protocol::SessionState::Running
+                                && (entry.launch == crate::protocol::LaunchKind::App
+                                    || crate::process::harness_process_status(entry)
+                                        != atm_storage::contract::HarnessProcessStatus::Gone)
+                        })
+                    });
+                if binding_matches || live_matches {
+                    if let Some(previous) = found {
+                        return Err(atm_error::atm_identity_conflict(format!(
+                            "session is registered to {}@{} and {}@{}",
+                            previous.member, previous.team, row.agent_name, team
+                        )));
+                    }
+                    found = Some(crate::protocol::SessionResolveResponse {
+                        team: team.clone(),
+                        member: row.agent_name,
+                    });
+                }
+            }
+        }
+        found.ok_or_else(atm_error::atm_identity_unavailable)
+    }
+
+    pub fn verify_session_owner(
+        &self,
+        session_id: &crate::types::SessionId,
+        team: &TeamName,
+        member: &AgentName,
+    ) -> Result<(), Error> {
+        match self.session_owner(session_id, true) {
+            Ok(owner) if &owner.team != team || &owner.member != member => {
+                Err(atm_error::atm_identity_conflict(format!(
+                    "{member}@{team} supplied a session registered to {}@{}",
+                    owner.member, owner.team
+                )))
+            }
+            Err(error) if !error.is(atm_error::ATM_IDENTITY_UNAVAILABLE) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn register_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        report: atm_storage::contract::HarnessIdentity,
+    ) -> Result<(bool, bool), Error> {
+        let mut writer = self
+            .session_registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.verify_session_owner(&report.session_id, team, member)?;
+        if report.launch == crate::protocol::LaunchKind::App {
+            let binding = atm_storage::contract::AppSessionBinding {
+                harness: report.harness,
+                session_id: report.session_id.clone(),
+            };
+            if !self
+                .roster_store
+                .set_app_session_binding(team, member, Some(binding))?
+            {
+                return Ok((false, false));
+            }
+        }
+        let session_id = report.session_id.clone();
+        let result = self.report_harness_session(team, member, report);
+        if result.is_some() {
+            writer.remove(&session_id);
+        }
+        Ok((result == Some(false), result == Some(true)))
+    }
+
+    /// Records one authenticated hook observation in the canonical runtime mirror.
+    pub fn report_harness_session(
+        &self,
+        team: &TeamName,
+        member: &AgentName,
+        mut report: atm_storage::contract::HarnessIdentity,
+    ) -> Option<bool> {
+        if let Some(process) = report.pid.and_then(crate::process::process_identity) {
+            report.process_started_at = Some(process.started_at);
+            report.process_name = Some(process.name);
+        }
+        self.roster_runtime.report_harness_session(
+            team,
+            member,
+            report,
+            &mut crate::process::harness_process_status,
+        )
+    }
+
     /// Runs a terminal escalation admission while holding the source member's
     /// roster read guard. Accepted roster observations take the paired write
     /// guard, preventing a kind or epoch transition from racing the durable
@@ -1058,6 +1177,17 @@ pub(crate) fn append_notification_log_at_path(
 }
 
 impl RetainedServiceRuntime for LocalServiceRuntime {
+    fn harness_identity(
+        &self,
+        team: &TeamName,
+        agent: &AgentName,
+    ) -> Option<atm_storage::contract::HarnessIdentity> {
+        self.roster_ephemeral_state(team, agent)?
+            .runtime
+            .harness_sessions
+            .primary()
+            .cloned()
+    }
     fn load_config(&self, current_dir: &Path) -> Result<Option<AtmConfig>, Error> {
         load_workspace_config(self.workspace_config_access, current_dir)
     }
@@ -1256,15 +1386,15 @@ mod tests {
         fn save_roster(
             &self,
             _roster: &atm_storage::RosterSnapshot,
-        ) -> Result<atm_storage::contract::StoredHarnessSessions, Error> {
+        ) -> Result<atm_storage::contract::StoredAppSessionBindings, Error> {
             unreachable!("task-store absence test does not write rosters")
         }
 
-        fn set_harness_session(
+        fn set_app_session_binding(
             &self,
             _team: &atm_storage::TeamName,
             _member: &atm_storage::AgentName,
-            _registration: Option<atm_storage::contract::HarnessSessionRegistration>,
+            _registration: Option<atm_storage::contract::AppSessionBinding>,
         ) -> Result<bool, Error> {
             Ok(false)
         }

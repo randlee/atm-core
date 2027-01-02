@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use atm_core::boundary::{
     AsyncTaskLedgerReader, MemberKey, ReadDeadline, ReminderOutcome,
-    TASK_CONSECUTIVE_REFUSAL_THRESHOLD, TASK_REMINDER_INTERVAL_MS, TaskRow,
+    TASK_CONSECUTIVE_REFUSAL_THRESHOLD, TaskRow,
 };
 
 use atm_core::nudge_dispatch::build_task_reminder_dispatch;
@@ -30,25 +30,21 @@ pub(super) fn runtime_state(status: HerdrAgentStatus) -> RuntimeMemberState {
     }
 }
 
-pub(super) fn runtime_state_with_absence(
-    absences: &mut HashMap<MemberKey, IsoTimestamp>,
+pub(crate) fn member_escalation_activity(
+    runtime: &atm_core::LocalServiceRuntime,
     member: &MemberKey,
-    status: Option<HerdrAgentStatus>,
-    observed_at: IsoTimestamp,
-) -> RuntimeMemberState {
-    const OFFLINE_ABSENCE_INTERVALS: i64 = 2;
-
-    let Some(status) = status else {
-        let started_at = absences.entry(member.clone()).or_insert(observed_at);
-        let absent_for = (observed_at.into_inner() - started_at.into_inner()).num_milliseconds();
-        return if absent_for >= TASK_REMINDER_INTERVAL_MS * OFFLINE_ABSENCE_INTERVALS {
-            RuntimeMemberState::Offline
-        } else {
-            RuntimeMemberState::Unknown
-        };
-    };
-    absences.remove(member);
-    runtime_state(status)
+    observation: &atm_core::protocol::RosterRuntimeObservation,
+) -> (RuntimeMemberState, Option<IsoTimestamp>) {
+    if observation
+        .harness_sessions
+        .primary()
+        .is_none_or(|session| session.launch == atm_core::protocol::LaunchKind::Herdr)
+        && let Some(since) = atm_core::doctor::herdr_absence_episode(observation.herdr_status)
+    {
+        (RuntimeMemberState::Offline, Some(since))
+    } else {
+        super::member_activity(runtime, member, observation)
+    }
 }
 
 pub(super) fn observe_escalation_episode_if_eligible(
@@ -148,13 +144,40 @@ impl HerdrQueueWakePump {
                     "Herdr queue target was absent from the poll result"
                 );
             }
+            if !snapshots.contains_key(target.agent.as_str()) {
+                let Some(record) = accepted.get(&member.key) else {
+                    continue;
+                };
+                let herdr_launch = record
+                    .harness_sessions
+                    .primary()
+                    .is_none_or(|session| session.launch == atm_core::protocol::LaunchKind::Herdr);
+                let changed_at = herdr_launch
+                    .then(|| atm_core::doctor::herdr_absence_episode(record.herdr_status))
+                    .flatten();
+                let (state, changed_at) = if let Some(since) = changed_at {
+                    (RuntimeMemberState::Offline, Some(since))
+                } else if herdr_launch {
+                    (RuntimeMemberState::Unknown, None)
+                } else {
+                    super::member_activity(&self.service_runtime, &member.key, record)
+                };
+                task_candidates.push(MemberObservation {
+                    member: member.key.clone(),
+                    state,
+                    state_changed_at: changed_at,
+                });
+                continue;
+            }
             let Some(observation) = accepted.get(&member.key) else {
                 continue;
             };
+            let (state, changed_at) =
+                super::member_activity(&self.service_runtime, &member.key, observation);
             let observation = MemberObservation {
                 member: member.key.clone(),
-                state: observation.state,
-                state_changed_at: observation.state_changed_at,
+                state,
+                state_changed_at: changed_at,
             };
             let idle = observation.state == RuntimeMemberState::Idle;
             task_candidates.push(observation);
