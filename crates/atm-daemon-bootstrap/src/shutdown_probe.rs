@@ -132,6 +132,13 @@ mod test_probe {
                 .clone()
         }
 
+        pub(crate) fn has_started(&self, name: &'static str) -> bool {
+            self.starts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&name)
+        }
+
         pub(crate) async fn wait_for_start(&self, name: &'static str) {
             loop {
                 let notified = self.started.notified();
