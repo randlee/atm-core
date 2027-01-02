@@ -11,7 +11,7 @@
     "crate net diff 509+/589-",
     "not reviewed: [{\"what\":\".sc/hexide/context.md and exception.yaml\",\"why\":\"absent in worktree and main repo; no exceptions applied\"},{\"what\":\"storage_and_nudge_router.rs (7178 lines), hook_registry_routes.rs, hook_actions.rs reduce targets\",\"why\":\"read-only diff review only; no evidenced excess found in changed hunks, file-wide reduction not assessed\"},{\"what\":\"build, clippy, tests\",\"why\":\"builds_allowed false\"}]"
   ],
-  "frozen_head": "c9c2a38ad",
+  "frozen_head": "c9c2a38ad872bc424ee8fe952c6f6ab7d98dfdb6",
   "crates": [],
   "findings": [
     {

@@ -7,7 +7,7 @@
     "tls.rs only consumer is atm-peer-tls-interop, a documented conditional-retain reference adapter in CLAUDE.md, not reported",
     "not reviewed: [{\"what\":\".sc/hexide/context.md and exception.yaml\",\"why\":\"neither file exists in the worktree or main repo; no exceptions applied\"},{\"what\":\"full aggressive size/duplicate sweep of atm-storage (13.6k lines; contract.rs, types.rs, testing.rs, task_state.rs)\",\"why\":\"shallow pass only; no evidenced duplicate or removable code found within the budget\"}]"
   ],
-  "frozen_head": "c9c2a38ad",
+  "frozen_head": "c9c2a38ad872bc424ee8fe952c6f6ab7d98dfdb6",
   "crates": [],
   "findings": [],
   "net_line_delta": -0,

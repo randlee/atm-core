@@ -1,0 +1,106 @@
+{
+  "reviewer": "hexide-bd-architect fenix",
+  "mode": "retrospective",
+  "scope": [
+    "atm",
+    "atm-core",
+    "atm-daemon-bootstrap",
+    "atm-http-runtime",
+    "atm-storage",
+    "atm-storage-rusqlite",
+    "atm-herdr",
+    "scripts/hooks",
+    "docs"
+  ],
+  "frozen_head": "961d2ae03b9d6a04e01a0642460b57d177767669",
+  "crates": [
+    {
+      "crate": "atm",
+      "lines": 10761,
+      "limit": 0
+    },
+    {
+      "crate": "atm-core",
+      "lines": 24180,
+      "limit": 0
+    },
+    {
+      "crate": "atm-daemon-bootstrap",
+      "lines": 6811,
+      "limit": 0
+    },
+    {
+      "crate": "atm-error",
+      "lines": 1029,
+      "limit": 0
+    },
+    {
+      "crate": "atm-graft",
+      "lines": 1748,
+      "limit": 0
+    },
+    {
+      "crate": "atm-herdr",
+      "lines": 2352,
+      "limit": 0
+    },
+    {
+      "crate": "atm-http-runtime",
+      "lines": 13442,
+      "limit": 0
+    },
+    {
+      "crate": "atm-runtime",
+      "lines": 1815,
+      "limit": 0
+    },
+    {
+      "crate": "atm-runtime-test-support",
+      "lines": 748,
+      "limit": 0
+    },
+    {
+      "crate": "atm-storage",
+      "lines": 7822,
+      "limit": 0
+    },
+    {
+      "crate": "atm-storage-rusqlite",
+      "lines": 16346,
+      "limit": 0
+    },
+    {
+      "crate": "atm-storage-sqlserver-proof",
+      "lines": 73,
+      "limit": 0
+    }
+  ],
+  "findings": [],
+  "net_line_delta": 0,
+  "summary": "Crate lines are final sc-lint production lines at 961d2ae (phase.json; workspace 90840 -> 94484, +3644). Limit 0 means none was set: plan.toml [reduce] set targets=[]. Both intent features shipped: the Claude Code socket nudge and the codex queue nudge (direct_session_emitters.rs:139, :325), atm register, the two global switches (config/direct_session.rs:8-9) and the doctor crossSessionInbound warning (doctor/harness_session.rs:44). But the phase planned 2 waves and ran 9; net +3644 sc-lint production lines; and two of the three reduce crates grew (atm-http-runtime +973, atm-storage +223; atm-storage-rusqlite -64). Wave 6, labelled a fix wave, added about 1620 budgeted lines of new behaviour (the unregistered sender, ATM/Herdr conflict reporting, harness identity). Its design was owner-approved, but it was scope growth, not fixing. Waves 7-9 then spent three fix rounds converging that identity rule: 7 of the phase's findings (.20, .22, .26, .27, .34, .35, .36) hit the same rule before I reviewed its record. Hexide caught real duplication, but the architect (me) let it pile up first.",
+  "retrospective": {
+    "went_sideways": "(1) Scope: wave 6 brought harness identity and conflict reporting in as a 'fix' wave (~1620 budgeted lines), turning a 2-wave phase into 9. (2) The reduction goal failed silently: the reduce list named a non-crate ('atm-rusqlite') and set no numeric targets, so no overage ever fired while atm-http-runtime grew +973 and atm-storage +223 (only atm-storage-rusqlite shrank, -64). (3) Seven findings on one identity rule across waves 6-7 before a record review; the rule was then re-cut three times (waves 7, 8, 9). (4) In wave 7 I accepted developer-reported budgets without audit: solar's commit held arch-ctm's work, and the measured +99/+66 differed from the reports. (5) Wave 9 rested on an unverified 'no callers' claim that three agents repeated. (6) Wave 5 (develop merge) had no review report; I wrote a stub at the retrospective.",
+    "helped": "The record review in wave 7 (launch kind decided in 7 places, 'App not probed' written 8 times, contradictions in ADR-071) shaped wave 8, which converged; waves 8-9 had no blocking or important findings. Explore-agent budget audits from wave 8 on caught a +31 line overrun made of test-only wrappers and cut it to +11. The conservative review mode in the final waves let the phase close. Recording decisions on beads (.37, .38) and carry beads with phase-bz-carry labels kept the phase unblocked without losing the deferred work.",
+    "real_issues": "Defects hexide caught that would have shipped: the 1.18 heartbeat pid/session id silently discarded (.20); hook heartbeats losing the harness pid and CLI launch (.34); the doctor and test fakes re-implementing the pid rules (.35, .36); duplicate identity rules in members/register (.26, .27). Known limitation left in place (.38): a session id moving from CLI to App keeps a stale CLI pid. Carried to bz: batch.rs busy-spin (atm-dqu05), atm config/register tidy (atm-ccqu6), Herdr push design (atm-k40bz), judge-jev on the record edits (atm-190k0).",
+    "recommendations": "Treat new behaviour found mid-phase as a planned wave with a budget and owner sign-off, not as a fix wave. Give reduce crates real names and numeric targets, checked at plan time (hxd-0er9). Review the governing record as soon as two findings cite the same rule. Audit every budget overrun with an explore agent, never from developers' numbers. Verify removal premises with git grep at the frozen head before pouring (hxd-nchn).",
+    "beads": [
+      {
+        "repo": "/Users/randlee/github/hexide-bd",
+        "ids": [
+          "hxd-nchn",
+          "hxd-0er9"
+        ]
+      },
+      {
+        "repo": ".",
+        "ids": [
+          "atm-dqu05",
+          "atm-ccqu6",
+          "atm-k40bz",
+          "atm-190k0"
+        ]
+      }
+    ],
+    "cancelled": []
+  }
+}
