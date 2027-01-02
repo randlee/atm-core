@@ -77,7 +77,7 @@ pub(crate) fn export_gate() -> impl Future<Output = ()> + Send + 'static {
 }
 
 #[cfg(test)]
-pub(crate) use test_probe::{Probe, ShutdownStep, observe};
+pub(crate) use test_probe::{Probe, ShutdownStep, bounded_recv, observe};
 
 #[cfg(test)]
 mod test_probe {
@@ -89,6 +89,19 @@ mod test_probe {
 
     use tokio::sync::{Notify, oneshot};
     use tokio::time::Instant;
+
+    /// A failure-only watchdog must never release a paused clock on timeout.
+    pub(crate) fn bounded_recv(
+        receiver: &std::sync::mpsc::Receiver<()>,
+        signal: &str,
+    ) -> Result<(), std::sync::mpsc::RecvTimeoutError> {
+        let result = receiver.recv_timeout(atm_core::test_support::HANG_GUARD);
+        if matches!(result, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            eprintln!("test watchdog timed out waiting for {signal}");
+            std::process::abort();
+        }
+        result
+    }
 
     tokio::task_local! {
         static PROBE: Arc<Probe>;

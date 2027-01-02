@@ -966,7 +966,10 @@ mod tests {
         let release_signal = Arc::clone(&release_started);
         let release_hook = Arc::new(move || {
             release_signal.notify_one();
-            let _ = release_receiver.lock().unwrap().recv();
+            let _ = crate::shutdown_probe::bounded_recv(
+                &release_receiver.lock().unwrap(),
+                "queue release permission",
+            );
         });
         let drain_signal = Arc::clone(&drain_started);
         let drain_hook = Arc::new(move || drain_signal.notify_one());
@@ -986,7 +989,7 @@ mod tests {
         let (guard_started, guard_ready) = tokio::sync::oneshot::channel();
         let guard = tokio::task::spawn_blocking(move || {
             let _ = guard_started.send(());
-            clock_guard.recv()
+            crate::shutdown_probe::bounded_recv(&clock_guard, "queue clock release")
         });
         guard_ready.await.expect("clock guard started");
         tokio::time::pause();

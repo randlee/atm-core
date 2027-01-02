@@ -90,10 +90,12 @@ fn reporting_stalled_sink(
 type Blocked = Arc<Mutex<std::sync::mpsc::Receiver<()>>>;
 
 fn block_until_released(blocked: &Blocked) {
-    let _ = blocked
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .recv();
+    let _ = crate::shutdown_probe::bounded_recv(
+        &blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        "sweeper or logger release",
+    );
 }
 
 /// An observability port whose `emit` reports entry, then blocks its thread
@@ -158,7 +160,7 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     let (guard_started, guard_ready) = tokio::sync::oneshot::channel();
     let guard = tokio::task::spawn_blocking(move || {
         let _ = guard_started.send(());
-        clock_guard.recv()
+        crate::shutdown_probe::bounded_recv(&clock_guard, "shutdown clock release")
     });
     guard_ready.await.expect("clock guard started");
     tokio::time::pause();
@@ -217,7 +219,7 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
             TaskTelemetryRuntime::start(Arc::new(sink)),
             runtime.handle().clone(),
         ));
-        let _ = runtime_stopped.recv();
+        let _ = crate::shutdown_probe::bounded_recv(&runtime_stopped, "telemetry runtime stop");
     });
     let (task_telemetry, background_runtime) = runtime_rx.await.expect("telemetry runtime started");
     task_telemetry.try_emit(task_record(65));
