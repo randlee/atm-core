@@ -158,7 +158,7 @@ async fn every_stalled_shutdown_step_shares_one_cumulative_deadline() {
     let (guard_started, guard_ready) = tokio::sync::oneshot::channel();
     let guard = tokio::task::spawn_blocking(move || {
         let _ = guard_started.send(());
-        clock_guard.recv_timeout(atm_core::test_support::HANG_GUARD)
+        clock_guard.recv()
     });
     guard_ready.await.expect("clock guard started");
     tokio::time::pause();

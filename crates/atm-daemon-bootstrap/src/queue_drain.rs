@@ -986,7 +986,7 @@ mod tests {
         let (guard_started, guard_ready) = tokio::sync::oneshot::channel();
         let guard = tokio::task::spawn_blocking(move || {
             let _ = guard_started.send(());
-            clock_guard.recv_timeout(atm_core::test_support::HANG_GUARD)
+            clock_guard.recv()
         });
         guard_ready.await.expect("clock guard started");
         tokio::time::pause();
@@ -1013,13 +1013,17 @@ mod tests {
             );
         let first_drain_done = Arc::new(Notify::new());
         let first_drain_signal = Arc::clone(&first_drain_done);
+        let release_ready = Arc::clone(&release_started);
         let listener = async move {
             shutdown.send(()).unwrap();
             Arc::clone(&pump).start(receiver).await.unwrap();
             first_drain_signal.notify_one();
+            // The final drain cannot start until the release job is blocked.
+            release_ready.notified().await;
             Ok(())
         };
-        let mut stopping = tokio::spawn(async move {
+        let probe = crate::shutdown_probe::Probe::new();
+        let mut stopping = Box::pin(crate::shutdown_probe::observe(&probe, async move {
             crate::shutdown_remaining_steps(
                 listener,
                 &handler,
@@ -1027,17 +1031,34 @@ mod tests {
                 tokio::time::Instant::now() + Duration::from_secs(10),
             )
             .await
-        });
-        cancelled.notified().await;
-        first_drain_done.notified().await;
+        }));
+        tokio::select! {
+            _ = cancelled.notified() => {},
+            result = &mut stopping => panic!("shutdown returned before cancellation: {result:?}"),
+        }
+        tokio::select! {
+            _ = first_drain_done.notified() => {},
+            result = &mut stopping => panic!("shutdown returned before the first drain: {result:?}"),
+        }
         allow_cancel.notify_one();
-        release_started.notified().await;
         tokio::select! {
             _ = drain_started.notified() => {},
             result = &mut stopping => panic!("shutdown returned before the final drain: {result:?}"),
         }
+        std::future::poll_fn(|cx| {
+            assert!(
+                stopping.as_mut().poll(cx).is_pending(),
+                "shutdown returned while release was blocked"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(
+            !probe.has_started("peer_connections"),
+            "shutdown advanced past the blocked final drain"
+        );
         allow_release.send(()).unwrap();
-        stopping.await.unwrap().unwrap();
+        stopping.await.unwrap();
         clock_release.send(()).expect("release clock guard");
         guard
             .await
