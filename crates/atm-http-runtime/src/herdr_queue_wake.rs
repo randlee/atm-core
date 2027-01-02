@@ -1,6 +1,7 @@
 //! Tokio-owned polling pump for deferred Herdr queue nudges.
 
 use sc_error::Error;
+mod ordinary;
 mod release_guard;
 pub(crate) mod task_pass;
 
@@ -76,6 +77,8 @@ pub struct HerdrQueueWakePump {
     pub(crate) herdr_process: Arc<dyn HerdrProcessAdapter>,
     cursor: Arc<Mutex<usize>>,
     release_streaks: Arc<Mutex<HashMap<MemberKey, u32>>>,
+    notified_episodes: Arc<Mutex<HashMap<MemberKey, ordinary::Episode>>>,
+    in_flight_members: Arc<Mutex<HashSet<MemberKey>>>,
     clock: Arc<dyn Fn() -> IsoTimestamp + Send + Sync>,
     pub(crate) escalation_state: EscalationState,
     pub(crate) daemon_home: PathBuf,
@@ -107,6 +110,8 @@ impl HerdrQueueWakePump {
             herdr_process,
             cursor: Arc::new(Mutex::new(0)),
             release_streaks: Arc::new(Mutex::new(HashMap::new())),
+            notified_episodes: Arc::new(Mutex::new(HashMap::new())),
+            in_flight_members: Arc::new(Mutex::new(HashSet::new())),
             clock: Arc::new(IsoTimestamp::now),
             escalation_state: EscalationState::default(),
             daemon_home: PathBuf::new(),
@@ -275,7 +280,7 @@ impl HerdrQueueWakePump {
                 return;
             }
         };
-        self.process_candidates(pending_store, pending_set, candidates, &mut stats)
+        self.process_candidates(pending_store, candidates, &mut stats)
             .await;
         self.finish_tick(stats);
     }
@@ -283,19 +288,26 @@ impl HerdrQueueWakePump {
     async fn process_candidates(
         &self,
         pending_store: Arc<dyn PendingNudgeStore + Send + Sync>,
-        pending_set: HashSet<MemberKey>,
         candidates: Vec<HerdrCandidate>,
         stats: &mut HerdrQueueWakeStats,
     ) {
         let (mut eligible, task_candidates) = self.list_eligible(candidates, stats).await;
+        self.observe_queue_activity(&task_candidates);
         let prepared_task_pass = self.prepare_task_pass(stats, &task_candidates).await;
         if let Some(prepared) = prepared_task_pass.as_ref() {
             eligible.retain(|candidate| prepared.queue_drain_allowed(&candidate.key));
         }
-        self.drain_eligible(pending_store, eligible, stats).await;
+        let prompted_members = self
+            .drain_eligible(pending_store, eligible, prepared_task_pass.as_ref(), stats)
+            .await;
         if let Some(prepared_task_pass) = prepared_task_pass {
-            self.remind_open_tasks(prepared_task_pass, task_candidates, &pending_set, stats)
-                .await;
+            self.remind_open_tasks(
+                prepared_task_pass,
+                task_candidates,
+                &prompted_members,
+                stats,
+            )
+            .await;
         }
     }
 
@@ -473,10 +485,12 @@ impl HerdrQueueWakePump {
         &self,
         pending_store: Arc<dyn PendingNudgeStore + Send + Sync>,
         eligible: Vec<HerdrCandidate>,
+        tasks: Option<&task_pass::PreparedTaskPass>,
         stats: &mut HerdrQueueWakeStats,
-    ) {
+    ) -> HashSet<MemberKey> {
+        let mut prompted_members = HashSet::new();
         if eligible.is_empty() {
-            return;
+            return prompted_members;
         }
         let start = *self
             .cursor
@@ -489,18 +503,25 @@ impl HerdrQueueWakePump {
                 break;
             }
             visited += 1;
-            let _ = self
+            let candidate = &eligible[(start + offset) % eligible.len()];
+            if self
                 .process_candidate(
                     &pending_store,
-                    &eligible[(start + offset) % eligible.len()],
+                    candidate,
+                    tasks.map_or(0, |tasks| tasks.task_count(&candidate.key)),
                     stats,
                 )
-                .await;
+                .await
+                .is_some()
+            {
+                prompted_members.insert(candidate.key.clone());
+            }
         }
         *self
             .cursor
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = (start + visited) % eligible.len();
+        prompted_members
     }
 
     fn prune_member_state(&self, candidates: &[HerdrCandidate]) {
@@ -512,42 +533,29 @@ impl HerdrQueueWakePump {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .retain(|member, _| members.contains(member));
+        self.notified_episodes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|member, _| members.contains(member));
     }
 
     async fn process_candidate(
         &self,
         pending_store: &Arc<dyn PendingNudgeStore + Send + Sync>,
         member: &HerdrCandidate,
+        task_count: usize,
         stats: &mut HerdrQueueWakeStats,
     ) -> Option<atm_core::schema::AtmMessageId> {
-        let claim = self
-            .blocking_bridge
-            .run(herdr_request_deadline(), {
-                let pending_store = Arc::clone(pending_store);
-                let member = member.key.clone();
-                move || pending_store.claim_next_pending(&member)
-            })
-            .await
-            .ok()
-            .flatten()?;
-        // A claimed nudge is now a real, in-flight Herdr wake attempt for this
-        // member: mark the ephemeral roster state pending. `ReleasePendingOnDrop`
-        // clears it unconditionally when the attempt concludes below.
-        self.service_runtime.set_roster_herdr_wake_pending(
-            member.key.team(),
-            member.key.agent(),
-            true,
-        );
-        let mut release = ReleasePendingOnDrop::new(
-            Arc::clone(pending_store),
-            member.key.clone(),
-            claim.clone(),
-            Arc::clone(&self.release_streaks),
-            self.service_runtime.clone(),
-            Arc::clone(&self.release_handles),
-            self.blocking_bridge.clone(),
-        );
-        let queued_dispatch = match self.rebuild_dispatch(member, claim.msg).await {
+        let (_in_flight, notified, generation) = self.begin_member(&member.key)?;
+        let special = self.claim_member(pending_store, &member.key).await;
+        let batch = if special.is_none() && !notified {
+            self.lease_ordinary(pending_store, &member.key).await
+        } else {
+            None
+        };
+        let claim = special.or_else(|| batch.as_ref()?.claims.first().cloned())?;
+        let mut release = self.release_guard(pending_store, &member.key, &claim, batch);
+        let mut queued_dispatch = match self.rebuild_dispatch(member, claim.msg).await {
             Ok(Some(dispatch)) => dispatch,
             Ok(None) | Err(_) => {
                 release_failed_claim(
@@ -574,20 +582,24 @@ impl HerdrQueueWakePump {
             .await;
             return None;
         }
-        let Some(emitter) = self.selector.select_emitter(&queued_dispatch.dispatch) else {
-            release_failed_claim(
-                &mut release,
-                stats,
-                member,
-                &claim,
-                "held_target_not_present",
-                "Herdr queue selector returned no emitter",
-            )
-            .await;
-            return None;
-        };
-        self.emit_claim(emitter, queued_dispatch, member, claim, &mut release, stats)
-            .await
+        let ordinary = release.batch().is_some();
+        if let Some(batch) = release.batch() {
+            ordinary::set_inbox_prompt(
+                &mut queued_dispatch.dispatch.target,
+                batch.unread_count,
+                batch.pending_ack_count,
+                task_count,
+            );
+        }
+        self.emit_claim(
+            queued_dispatch,
+            member,
+            claim,
+            &mut release,
+            stats,
+            ordinary.then_some(generation),
+        )
+        .await
     }
 
     async fn rebuild_dispatch(
@@ -621,13 +633,25 @@ impl HerdrQueueWakePump {
 
     async fn emit_claim(
         &self,
-        emitter: &dyn atm_core::boundary::AsyncMessageReceivedHookEmitter,
         queued_dispatch: QueuedDispatch,
         member: &HerdrCandidate,
         claim: atm_core::boundary::NudgeClaim,
         release: &mut ReleasePendingOnDrop,
         stats: &mut HerdrQueueWakeStats,
+        ordinary_generation: Option<u64>,
     ) -> Option<atm_core::schema::AtmMessageId> {
+        let Some(emitter) = self.selector.select_emitter(&queued_dispatch.dispatch) else {
+            release_failed_claim(
+                release,
+                stats,
+                member,
+                &claim,
+                "held_target_not_present",
+                "Herdr queue selector returned no emitter",
+            )
+            .await;
+            return None;
+        };
         #[cfg(test)]
         self.notify_prompt_started_test_gate();
         let QueuedDispatch {
@@ -653,11 +677,14 @@ impl HerdrQueueWakePump {
                     terminal_after_handoff,
                     release,
                     stats,
+                    ordinary_generation,
                 )
                 .await;
                 Some(message_id)
             }
             Err(error) => {
+                let uncertain_ordinary = ordinary_generation.is_some()
+                    && error.code().class() == atm_error::OUTCOME_UNKNOWN;
                 self.handle_emit_error(
                     error,
                     member,
@@ -667,7 +694,7 @@ impl HerdrQueueWakePump {
                     stats,
                 )
                 .await;
-                None
+                uncertain_ordinary.then_some(claim.msg)
             }
         }
     }
@@ -682,6 +709,10 @@ impl HerdrQueueWakePump {
         stats: &mut HerdrQueueWakeStats,
     ) {
         if error.code().class() == atm_error::OUTCOME_UNKNOWN {
+            if release.batch().is_some() {
+                release.requeue_after_lease().await;
+                return;
+            }
             release.disarm();
             self.rearm_handoff(member, claim, terminal_after_handoff)
                 .await;
@@ -803,12 +834,25 @@ impl HerdrQueueWakePump {
         terminal_after_handoff: bool,
         release: &mut ReleasePendingOnDrop,
         stats: &mut HerdrQueueWakeStats,
+        ordinary_generation: Option<u64>,
     ) {
-        // Herdr has accepted the prompt. Disarm before any cleanup await so
-        // cancellation cannot re-release an already delivered claim.
-        release.disarm();
-        self.rearm_handoff(member, &claim, terminal_after_handoff)
-            .await;
+        if let Some(generation) = ordinary_generation {
+            release.settle().await;
+            let mut episodes = self
+                .notified_episodes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let episode = episodes.entry(member.key.clone()).or_default();
+            if episode.generation == generation {
+                episode.notified = true;
+            }
+        } else {
+            // Herdr has accepted the prompt. Disarm before any cleanup await so
+            // cancellation cannot re-release an already delivered claim.
+            release.disarm();
+            self.rearm_handoff(member, &claim, terminal_after_handoff)
+                .await;
+        }
         #[cfg(test)]
         self.await_handoff_cleanup_test_gate().await;
         self.reset_release_streak(&member.key);

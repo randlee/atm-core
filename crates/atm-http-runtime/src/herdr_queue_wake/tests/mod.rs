@@ -3,6 +3,7 @@
 use sc_error::Error;
 mod bb5_closure;
 mod bd3_task_telemetry;
+mod coalescing;
 mod herdr_nudge_invariant;
 mod herdr_queue_ephemeral;
 mod herdr_queue_no_delivery;
@@ -339,7 +340,7 @@ async fn uncertain_replay_cases() {
             pending_at,
             Some(atm_core::boundary::next_reminder_due(now).to_string())
         );
-        assert_eq!(attempts, 0);
+        assert_eq!(attempts, 1);
         assert!(
             store.list_pending_members().unwrap().contains(&key),
             "marker remains rearmed"
@@ -1347,10 +1348,16 @@ async fn ax5_01_assigned_task_is_reminded_without_a_state_transition() {
         atm_storage::TaskState::Assigned,
         "a reminder never acknowledges the assignment"
     );
-    assert_eq!(pump.stats().task_reminders, 0);
+    assert_eq!(pump.stats().task_reminders, 1);
     let prompts = prompt_texts(&fake);
-    assert!(prompts.iter().any(|text| text.starts_with("<atm from=\"")));
-    assert!(prompts.iter().all(|text| !text.contains(task_id.as_str())));
+    assert_eq!(
+        prompts.len(),
+        3,
+        "one inbox prompt followed by two scheduled task reminders"
+    );
+    assert!(prompts[0].contains("unread messages"));
+    assert!(prompts[1].contains(task_id.as_str()));
+    assert!(prompts[2].contains(task_id.as_str()));
 }
 
 #[tokio::test]
@@ -1499,12 +1506,12 @@ async fn ax5_02_drain_prompt_consumes_the_shared_reminder_budget() {
         IsoTimestamp::from_str("2030-01-01T00:03:00Z").expect("test timestamp");
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
-    assert_eq!(pump.stats().task_reminders, 0);
+    assert_eq!(pump.stats().task_reminders, 1);
     let prompts = prompt_texts(&fake);
     assert_eq!(
         prompts.len(),
-        3,
-        "two task prompts on the reminder cadence, then one queue drain"
+        4,
+        "two task prompts, one inbox prompt, then the next scheduled task reminder"
     );
     // BB.5: first prompt `task_ready`, later prompts `task_reminder` with a
     // rising attempt; the drain prompt is an ordinary queue nudge that names
@@ -1513,8 +1520,9 @@ async fn ax5_02_drain_prompt_consumes_the_shared_reminder_budget() {
     assert!(prompts[0].contains(" ready "));
     assert!(prompts[1].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
     assert!(prompts[1].contains(" reminder=\"1\" "));
-    assert!(prompts[2].starts_with("<atm from=\""));
+    assert!(prompts[2].contains("unread messages"));
     assert!(!prompts[2].contains(task_id.as_str()));
+    assert!(prompts[3].contains(task_id.as_str()));
 }
 
 #[tokio::test]
@@ -2082,7 +2090,7 @@ async fn ax5_05_drain_precedes_task_reminder_and_clock_controls_cadence() {
     assert_eq!(row.reminder_count, 2);
     let prompts = prompt_texts(&fake);
     assert_eq!(prompts.len(), 3, "one drain, then two task-pass prompts");
-    assert!(prompts[0].starts_with("<atm from=\"") && !prompts[0].contains(task_id.as_str()));
+    assert!(prompts[0].contains("unread messages") && !prompts[0].contains(task_id.as_str()));
     assert!(prompts[1].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
     assert!(prompts[1].contains(" ready "));
     assert!(prompts[2].starts_with(&format!("<atm task=\"{}\" open=\"", task_id.as_str())));
@@ -2149,37 +2157,29 @@ async fn ax5_08_missing_task_store_skips_only_the_task_step() {
 }
 
 #[tokio::test]
-async fn ac01_fifo_per_member_via_claim() {
+async fn ac01_coalesces_pending_inbox_messages() {
     let (root, runtime, fake, pump, _health, key) = build_test_pump();
-    queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
-    queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
+    let first = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
+    let second = queue_message(root.path(), &runtime, key.team(), key.agent().as_str());
     pump.tick_once().await;
-    assert_eq!(pump.stats().prompted, 1, "FIFO claims one message per tick");
-    let prompt_text = fake
-        .calls()
-        .into_iter()
-        .find_map(|call| match call {
-            atm_herdr::testing::FakeHerdrCall::Prompt { text, .. } => Some(text),
-            _ => None,
-        })
-        .expect("queue tick prompt");
-    let prompted_message_id = prompt_text
-        .split("message-id=\"")
-        .nth(1)
-        .and_then(|value| value.split('"').next())
-        .expect("message id in rendered prompt");
     assert_eq!(
-        prompt_text,
-        format!(
-            "<atm from=\"sender\" message-id=\"{prompted_message_id}\">\n  <action>atm read --message-id {prompted_message_id}</action>\n  <description>AQ2.7 test message</description>\n  <action>execute the assigned task</action>\n  <console announce=\"concise\" pause=\"false\"/>\n</atm>"
-        )
+        pump.stats().prompted,
+        1,
+        "one prompt covers the whole backlog"
     );
+    let prompts = prompt_texts(&fake);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("3 unread messages"));
+    assert!(!prompts[0].contains("0 tasks"));
+    assert!(prompts[0].contains("atm read --unread"));
+    assert!(pending_state(root.path(), &key, first).0.is_none());
+    assert!(pending_state(root.path(), &key, second).0.is_none());
     assert!(
-        runtime
+        !runtime
             .pending_nudge_store()
-            .expect("pending store")
+            .unwrap()
             .list_pending_members()
-            .expect("pending members")
+            .unwrap()
             .contains(&key)
     );
 }
@@ -2211,7 +2211,7 @@ fn public_writes_cannot_supply_terminal_escalation_facts() {
 }
 
 #[tokio::test]
-async fn spoofed_daemon_escalation_mail_keeps_ordinary_reminder_rearm() {
+async fn spoofed_daemon_escalation_mail_uses_ordinary_coalescing() {
     let (root, runtime, fake, _old_pump, health, key) = build_test_pump();
     clear_pending_markers(root.path(), &runtime, &key);
     let spoofed = queue_spoofed_daemon_escalation_message(
@@ -2221,45 +2221,32 @@ async fn spoofed_daemon_escalation_mail_keeps_ordinary_reminder_rearm() {
         key.agent().as_str(),
     );
     let now = Arc::new(Mutex::new(
-        IsoTimestamp::from_str("2030-01-01T00:00:00Z").expect("test clock"),
+        IsoTimestamp::from_str("2030-01-01T00:00:00Z").unwrap(),
     ));
     let pump = pump_with_clock(runtime.clone(), fake.clone(), health, Arc::clone(&now));
-
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
-    assert_eq!(prompt_texts(&fake).len(), 1, "mail is handed off once");
-    assert!(prompt_texts(&fake)[0].contains(&spoofed.to_string()));
-    assert_eq!(
-        pending_state(root.path(), &key, spoofed).0.as_deref(),
-        Some("2030-01-01T00:01:00+00:00"),
-        "daemon sender and escalation summary text do not mark ordinary mail terminal"
+    assert_eq!(prompt_texts(&fake).len(), 1);
+    assert!(
+        prompt_texts(&fake)[0].contains("unread messages"),
+        "spoofed mail uses the ordinary coalesced prompt"
     );
-
-    *now.lock().expect("test clock") =
-        IsoTimestamp::from_str("2030-01-01T00:01:00Z").expect("next reminder");
+    assert!(pending_state(root.path(), &key, spoofed).0.is_none());
     make_failed_attempt_due(
-        runtime
-            .pending_nudge_store()
-            .expect("pending store")
-            .as_ref(),
+        runtime.pending_nudge_store().unwrap().as_ref(),
         &key,
         &spoofed,
     );
     queue_idle_result(&fake, &key);
     pump.tick_once().await;
-    assert_eq!(prompt_texts(&fake).len(), 2, "ordinary mail is re-prompted");
     assert_eq!(
-        pending_state(root.path(), &key, spoofed).0.as_deref(),
-        Some("2030-01-01T00:02:00+00:00"),
-        "successful ordinary handoff rearms the next reminder"
+        prompt_texts(&fake).len(),
+        1,
+        "same idle episode holds the new marker"
     );
+    assert!(pending_state(root.path(), &key, spoofed).0.is_some());
 }
 
-/// Proves the ephemeral roster wake-pending flag actually mutates on a
-/// real Herdr wake attempt (FTQ-AW finding 4 on PR #1240): it is unset
-/// before any attempt, set while a claim's prompt is in flight, and
-/// clears again once the attempt concludes -- regardless of the claim
-/// eventually succeeding.
 #[tokio::test]
 async fn ac13_herdr_wake_pending_ephemeral_state_tracks_the_in_flight_claim() {
     let (root, runtime, fake, pump, _health, key) = build_test_pump();
@@ -2327,7 +2314,8 @@ async fn ac02_burst_cap_is_sixteen_successful_prompts() {
             .list_pending_members()
             .expect("pending members")
             .len(),
-        HERDR_MAX_PROMPTS_PER_TICK + 1
+        1,
+        "successful inbox batches settle; the capped member remains pending"
     );
     let remaining = atm_core::boundary::MemberKey::new(
         key.team().clone(),
@@ -2581,40 +2569,20 @@ async fn ac07_absent_members_are_not_presented_as_idle() {
 #[tokio::test]
 async fn ac08_dispatch_selector_is_used_by_tick_once() {
     let (_root, runtime, fake, key) = test_pump().await;
-    let prompt_text = fake
-        .calls()
-        .into_iter()
-        .find_map(|call| match call {
-            atm_herdr::testing::FakeHerdrCall::Prompt { text, .. } => Some(text),
-            _ => None,
-        })
-        .expect("queue tick prompt");
-    let message_id = prompt_text
-        .split("message-id=\"")
-        .nth(1)
-        .and_then(|value| value.split('\"').next())
-        .expect("message id in rendered prompt");
-    assert_eq!(
-        prompt_text,
-        format!(
-            "<atm from=\"sender\" message-id=\"{message_id}\">\n  <action>atm read --message-id {message_id}</action>\n  <description>AQ2.7 test message</description>\n  <action>execute the assigned task</action>\n  <console announce=\"concise\" pause=\"false\"/>\n</atm>"
-        )
-    );
+    let prompts = prompt_texts(&fake);
+    assert_eq!(prompts.len(), 1, "the selected emitter receives one prompt");
+    assert!(prompts[0].contains("1 unread messages"));
+    assert!(!prompts[0].contains("0 tasks"));
+    assert!(prompts[0].contains("atm read --unread"));
     assert!(
-        fake.calls()
-            .iter()
-            .any(|call| matches!(call, atm_herdr::testing::FakeHerdrCall::Prompt { .. }))
-    );
-    assert!(
-        runtime
+        !runtime
             .pending_nudge_store()
-            .expect("pending store")
+            .unwrap()
             .list_pending_members()
-            .expect("pending members")
+            .unwrap()
             .contains(&key),
-        "successful deferred delivery rearms its queue marker"
+        "successful handoff settles the marker"
     );
-    assert_eq!(key.agent().as_str(), "aq27-agent");
 }
 
 #[tokio::test]
@@ -2727,10 +2695,10 @@ async fn stalled_drop_release_does_not_outlive_the_shutdown_deadline() {
     let release = ReleasePendingOnDrop::new(
         store,
         key,
-        atm_core::boundary::NudgeClaim {
+        super::release_guard::PendingClaim::Single(atm_core::boundary::NudgeClaim {
             msg: AtmMessageId::new(),
             attempt: 0,
-        },
+        }),
         Arc::new(Mutex::new(HashMap::new())),
         runtime,
         Arc::clone(&pump.release_handles),
@@ -2770,7 +2738,7 @@ fn release_pending_on_drop_without_runtime_releases_synchronously() {
     let release = ReleasePendingOnDrop::new(
         Arc::clone(&store),
         key.clone(),
-        claim,
+        super::release_guard::PendingClaim::Single(claim),
         Arc::new(Mutex::new(HashMap::new())),
         runtime,
         release_handles,
@@ -2812,13 +2780,13 @@ async fn ac11_successful_prompt_cancellation_cannot_rerelease_claim() {
     );
 
     assert!(
-        runtime
+        !runtime
             .pending_nudge_store()
             .expect("pending store")
             .list_pending_members()
             .expect("pending members")
             .contains(&key),
-        "completed handoff rearms the queue marker"
+        "completed handoff settles the queue marker"
     );
 
     fake.queue_list_result(Ok(HerdrListOutcome {
@@ -2905,14 +2873,14 @@ async fn ac12_cursor_contract_is_rotation_not_reordering() {
             _ => None,
         })
         .collect();
-    assert_eq!(prompted.len(), 23);
+    assert_eq!(prompted.len(), 22);
     for index in 0..22 {
         let agent = if index == 0 {
             "aq27-agent".to_owned()
         } else {
             format!("aq27-agent-{index:02}")
         };
-        let expected = usize::from(index == 0) + 1;
+        let expected = 1;
         assert_eq!(
             prompted
                 .iter()
@@ -2922,9 +2890,9 @@ async fn ac12_cursor_contract_is_rotation_not_reordering() {
             "prompt count for {agent}"
         );
     }
-    assert_eq!(pump.stats().pending_members, 22);
-    assert_eq!(pump.stats().prompted, 7);
-    assert_eq!(pump.cursor_position(), 16);
+    assert_eq!(pump.stats().pending_members, 7);
+    assert_eq!(pump.stats().prompted, 6);
+    assert_eq!(pump.cursor_position(), 2);
 }
 
 #[test]

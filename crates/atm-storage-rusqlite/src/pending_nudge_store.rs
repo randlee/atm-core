@@ -1,11 +1,13 @@
 use crate::shared_db::SharedDb;
-use atm_storage::contract::{MessageKey, NudgeClaim};
+use atm_storage::contract::{MessageKey, NudgeClaim, QueueBatchResolution, QueueClaimBatch};
 use atm_storage::schema::AtmMessageId;
 use atm_storage::types::{IsoTimestamp, MemberKey};
 use atm_storage::{MAX_NUDGE_ATTEMPTS, PendingNudgeStore, next_reminder_due};
 use rusqlite::{OptionalExtension, Params, params};
 use sc_error::Error;
 use std::sync::Arc;
+
+mod batch;
 
 /// A queue item is open while unread, or while an acknowledgement is owed.
 const OPEN_ITEM_SQL: &str =
@@ -24,8 +26,9 @@ impl SqlitePendingNudgeStore {
     }
 
     fn claim_at(&self, member: &MemberKey, now: IsoTimestamp) -> Result<Option<NudgeClaim>, Error> {
-        self.db
-            .with_transaction(|connection| self.claim_in_transaction(connection, member, now))
+        self.db.with_transaction(|connection| {
+            self.claim_in_transaction(connection, member, now, false)
+        })
     }
 
     fn claim_in_transaction(
@@ -33,9 +36,15 @@ impl SqlitePendingNudgeStore {
         connection: &rusqlite::Transaction<'_>,
         member: &MemberKey,
         now: IsoTimestamp,
+        special_only: bool,
     ) -> Result<Option<NudgeClaim>, Error> {
         let at_raw = now.to_string();
         let next_due = next_reminder_due(now).to_string();
+        let special = if special_only {
+            batch::SPECIAL_FILTER
+        } else {
+            "1"
+        };
         connection
             .query_row(
                 &format!(
@@ -45,6 +54,7 @@ impl SqlitePendingNudgeStore {
                          SELECT rowid FROM mail_message_states
                          WHERE team = ?1 AND agent = ?2 AND nudge_pending_at IS NOT NULL
                            AND nudge_pending_at <= ?4 AND {OPEN_ITEM_SQL} AND nudge_attempts < ?3
+                           AND {special}
                          ORDER BY message_key ASC LIMIT 1
                      )
                      RETURNING message_key, nudge_attempts;"
@@ -65,6 +75,42 @@ impl SqlitePendingNudgeStore {
                 Ok(NudgeClaim { msg, attempt })
             })
             .transpose()
+    }
+
+    fn requeue_in_transaction(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        member: &MemberKey,
+        claim: &NudgeClaim,
+        now: IsoTimestamp,
+        lease: Option<&str>,
+    ) -> Result<(), Error> {
+        let key = MessageKey::from(claim.msg);
+        let at_raw = now.to_string();
+        let next_due = next_reminder_due(now).to_string();
+        tx.execute(
+            &format!(
+                "UPDATE mail_message_states
+                SET nudge_pending_at = CASE WHEN ?5 >= ?7 THEN ?8 ELSE ?4 END,
+                    nudge_attempts = CASE WHEN ?5 >= ?7 THEN 0 ELSE ?5 END, updated_at = ?4
+                WHERE {MEMBER_WHERE_SQL} AND nudge_pending_at IS NOT NULL
+                  AND nudge_attempts = ?6 AND {OPEN_ITEM_SQL}
+                  AND (?9 IS NULL OR nudge_pending_at = ?9)"
+            ),
+            params![
+                member.team().as_str(),
+                member.agent().as_str(),
+                key.as_str(),
+                &at_raw,
+                claim.attempt + 1,
+                claim.attempt,
+                MAX_NUDGE_ATTEMPTS,
+                &next_due,
+                lease
+            ],
+        )
+        .map_err(|error| self.db.error("failed to requeue pending nudge", error))?;
+        Ok(())
     }
 
     fn update_pending(
@@ -118,30 +164,104 @@ impl PendingNudgeStore for SqlitePendingNudgeStore {
         self.claim_at(member, IsoTimestamp::now())
     }
 
-    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
-        let message_key = MessageKey::from(claim.msg);
-        let now = IsoTimestamp::now();
-        let at_raw = now.to_string();
-        let next_due = next_reminder_due(now).to_string();
-        let next_attempt = claim.attempt + 1;
-        self.update_pending(
-            &format!("UPDATE mail_message_states
-                     SET nudge_pending_at = CASE WHEN ?5 >= ?7 THEN ?8 ELSE ?4 END,
-                         nudge_attempts = CASE WHEN ?5 >= ?7 THEN 0 ELSE ?5 END, updated_at = ?4
-                     WHERE {MEMBER_WHERE_SQL}
-                       AND nudge_pending_at IS NOT NULL AND nudge_attempts = ?6 AND {OPEN_ITEM_SQL};"),
-            params![
+    fn claim_special_pending(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+    ) -> Result<Option<NudgeClaim>, Error> {
+        self.db
+            .with_transaction(|connection| self.claim_in_transaction(connection, member, now, true))
+    }
+
+    fn lease_ordinary_batch(
+        &self,
+        member: &MemberKey,
+        now: IsoTimestamp,
+        lease_until: IsoTimestamp,
+    ) -> Result<Option<QueueClaimBatch>, Error> {
+        self.db.with_transaction(|tx| {
+            let now_raw = now.to_string();
+            let lease_raw = lease_until.to_string();
+            let special_filter = batch::SPECIAL_FILTER;
+            let sql = format!("SELECT message_key, nudge_attempts FROM mail_message_states
+                WHERE team = ?1 AND agent = ?2 AND nudge_pending_at IS NOT NULL
+                  AND {OPEN_ITEM_SQL} AND NOT ({special_filter})
+                  AND nudge_pending_at <= ?3
+                ORDER BY message_key");
+            let mut statement = tx.prepare(&sql).map_err(|e| self.db.error("prepare batch lease", e))?;
+            let rows = statement.query_map(params![member.team().as_str(), member.agent().as_str(), &now_raw], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            }).map_err(|e| self.db.error("list batch lease", e))?;
+            let mut claims = Vec::new();
+            for row in rows {
+                let (key, attempt) = row.map_err(|e| self.db.error("read batch lease", e))?;
+                claims.push(NudgeClaim { msg: MessageKey::new(key)?.as_atm_message_id()?, attempt });
+            }
+            drop(statement);
+            if claims.is_empty() { return Ok(None); }
+            for claim in &claims {
+                let key = MessageKey::from(claim.msg);
+                tx.execute("UPDATE mail_message_states SET nudge_pending_at = ?4, updated_at = ?5
+                    WHERE team = ?1 AND agent = ?2 AND message_key = ?3 AND nudge_pending_at IS NOT NULL",
+                    params![member.team().as_str(), member.agent().as_str(), key.as_str(), &lease_raw, &now_raw])
+                    .map_err(|e| self.db.error("write batch lease", e))?;
+            }
+            let unread_count: u32 = tx.query_row("SELECT COUNT(*) FROM mail_message_states
+                WHERE team = ?1 AND agent = ?2 AND read = 0 AND deleted_at IS NULL",
+                params![member.team().as_str(), member.agent().as_str()], |row| row.get(0))
+                .map_err(|e| self.db.error("count unread messages", e))?;
+            let pending_ack_count: u32 = tx.query_row("SELECT COUNT(*) FROM mail_message_states
+                WHERE team = ?1 AND agent = ?2 AND pending_ack_at IS NOT NULL
+                  AND acknowledged_at IS NULL AND deleted_at IS NULL",
+                params![member.team().as_str(), member.agent().as_str()], |row| row.get(0))
+                .map_err(|e| self.db.error("count pending acknowledgements", e))?;
+            Ok(Some(QueueClaimBatch { claims, lease_until, unread_count: unread_count as usize,
+                pending_ack_count: pending_ack_count as usize }))
+        })
+    }
+
+    fn resolve_ordinary_batch(
+        &self,
+        member: &MemberKey,
+        batch: &QueueClaimBatch,
+        resolution: QueueBatchResolution,
+        now: IsoTimestamp,
+    ) -> Result<(), Error> {
+        self.db.with_transaction(|tx| {
+            let now_raw = now.to_string();
+            let lease_raw = batch.lease_until.to_string();
+            for claim in &batch.claims {
+                if resolution == QueueBatchResolution::Requeued {
+                    self.requeue_in_transaction(tx, member, claim, now, Some(&lease_raw))?;
+                    continue;
+                }
+                let key = MessageKey::from(claim.msg);
+                let marker =
+                    (resolution == QueueBatchResolution::Released).then_some(now_raw.as_str());
+                tx.execute(
+                    "UPDATE mail_message_states SET nudge_pending_at = ?5, updated_at = ?6
+                    WHERE team = ?1 AND agent = ?2 AND message_key = ?3
+                      AND nudge_pending_at = ?4 AND nudge_attempts = ?7",
+                    params![
                         member.team().as_str(),
                         member.agent().as_str(),
-                        message_key.as_str(),
-                        &at_raw,
-                        next_attempt,
-                        claim.attempt,
-                        MAX_NUDGE_ATTEMPTS,
-                        &next_due,
+                        key.as_str(),
+                        &lease_raw,
+                        marker,
+                        &now_raw,
+                        claim.attempt
                     ],
-            "failed to requeue pending nudge",
-        ).map(|_| ())
+                )
+                .map_err(|e| self.db.error("resolve batch lease", e))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn requeue_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
+        self.db.with_transaction(|tx| {
+            self.requeue_in_transaction(tx, member, claim, IsoTimestamp::now(), None)
+        })
     }
 
     fn release_pending(&self, member: &MemberKey, claim: &NudgeClaim) -> Result<(), Error> {
@@ -1123,7 +1243,7 @@ mod tests {
         };
         cleanup.threads.push(thread::spawn(move || {
             first.db.with_transaction(|transaction| {
-                let claim = first.claim_in_transaction(transaction, &first_member, at)?;
+                let claim = first.claim_in_transaction(transaction, &first_member, at, false)?;
                 held_tx.send(()).expect("signal held transaction");
                 release_rx
                     .recv_timeout(HANG_GUARD)
@@ -1387,5 +1507,134 @@ mod tests {
         let state = state_row(&backend, msg);
         assert!(state.2.is_none(), "ack clears pending_ack_at");
         assert_eq!(state.3, Some(acknowledged_at.to_string()));
+    }
+    #[test]
+    fn ordinary_batch_settles_only_leased_snapshot_and_keeps_mail_unread() {
+        use atm_storage::contract::QueueBatchResolution;
+        let backend = SqliteStorageBackend::in_memory_for_test().expect("backend");
+        let member = member();
+        let now = IsoTimestamp::from_str("2025-01-01T00:00:00Z").unwrap();
+        let lease = IsoTimestamp::from_str("2025-01-01T00:01:00Z").unwrap();
+        let future = IsoTimestamp::from_str("2025-01-01T00:02:00Z").unwrap();
+        let mut ids: Vec<_> = (0..4).map(|_| AtmMessageId::new()).collect();
+        ids.sort_by_key(|id| MessageKey::from(*id).into_inner());
+        seed_message(&backend, ids[0], false);
+        save_message_state(&backend, ids[1], false, Some(now), None);
+        seed_message(&backend, ids[2], false);
+        let store = &backend.pending_nudge_store;
+        for id in &ids[..2] {
+            store.mark_pending(&member, id, now).unwrap();
+        }
+        store.mark_pending(&member, &ids[2], future).unwrap();
+        let batch = store
+            .lease_ordinary_batch(&member, now, lease)
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.claims.len(), 2);
+        assert_eq!(batch.unread_count, 3);
+        seed_message(&backend, ids[3], false);
+        store.mark_pending(&member, &ids[3], now).unwrap();
+        store
+            .resolve_ordinary_batch(&member, &batch, QueueBatchResolution::Settled, now)
+            .unwrap();
+        for id in &ids[..2] {
+            let state = state_row(&backend, *id);
+            assert_eq!(state.0, 0, "delivery never reads the mailbox");
+            assert!(state.1.is_none(), "leased marker is settled");
+            assert!(state.3.is_none(), "delivery never acknowledges the mailbox");
+        }
+        assert!(
+            state_row(&backend, ids[1]).2.is_some(),
+            "ack requirement remains owed"
+        );
+        assert!(
+            state_row(&backend, ids[2]).1.is_some(),
+            "future marker stays pending"
+        );
+        assert!(
+            state_row(&backend, ids[3]).1.is_some(),
+            "later arrival stays pending"
+        );
+    }
+
+    #[test]
+    fn expired_batch_is_reclaimable_and_stale_completion_cannot_clear_it() {
+        use atm_storage::contract::QueueBatchResolution;
+        let backend = SqliteStorageBackend::in_memory_for_test().unwrap();
+        let member = member();
+        let now = IsoTimestamp::from_str("2025-01-01T00:00:00Z").unwrap();
+        let expiry = IsoTimestamp::from_str("2025-01-01T00:01:00Z").unwrap();
+        let next_expiry = IsoTimestamp::from_str("2025-01-01T00:02:00Z").unwrap();
+        let id = AtmMessageId::new();
+        seed_message(&backend, id, false);
+        let store = &backend.pending_nudge_store;
+        store.mark_pending(&member, &id, now).unwrap();
+        let first = store
+            .lease_ordinary_batch(&member, now, expiry)
+            .unwrap()
+            .unwrap();
+        assert!(store.claim_at(&member, now).unwrap().is_none());
+        let second = store
+            .lease_ordinary_batch(&member, expiry, next_expiry)
+            .unwrap()
+            .unwrap();
+        store
+            .resolve_ordinary_batch(&member, &first, QueueBatchResolution::Settled, expiry)
+            .unwrap();
+        store
+            .resolve_ordinary_batch(&member, &first, QueueBatchResolution::Requeued, expiry)
+            .unwrap();
+        assert_eq!(
+            state_row(&backend, id).1.as_deref(),
+            Some(next_expiry.to_string().as_str())
+        );
+        store
+            .resolve_ordinary_batch(&member, &second, QueueBatchResolution::Released, expiry)
+            .unwrap();
+        assert!(
+            store.claim_at(&member, expiry).unwrap().is_some(),
+            "known failure is retryable"
+        );
+    }
+    #[test]
+    fn terminal_reservation_and_ordinary_batch_do_not_settle_each_other() {
+        use atm_storage::contract::QueueBatchResolution;
+        let backend = SqliteStorageBackend::in_memory_for_test().unwrap();
+        let member = member();
+        let now = IsoTimestamp::from_str("2025-01-01T00:00:00Z").unwrap();
+        let expiry = IsoTimestamp::from_str("2025-01-01T00:01:00Z").unwrap();
+        let terminal = AtmMessageId::new();
+        let ordinary = AtmMessageId::new();
+        seed_message(&backend, terminal, false);
+        seed_message(&backend, ordinary, false);
+        backend.shared_db_for_test().with_transaction(|tx| {
+            tx.execute("UPDATE mail_messages SET envelope_json = json_set(envelope_json, '$.daemonEscalationProvenance', json('true')) WHERE message_key = ?1", [MessageKey::from(terminal).as_str()])
+                .map_err(|e| backend.shared_db_for_test().error("mark terminal", e))?;
+            Ok(())
+        }).unwrap();
+        let store = &backend.pending_nudge_store;
+        store.mark_pending(&member, &terminal, now).unwrap();
+        store.mark_pending(&member, &ordinary, now).unwrap();
+        let special = store.claim_special_pending(&member, now).unwrap().unwrap();
+        assert_eq!(special.msg, terminal);
+        let batch = store
+            .lease_ordinary_batch(&member, now, expiry)
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.claims.len(), 1);
+        store
+            .resolve_ordinary_batch(&member, &batch, QueueBatchResolution::Settled, now)
+            .unwrap();
+        assert!(
+            state_row(&backend, terminal).1.is_some(),
+            "batch did not settle terminal"
+        );
+        assert!(
+            store
+                .complete_pending_before_terminal_handoff(&member, &special)
+                .unwrap()
+        );
+        assert!(state_row(&backend, terminal).1.is_none());
+        assert!(state_row(&backend, ordinary).1.is_none());
     }
 }
