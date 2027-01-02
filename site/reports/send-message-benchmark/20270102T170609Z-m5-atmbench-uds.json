@@ -1,0 +1,87 @@
+{
+  "baseline": {
+    "p50_floor": 18000.0,
+    "revision": 1
+  },
+  "binary_hashes": {
+    "atm": "f7a899c57f88176359e2da05248fa4ce9639a070e57cbf77cb6f1bd5a63c212d",
+    "atm-daemon": "9a067790951d65031377db4659216a91473e0b6eb49758d7c4207513eb08abaa"
+  },
+  "binary_versions": {},
+  "campaign_id": "20270102T170609Z-m5-atmbench",
+  "direct_sqlite_message_write": null,
+  "durability_after_restart": {
+    "expected_accepted_count": 324000,
+    "method": "public_cli_mailbox_count_after_restart",
+    "observed_mailbox_count": 324000,
+    "passed": true
+  },
+  "frames_per_connection": 8,
+  "generated_at": "2027-01-02T17:06:32.147094Z",
+  "host_label": "m5-atmbench",
+  "incomplete_reason": null,
+  "messages_admitted": 324000,
+  "messages_durable": 324000,
+  "messages_requested": 324000,
+  "metrics": {
+    "accepted_count": 324000,
+    "admissions_per_second": {
+      "max": 19080.32818023425,
+      "min": 2463.3975092100454,
+      "p50": 17378.45518487614,
+      "p95": 18430.51861711543,
+      "p99": 18854.954504294597
+    },
+    "application_wire_bytes": {
+      "request": 232966390,
+      "response": 133498390,
+      "total": 366464780
+    },
+    "application_wire_bytes_per_second": {
+      "max": 21594161.417980112,
+      "min": 2787950.131048469,
+      "p50": 19647118.429483756,
+      "p95": 20858739.44492039,
+      "p99": 21304749.188920613
+    },
+    "connection_count": 40500,
+    "connections_per_second": {
+      "max": 2385.0410225292812,
+      "min": 307.9246886512557,
+      "p50": 2172.3068981095175,
+      "p95": 2303.814827139429,
+      "p99": 2356.8693130368247
+    },
+    "first_failure": null,
+    "interval_count": 324,
+    "interval_latency_ms": {
+      "max": 402.01804134994745,
+      "min": 1.1671660467982292,
+      "p50": 27.044187299907207,
+      "p95": 58.164999820291996,
+      "p99": 110.44087493792176
+    },
+    "passed_interval_count": 324,
+    "request_frames_per_second": {
+      "max": 19080.32818023425,
+      "min": 2463.3975092100454,
+      "p50": 17378.45518487614,
+      "p95": 18430.51861711543,
+      "p99": 18854.954504294597
+    },
+    "requested_count": 324000,
+    "response_count": 324000,
+    "time_to_send_1k_s": {
+      "max": 0.4059434160590172,
+      "min": 0.0524100000038743,
+      "p50": 0.057542521273717284,
+      "p95": 0.06776374997571111,
+      "p99": 0.11766849970445037
+    }
+  },
+  "os": "macos",
+  "schema_version": 4,
+  "source_revision": "eeebd02836737c80206209a6b2d67e0e510a2ded",
+  "status": "FAIL",
+  "target": "uds"
+}

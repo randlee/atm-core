@@ -1,0 +1,72 @@
+{
+  "baseline": {
+    "p50_floor": 35000.0,
+    "revision": 1
+  },
+  "binary_hashes": {
+    "atm": "f7a899c57f88176359e2da05248fa4ce9639a070e57cbf77cb6f1bd5a63c212d",
+    "atm-daemon": "9a067790951d65031377db4659216a91473e0b6eb49758d7c4207513eb08abaa"
+  },
+  "binary_versions": {},
+  "campaign_id": "20270102T170609Z-m5-atmbench",
+  "direct_sqlite_message_write": {
+    "accepted_count": 784000,
+    "admissions_per_second": 39169.07144901881,
+    "elapsed_seconds": 20.015792333,
+    "kind": "async_storage_admission",
+    "requested_count": 784000,
+    "worker_count": 512
+  },
+  "durability_after_restart": {
+    "expected_accepted_count": 784000,
+    "method": "public_cli_mailbox_count_after_restart",
+    "observed_mailbox_count": 784000,
+    "passed": true
+  },
+  "frames_per_connection": 0,
+  "generated_at": "2027-01-02T17:06:09.689681Z",
+  "host_label": "m5-atmbench",
+  "incomplete_reason": null,
+  "messages_admitted": 784000,
+  "messages_durable": 784000,
+  "messages_requested": 784000,
+  "metrics": {
+    "accepted_count": 784000,
+    "admissions_per_second": {
+      "max": 49522.92829867396,
+      "min": 11091.234140699758,
+      "p50": 38863.22231833343,
+      "p95": 47246.419607264135,
+      "p99": 48826.03892655954
+    },
+    "application_wire_bytes": null,
+    "application_wire_bytes_per_second": null,
+    "connection_count": null,
+    "connections_per_second": null,
+    "first_failure": null,
+    "interval_count": 784,
+    "interval_latency_ms": {
+      "max": 0.0,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0
+    },
+    "passed_interval_count": 784,
+    "request_frames_per_second": null,
+    "requested_count": 784000,
+    "response_count": 784000,
+    "time_to_send_1k_s": {
+      "max": 0.090161292,
+      "min": 0.020192667,
+      "p50": 0.025731271,
+      "p95": 0.031447292,
+      "p99": 0.041788542
+    }
+  },
+  "os": "macos",
+  "schema_version": 4,
+  "source_revision": "eeebd02836737c80206209a6b2d67e0e510a2ded",
+  "status": "PASS",
+  "target": "sqlite"
+}
