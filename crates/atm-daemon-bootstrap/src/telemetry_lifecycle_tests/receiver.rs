@@ -125,6 +125,10 @@ pub(crate) struct Receiver {
 }
 
 impl Receiver {
+    pub async fn abort(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
     pub async fn start(stall: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
